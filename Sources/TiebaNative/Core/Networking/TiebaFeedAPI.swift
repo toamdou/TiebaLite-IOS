@@ -361,6 +361,10 @@ enum TiebaFeedRowBuilder {
     row["imageGridLayout"] = options.imageGridLayout
     row["cardContextMenu"] = options.cardContextMenu
     row["showForumPill"] = true
+    // 正文列与头像左对齐（issue #16 推广到所有帖子卡）：所有 thread 卡都从这里
+    // 出字典（动态流/吧页/搜索/话题/个人页），页面无需各自标记；偏好
+    // `cardContentFlush`（设置 → 内容）是总开关，关掉即回到旧版缩进排版。
+    row["flushContent"] = true
     return row
   }
 }
@@ -425,6 +429,14 @@ enum TiebaFeedFilter {
         if (thread["isDeleted"] as? Bool) == true || (origin?["isDeleted"] as? Bool) == true {
           return false
         }
+      }
+      // 「回复：…」类推荐卡（推荐流把某条回复单独推出来）：卡片标题由服务端
+      // 前缀「回复：」，点进去常只剩「帖子已被删除」（回复/原帖已删，服务端不填
+      // is_deleted，上面的标记过滤抓不到）。issue #14 用户要求能过滤掉，做成开关
+      // `filterReplyFeedCards`（默认开；关掉即恢复显示）。
+      if TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true) {
+        let title = thread["title"] as? String ?? ""
+        if title.hasPrefix("回复：") || title.hasPrefix("回复:") { return false }
       }
       if !filter.isEmpty {
         let text = "\(thread["title"] as? String ?? "") \(thread["abstract"] as? String ?? "")"

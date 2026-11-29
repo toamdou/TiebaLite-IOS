@@ -232,6 +232,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
         next["kind"] = TiebaKindRowKind.feed.rawValue
         next["timeType"] = "create"
         next["showForumPill"] = true
+        // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
+        next["flushContent"] = true
         next["expanded"] = expandedKeys.contains(rowKey(row))
         next["closeMenuOptions"] = ["block", "copy-title"]
         next["imageContextMenu"] = true

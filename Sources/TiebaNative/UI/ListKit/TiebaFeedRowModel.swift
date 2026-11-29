@@ -47,6 +47,9 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let threadId: String
   /// 测量所用容器宽度（= JS 给行的显式宽度）。
   public let containerWidth: CGFloat
+  /// 正文/媒体列的实际可用宽度（flush 档 = 整内容宽度，旧排版 = 头像右侧文本列宽）。
+  /// 图片预取/展示的 fit 尺寸必须与它同源，否则缓存键不同、预取白做（见 TiebaKindListView 预取）。
+  public let bodyColumnWidth: CGFloat
   /// 应用内**正文级**字号倍率（设置→个性化→阅读字号→正文字号；缺省 1，
   /// 仅参与截断启发式，不参与字号）。
   public let fontScale: CGFloat
@@ -159,7 +162,14 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     // 关掉即回到旧版单行头部 + 缩进正文，方便回滚）。
     let searchStyle = TiebaRowDict.bool(raw["searchCard"]) == true
       && TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
-    let textWidth = searchStyle ? geometry.contentWidth : geometry.textColumnWidth
+    // 正文列左对齐推广到所有帖子卡（动态流/吧页/搜索/话题/个人页同源行字典）：
+    // 行字典带 `flushContent` 标记 + 偏好 `cardContentFlush` 总开关（默认开）。
+    // 开 ⇒ 正文可用宽度 = 整内容宽度（不再减头像列缩进）；关 ⇒ 回到旧版缩进排版。
+    let flushContent = searchStyle || (
+      TiebaRowDict.bool(raw["flushContent"]) == true
+        && TiebaPreferenceSnapshot.bool("cardContentFlush", default: true)
+    )
+    let textWidth = flushContent ? geometry.contentWidth : geometry.textColumnWidth
     // 单图是内容面媒体，不嵌在文本列里：左右各到卡片内边距，和 Apple News 的
     // 文章卡一样让图片获得完整宽度；测量/预取/展示都必须共用 contentWidth。
     let mediaWidth = geometry.contentWidth
@@ -432,7 +442,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
         // 一趟测量同时产出块高（ceil）与绘制期自然高（未取整）——零额外排版。
         let contentMeasure = TiebaRowText.measure(
           content,
-          width: geometry.textColumnWidth - TiebaFeedRowLayout.quotePadding * 2,
+          // 引用块跟正文列同宽（flush 档下是整内容宽度），否则测量/绘制两套宽。
+          width: textWidth - TiebaFeedRowLayout.quotePadding * 2,
           maxLines: 2
         )
         let contentHeight = contentMeasure.height
@@ -551,6 +562,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
       isBanner: isTop,
       showsMenu: !isTop && !menuOptions.isEmpty,
       searchStyle: searchStyle,
+      flushContent: flushContent,
       headerHeight: headerHeight,
       titleHeight: titleHeight,
       abstractHeight: abstractHeight,
@@ -601,6 +613,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.index = index
     self.threadId = TiebaRowDict.string(raw["threadId"]) ?? ""
     self.containerWidth = geometry.containerWidth
+    self.bodyColumnWidth = textWidth
     self.fontScale = fontScale
     self.avatarURL = avatarURL
     self.avatarInitial = avatarInitial

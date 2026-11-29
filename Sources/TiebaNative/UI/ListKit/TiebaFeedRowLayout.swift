@@ -15,6 +15,9 @@ nonisolated struct TiebaFeedRowBlocks {
   ///（不再缩进到头像右侧的文本列）。只由搜索页行字典的 `searchCard` 打开，
   /// 动态流/吧页/帖子页的行一律为 false —— 它们已按各自页面的口径对齐过。
   let searchStyle: Bool
+  /// 正文列与头像左对齐（不缩进到头像右侧的文本列）—— 动态流/吧页/搜索等所有帖子卡
+  /// 通用档（偏好 `cardContentFlush`，默认开）。搜索卡隐含本档（searchStyle ⇒ true）。
+  let flushContent: Bool
   let headerHeight: CGFloat
   let titleHeight: CGFloat?
   let abstractHeight: CGFloat?
@@ -395,10 +398,11 @@ nonisolated enum TiebaFeedRowLayout {
     let cardX = cardMarginH
     let cardY = cardMarginV
     let innerX = cardX + cardPaddingX
-    // issue #16 搜索卡：正文列与头像左对齐（不缩进），宽度取整内容宽度；
-    // 其它页面保持「正文列缩进到头像右侧」的既有排版。
-    let contentX = blocks.searchStyle ? innerX : innerX + contentIndent
-    let contentW = blocks.searchStyle ? geometry.contentWidth : geometry.textColumnWidth
+    // 正文列与头像左对齐（不缩进），宽度取整内容宽度；issue #16 搜索卡起头，
+    // 之后推广到所有帖子卡（行字典 `flushContent` + 偏好 `cardContentFlush`）。
+    // 关闭该档或未标记的行保持「正文列缩进到头像右侧」的既有排版。
+    let contentX = blocks.flushContent ? innerX : innerX + contentIndent
+    let contentW = blocks.flushContent ? geometry.contentWidth : geometry.textColumnWidth
     let cardW = geometry.cardWidth
 
     if blocks.isBanner {
@@ -495,7 +499,7 @@ nonisolated enum TiebaFeedRowLayout {
       : nil
     // 名字列左界：普通行 = 正文列（已含头像缩进）；搜索卡正文列贴着头像左边，
     // 名字/元信息仍要让开头像 + 间距，否则会和头像重叠。
-    let nameX = blocks.searchStyle ? innerX + contentIndent : contentX
+    let nameX = blocks.flushContent ? innerX + contentIndent : contentX
     let nameRowWidth = max(contentW - (nameX - contentX), 0)
     let availableNameWidth = max(
       nameRowWidth - (blocks.showsMenu ? menuButtonSize + headerTextGap : 0),
@@ -542,7 +546,13 @@ nonisolated enum TiebaFeedRowLayout {
     }
 
     // ── 内容列（顺序与 TweetCard contentCol 子节点一致：正文 → 媒体 → 引用 → chip → 操作栏）──
-    var cursor = headerTop + headerHeight + contentColumnTopOffset
+    // 两行头部（AX 放大字号 / 搜索卡）时，名字行与元信息行实际只排到
+    // stackedContentHeight，而 headerHeight 取 max(avatarSize, …) 可能比它高：
+    // 直接按 headerHeight 落正文会让标题压到「发帖于…」行上（issue #16 反馈
+    // 「完全没有间隔」）。显式从头部实际排布高度之下起排；单行头部保持原公式。
+    var cursor = stacksHeaderForAccessibility
+      ? headerTop + stackedContentHeight + 8
+      : headerTop + headerHeight + contentColumnTopOffset
     var placedAny = false
     func nextChildY() -> CGFloat {
       if placedAny { cursor += contentColumnGap }
@@ -612,7 +622,7 @@ nonisolated enum TiebaFeedRowLayout {
         // 内容左内边距 = leadInset，首图与文本列左界对齐（搜索卡正文列贴头像边
         // ⇒ 首图也从卡片内边距起）。
         mediaFrame = CGRect(x: cardX, y: y, width: cardW, height: mediaHeight)
-        var x = blocks.searchStyle ? cardPaddingX : geometry.stripLeadInset
+        var x = blocks.flushContent ? cardPaddingX : geometry.stripLeadInset
         for itemWidth in blocks.mediaItemWidths {
           mediaItemFrames.append(CGRect(x: x, y: 0, width: itemWidth, height: mediaHeight))
           x += itemWidth + stripGap

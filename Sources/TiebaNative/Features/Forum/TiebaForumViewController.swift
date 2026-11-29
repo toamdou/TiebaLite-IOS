@@ -524,6 +524,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // handleMenuAction，与行字典开关同生同灭（见 TiebaFeedRowModel）。
     row["cardContextMenu"] = true
     row["imageGridLayout"] = imageGrid
+    // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
+    row["flushContent"] = true
     return row
   }
 

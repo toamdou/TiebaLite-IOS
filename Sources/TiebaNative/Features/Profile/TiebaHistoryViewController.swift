@@ -304,6 +304,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       "isShareThread": false,
       "timeType": "create",
       "showForumPill": !isForumRow,
+      // 正文列与头像左对齐（与动态流/搜索同一档；吧行无头像缩进，标记也无副作用）
+      "flushContent": true,
       "hideActions": true,
       "imageContextMenu": !isForumRow,
       // 原 TweetCard 未传 onMenuAction → 不渲染右上角的更多钮。

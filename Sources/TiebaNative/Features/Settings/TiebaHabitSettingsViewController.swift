@@ -33,8 +33,8 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     "showBothUsername", "showShortcutInThread", "threadShowForumName", "forumFabFunction",
     "timestampStyle",
     "showIpLocation", "showLevelBadge", "showLevelTitle", "hideBlockedContent", "blockVideo",
-    "filterAdThreads", "filterDeletedThreads", "imageFadeIn", "searchImagePortrait916",
-    "searchCardTwoLine",
+    "filterAdThreads", "filterDeletedThreads", "filterReplyFeedCards", "imageFadeIn",
+    "searchImagePortrait916", "searchCardTwoLine", "cardContentFlush",
     "collectSeeLz", "collectDescSort",
   ]
 
@@ -74,9 +74,11 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     setFlag("blockVideo", default: false)
     setFlag("filterAdThreads", default: true)
     setFlag("filterDeletedThreads", default: true)
+    setFlag("filterReplyFeedCards", default: true)
     setFlag("imageFadeIn", default: true)
     setFlag("searchImagePortrait916", default: false)
     setFlag("searchCardTwoLine", default: true)
+    setFlag("cardContentFlush", default: true)
     setFlag("collectSeeLz", default: true)
     setFlag("collectDescSort", default: false)
     form.setValue(
@@ -220,6 +222,9 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
             "filterDeletedThreads", "过滤已删除的动态帖", "trash.slash.fill", default: true,
             subtitle: "动态流里原帖或引用的回复已删除、点进去只显示「帖子已被删除」的卡片直接隐藏"),
           toggle(
+            "filterReplyFeedCards", "过滤回复类推荐卡", "text.bubble", default: true,
+            subtitle: "动态流里「回复：…」开头的推荐卡点进去常只剩「帖子已被删除」，默认隐藏；关闭后原样显示"),
+          toggle(
             "imageFadeIn", "图片渐显动画", "sparkles", default: true,
             subtitle: "图片加载完成时淡入；关闭后直接就绪上屏，进帖看图更跟手"),
           toggle(
@@ -228,6 +233,9 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
           toggle(
             "searchCardTwoLine", "搜索页两行作者信息", "person.text.rectangle", default: true,
             subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进"),
+          toggle(
+            "cardContentFlush", "卡片正文与头像左对齐", "text.alignleft", default: true,
+            subtitle: "动态流、吧页、搜索等所有帖子卡的标题/摘要/图片与头像左边缘对齐，正文不再缩进到名字列"),
         ]
       ),
       TiebaFormSection(

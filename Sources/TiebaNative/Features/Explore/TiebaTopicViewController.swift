@@ -241,6 +241,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       row["fontScale"] = fontScale
       // 原 TweetCard 未传 closeMenuOptions → 默认只有「屏蔽作者」。
       row["closeMenuOptions"] = ["block"]
+      // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
+      row["flushContent"] = true
       return row
     }
   }

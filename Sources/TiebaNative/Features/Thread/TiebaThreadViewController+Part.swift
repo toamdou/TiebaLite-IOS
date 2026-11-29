@@ -10,6 +10,20 @@ extension TiebaThreadViewController {
     guard !forumName.isEmpty else { return nil }
     let label = "进入\(forumName)吧"
     let avatar = thread?.forumAvatar ?? knownSnapshot?.forumAvatarURL?.absoluteString ?? ""
+    // 缓存命中即复用（签名 = 吧名|头像|是否显示吧名）：加载更多回复时 apply 会再调
+    // syncNativeScreenChrome，若重建 customView，头像会重新异步加载而闪一下。
+    let showsForumNameForCache = TiebaPreferenceSnapshot.bool("threadShowForumName", default: true)
+    // 主题也进签名：深浅色切换要换 navTint / 头像占位底色，不能复用旧 item。
+    let signature = "\(forumName)|\(avatar)|\(showsForumNameForCache)|\(TiebaChromeTheme.current.dark)"
+    if let cachedForumBarSignature, cachedForumBarSignature == signature,
+       let cachedForumBarItems {
+      return cachedForumBarItems
+    }
+    func remember(_ items: [UIBarButtonItem]) -> [UIBarButtonItem] {
+      cachedForumBarSignature = signature
+      cachedForumBarItems = items
+      return items
+    }
     guard !avatar.isEmpty, let url = URL(string: avatar) else {
       // 缺吧头像：退化成通用头像符号（与原 headerRight 的 symbolItem 分支同语义）。
       let item = UIBarButtonItem(
@@ -22,12 +36,12 @@ extension TiebaThreadViewController {
       item.accessibilityHint = "打开吧主页"
       item.primaryAction = UIAction { [weak self] _ in self?.openForum() }
       item.tintColor = TiebaChromeTheme.current.navTint
-      return [item]
+      return remember([item])
     }
     // 头像 + 吧名（issue #8）：只给头像时用户不知道当前是哪个吧，右侧直接带上
     // 吧名文字（随头像一起作为同一个 bar item 点击进吧）。吧名文字可由
     // 「设置 → 贴子 → 帖子页显示吧名」关闭（需求），关闭时只留头像。
-    let showsForumName = TiebaPreferenceSnapshot.bool("threadShowForumName", default: true)
+    let showsForumName = showsForumNameForCache
     let item = TiebaThreadForumAvatarItem(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
     item.setForumName(showsForumName ? forumName : "")
     let button = item.button
@@ -35,7 +49,7 @@ extension TiebaThreadViewController {
     button.accessibilityHint = "打开吧主页"
     button.load(url: url)
     button.onTap = { [weak self] in self?.openForum() }
-    return [UIBarButtonItem(customView: item)]
+    return remember([UIBarButtonItem(customView: item)])
   }
 
   private func openForum() {

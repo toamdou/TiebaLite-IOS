@@ -2129,9 +2129,9 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
             // 改前症状：这里调的是 fill 档 appendDisplay，而展示侧单图走 loadFitDisplay（fit 档）
             // ⇒ 两键永不相等：预取整趟「下载→解码→fill 裁切→烘焙」白做，fill 位图还以展示永不
             // 查询的键塞进内存缓存。旧注释自称「同参数 ⇒ 同缓存键」，与实现相反。
-            // 改后行为：单图支按 fit 档预取，尺寸取与展示侧**同一来源** row.geometry.textColumnWidth，
+            // 改后行为：单图支按 fit 档预取，尺寸取与展示侧**同一来源** row.bodyColumnWidth，
             // 圆角同为 16 ⇒ 处理器与缓存键都与展示侧一致。
-            let columnWidth = row.geometry.textColumnWidth
+            let columnWidth = row.bodyColumnWidth
             let height = row.singleMediaHeight ?? 0
             if let url = row.media.first?.url, height > 0 {
               appendDisplay(

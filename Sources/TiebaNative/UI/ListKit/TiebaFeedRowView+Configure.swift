@@ -405,7 +405,7 @@ extension TiebaFeedRowView {
           // 半径与上方 configure(cornerRadius: 16) 同源（Radius.card - 4）。
           singleMediaView.loadDisplay(
             url: url,
-            targetSize: CGSize(width: model.geometry.textColumnWidth, height: height),
+            targetSize: CGSize(width: model.bodyColumnWidth, height: height),
             cornerRadius: TiebaListAppearance.cardRadius,
             scale: scale
           )

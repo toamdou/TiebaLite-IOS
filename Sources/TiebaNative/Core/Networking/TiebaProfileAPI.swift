@@ -453,6 +453,8 @@ enum TiebaProfileAPI {
       "isShareThread": false,
       "timeType": "last",
       "showForumPill": true,
+      // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
+      "flushContent": true,
       "hideActions": true,
       "imageContextMenu": true,
       // 原 TweetCard 未传 onMenuAction → 不渲染右上角的更多钮。

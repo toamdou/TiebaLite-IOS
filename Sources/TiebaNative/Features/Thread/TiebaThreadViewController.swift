@@ -12,9 +12,16 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var screenRightBarItems: [UIBarButtonItem]? { forumBarItems() }
 
   private let threadId: String
-  private let postId: String?
+  /// 进帖定位锚点（回复 pid）。带锚点取页失败时会清空重试一次（见 reload），
+  /// 所以是 var。
+  private var postId: String?
   private let fromFavorites: Bool
   let knownSnapshot: TiebaThreadSnapshot?
+  /// 右上角吧名栏的构建缓存：每次 apply/loadMore 都走 syncNativeScreenChrome →
+  /// forumBarItems()，若每次都新建 customView，头像会重新走一遍异步加载而闪一下
+  ///（用户实证"加载更多时右上角闪"）。签名（吧名|头像|是否显示吧名）不变就复用同一组 item。
+  var cachedForumBarSignature: String?
+  var cachedForumBarItems: [UIBarButtonItem]?
   private var seeLz: Bool
   /// 回复排序（三档：热门/正序/倒序）。默认热门——服务端三档里热门是"按热度看帖"
   /// 最常用的入口，正/倒序是浏览顺序。
@@ -234,6 +241,17 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         }
       } catch {
         guard generation == self.loadGeneration else { return }
+        // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
+        // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
+        // 点进来正是这条路径）。清掉锚点重取一次：帖子本体还在就正常打开，只是
+        // 落不到被推荐的那一楼。
+        if let anchored = self.postId, !anchored.isEmpty {
+          self.postId = nil
+          self.isLoading = false
+          self.reload()
+          self.pill.showResult(success: false, text: "该回复可能已被删除，已打开帖子")
+          return
+        }
         if self.posts.isEmpty {
           self.showState(.error(error.localizedDescription))
         } else {
