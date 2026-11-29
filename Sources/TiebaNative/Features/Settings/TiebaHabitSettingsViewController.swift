@@ -34,6 +34,7 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     "timestampStyle",
     "showIpLocation", "showLevelBadge", "showLevelTitle", "hideBlockedContent", "blockVideo",
     "filterAdThreads", "filterDeletedThreads", "imageFadeIn", "searchImagePortrait916",
+    "searchCardTwoLine",
     "collectSeeLz", "collectDescSort",
   ]
 
@@ -75,6 +76,7 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     setFlag("filterDeletedThreads", default: true)
     setFlag("imageFadeIn", default: true)
     setFlag("searchImagePortrait916", default: false)
+    setFlag("searchCardTwoLine", default: true)
     setFlag("collectSeeLz", default: true)
     setFlag("collectDescSort", default: false)
     form.setValue(
@@ -223,6 +225,9 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
           toggle(
             "searchImagePortrait916", "搜索页图片 9:16", "rectangle.portrait", default: false,
             subtitle: "搜索结果卡的缩略图按 9:16 竖图比例裁剪，单屏能看到更多信息"),
+          toggle(
+            "searchCardTwoLine", "搜索页两行作者信息", "person.text.rectangle", default: true,
+            subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进"),
         ]
       ),
       TiebaFormSection(

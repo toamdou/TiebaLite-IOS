@@ -11,6 +11,10 @@ nonisolated struct TiebaFeedRowBlocks {
   /// 右上角「更多」钮是否存在（决定名字行可用宽度让位 menuButtonSize + gap，
   /// 与 TweetCard headerRow 里 closeButton 参与 flex 布局同几何）。
   let showsMenu: Bool
+  /// issue #16 搜索卡排版：作者区拆两行（名字 / 时间·吧名），正文列与头像左对齐
+  ///（不再缩进到头像右侧的文本列）。只由搜索页行字典的 `searchCard` 打开，
+  /// 动态流/吧页/帖子页的行一律为 false —— 它们已按各自页面的口径对齐过。
+  let searchStyle: Bool
   let headerHeight: CGFloat
   let titleHeight: CGFloat?
   let abstractHeight: CGFloat?
@@ -391,8 +395,10 @@ nonisolated enum TiebaFeedRowLayout {
     let cardX = cardMarginH
     let cardY = cardMarginV
     let innerX = cardX + cardPaddingX
-    let contentX = innerX + contentIndent
-    let contentW = geometry.textColumnWidth
+    // issue #16 搜索卡：正文列与头像左对齐（不缩进），宽度取整内容宽度；
+    // 其它页面保持「正文列缩进到头像右侧」的既有排版。
+    let contentX = blocks.searchStyle ? innerX : innerX + contentIndent
+    let contentW = blocks.searchStyle ? geometry.contentWidth : geometry.textColumnWidth
     let cardW = geometry.cardWidth
 
     if blocks.isBanner {
@@ -461,7 +467,9 @@ nonisolated enum TiebaFeedRowLayout {
     let headerTop = cardY + cardPaddingTop
     let nameRowHeight = geometry.lineHeights.subhead
     // AX1+：名字与时间/句柄拆成上下两行，避免把「发帖于…」挤成省略号。
-    let stacksHeaderForAccessibility = geometry.fonts.displayName.pointSize >= 28
+    // issue #16：搜索卡恒走两行头部（名字 / 时间·吧名），与 AX 分支同一套几何。
+    let stacksHeaderForAccessibility = blocks.searchStyle
+      || geometry.fonts.displayName.pointSize >= 28
     let hasMeta = blocks.handleWidth != nil || blocks.timeWidth != nil
     let ipHeight = geometry.fonts.ip.lineHeight
     let stackedContentHeight = nameRowHeight
@@ -485,16 +493,20 @@ nonisolated enum TiebaFeedRowLayout {
           height: menuButtonSize
         )
       : nil
+    // 名字列左界：普通行 = 正文列（已含头像缩进）；搜索卡正文列贴着头像左边，
+    // 名字/元信息仍要让开头像 + 间距，否则会和头像重叠。
+    let nameX = blocks.searchStyle ? innerX + contentIndent : contentX
+    let nameRowWidth = max(contentW - (nameX - contentX), 0)
     let availableNameWidth = max(
-      contentW - (blocks.showsMenu ? menuButtonSize + headerTextGap : 0),
+      nameRowWidth - (blocks.showsMenu ? menuButtonSize + headerTextGap : 0),
       0
     )
 
     let displayNameWidth = min(blocks.displayNameWidth, availableNameWidth)
-    let displayNameFrame = CGRect(x: contentX, y: nameTop, width: displayNameWidth, height: nameRowHeight)
-    // 名字行的硬右界 = contentX + availableNameWidth（让位 × 钮后与 RN 的
+    let displayNameFrame = CGRect(x: nameX, y: nameTop, width: displayNameWidth, height: nameRowHeight)
+    // 名字行的硬右界 = nameX + availableNameWidth（让位 × 钮后与 RN 的
     // nameCol 宽一致）；handle/time 依次排在 displayName 之后、超宽即截断。
-    let nameRowRight = contentX + availableNameWidth
+    let nameRowRight = nameX + availableNameWidth
     var nameCursor = displayNameFrame.maxX
     // 元信息（@昵称 + 时间）是**一个** label：宽度 = 两段自然宽 + 段间 4pt（段间空隙
     // 由模型侧烘进 kern，见 metaAttributed）。只有一段时不含段间空隙。
@@ -504,12 +516,12 @@ nonisolated enum TiebaFeedRowLayout {
     if hasMeta {
       if stacksHeaderForAccessibility {
         metaFrame = CGRect(
-          x: contentX,
+          x: nameX,
           y: displayNameFrame.maxY + 1,
-          width: contentW,
+          width: nameRowWidth,
           height: nameRowHeight
         )
-        nameCursor = contentX
+        nameCursor = nameX
       } else {
         let x = nameCursor + headerTextGap
         let gapBetween = (blocks.handleWidth != nil && blocks.timeWidth != nil) ? headerTextGap : 0
@@ -526,7 +538,7 @@ nonisolated enum TiebaFeedRowLayout {
       } else {
         y = nameTop + nameRowHeight + 1
       }
-      ipFrame = CGRect(x: contentX, y: y, width: contentW, height: ipHeight)
+      ipFrame = CGRect(x: nameX, y: y, width: nameRowWidth, height: ipHeight)
     }
 
     // ── 内容列（顺序与 TweetCard contentCol 子节点一致：正文 → 媒体 → 引用 → chip → 操作栏）──
@@ -597,9 +609,10 @@ nonisolated enum TiebaFeedRowLayout {
         mediaContentWidth = contentW
       } else if blocks.mediaIsStrip {
         // 多图带：视口贴卡片左右边（可滑入头像列空白区，卡片 overflow 裁切）；
-        // 内容左内边距 = leadInset，首图与文本列左界对齐。
+        // 内容左内边距 = leadInset，首图与文本列左界对齐（搜索卡正文列贴头像边
+        // ⇒ 首图也从卡片内边距起）。
         mediaFrame = CGRect(x: cardX, y: y, width: cardW, height: mediaHeight)
-        var x = geometry.stripLeadInset
+        var x = blocks.searchStyle ? cardPaddingX : geometry.stripLeadInset
         for itemWidth in blocks.mediaItemWidths {
           mediaItemFrames.append(CGRect(x: x, y: 0, width: itemWidth, height: mediaHeight))
           x += itemWidth + stripGap

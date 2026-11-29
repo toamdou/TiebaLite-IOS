@@ -274,7 +274,11 @@ enum TiebaSearchAPI {
     // 搜索结果也走「不感兴趣」三件套（面板 + 上报 + 折叠退场），与动态流同一套菜单项；
     // 原 JS 搜索卡没渲染 × 按钮，属用户新增要求。
     options.closeMenuOptions = ["dislike", "block", "copy-title"]
-    return TiebaFeedRowBuilder.make(thread: thread, options: options)
+    var row = TiebaFeedRowBuilder.make(thread: thread, options: options)
+    // issue #16：搜索卡标记 —— 行排版据此走「两行作者区 + 正文与头像左对齐」。
+    // 是否生效由偏好 searchCardTwoLine 决定（默认开；关掉即回旧版单行头部）。
+    row["searchCard"] = true
+    return row
   }
 
   /// 吧结果 → 通用行（原 SearchForumCard：padding 14 / 头像 44 / 标题

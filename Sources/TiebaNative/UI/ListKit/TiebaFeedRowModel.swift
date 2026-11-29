@@ -153,7 +153,13 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     let geometry = TiebaFeedRowLayout.geometry(containerWidth: containerWidth, fontScale: fontScale)
     let fonts = geometry.fonts
     let lineHeights = geometry.lineHeights
-    let textWidth = geometry.textColumnWidth
+    // issue #16 搜索卡：作者区拆两行（名字 / 时间·吧名），正文列与头像左对齐 ⇒
+    // 正文可用宽度 = 整内容宽度（不再减头像列缩进）。开关两段式：行字典 `searchCard`
+    // 标记「这是搜索卡」，偏好 `searchCardTwoLine` 决定是否启用新排版（默认开，
+    // 关掉即回到旧版单行头部 + 缩进正文，方便回滚）。
+    let searchStyle = TiebaRowDict.bool(raw["searchCard"]) == true
+      && TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
+    let textWidth = searchStyle ? geometry.contentWidth : geometry.textColumnWidth
     // 单图是内容面媒体，不嵌在文本列里：左右各到卡片内边距，和 Apple News 的
     // 文章卡一样让图片获得完整宽度；测量/预取/展示都必须共用 contentWidth。
     let mediaWidth = geometry.contentWidth
@@ -267,8 +273,27 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     let naturalAbstractHeight = abstractMeasure?.exactHeight
 
     // 名字行尾部元信息：@昵称 + 时间 合成一个 attributed（见 metaAttributed 注释）。
+    // 搜索卡（#16）的元信息独占第二行，内容改成「时间 · 吧名」（昵称已在第一行）。
     var metaAttributed: NSAttributedString?
-    if handleText != nil || timeText != nil {
+    var searchMetaText: String?
+    if searchStyle {
+      let forumNameForMeta = TiebaRowDict.nonEmpty(raw["forumName"]) ?? ""
+      var parts: [String] = []
+      if let timeText { parts.append(timeText) }
+      if !forumNameForMeta.isEmpty {
+        parts.append(forumNameForMeta.hasSuffix("吧") ? forumNameForMeta : "\(forumNameForMeta)吧")
+      }
+      let metaText = parts.joined(separator: " · ")
+      if !metaText.isEmpty {
+        searchMetaText = metaText
+        metaAttributed = TiebaFeedRowLayout.makeAttributed(
+          text: metaText,
+          font: fonts.time,
+          color: .secondaryLabel,
+          lineHeight: lineHeights.subhead
+        )
+      }
+    } else if handleText != nil || timeText != nil {
       let composed = NSMutableAttributedString()
       if let handleText {
         composed.append(TiebaFeedRowLayout.makeAttributed(
@@ -525,6 +550,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     let blocks = TiebaFeedRowBlocks(
       isBanner: isTop,
       showsMenu: !isTop && !menuOptions.isEmpty,
+      searchStyle: searchStyle,
       headerHeight: headerHeight,
       titleHeight: titleHeight,
       abstractHeight: abstractHeight,
@@ -546,8 +572,13 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
       chipWidth: showsForumChip ? chipWidth : nil,
       actionHeight: actionHeight,
       displayNameWidth: TiebaRowText.singleLineWidth(displayName, font: fonts.displayName),
-      handleWidth: handleText.map { TiebaRowText.singleLineWidth($0, font: fonts.handle) },
-      timeWidth: timeText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) },
+      // 搜索卡第二行是「时间 · 吧名」一整段（昵称已在第一行），宽度按整段算。
+      handleWidth: searchStyle
+        ? nil
+        : handleText.map { TiebaRowText.singleLineWidth($0, font: fonts.handle) },
+      timeWidth: searchStyle
+        ? searchMetaText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) }
+        : timeText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) },
       ipWidth: ipText.map { TiebaRowText.singleLineWidth($0, font: fonts.ip) },
       showMoreWidth: showMoreHeight == nil
         ? nil
