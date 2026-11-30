@@ -550,9 +550,20 @@ nonisolated enum TiebaFeedRowLayout {
     // stackedContentHeight，而 headerHeight 取 max(avatarSize, …) 可能比它高：
     // 直接按 headerHeight 落正文会让标题压到「发帖于…」行上（issue #16 反馈
     // 「完全没有间隔」）。显式从头部实际排布高度之下起排；单行头部保持原公式。
-    var cursor = stacksHeaderForAccessibility
-      ? headerTop + stackedContentHeight + 8
-      : headerTop + headerHeight + contentColumnTopOffset
+    // 正文列贴着头像左边（flushContent）时，头像底边正好在正文列上方：不能再用
+    // 单行头部的 -6pt 上提（那是给"缩进到名字列"的正文用的视觉对齐，flush 之后
+    // 标题会顶到头像底边上，issue #16 反馈"标题完全贴着头像下边缘"）。flush 行
+    // 统一按「头部实际高度与头像底边取大 + 12pt」起排。
+    let flushContentTopGap: CGFloat = 12
+    var cursor: CGFloat
+    if blocks.flushContent {
+      let headerBottom = headerTop + max(headerHeight, TiebaFeedRowLayout.avatarSize, stackedContentHeight)
+      cursor = headerBottom + flushContentTopGap
+    } else if stacksHeaderForAccessibility {
+      cursor = headerTop + stackedContentHeight + 8
+    } else {
+      cursor = headerTop + headerHeight + contentColumnTopOffset
+    }
     var placedAny = false
     func nextChildY() -> CGFloat {
       if placedAny { cursor += contentColumnGap }
