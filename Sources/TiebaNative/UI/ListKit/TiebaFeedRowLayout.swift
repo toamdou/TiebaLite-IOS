@@ -325,6 +325,17 @@ nonisolated enum TiebaFeedRowLayout {
     max(max(containerWidth - cardMarginH * 2, 0) - cardPaddingX * 2 - contentIndent, 0)
   }
 
+  /// 固定行高 + 顶部对齐绘制时，单行文本的**基线**相对框顶的偏移。
+  ///
+  /// CoreText 把字形在行盒里垂直居中（行盒高 = lineHeight）：基线位置 =
+  /// 居中留白 + ascent。不同字号的 ascent/descent 不同，同框高下基线会差 1–2pt，
+  /// 于是「名字 17pt + 元信息 13pt」并排时元信息看起来偏高、不居中（issue #16 反馈
+  /// 「发帖于这行字没有与发帖人的名字中线居中对齐」）。让元信息按基线差值下移即可。
+  static func baselineOffsetFromTop(font: UIFont, lineHeight: CGFloat) -> CGFloat {
+    let glyphHeight = font.ascender - font.descender
+    return max((lineHeight - glyphHeight) / 2, 0) + font.ascender
+  }
+
   /// 单图高度：round(clamp(W_c × h/w, 1, 520))（MediaPager heightOf）。
   static func singleMediaHeight(for media: TiebaFeedRowMedia, columnWidth: CGFloat) -> CGFloat {
     let ratio = media.height > 0 && media.width > 0 ? CGFloat(media.height / media.width) : 1
@@ -530,7 +541,19 @@ nonisolated enum TiebaFeedRowLayout {
         let x = nameCursor + headerTextGap
         let gapBetween = (blocks.handleWidth != nil && blocks.timeWidth != nil) ? headerTextGap : 0
         let width = max(min(handleWidth + gapBetween + timeWidth, nameRowRight - x), 0)
-        metaFrame = CGRect(x: x, y: nameTop, width: width, height: nameRowHeight)
+        // 名字（17pt）与元信息（13pt）同框高并排：字号不同 ⇒ 基线差约 1.5pt，
+        // 元信息要按基线差值下移，否则「发帖于…」看起来比名字高、中线不齐。
+        let metaBaselineShift = max(
+          TiebaFeedRowLayout.baselineOffsetFromTop(
+            font: geometry.fonts.displayName, lineHeight: nameRowHeight
+          ) - TiebaFeedRowLayout.baselineOffsetFromTop(
+            font: geometry.fonts.time, lineHeight: nameRowHeight
+          ),
+          0
+        )
+        metaFrame = CGRect(
+          x: x, y: nameTop + metaBaselineShift, width: width, height: nameRowHeight
+        )
         nameCursor = x + width
       }
     }
@@ -554,7 +577,7 @@ nonisolated enum TiebaFeedRowLayout {
     // 单行头部的 -6pt 上提（那是给"缩进到名字列"的正文用的视觉对齐，flush 之后
     // 标题会顶到头像底边上，issue #16 反馈"标题完全贴着头像下边缘"）。flush 行
     // 统一按「头部实际高度与头像底边取大 + 12pt」起排。
-    let flushContentTopGap: CGFloat = 12
+    let flushContentTopGap: CGFloat = 11
     var cursor: CGFloat
     if blocks.flushContent {
       let headerBottom = headerTop + max(headerHeight, TiebaFeedRowLayout.avatarSize, stackedContentHeight)
