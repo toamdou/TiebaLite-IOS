@@ -221,8 +221,11 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     // 改前 nonEmpty 判为有值 ⇒ 摘要照样占一行高（4 + 22pt）却一个字形都不画，
     // 标题与图片之间就空出那一条（用户 2026-10-06 报「没有正文、只有标题+图片的帖子：
     // 标题与图片之间空白过多」）。判据与渲染一致：画不出字的串 = 没有这一段。
-    let titleText = TiebaRowDict.visible(raw["title"])
-    let abstractText = TiebaRowDict.visible(raw["abstract"])
+    // 先规整空白再量高/绘制（这是同一份文案的唯一入口）：
+    // 标题的 \r\n 与摘要首尾的空行都会被 TextKit 算成整行高度，量出来多少就必须画
+    // 多少 —— 不规整就是「标题与正文之间那片不规则空白」（用户报的有的帖子有、有的没有）。
+    let titleText = TiebaRowDict.singleLine(raw["title"])
+    let abstractText = TiebaRowDict.multiline(raw["abstract"])
     let isGood = TiebaRowDict.bool(raw["isGood"]) == true
     let isTop = TiebaRowDict.bool(raw["isTop"]) == true
     let expanded = TiebaRowDict.bool(raw["expanded"]) == true
@@ -390,9 +393,9 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     var quoteThreadId: String?
     if TiebaRowDict.bool(raw["isShareThread"]) == true,
        let origin = TiebaFeedRowParser.dictionary(raw["originThreadInfo"]) {
-      quoteForumText = TiebaRowDict.nonEmpty(origin["forumName"])
-      quoteTitleText = TiebaRowDict.nonEmpty(origin["title"])
-      let content = TiebaFeedRowParser.contentToText(origin["content"])
+      quoteForumText = TiebaRowDict.singleLine(origin["forumName"])
+      quoteTitleText = TiebaRowDict.singleLine(origin["title"])
+      let content = TiebaRowDict.multiline(TiebaFeedRowParser.contentToText(origin["content"]))
       quoteContentText = content.isEmpty ? nil : content
       quoteThreadId = TiebaRowDict.nonEmpty(origin["threadId"])
     }

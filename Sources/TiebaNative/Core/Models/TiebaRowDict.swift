@@ -29,6 +29,64 @@ nonisolated enum TiebaRowDict {
     return string
   }
 
+  /// 单行文案（标题）：把数据层偶发的换行/制表/连续空白压成单个空格并 trim。
+  ///
+  /// 为什么必须有这一道：TextKit 把**行尾换行**也算一行——`"标题\n"` 量出来是两行
+  /// （44pt），`"\r\n\r\n"` 是 66pt；这些空白行照样占高度、却一个字形都不画，
+  /// 落在标题与正文之间就是用户看到的「有的帖子标题和正文隔了一大片空白」
+  ///（贴吧服务端会把正文首行/复制粘贴的 \r\n 带进标题）。判据与渲染同源：
+  /// 先规整再量高，量多少画多少。
+  static func singleLine(_ value: Any?) -> String {
+    let raw = visible(value)
+    guard !raw.isEmpty else { return "" }
+    var flattened = ""
+    flattened.reserveCapacity(raw.count)
+    var pendingSpace = false
+    for scalar in raw.unicodeScalars {
+      if scalar == "\r" || scalar == "\n" || scalar == "\t" || CharacterSet.whitespaces.contains(scalar) {
+        pendingSpace = !flattened.isEmpty
+        continue
+      }
+      if pendingSpace {
+        flattened.unicodeScalars.append(" ")
+        pendingSpace = false
+      }
+      flattened.unicodeScalars.append(scalar)
+    }
+    return flattened
+  }
+
+  /// 多行预览文案（摘要/引用正文）：去掉**首尾**空白（含换行），CRLF 归一，
+  /// 把 3 个以上连续换行压成一个空行。
+  ///
+  /// 与 singleLine 的分工：摘要里的换行是内容（分段），不能抹平；但首尾空白与
+  /// 连续的空白行只会变成「标题下面/正文末尾的一大片空白」——正是用户报的那种
+  /// 不规则空白（有的帖子有、有的没有，取决于这条数据的首尾有没有 \r\n）。
+  static func multiline(_ value: Any?) -> String {
+    let raw = visible(value)
+    guard !raw.isEmpty else { return "" }
+    let normalized = raw
+      .replacingOccurrences(of: "\r\n", with: "\n")
+      .replacingOccurrences(of: "\r", with: "\n")
+    // 首尾空白（含换行/全角空格）先削掉：否则首行是空行，整段正文整体下移一行。
+    let trimmed = normalized.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    // 连续空行最多留一个（"\n\n\n" → "\n\n"）：空行是排版，不是内容。
+    var result = ""
+    result.reserveCapacity(trimmed.count)
+    var newlineRun = 0
+    for character in trimmed {
+      if character == "\n" {
+        newlineRun += 1
+        if newlineRun <= 2 { result.append(character) }
+      } else {
+        newlineRun = 0
+        result.append(character)
+      }
+    }
+    return result
+  }
+
   static func double(_ value: Any?) -> Double? {
     guard let value, !(value is NSNull) else { return nil }
     if let number = value as? NSNumber { return number.doubleValue }
