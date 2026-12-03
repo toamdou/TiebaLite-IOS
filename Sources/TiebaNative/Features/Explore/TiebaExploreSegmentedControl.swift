@@ -22,15 +22,16 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
       ? UIColor(white: 0.66, alpha: 1)
       : UIColor(red: 0.408, green: 0.408, blue: 0.435, alpha: 1)
   }
+  /// iOS 26/27：分段背板也是"白底玻璃"（旧版是极淡的黑/白罩，看起来像灰底）。
   private static let glassTint = UIColor { trait in
     if trait.accessibilityContrast == .high {
       return trait.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.12)
-        : UIColor.black.withAlphaComponent(0.08)
+        ? UIColor.white.withAlphaComponent(0.18)
+        : UIColor.white.withAlphaComponent(0.9)
     }
     return trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.06)
-      : UIColor.black.withAlphaComponent(0.035)
+      ? UIColor.white.withAlphaComponent(0.10)
+      : UIColor.white.withAlphaComponent(0.66)
   }
 
   private let buttons: [UIButton]

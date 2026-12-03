@@ -414,7 +414,11 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     guard !keyword.isEmpty else { return }
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
-    if reset { page = 1 }
+    if reset {
+      page = 1
+      prefetched = nil
+      prefetchingPage = 0
+    }
     requestSeq += 1
     let seq = requestSeq
     let target = activeTab
@@ -507,8 +511,65 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   private func loadMore() {
     guard activeTab == .thread, hasMore, !isLoading else { return }
+    // 预取命中：直接发布，不再发一次网络（用户滚到底的等待被提前消化掉了）。
+    if let ready = prefetched, ready.page == page + 1,
+      ready.keyword == keyword, ready.order == order
+    {
+      prefetched = nil
+      threadHits.append(contentsOf: ready.hits)
+      page = ready.page
+      hasMore = ready.hasMore
+      list.footerState = ready.hasMore ? .more : .none
+      publish(fresh: true)
+      return
+    }
     list.footerState = .loading
     runSearch(reset: false)
+  }
+
+  // MARK: - 下一页预取（issue #16 第 4 点：提升搜索进帖/翻页速度）
+
+  /// 已预取但尚未发布的下一页。只缓存一页：预取是为了"滚到底不等待"，
+  /// 不是为了把整个结果集读进内存（内存/流量换不来体验）。
+  private struct PrefetchedPage {
+    let keyword: String
+    let order: Int
+    let page: Int
+    let hits: [TiebaSearchAPI.ThreadHit]
+    let hasMore: Bool
+  }
+
+  private var prefetched: PrefetchedPage?
+  private var prefetchingPage = 0
+
+  /// 距页尾 ≤4 行时提前拉下一页；关键词/排序/页码任一变化即作废。
+  private func prefetchNextPageIfNeeded(visibleEnd: Int, total: Int) {
+    guard activeTab == .thread, hasMore, !isLoading, total > 0 else { return }
+    guard total - visibleEnd <= 4 else { return }
+    let next = page + 1
+    if let prefetched, prefetched.page == next,
+      prefetched.keyword == keyword, prefetched.order == order
+    {
+      return
+    }
+    guard prefetchingPage != next else { return }
+    prefetchingPage = next
+    let word = keyword
+    let sortOrder = order
+    Task { @MainActor in
+      defer {
+        if prefetchingPage == next { prefetchingPage = 0 }
+      }
+      guard let result = try? await TiebaSearchAPI.threads(
+        keyword: word, page: next, order: sortOrder
+      ) else { return }
+      // 响应回来时用户可能已经改词/改排序/翻页：只在"游标没动"时才收下。
+      guard word == keyword, sortOrder == order, page + 1 == next, !isLoading else { return }
+      prefetched = PrefetchedPage(
+        keyword: word, order: sortOrder, page: next,
+        hits: result.hits, hasMore: result.hasMore
+      )
+    }
   }
 
   // MARK: - 发布行
@@ -563,8 +624,18 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .reachEnd, .footerTap:
       loadMore()
+    case .visibleRangeChange(let start, let end, let count):
+      if activeTab == .thread {
+        // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
+        let ids = (start..<min(end, threadHits.count)).map { threadHits[$0].id }
+        TiebaThreadWarmup.schedule(ids)
+        // 距页尾 ≤4 行时预取下一页，用户滚到底时直接发布（issue #16 第 4 点）。
+        prefetchNextPageIfNeeded(visibleEnd: end, total: count)
+      }
     case .refreshRequested:
       isUserRefresh = true
+      // 下拉刷新 = 用户主动要最新结果：丢掉进程内搜索页缓存，否则会拿回 5 分钟内的旧页。
+      TiebaSearchAPI.clearThreadPageCache()
       runSearch(reset: true)
     default:
       break

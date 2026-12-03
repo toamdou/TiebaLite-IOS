@@ -23,6 +23,14 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   /// 供发现页 chrome 收缩的只读滚动位置；更新只做一次标量赋值与阈值通知。
   private(set) var chromeScrollOffsetY: CGFloat = 0
   var onChromeScrollChange: ((CGFloat) -> Void)?
+  /// 父页顶栏（状态栏 + 标题 + 分段）占掉的高度，由 TiebaExploreViewController 下发。
+  /// 列表全屏出血，静止位必须自己让出这块，否则首卡会被顶栏玻璃盖住（同 issue #4 的口径）。
+  var chromeTopInset: CGFloat = 0 {
+    didSet {
+      guard abs(oldValue - chromeTopInset) > 0.5 else { return }
+      applyInsets()
+    }
+  }
   private var needsTopAnchorAfterRefresh = false
   private var topAnchorGeneration = 0
   private weak var observedListScrollView: UIScrollView?
@@ -146,8 +154,11 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     //
     // 口径与同仓其它全屏列表一致（Forum:193 / Topic:117 / UserSocial:76 / Subposts:306
     // 都是 `view.safeAreaInsets.top`）；本页保留原来的 8pt 呼吸感，加在安全区之上。
-    list.contentInsetTop = view.safeAreaInsets.top + TiebaExploreSurface.pageTopInset
+    let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    list.contentInsetTop = top
     list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    // 骨架屏和列表用同一静止位口径，否则加载态首屏会顶到玻璃栏下面。
+    stateView.skeletonInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
   }
 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
@@ -535,6 +546,13 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .reachEnd, .footerTap:
       loadMore()
+    case .visibleRangeChange(let start, let end, _):
+      // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
+      let ids = (start..<min(end, items.count)).compactMap { index -> String? in
+        guard let thread = items[index]["threadInfo"] as? [String: Any] else { return nil }
+        return TiebaSimpleRowParser.string(thread["id"])
+      }
+      TiebaThreadWarmup.schedule(ids)
     case .refreshRequested:
       TiebaSceneHaptics.fire("press")
       isUserRefresh = true

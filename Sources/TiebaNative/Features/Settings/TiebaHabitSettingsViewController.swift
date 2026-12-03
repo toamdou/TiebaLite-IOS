@@ -19,6 +19,10 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
   private static let fabFunctions: [(value: String, label: String)] = [
     ("refresh", "刷新"), ("back_to_top", "回到顶部"), ("hide", "不显示"),
   ]
+  /// 搜索结果卡图片比例（issue #16）：只影响显示宽高比，不额外下载字节。
+  private static let searchImageRatios: [(value: String, label: String)] = [
+    ("original", "原始比例"), ("square", "正方形 1:1"), ("portrait", "竖图 9:16"),
+  ]
   private static let timestampStyles: [(value: String, label: String)] = [
     ("relative", "相对时间（刚刚、x分钟前）"), ("absolute", "绝对时间（年-月-日 时:分）"),
   ]
@@ -34,7 +38,7 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     "timestampStyle",
     "showIpLocation", "showLevelBadge", "showLevelTitle", "hideBlockedContent", "blockVideo",
     "filterAdThreads", "filterDeletedThreads", "filterReplyFeedCards", "imageFadeIn",
-    "searchImagePortrait916", "searchCardTwoLine", "cardContentFlush",
+    "searchImageRatio", "searchImagePortrait916", "searchCardTwoLine", "cardContentFlush",
     "collectSeeLz", "collectDescSort",
   ]
 
@@ -76,7 +80,13 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     setFlag("filterDeletedThreads", default: true)
     setFlag("filterReplyFeedCards", default: true)
     setFlag("imageFadeIn", default: true)
-    setFlag("searchImagePortrait916", default: false)
+    form.setValue(
+      id: "searchImageRatio",
+      value: TiebaPreferences.string(
+        "searchImageRatio",
+        allowed: Self.searchImageRatios.map(\.value),
+        default: TiebaPreferences.bool("searchImagePortrait916", default: false)
+          ? "portrait" : "original"))
     setFlag("searchCardTwoLine", default: true)
     setFlag("cardContentFlush", default: true)
     setFlag("collectSeeLz", default: true)
@@ -227,9 +237,17 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
           toggle(
             "imageFadeIn", "图片渐显动画", "sparkles", default: true,
             subtitle: "图片加载完成时淡入；关闭后直接就绪上屏，进帖看图更跟手"),
-          toggle(
-            "searchImagePortrait916", "搜索页图片 9:16", "rectangle.portrait", default: false,
-            subtitle: "搜索结果卡的缩略图按 9:16 竖图比例裁剪，单屏能看到更多信息"),
+          TiebaFormRow(
+            id: "searchImageRatio",
+            kind: .picker,
+            title: "搜索页图片比例",
+            value: TiebaPreferences.string(
+              "searchImageRatio",
+              allowed: Self.searchImageRatios.map(\.value),
+              default: TiebaPreferences.bool("searchImagePortrait916", default: false)
+                ? "portrait" : "original"),
+            options: options(Self.searchImageRatios)
+          ),
           toggle(
             "searchCardTwoLine", "搜索页两行作者信息", "person.text.rectangle", default: true,
             subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进"),

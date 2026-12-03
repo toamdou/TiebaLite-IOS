@@ -39,7 +39,9 @@ public nonisolated enum TiebaDesignSystem {
     /// 卡内小容器、图标底、引用块。
     public static let inset: CGFloat = 10
     /// 卡片、分组容器。**全仓卡片的唯一定义。**
-    public static let card: CGFloat = 14
+    /// iOS 26/27 观感：卡片圆角比旧版更大（14 → 20），与信息流行/骨架屏统一；
+    /// 卡内元素用 `concentric(_:inset:)` 推导，避免"外圆内方"。
+    public static let card: CGFloat = 20
     /// 胶囊（用高度的一半，别写字面量）。
     public static func capsule(_ height: CGFloat) -> CGFloat { height / 2 }
   }
@@ -164,7 +166,7 @@ public nonisolated enum TiebaDesignSystem {
   // MARK: - 自检 / lint 白名单
 
   /// 允许出现的圆角字面量（含 0 = 直角）。lint 脚本据此比对。
-  public static let allowedRadii: Set<CGFloat> = [0, 6, 10, 14]
+  public static let allowedRadii: Set<CGFloat> = [0, 6, 10, 20]
 
   /// 允许出现的字号字面量。lint 脚本据此比对。
   public static let allowedTypeSizes: Set<CGFloat> = [11, 13, 15, 17, 22, 28]
@@ -181,9 +183,9 @@ public nonisolated enum TiebaDesignSystem {
     expect(allowedTypeSizes.count == 6, "字号白名单不是 6 档")
     expect(allowedSpacings.count == 7, "间距白名单不是 7 档（含 0）")
 
-    // 同心：卡片 14 配 16 内边距时内层应为 0（不是负数）。
-    expect(concentric(Radius.card, inset: Space.m) == 0, "同心圆角没有钳到 0")
-    expect(concentric(Radius.card, inset: Space.xs) == 10, "同心圆角算错")
+    // 同心：卡片 20 配 16 内边距时内层应为 4；配 4 时 16。
+    expect(concentric(Radius.card, inset: Space.m) == 4, "同心圆角算错")
+    expect(concentric(Radius.card, inset: Space.xs) == 16, "同心圆角算错")
 
     // 层级：三级三档，不许两级同字号同字重。
     expect(Level.primary.size != Level.secondary.size, "主角与正文同字号")

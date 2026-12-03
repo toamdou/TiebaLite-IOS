@@ -1141,9 +1141,10 @@ final class TiebaPostRowView: UIView {
     button.setTitleColor(titleColor, for: .highlighted)
     button.layer.borderWidth = 0
     button.layer.borderColor = UIColor.clear.cgColor
+    // 白底玻璃：选中态用主色极淡 tint，未选中保持玻璃本色（不再填灰）。
     let background = selected
-      ? palette.primary.withAlphaComponent(0.10)
-      : UIColor.quaternarySystemFill
+      ? palette.primary.withAlphaComponent(0.18)
+      : UIColor.clear
     if let pill = button as? TiebaPostPillButton {
       button.backgroundColor = .clear
       pill.setPill(background: background)
@@ -1343,14 +1344,22 @@ final class TiebaPostHitControl: UIControl {
 }
 
 /// 工具栏胶囊：frame 是 ≥44pt 的命中框，内部 pill 保持 30pt 视觉高度。
+///
+/// iOS 26/27 观感：旧的 `UIColor.quaternarySystemFill` 实心胶囊在新系统里"平、脏"。
+/// 现在 pill 是「白底玻璃 + 柔和阴影」的浮层（见 TiebaGlassContainerView.makeLightGlassSurface），
+/// 选中态仍用主色极淡 tint 表达，不再换底色。
 final class TiebaPostPillButton: UIButton {
   private let pill = UIView()
+  private let glass = TiebaGlassContainerView.makeLightGlassSurface(cornerRadius: 15)
+  private var solidBackground: UIColor = .clear
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     pill.isUserInteractionEnabled = false
     pill.layer.cornerCurve = .continuous
     insertSubview(pill, at: 0)
+    glass.isUserInteractionEnabled = false
+    pill.addSubview(glass)
   }
 
   convenience init(type: UIButton.ButtonType) {
@@ -1362,7 +1371,14 @@ final class TiebaPostPillButton: UIButton {
   }
 
   func setPill(background: UIColor) {
-    pill.backgroundColor = background
+    solidBackground = background
+    if #available(iOS 26.0, *) {
+      // 材质交给白底玻璃，旧底色降级成极淡 tint（保留选中态的主色暗示）。
+      (glass.effect as? UIGlassEffect)?.tintColor = background
+    } else {
+      // 降级系统没有 UIGlassEffect：仍用 blur + 底色，行为与旧版一致。
+      glass.contentView.backgroundColor = background
+    }
   }
 
   override func layoutSubviews() {
@@ -1376,6 +1392,15 @@ final class TiebaPostPillButton: UIButton {
       height: visualHeight
     )
     pill.layer.cornerRadius = visualHeight / 2
+    glass.frame = pill.bounds
+    glass.layer.cornerRadius = visualHeight / 2
+    TiebaGlassContainerView.applySoftShadow(
+      to: pill,
+      cornerRadius: visualHeight / 2,
+      opacity: 0.10,
+      radius: 7,
+      offsetY: 2
+    )
   }
 }
 

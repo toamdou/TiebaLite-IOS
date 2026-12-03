@@ -137,3 +137,55 @@ extension TiebaGlassContainerView {
     return view
   }
 }
+
+// MARK: - 白底玻璃（iOS 26/27 按钮观感）
+
+/// iOS 26/27 的控件观感：**白底玻璃 + 适当阴影**。旧版的 `UIColor.secondarySystemFill`
+/// 实心胶囊在新系统里显得"平、脏"，苹果自家按钮（相册工具条、地图悬浮件）都是浅色玻璃
+/// 叠在内容之上，靠阴影和边缘高光分层。这里把这条观感收敛成两个工具函数，
+/// 全仓需要"浮起来的按钮/胶囊/背板"都走这里，不要再各写一遍 material + shadow。
+extension TiebaGlassContainerView {
+  /// 白底玻璃的 tint：亮色是偏白的雾面，暗色是低透明白（纯白在暗色下会像实心块）。
+  static let lightGlassTint = UIColor { trait in
+    if trait.accessibilityContrast == .high {
+      return trait.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.16)
+        : UIColor.white.withAlphaComponent(0.88)
+    }
+    return trait.userInterfaceStyle == .dark
+      ? UIColor.white.withAlphaComponent(0.10)
+      : UIColor.white.withAlphaComponent(0.72)
+  }
+
+  /// 白底玻璃面（圆角 + 连续曲率 + 裁剪）。放进带阴影的宿主视图里使用。
+  static func makeLightGlassSurface(
+    cornerRadius: CGFloat,
+    tint: UIColor? = nil
+  ) -> UIVisualEffectView {
+    let view = makeEffect(tint: tint ?? lightGlassTint, clear: true)
+    view.isUserInteractionEnabled = false
+    view.layer.cornerRadius = cornerRadius
+    view.layer.cornerCurve = .continuous
+    view.layer.masksToBounds = true
+    return view
+  }
+
+  /// 浮层柔和阴影：不裁剪宿主（裁剪会把阴影切掉），只在尺寸变化时更新 path。
+  static func applySoftShadow(
+    to view: UIView,
+    cornerRadius: CGFloat,
+    opacity: Float = 0.10,
+    radius: CGFloat = 12,
+    offsetY: CGFloat = 4
+  ) {
+    view.layer.masksToBounds = false
+    view.layer.shadowColor = UIColor.black.cgColor
+    view.layer.shadowOpacity = opacity
+    view.layer.shadowRadius = radius
+    view.layer.shadowOffset = CGSize(width: 0, height: offsetY)
+    view.layer.shadowPath = UIBezierPath(
+      roundedRect: view.bounds,
+      cornerRadius: cornerRadius
+    ).cgPath
+  }
+}

@@ -58,11 +58,41 @@ enum TiebaSearchAPI {
 
   // MARK: - 贴 / 吧 / 人
 
+  /// 搜索结果页的进程内缓存（issue #16 第 4 点：提升搜索页翻页/切 tab 速度）。
+  /// 短 TTL（5 分钟）+ 只留 12 页：切回刚搜过的 tab 秒开，滚动时不重复整页重拉。
+  private final class ThreadPageBox {
+    let hits: [ThreadHit]
+    let hasMore: Bool
+    let storedAt: CFAbsoluteTime
+    init(hits: [ThreadHit], hasMore: Bool) {
+      self.hits = hits
+      self.hasMore = hasMore
+      self.storedAt = CFAbsoluteTimeGetCurrent()
+    }
+    var isFresh: Bool { CFAbsoluteTimeGetCurrent() - storedAt < 300 }
+  }
+
+  // NSCache 自身线程安全；这里只是把「静态存储」从 Swift 6 strict concurrency 的
+  // 检查里显式豁免（与全仓 TiebaMutex 包裹的可变单例同一口径）。
+  nonisolated(unsafe) private static let threadPageCache: NSCache<NSString, ThreadPageBox> = {
+    let cache = NSCache<NSString, ThreadPageBox>()
+    cache.countLimit = 12
+    return cache
+  }()
+
+  static func clearThreadPageCache() {
+    threadPageCache.removeAllObjects()
+  }
+
   static func threads(
     keyword: String,
     page: Int,
     order: Int
   ) async throws -> (hits: [ThreadHit], hasMore: Bool) {
+    let cacheKey = "\(keyword)\u{1F}\(page)\u{1F}\(order)" as NSString
+    if let box = threadPageCache.object(forKey: cacheKey), box.isFresh {
+      return (box.hits, box.hasMore)
+    }
     let root = try await getJSON(
       path: "/mo/q/search/thread",
       query: [
@@ -88,6 +118,7 @@ enum TiebaSearchAPI {
       return hit.row.isEmpty ? nil : hit
     }
     let hasMore = (TiebaSimpleRowParser.double(data["has_more"] ?? data["hasMore"]) ?? 0) == 1
+    threadPageCache.setObject(ThreadPageBox(hits: hits, hasMore: hasMore), forKey: cacheKey)
     return (hits, hasMore)
   }
 
@@ -255,17 +286,19 @@ enum TiebaSearchAPI {
         "index": index,
       ]
     }
-    // issue #16 第 5 点：搜索结果卡图片按 9:16 竖图裁剪，信息密度更高。
-    // 默认关（保持服务端原始宽高比）；设置里打开后把每张图的显示宽高比改成 9:16
-    //（行度量只读宽高比，改 height = width × 16/9 即可，不下载任何额外字节）。
-    if TiebaPreferenceSnapshot.bool("searchImagePortrait916", default: false),
-      var mediaList = thread["mediaList"] as? [[String: Any]]
-    {
+    // issue #16 第 5 点：搜索结果卡图片比例三档（原始 / 1:1 / 9:16）。
+    // 行度量只读宽高比，改 height = width × factor 即可，**不下载任何额外字节**。
+    // 兼容旧键：searchImageRatio 未设置时读 searchImagePortrait916 决定默认档。
+    let ratio = TiebaPreferenceSnapshot.string("searchImageRatio")
+      ?? (TiebaPreferenceSnapshot.bool("searchImagePortrait916", default: false)
+        ? "portrait" : "original")
+    if ratio != "original", var mediaList = thread["mediaList"] as? [[String: Any]] {
+      let factor: Double = ratio == "square" ? 1.0 : 16.0 / 9.0
       for index in mediaList.indices {
         let width = TiebaSimpleRowParser.double(mediaList[index]["width"]) ?? 0
         let base = width > 0 ? width : 300
         mediaList[index]["width"] = base
-        mediaList[index]["height"] = base * 16.0 / 9.0
+        mediaList[index]["height"] = base * factor
       }
       thread["mediaList"] = mediaList
     }

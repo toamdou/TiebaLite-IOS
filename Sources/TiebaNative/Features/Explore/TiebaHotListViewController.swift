@@ -10,6 +10,13 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   /// 供发现页 chrome 收缩的只读滚动位置。
   private(set) var chromeScrollOffsetY: CGFloat = 0
   var onChromeScrollChange: ((CGFloat) -> Void)?
+  /// 父页顶栏（状态栏 + 标题 + 分段）占掉的高度，由 TiebaExploreViewController 下发。
+  var chromeTopInset: CGFloat = 0 {
+    didSet {
+      guard abs(oldValue - chromeTopInset) > 0.5 else { return }
+      applyInsets()
+    }
+  }
   private var needsTopAnchorAfterRefresh = false
   private var topAnchorGeneration = 0
 
@@ -75,8 +82,14 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
 
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
-    collectionView.contentInset.top = TiebaExploreSurface.pageTopInset
+    applyInsets()
+  }
+
+  private func applyInsets() {
+    let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    collectionView.contentInset.top = top
     collectionView.contentInset.bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    stateView.skeletonInsets = UIEdgeInsets(top: top, left: 16, bottom: 0, right: 16)
   }
 
   // MARK: - 布局
