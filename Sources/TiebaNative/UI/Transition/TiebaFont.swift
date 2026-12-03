@@ -280,4 +280,16 @@ public extension TiebaFont {
         let base = TiebaFont.with(size: size, design: design, weight: weight, traits: traits)
         return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: base)
     }
+    
+    /// 等宽数字字体（Tabular Figures）：楼层号 / 回复数 / 点赞数 / 时间 / 等级等
+    /// 数字列纵向对齐，数字变动不左右抖动（iOS 27 高密度目标规范 §3）。
+    public static func monospacedDigit(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+    }
+
+    /// 清空字体描述符缓存（内存告警回调调用；UIFont 不可变，丢缓存后按需重建即可）。
+    public static func clearCache() {
+        cache.withLock { $0.removeAll(keepingCapacity: false) }
+    }
+
 }

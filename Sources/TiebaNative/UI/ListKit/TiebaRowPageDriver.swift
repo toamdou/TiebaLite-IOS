@@ -153,39 +153,96 @@ public final class TiebaRowPageDriver {
     publishSeq += 1
     let seq = publishSeq
     let rows = makeRows().map(\.tiebaRowDictionary)
-    // 整页内容指纹算一次（O(行数)）：判"追加"与算差量共用同一份，不重复求哈希。
-    let entries = TiebaRowDiff.entries(for: rows)
-    let appendOnly = isAppend(entries)
-    if fresh, !appendOnly {
-      pageSeq += 1
-      pageKey = "\(keyPrefix)-\(pageSeq)"
-    }
-    // [收敛] 这里的整页差量计算已删除（无消费方）：增量更新由 TiebaRowDiff.Entry.identity 承担，见上方 lastRowDiff 说明。
-    guard !pageKey.isEmpty else { return }
-    // 补发用的闭包固定成字典形态（强类型载荷只在本方法内降级一次）。
+    // 补发用的闭包固定成字典形态（强类型载荷只在本方法内降级一次）。放在任何 early
+    // return 之前记下：宽度变化 / 缺页自愈的重推都靠它，异步化后更不能丢。
     lastMakeRows = { makeRows().map(\.tiebaRowDictionary) }
     lastOnLanded = onLanded
     lastPrepared = nil
+    // [perf P0-5] 宽度未就位（首屏第一次发布，还没进滚动热路径）：整页指纹照旧同步
+    // 算——pageKey / lastRows **必须同步就位**：宿主 publish 返回后立刻可能读 pageKey
+    // （历史页据此判 fresh、消息页据此判缺页），updateWidth 的首次补发也以它为前提。
+    // 这条路径每屏只走一次，行数也就一页。
     guard lastWidth > 0 else {
+      let entries = TiebaRowDiff.entries(for: rows)
+      let appendOnly = isAppend(entries)
+      if fresh, !appendOnly {
+        pageSeq += 1
+        pageKey = "\(keyPrefix)-\(pageSeq)"
+      }
+      guard !pageKey.isEmpty else { return }
       lastRows = entries   // 宽度未就位：补发时也要能判出这是不是追加
       return
     }
-    let key = pageKey
-    let width = lastWidth
-    let box = RowsBox(rows: rows, entries: entries)
+    // [perf P0-5] 宽度已就位（滚动 / 翻页热路径）：整页内容指纹 O(行数) 的哈希
+    // （逐层字典键排序 + 递归混值）挪到后台；主线程只做"取行 + 常数级页键决策 +
+    // setPage"。原实现在这里同步跑完哈希再起后台测量——追加一页的哈希正好落在
+    // "滚到底触发 loadMore"那一刻的主线程上。行字典本就整页交给后台测量，同一份
+    // 快照顺带把指纹算掉，回主只带回整数身份。
+    let box = RowsBox(rows: rows)
+    // 判"追加"用主线程此刻的旧页快照（与旧实现同一时点：publish 被调用的瞬间）。
+    let previous = lastRows
     // 屏在窗上（含首屏加载期）用 userInitiated；已上过屏但现在离屏（被 push 盖住）
     // 降到 utility——测出来也是给离屏的那一屏用，不该和滚动抢 CPU。
     let offscreen = list.isOffScreen
+    Task { @MainActor [weak self] in
+      let entries = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        EntriesBox(rows: box.rows, entries: TiebaRowDiff.entries(for: box.rows))
+      }.value
+      // 只允许**最新一次发布**写页键：原来这段同步执行、天然串行；异步化后晚到的
+      // 旧发布（被宽度重推 / 翻页 / 乐观点赞顶掉的）绝不能改 pageSeq / pageKey——
+      // 否则完成顺序一换就造出"驱动页键 ≠ 列表页键"的错位（序号大的先到、小的后到）。
+      guard let self, seq == self.publishSeq else { return }
+      let appendOnly =
+        !previous.isEmpty && TiebaRowDiff.isPrefix(left: previous, right: entries.entries)
+      if fresh, !appendOnly {
+        self.pageSeq += 1
+        self.pageKey = "\(self.keyPrefix)-\(self.pageSeq)"
+      }
+      guard !self.pageKey.isEmpty else { return }
+      let key = self.pageKey
+      // 宽度在哈希期间可能已变（旋转 / 分屏）：用**此刻**的宽度测量，不要用进 Task
+      // 前的旧值——量化宽度就是行宽契约，拿旧宽测出的帧会整体错位。
+      let width = self.lastWidth
+      guard width > 0 else {
+        self.lastRows = entries.entries
+        return
+      }
+      let identities = entries.entries.map(\.identity)
+      self.landDictionaryPublish(
+        seq: seq,
+        key: key,
+        width: width,
+        box: entries,
+        identities: identities,
+        offscreen: offscreen,
+        onLanded: onLanded
+      )
+    }
+  }
+
+  /// 字典发布路径的后半段：后台整页测量 → 回主双守卫（页键 + 发布序号）→ setPage。
+  /// 与 `runPrepared` 是同一套守卫，只是测量入口换成 `TiebaKindRowPages.prepareBlocking`
+  /// （行字典族：feed / simple）。单独成方法是为了在等待后台测量时**弱持有** self——
+  /// 与改动前每次 await 后重新解包 weak self 的纪律一致。
+  private func landDictionaryPublish(
+    seq: Int,
+    key: String,
+    width: CGFloat,
+    box: EntriesBox,
+    identities: [TiebaRowDiff.Entry.Identity],
+    offscreen: Bool,
+    onLanded: (@MainActor () -> Void)?
+  ) {
     Task { @MainActor [weak self] in
       await Task.detached(priority: offscreen ? .utility : .userInitiated) {
         TiebaKindRowPages.shared.prepareBlocking(
           pageKey: key,
           rows: box.rows,
           containerWidth: width,
-          // [精简] 把本驱动**已经算好**的整页内容身份一起传下去：它正是行级度量缓存的键，
-          // 度量侧因此不再对同一批行重算一遍指纹（一次 O(行数) 的哈希），而且三处同键：
-          // 页面记录（族内下标）、列表身份（TiebaKindItem.identity）、度量缓存。
-          identities: box.entries.map(\.identity)
+          // [精简] 把后台**已经算好**的整页内容身份一起传下去：它正是行级度量缓存的键，
+          // 度量侧因此不再对同一批行重算一遍指纹，而且三处同键：页面记录（族内下标）、
+          // 列表身份（TiebaKindItem.identity）、度量缓存。
+          identities: identities
         )
       }.value
       // 双重守卫：页键（换页整页重载）**+ 发布序号**（同键也要比 —— 追加/乐观点赞都不换键）。
@@ -194,7 +251,7 @@ public final class TiebaRowPageDriver {
       self.lastRows = box.entries
       // [采用] 把**内容身份**随页一起交给列表：diffable 据此按内容增量更新，
       // 不再需要"同页重推就把可见行全部重配"（见 TiebaKindListView.setPage）。
-      self.list.setPage(pageKey: key, identities: box.entries.map(\.identity))
+      self.list.setPage(pageKey: key, identities: identities)
       onLanded?()
     }
   }
@@ -271,9 +328,17 @@ public final class TiebaRowPageDriver {
     return TiebaRowDiff.isPrefix(left: lastRows, right: entries)
   }
 
-  /// 跨线程投递的入参快照盒：行字典与内容指纹都含非 Sendable 的 `[String: Any]`，
-  /// 投递后调用方不再持有 / 改写（与 TiebaKindRowPages 的 SendableRows 同约定）。
+  /// 跨线程投递的入参快照盒：行字典含非 Sendable 的 `[String: Any]`，投递后调用方
+  /// 不再持有 / 改写（与 TiebaKindRowPages 的 SendableRows 同约定）。
   private struct RowsBox: @unchecked Sendable {
+    let rows: [[String: Any]]
+  }
+
+  /// 后台算完整页内容指纹后的回主载荷：行 + Entry 同一个盒子拍回主线程。
+  /// 主线程既不再对同一批行求哈希（第一次发布时算的就在这里），也不用二次拼装——
+  /// prepareBlocking 的 rows 与 setPage 的 identities 都从这个盒子取。
+  /// `@unchecked Sendable` 约定同 RowsBox：投递后不再改写。
+  private struct EntriesBox: @unchecked Sendable {
     let rows: [[String: Any]]
     let entries: [TiebaRowDiff.Entry]
   }

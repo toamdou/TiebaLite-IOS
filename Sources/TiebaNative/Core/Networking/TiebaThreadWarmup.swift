@@ -4,12 +4,17 @@
 // `TiebaPageCache`（TiebaThreadAPI.page 的正常请求路径自带落盘缓存），
 // 用户点进去时首屏直接从缓存构造，网络等待被提前消化掉了。
 //
-// 三条纪律：
+// 四条纪律（perf.txt: 预热链路）：
 //   · 只在滚动停稳 320ms 后发（滚动中发 = 抢带宽、和可见图片竞争）；
 //   · 每轮最多 2 条、同一 tid 只预热一次（进程内 Set 记忆，上限 200 后清空）；
-//   · 失败静默：预热是为了快，不是为了正确，任何错误都不上报、不重试。
+//   · 并发拉取、上限 2——串行预热时第二条要等第一条整个往返；但也不能全放，
+//     否则和用户真正点开的进帖请求抢连接；
+//   · 失败/取消静默且**不记入 warmed**：滑走的预热在下一轮滚动停稳后还能重来，
+//     旧实现把取消的 id 也写进 warmed，用户回头看那帖时反而不预热了；
+//   · 结果先写 `TiebaPageCache` 的 L1 内存（`TiebaThreadAPI.page` 的成功路径已
+//     同步 storeMemory），落盘在后台，用户点进来时内存命中 <1ms。
 //
-// 并发：UI 事件驱动，固定在主 actor；真正发请求的 Task 内部 await 网络。
+// 并发：UI 事件驱动，调度状态固定在主 actor；真正发请求的 Task 内部 await 网络。
 
 import Foundation
 
@@ -22,6 +27,8 @@ enum TiebaThreadWarmup {
 
   private static let debounceNanoseconds: UInt64 = 320_000_000
   private static let maxPerRound = 2
+  /// 同时在途的预热请求上限（页缓存回源/用户进帖请求不在这里限）。
+  private static let maxConcurrent = 2
   private static let maxRemembered = 200
 
   /// 滚动停稳后调用：ids 按可见顺序（第一条最可能被点）。
@@ -35,22 +42,54 @@ enum TiebaThreadWarmup {
       guard !Task.isCancelled else { return }
       let batch = pending
       pending = []
-      for id in batch {
-        guard !Task.isCancelled, !inFlight.contains(id), !warmed.contains(id) else { continue }
-        inFlight.insert(id)
-        _ = try? await TiebaThreadAPI.page(
-          threadId: id,
-          page: 1,
-          postId: nil,
-          seeLz: false,
-          sort: defaultSort(),
-          // false = 真发一次网络（true 会命中缓存直接返回，等于不预热）。
-          preferCache: false
-        )
-        inFlight.remove(id)
-        warmed.insert(id)
-        if warmed.count > maxRemembered { warmed.removeAll() }
+      let valid = batch.filter { !Task.isCancelled && !warmed.contains($0) && !inFlight.contains($0) }
+      guard !valid.isEmpty else { return }
+      for id in valid { inFlight.insert(id) }
+
+      var succeeded: [String] = []
+      await withTaskGroup(of: (id: String, ok: Bool).self) { group in
+        var iterator = valid.makeIterator()
+        var running = 0
+        while running < maxConcurrent, let id = iterator.next() {
+          group.addTask { (id, await warmOne(id)) }
+          running += 1
+        }
+        while let result = await group.next() {
+          if result.ok { succeeded.append(result.id) }
+          // 取消后不再补充新任务；已发出的让 withTaskGroup 收尾（子任务继承取消）。
+          if !Task.isCancelled, let id = iterator.next() {
+            group.addTask { (id, await warmOne(id)) }
+          }
+        }
       }
+
+      let cancelled = Task.isCancelled
+      for id in valid { inFlight.remove(id) }
+      // 取消/超时退出不能把 id 记成「已预热」：这个帖子用户可能马上会点开。
+      guard !cancelled else { return }
+      for id in succeeded { warmed.insert(id) }
+      if warmed.count > maxRemembered { warmed.removeAll() }
+    }
+  }
+
+  /// 单条预热：成功返回 true；失败/取消返回 false 且静默。
+  private static func warmOne(_ id: String) async -> Bool {
+    guard !Task.isCancelled else { return false }
+    do {
+      let page = try await TiebaThreadAPI.page(
+        threadId: id,
+        page: 1,
+        postId: nil,
+        seeLz: false,
+        sort: defaultSort(),
+        // false = 真发一次网络（true 会命中缓存直接返回，等于不预热）。
+        // 成功路径会同步写 L1 内存、后台落盘（见 TiebaThreadAPI.page）。
+        preferCache: false
+      )
+      guard !Task.isCancelled else { return false }
+      return page.thread != nil || page.posts.isEmpty == false
+    } catch {
+      return false
     }
   }
 

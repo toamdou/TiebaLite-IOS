@@ -17,6 +17,24 @@ public enum TiebaForumHeaderAction {
   case classifyPicker
 }
 
+/// 吧页头几何常量（style.txt：44 圆角 12 吧徽、20pt 吧名、16pt 栅格、30pt 按钮视觉高）。
+enum TiebaForumHeaderMetrics {
+  static let avatarSize: CGFloat = 44
+  static let horizontalInset: CGFloat = 16
+  /// 关注/签到按钮视觉高（命中区由 TiebaForumHeaderActionButton 外扩到 44）。
+  static let actionButtonHeight: CGFloat = 30
+}
+
+/// 页头动作按钮：视觉 30pt、命中区外扩到 44pt（style.txt：视觉高 30、hitTest 44）。
+/// point(inside:) 只影响命中判定，不改变 frame/布局，栈里仍是 30pt 的视觉行。
+private final class TiebaForumHeaderActionButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dy = max((44 - bounds.height) / 2, 0)
+    let dx = max((44 - bounds.width) / 2, 0) * 0.3
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
+}
+
 final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   var onAction: ((TiebaKindListHeaderAction, [String: Any]) -> Void)?
 
@@ -29,16 +47,21 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private let card = UIView()
   private let cardStack = UIStackView()
   private let headerRow = TiebaAvatarHeaderRow(
-    avatarSize: 52, avatarSpacing: 12, columnSpacing: 12, titleSpacing: 3
+    avatarSize: TiebaForumHeaderMetrics.avatarSize,
+    avatarSpacing: 10,
+    columnSpacing: 12,
+    titleSpacing: 2
   )
+  /// 页头底部 1px 发际线（通栏；flat 档分隔头部与列表，不再用卡片阴影分层）。
+  private let hairline = UIView()
   private let nameLabel = UILabel()
   private let levelBadge = TiebaMemberBadgeLabel()
   private let metaLabel = UILabel()
   private let metaRow = UIStackView()
-  private let followButton = UIButton(type: .system)
-  private let followedChip = UIButton(type: .system)
-  private let signButton = UIButton(type: .system)
-  private let signedChip = UIButton(type: .system)
+  private let followButton = TiebaForumHeaderActionButton(type: .system)
+  private let followedChip = TiebaForumHeaderActionButton(type: .system)
+  private let signButton = TiebaForumHeaderActionButton(type: .system)
+  private let signedChip = TiebaForumHeaderActionButton(type: .system)
   private let levelRow = UIStackView()
   private let levelTrack = UIView()
   private let levelFill = UIView()
@@ -46,15 +69,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private let introLabel = UILabel()
   private let introWrap = UIView()
   // 分段 + 排序/分类行
-  /// 分段 = TiebaTabSelector：选中/未选中两份预排版文本按 fraction 交叉淡化 + 指示器跨项
-  /// 矩形 lerp（见 UI/Components/TiebaTabSelector.swift）。系统 chrome（材质/圆角/命中/无障碍）不变。
-  private let segment = TiebaTabSelector(items: ["热门", "最新", "精品"])
-  /// 分段的外层中性底：只用来托住系统分段控件，形成“名片 → 分段 → 筛选”的层级；
-  /// 不是玻璃，也不在滚动中加材质/阴影。
-  private let segmentSurface = UIView()
-  private let segmentHitView = UIControl()
-  private let axSegmentStack = UIStackView()
-  private var axSegmentButtons: [UIButton] = []
+  /// 分段 = 原生 UISegmentedControl：系统材质/圆角/命中/无障碍全部交给 UIKit，
+  /// 不再自绘指示器、透明轨道或 44pt 命中层。选中项由 spec["tab"] 驱动，
+  /// 用户切换走 valueChanged → onAction(.forum(.segment))。
+  private let segment = UISegmentedControl(items: ["热门", "最新", "精品"])
+  /// 分段行容器：只负责 44pt 行高与 16pt 通栏栅格，视觉完全由系统控件承担。
+  private let segmentRow = UIView()
   private let axActionStack = UIStackView()
   private let sortRow = UIStackView()
   private let sortSpacer = UIView()
@@ -78,13 +98,6 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     isOpaque = false
     build()
     applySpec()
-    // Reduce Motion 可在页面存活期间切换：选择器式观察者在 dealloc 时自动注销。
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleReduceMotionStatusChange),
-      name: UIAccessibility.reduceMotionStatusDidChangeNotification,
-      object: nil
-    )
   }
 
   @available(*, unavailable)
@@ -103,9 +116,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     applySpec()
   }
 
-  /// 卡片内文本可用宽 = 页头宽 − root 左右 12 − 卡片内边距 14。
+  /// 卡片内文本可用宽 = 页头宽 − 通栏左右 16pt 栅格 → 卡片内 16pt 内边距。
   private static func textWidth(forHeaderWidth width: CGFloat) -> CGFloat {
-    max(width - 52, 1)
+    max(width - TiebaForumHeaderMetrics.horizontalInset * 2 - 32, 1)
   }
 
   /// 页头高 = 该宽度下的自适应内容高（缓存；宽度变化即失效）。
@@ -133,7 +146,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     root.axis = .vertical
     root.spacing = 0
     root.isLayoutMarginsRelativeArrangement = true
-    root.layoutMargins = UIEdgeInsets(top: 0, left: 10, bottom: 2, right: 10)
+    // 通栏：左右不留白，内容按 16pt 栅格由 cardStack 对齐（style.txt：撤掉浮动卡片
+    // 的 10pt 错位外框，页头与列表同一列）。
+    root.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
     // 关键：页头挂在全屏列表顶部，"安全区顶部"那段空白由 contentInset.top 承担。
     // 不关这个开关，栈的 layoutMargins.top(0) 会被自动抬进安全区（实测 +59pt），
     // 测量趟与布局趟拿到的安全区不同就出现幻影高度差——差额被 .fill 栈分给某一行，
@@ -148,27 +163,36 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       root.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
 
-    // ── 吧名片：白色内容卡只用柔和 elevation 分层，没有深色描边 ──
+    // ── 吧名片：通栏平面、无阴影（style.txt：撤掉 shadowRadius=20 的大阴影浮层） ──
     card.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    card.layer.cornerRadius = TiebaAccessibleColors.surfaceRadius
-    card.layer.cornerCurve = .continuous
+    card.layer.cornerRadius = 0
     card.layer.borderWidth = 0
-    card.layer.shadowColor = UIColor.black.cgColor
-    card.layer.shadowOpacity = 0.095
-    card.layer.shadowRadius = 20
-    card.layer.shadowOffset = CGSize(width: 0, height: 8)
+    card.layer.shadowOpacity = 0
+    card.layer.shadowRadius = 0
+    card.layer.shadowOffset = .zero
     cardStack.axis = .vertical
     cardStack.spacing = 0
     cardStack.translatesAutoresizingMaskIntoConstraints = false
     card.addSubview(cardStack)
     NSLayoutConstraint.activate([
-      cardStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-      cardStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-      cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 14),
-      cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+      cardStack.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor,
+        constant: TiebaForumHeaderMetrics.horizontalInset
+      ),
+      cardStack.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor,
+        constant: -TiebaForumHeaderMetrics.horizontalInset
+      ),
+      cardStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+      cardStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
     ])
     root.addArrangedSubview(card)
-    root.setCustomSpacing(10, after: card)
+    root.setCustomSpacing(8, after: card)
+
+    // 页头底签名发际线（通栏 1px，flat 档把头部与帖子列表分开）。
+    hairline.isUserInteractionEnabled = false
+    hairline.backgroundColor = palette.base.separator
+    addSubview(hairline)
 
     avatar.isUserInteractionEnabled = true
     avatar.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleAvatarTap)))
@@ -177,7 +201,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
     titleColumn.isUserInteractionEnabled = true
     titleColumn.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleCardTap)))
-    nameLabel.font = TiebaSimpleText.font(size: 24, weight: .semibold)
+    nameLabel.font = TiebaSimpleText.font(size: 20, weight: .bold)
     nameLabel.numberOfLines = 1
     nameLabel.lineBreakMode = .byTruncatingTail
     metaLabel.font = TiebaSimpleText.font(size: 13, weight: .medium)
@@ -219,7 +243,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       for: .touchUpInside
     )
     for button in [followButton, followedChip, signButton, signedChip] {
-      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+      button.heightAnchor.constraint(
+        greaterThanOrEqualToConstant: TiebaForumHeaderMetrics.actionButtonHeight
+      ).isActive = true
       buttonRow.addArrangedSubview(button)
     }
 
@@ -253,117 +279,39 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     levelRow.addArrangedSubview(levelTrack)
     levelRow.addArrangedSubview(levelLabel)
     levelRow.isLayoutMarginsRelativeArrangement = true
-    levelRow.layoutMargins = UIEdgeInsets(top: 10, left: 0, bottom: 0, right: 0)
+    levelRow.layoutMargins = UIEdgeInsets(top: 6, left: 0, bottom: 0, right: 0)
     levelRow.insetsLayoutMarginsFromSafeArea = false
     cardStack.addArrangedSubview(levelRow)
 
     introLabel.font = TiebaSimpleText.font(size: 13, weight: .regular)
-    introLabel.numberOfLines = 2
+    introLabel.numberOfLines = 1
     introLabel.lineBreakMode = .byTruncatingTail
     introLabel.translatesAutoresizingMaskIntoConstraints = false
     introWrap.addSubview(introLabel)
     NSLayoutConstraint.activate([
       introLabel.leadingAnchor.constraint(equalTo: introWrap.leadingAnchor),
       introLabel.trailingAnchor.constraint(equalTo: introWrap.trailingAnchor),
-      introLabel.topAnchor.constraint(equalTo: introWrap.topAnchor, constant: 8),
+      introLabel.topAnchor.constraint(equalTo: introWrap.topAnchor, constant: 6),
       introLabel.bottomAnchor.constraint(equalTo: introWrap.bottomAnchor),
     ])
     cardStack.addArrangedSubview(introWrap)
 
-    // ── 分段（UIKit 同源组件）──
-    segment.select(0, animated: false)
-    segment.onSelect = { [weak self] index in
-      self?.activateSegment(index: index, fromSystem: true)
-    }
-    // 去灰：不再用大号 surfaceSecondary 胶囊托底。仅保留透明排版轨道 +
-    // TiebaTabSelector 自己的轻 tint 选中胶囊 / 连续指示器。
-    segmentSurface.layer.cornerRadius = 0
-    segmentSurface.layer.cornerCurve = .continuous
-    segmentSurface.layer.borderWidth = 0
-    segmentSurface.insetsLayoutMarginsFromSafeArea = false
-    segment.backgroundColor = .clear
-    for state: UIControl.State in [.normal, .highlighted, .selected, [.selected, .highlighted]] {
-      segment.setBackgroundImage(UIImage(), for: state, barMetrics: .default)
-    }
-    for state: UIControl.State in [.normal, .selected, .highlighted, [.selected, .highlighted]] {
-      segment.setDividerImage(
-        UIImage(),
-        forLeftSegmentState: state,
-        rightSegmentState: state,
-        barMetrics: .default
-      )
-    }
+    // ── 分段（原生 UISegmentedControl）──
+    segment.selectedSegmentIndex = 0
+    segment.addTarget(self, action: #selector(handleSegmentChanged), for: .valueChanged)
+    // 系统控件自带材质/圆角/命中区/无障碍；行容器只撑 44pt 行高与 16pt 通栏栅格。
     segment.translatesAutoresizingMaskIntoConstraints = false
-    segmentSurface.addSubview(segment)
+    segmentRow.translatesAutoresizingMaskIntoConstraints = false
+    segmentRow.addSubview(segment)
     NSLayoutConstraint.activate([
-      segment.leadingAnchor.constraint(equalTo: segmentSurface.leadingAnchor, constant: 2),
-      segment.trailingAnchor.constraint(equalTo: segmentSurface.trailingAnchor, constant: -2),
-      // 视觉高度由 UISegmentedControl 自身 intrinsic 决定（标准 32pt）；
-      // 外层至少 44pt 承载命中，并保证字体变大时上下各有 6pt 呼吸。
-      segment.centerYAnchor.constraint(equalTo: segmentSurface.centerYAnchor),
+      segment.leadingAnchor.constraint(equalTo: segmentRow.leadingAnchor, constant: 16),
+      segment.trailingAnchor.constraint(equalTo: segmentRow.trailingAnchor, constant: -16),
+      segment.centerYAnchor.constraint(equalTo: segmentRow.centerYAnchor),
       segment.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
-      segmentSurface.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      segmentSurface.heightAnchor.constraint(
-        greaterThanOrEqualTo: segment.heightAnchor,
-        constant: 12
-      ),
+      segmentRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
-    // 44pt 命中层放在透明视觉轨道上；触摸按 x 映射到 tab，VoiceOver 仍走 segment 本身。
-    segmentHitView.backgroundColor = .clear
-    segmentHitView.isAccessibilityElement = false
-    segmentHitView.translatesAutoresizingMaskIntoConstraints = false
-    let segmentTap = UITapGestureRecognizer(
-      target: self,
-      action: #selector(handleSegmentTap(_:))
-    )
-    segmentTap.cancelsTouchesInView = false
-    segmentHitView.addGestureRecognizer(segmentTap)
-    segmentHitView.addTarget(self, action: #selector(handleSegmentPressDown(_:)), for: .touchDown)
-    segmentHitView.addTarget(
-      self,
-      action: #selector(handleSegmentPressUp(_:)),
-      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
-    )
-    segmentSurface.addSubview(segmentHitView)
-    NSLayoutConstraint.activate([
-      segmentHitView.leadingAnchor.constraint(equalTo: segmentSurface.leadingAnchor),
-      segmentHitView.trailingAnchor.constraint(equalTo: segmentSurface.trailingAnchor),
-      segmentHitView.topAnchor.constraint(equalTo: segmentSurface.topAnchor),
-      segmentHitView.bottomAnchor.constraint(equalTo: segmentSurface.bottomAnchor),
-    ])
-    root.addArrangedSubview(segmentSurface)
-
-    axSegmentStack.axis = .vertical
-    axSegmentStack.alignment = .fill
-    axSegmentStack.spacing = 4
-    axSegmentStack.isHidden = true
-    for index in 0..<3 {
-      let titles = ["热门", "最新", "精品"]
-      let button = UIButton(type: .system)
-      var config = UIButton.Configuration.plain()
-      config.title = titles[index]
-      config.imagePlacement = .leading
-      config.imagePadding = 8
-      config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
-      config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-        var out = incoming
-        out.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-        return out
-      }
-      button.configuration = config
-      button.contentHorizontalAlignment = .leading
-      button.tag = index
-      button.accessibilityLabel = titles[index]
-      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-      button.addAction(UIAction { [weak self] _ in
-        self?.activateSegment(index: index, fromSystem: false)
-      }, for: .touchUpInside)
-      axSegmentButtons.append(button)
-      axSegmentStack.addArrangedSubview(button)
-    }
-    root.addArrangedSubview(axSegmentStack)
-    root.setCustomSpacing(4, after: axSegmentStack)
-    root.setCustomSpacing(4, after: segmentSurface)
+    root.addArrangedSubview(segmentRow)
+    root.setCustomSpacing(4, after: segmentRow)
 
     // ── 排序行（最新 tab；UIMenu 走系统菜单）──
     var sortConfig = UIButton.Configuration.plain()
@@ -446,8 +394,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     case .quiet: config = .gray()
     }
     config.cornerStyle = .capsule
+    // 视觉高 30：文字行高约 18 + 上下 5 → 28~30；命中区由子类外扩到 44。
     config.contentInsets = NSDirectionalEdgeInsets(
-      top: 9, leading: style == .quiet ? 10 : 14, bottom: 9, trailing: style == .quiet ? 10 : 14
+      top: 5, leading: style == .quiet ? 10 : 14, bottom: 5, trailing: style == .quiet ? 10 : 14
     )
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
       var out = incoming
@@ -472,29 +421,23 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     let curScore = Int(TiebaSimpleRowParser.double(cardSpec["curScore"]) ?? 0)
     let levelupScore = Int(TiebaSimpleRowParser.double(cardSpec["levelupScore"]) ?? 0)
 
-    let darkAppearance = palette.base.isNight || traitCollection.userInterfaceStyle == .dark
+    // 通栏平面：不再随更新重新铺阴影（style.txt：撤掉大阴影浮层）。
     card.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    card.layer.cornerRadius = TiebaAccessibleColors.surfaceRadius
+    card.layer.cornerRadius = 0
     card.layer.borderWidth = 0
     card.layer.borderColor = UIColor.clear.cgColor
-    card.layer.shadowColor = UIColor.black.cgColor
-    card.layer.shadowOpacity = darkAppearance ? 0.14 : 0.095
-    card.layer.shadowRadius = 20
-    card.layer.shadowOffset = CGSize(width: 0, height: 8)
+    card.layer.shadowOpacity = 0
+    card.layer.shadowRadius = 0
+    card.layer.shadowOffset = .zero
+    hairline.backgroundColor = palette.base.separator
     let forumName = TiebaSimpleRowParser.nonEmpty(cardSpec["name"])
       ?? TiebaSimpleRowParser.string(spec["forumName"])
       ?? ""
     nameLabel.text = forumName.isEmpty ? "" : "\(forumName)吧"
     nameLabel.textColor = palette.base.text
     avatar.accessibilityLabel = "查看\(forumName)吧头像"
-    // 分段 = 透明排版轨道 + 轻 selected tint；不再铺一块灰色大胶囊。
-    // Reduce Motion 下位移时长归零。
-    segmentSurface.backgroundColor = .clear
-    segmentSurface.layer.borderColor = UIColor.clear.cgColor
-    segment.indicatorColor = .tertiarySystemFill
-    segment.selectedTextColor = palette.base.text
-    segment.normalTextColor = TiebaAccessibleColors.metadata
-    updateSegmentMotionDuration()
+    // 分段 = 原生 UISegmentedControl：外观/选中态交给系统（跟随 tint 与深浅色），
+    // 不再清背景图、不再自绘 tint 胶囊或指示器。
     metaLabel.textColor = TiebaAccessibleColors.metadata
     metaLabel.text = "会员 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["memberCount"]) ?? 0))) · 帖子 \(TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(cardSpec["threadCount"]) ?? 0)))"
     avatar.configure(url: TiebaSimpleRowParser.string(cardSpec["avatar"]) ?? "", initial: forumName)
@@ -574,10 +517,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     introLabel.text = intro
     introLabel.textColor = TiebaAccessibleColors.metadata
 
-    // 数据驱动（刷新/切排序都会带 tab 回来）：不播滑动，直接就位。
+    // 数据驱动（刷新/切排序都会带 tab 回来）：直接同步系统控件选中项（不触发回调）。
     let selectedTab = max(0, min(tab, segment.numberOfSegments - 1))
-    segment.select(selectedTab, animated: false)
-    updateAXSegmentSelection(selectedTab)
+    segment.selectedSegmentIndex = selectedTab
     sortRow.isHidden = tab != 1
     classifyRow.isHidden = tab != 2
     if tab == 1 {
@@ -628,16 +570,14 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // 吧名片是页头唯一 elevation：固定 path，滚动时不重算离屏阴影轮廓。
-    card.layer.shadowPath = UIBezierPath(
-      roundedRect: card.bounds,
-      cornerRadius: card.layer.cornerRadius
-    ).cgPath
+    // 通栏 1px 发际线（取代旧的 shadowPath 离屏阴影轮廓）。
+    let thickness = 1 / max(traitCollection.displayScale, 1)
+    hairline.frame = CGRect(x: 0, y: bounds.height - thickness, width: bounds.width, height: thickness)
   }
 
   private func applyAccessibleLayout() {
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-    nameLabel.font = TiebaSimpleText.font(size: 24, weight: .semibold)
+    nameLabel.font = TiebaSimpleText.font(size: 20, weight: .bold)
     metaLabel.font = TiebaSimpleText.font(size: 13, weight: .medium)
     introLabel.font = TiebaSimpleText.font(size: 13, weight: .regular)
     levelBadge.font = TiebaSimpleText.font(size: 11, weight: .heavy)
@@ -647,7 +587,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     )
     nameLabel.numberOfLines = ax ? 0 : 1
     metaLabel.numberOfLines = ax ? 0 : 1
-    introLabel.numberOfLines = ax ? 0 : 2
+    introLabel.numberOfLines = ax ? 0 : 1
     nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     metaLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     introLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
@@ -676,9 +616,11 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
         targetStack.addArrangedSubview(button)
       }
     }
-    segmentSurface.isHidden = ax
-    axSegmentStack.isHidden = ax == false
-    updateAXSegmentSelection(segment.selectedSegmentIndex)
+    // 分段控件本身即可访问（UISegmentedControl 原生支持 VoiceOver），
+    // 这里只刷新随 Dynamic Type 缩放的标题字体。
+    let segmentFont = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+    segment.setTitleTextAttributes([.font: segmentFont], for: .normal)
+    segment.setTitleTextAttributes([.font: segmentFont], for: .selected)
     heightCache = nil
     invalidateIntrinsicContentSize()
     setNeedsLayout()
@@ -699,65 +641,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     }
   }
 
-  private func updateAXSegmentSelection(_ selectedIndex: Int) {
-    let titles = ["热门", "最新", "精品"]
-    for (index, button) in axSegmentButtons.enumerated() {
-      var config = button.configuration ?? .plain()
-      config.title = titles[index]
-      config.image = index == selectedIndex
-        ? UIImage(
-          systemName: "checkmark",
-          withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-        )
-        : nil
-      config.baseForegroundColor = index == selectedIndex
-        ? palette.base.text
-        : TiebaAccessibleColors.metadata
-      button.configuration = config
-      button.accessibilityTraits = index == selectedIndex
-        ? [.button, .selected]
-        : .button
-    }
-  }
-
-  private func activateSegment(index: Int, fromSystem: Bool) {
+  /// 原生分段回调：用户切换选中项 → 上抛给页面（切 tab / 加载逻辑仍在 VC）。
+  @objc private func handleSegmentChanged() {
+    let index = segment.selectedSegmentIndex
     guard index >= 0, index < segment.numberOfSegments else { return }
-    let changed = segment.selectedSegmentIndex != index
-    segment.select(index, animated: true)
-    updateAXSegmentSelection(index)
-    if changed == false, fromSystem == false { return }
     TiebaSceneHaptics.fire("toggle")
     onAction?(.forum(.segment(index: index)), [:])
-  }
-
-  @objc private func handleSegmentTap(_ gesture: UITapGestureRecognizer) {
-    guard isAXLayout == false, segmentHitView.bounds.width > 0 else { return }
-    let x = max(0, min(gesture.location(in: segmentHitView).x, segmentHitView.bounds.width - 1))
-    let index = min(max(Int(x / (segmentHitView.bounds.width / 3)), 0), 2)
-    TiebaInteractiveMotion.press(segmentSurface, pressed: false)
-    activateSegment(index: index, fromSystem: false)
-  }
-
-  @objc private func handleSegmentPressDown(_ sender: UIControl) {
-    TiebaInteractiveMotion.press(segmentSurface, pressed: true)
-  }
-
-  @objc private func handleSegmentPressUp(_ sender: UIControl) {
-    TiebaInteractiveMotion.press(segmentSurface, pressed: false)
-  }
-
-  private var isAXLayout: Bool {
-    traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-  }
-
-  private func updateSegmentMotionDuration() {
-    segment.slideDuration = UIAccessibility.isReduceMotionEnabled
-      ? 0
-      : TiebaAnimationDuration.overlayAppear
-  }
-
-  @objc private func handleReduceMotionStatusChange() {
-    updateSegmentMotionDuration()
   }
 
   private func sortAction(title: String, value: Int, selected: Bool) -> UIAction {

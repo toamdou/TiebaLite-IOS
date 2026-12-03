@@ -20,6 +20,7 @@
 // ΔY > 0（contentOffset 增大 = 手指上滑）⇒ .forward ⇒ 收起。
 
 import CoreGraphics
+import UIKit
 
 /// 滚动方向（按 contentOffset 增量定义，**不是**手指方向）。
 struct TiebaScrollDirectionGate: Sendable {
@@ -47,12 +48,27 @@ struct TiebaScrollDirectionGate: Sendable {
   }
 
   /// 吃一帧 contentOffset.y；只有**方向翻转**时返回新方向，其余返回 nil。
+  /// 兼容旧调用点：不知道有效滚动区间时不判回弹（行为与改造前一致）。
   mutating func update(contentOffsetY: CGFloat) -> Direction? {
+    update(contentOffsetY: contentOffsetY, validRange: nil)
+  }
+
+  /// 吃一帧 contentOffset.y，并在越出有效滚动区间（顶部/底部回弹）时只更新基线：
+  /// 回弹期间 offset 反复越过边界、手指仍在同一方向，若照常累加，出回弹时的
+  /// 一段"假位移"会把方向判反（浮条/悬浮按钮在回弹时闪一下）。回弹区清空累计，
+  /// 出区后从新基线重新累。
+  /// - Parameter validRange: 静止可达的 contentOffset.y 区间（含调整后的 inset）。
+  mutating func update(contentOffsetY: CGFloat, validRange: ClosedRange<CGFloat>?) -> Direction? {
     guard let last = lastOffsetY else {
       lastOffsetY = contentOffsetY
       return nil
     }
     lastOffsetY = contentOffsetY
+    if let validRange, !validRange.contains(contentOffsetY) {
+      // 回弹区：位移不计入方向累计（清掉旧累计，避免出回弹时先消耗一段假位移）。
+      accumulated = 0
+      return nil
+    }
     accumulated += contentOffsetY - last
     guard abs(accumulated) > TiebaMotionSpec.Scroll.directionFlipThreshold else { return nil }
     let next: Direction = accumulated > 0 ? .forward : .backward
@@ -60,5 +76,21 @@ struct TiebaScrollDirectionGate: Sendable {
     guard direction != next else { return nil }
     direction = next
     return next
+  }
+
+  /// 直接从 scrollView 取一帧（用 adjustedContentInset + contentSize 现算有效区间）：
+  /// 调用点不必手工维护上下界，也把「内容不足一屏」统一成"无有效区间"。
+  @MainActor
+  mutating func update(scrollView: UIScrollView) -> Direction? {
+    let inset = scrollView.adjustedContentInset
+    let lower = -inset.top
+    let upper = scrollView.contentSize.height - scrollView.bounds.height + inset.bottom
+    // 内容不足一屏（或布局尚未完成）：没有可滚动区间，回弹/橡皮筋一律不累加方向。
+    guard upper >= lower else {
+      lastOffsetY = scrollView.contentOffset.y
+      accumulated = 0
+      return nil
+    }
+    return update(contentOffsetY: scrollView.contentOffset.y, validRange: lower...upper)
   }
 }

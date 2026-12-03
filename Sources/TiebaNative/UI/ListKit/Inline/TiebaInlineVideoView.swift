@@ -27,6 +27,8 @@ final class TiebaInlineVideoView: UIView {
   private var userStarted = false
   private var isVisible = true
   private var mediaKey = ""
+  /// 自动播放的延迟建播放器任务（等惯性滚动停稳，见 scheduleAutoplayIfNeeded）。
+  private var pendingAutoplayWork: DispatchWorkItem?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -86,17 +88,58 @@ final class TiebaInlineVideoView: UIView {
     )
     setNeedsLayout()
     // 预取/复用的行可能已在屏外（可视集已上报）：屏外不起播，否则播放器常驻。
-    if autoplay, TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) {
-      startPlayback()
-    }
+    // 自动播放还要等「滑动停稳」再建 AVPlayerViewController（见 scheduleAutoplayIfNeeded）。
+    scheduleAutoplayIfNeeded()
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
-    layer.cornerRadius = TiebaPostRowLayout.imageRadius
+    // 与信息流媒体格同一个圆角常量（style.txt 第 1 条：圆角统一到一套数字）。
+    layer.cornerRadius = TiebaFeedRowLayout.cardMediaCornerRadius
     backgroundColor = palette.placeholder
   }
 
+  /// 列表滚动停稳后调用（onScrollSettled 钩子；不调用也有 0.2s 轮询兜底）。
+  /// 自动播放必须等滑动停稳：滚动中装配 AVPlayerViewController + 起播解码会抢
+  /// 主线程，正是 style/perf 里「内联视频延迟创建」要修的那段掉帧。
+  func activateDeferredPlayback() {
+    scheduleAutoplayIfNeeded()
+  }
+
+  private func scheduleAutoplayIfNeeded() {
+    cancelPendingAutoplay()
+    guard autoplay, !userStarted, player == nil,
+          TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
+    // 行还没上屏（预取期 bounds 为零/无 window）：等下一次 runloop 再看，别提前建播放器。
+    guard bounds.width > 1, let window else {
+      let work = DispatchWorkItem { [weak self] in
+        self?.pendingAutoplayWork = nil
+        self?.scheduleAutoplayIfNeeded()
+      }
+      pendingAutoplayWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+      return
+    }
+    // 惯性滚动中：每 0.2s 探一次「停稳」，停稳那一刻才真正建播放器。
+    let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
+    if TiebaDecelerationGuard.isDeceleratingScrollView(at: center, in: window) {
+      let work = DispatchWorkItem { [weak self] in
+        self?.pendingAutoplayWork = nil
+        self?.scheduleAutoplayIfNeeded()
+      }
+      pendingAutoplayWork = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+      return
+    }
+    startPlayback()
+  }
+
+  private func cancelPendingAutoplay() {
+    pendingAutoplayWork?.cancel()
+    pendingAutoplayWork = nil
+  }
+
   func prepareForReuse() {
+    cancelPendingAutoplay()
     if !mediaKey.isEmpty {
       TiebaThreadMediaCoordinator.shared.unregister(key: mediaKey)
     }
@@ -255,6 +298,7 @@ final class TiebaInlineVideoView: UIView {
 
   /// 行重配后不再显示视频时调用（隐藏不等于暂停）。
   func stopPlayback() {
+    cancelPendingAutoplay()
     pause()
   }
 
@@ -267,7 +311,8 @@ final class TiebaInlineVideoView: UIView {
 
   private func resumeIfNeeded() {
     guard autoplay, !userStarted, player == nil else { return }
-    startPlayback()
+    // 进可视集时同样等停稳（与 configure 同一条路径）。
+    scheduleAutoplayIfNeeded()
   }
 
   private func handlePlaybackEnded() {

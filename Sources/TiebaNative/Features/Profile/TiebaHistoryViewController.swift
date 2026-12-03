@@ -236,7 +236,9 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       .map { (title: $0.0, items: $0.1) }
   }
 
-  /// 分组标题行（原 styles.sectionHeader：13/600/18、左右 10、上 6 下 4、无色条）。
+  /// 分组标题行（原 styles.sectionHeader：13/600/18、上 6 下 4、无色条）。
+  /// 横向对齐 16pt 栅格：扁平档 feed 行内容列从 cardPaddingX = 16 起画，
+  /// 分组标题原先 10pt 会与下方行错开 6pt，且 16 与数据行/页面其余部分同列。
   private func sectionRow(_ title: String) -> [String: Any] {
     [
       "variant": "section",
@@ -245,7 +247,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       "titleSize": 13,
       "titleWeight": 600,
       "titleLineHeight": 18,
-      "marginH": 10,
+      "marginH": 16,
       "marginTop": 6,
       "marginBottom": 4,
       "dotWidth": 0,
@@ -554,6 +556,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
+    view.backgroundColor = TiebaChromeTheme.current.background
   }
 
   private func applyPalette() {

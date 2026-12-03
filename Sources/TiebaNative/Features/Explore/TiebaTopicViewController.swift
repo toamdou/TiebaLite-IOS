@@ -54,6 +54,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // 与吧页/ExploreFeed 同口径：骨架顶部留 8pt，不再贴着导航栏画。
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.isHidden = true
+    // D2-5：空/错态改为可穿透的覆盖层，列表不再整体隐藏（下拉刷新保留）。
+    stateView.isUserInteractionEnabled = false
     stateHeaderHost.isHidden = true
     for subview in [list, stateHeaderHost, stateView, pill] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
@@ -125,9 +127,10 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyPalette() {
+    // D2-5：统一走 Discover 色板（中性灰阶 + 唯一强调色，对比 ≥4.5:1）；
+    // 原先只改 base.primary 会让话题页与同一壳内的动态页色阶不一致（原 bug：漏调 palette()）。
     var palette = TiebaSimpleRowPalette.default
-    let tint = TiebaChromeTheme.current.tint
-    palette.base.primary = tint
+    palette.base = TiebaExploreSurface.palette()
     list.palette = palette
   }
 
@@ -267,7 +270,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private func showState(_ state: TiebaState) {
     stateView.state = state
     stateView.isHidden = false
-    list.isHidden = true
+    stateView.isUserInteractionEnabled = false
+    // D2-5：不清空列表的可见性（覆盖层可穿透），保留话题页下拉刷新。
+    list.isHidden = false
     if case .empty = state, detail?.hasInfo == true {
       installStateHeader()
       stateHeaderHost.isHidden = false

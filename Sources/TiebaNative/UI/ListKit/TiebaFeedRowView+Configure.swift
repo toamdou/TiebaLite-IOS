@@ -144,20 +144,11 @@ extension TiebaFeedRowView {
       // 单行自然高恒等于 frame 高 ⇒ inset 0（旧实现量出来也是 0，只是白排一趟）。
       add(colored, plan.metaFrame, naturalHeight: model.geometry.lineHeights.subhead)
     }
-    if let ip = model.ipText, !ip.isEmpty {
-      add(
-        NSMutableAttributedString(
-          string: ip,
-          attributes: [.font: fonts.ip, .foregroundColor: palette.textSecondary]
-        ),
-        plan.ipFrame,
-        naturalHeight: fonts.ip.lineHeight
-      )
-    }
-    // 正文：attributed 已在测量期构建（含行高），这里只补「精品」前缀色。
+    // 正文：attributed 已在测量期构建（含行高）；精品徽章按当前色板重建
+    //（测量期那份用占位色，尺寸与颜色无关）。IP 已并入元信息行，不再单独绘制。
     if let title = model.titleAttributed {
       add(
-        Self.titleAttributed(title, prefix: model.titlePrefix, palette: palette),
+        Self.titleAttributed(title, model: model, palette: palette),
         plan.titleFrame,
         naturalHeight: plan.naturalTitleHeight
       )
@@ -264,9 +255,6 @@ extension TiebaFeedRowView {
 
   private func configureCard(with model: TiebaFeedRowModel) {
     cardView.isHidden = false
-    // 进帖转场的源端配对（Hero 魔改转场）：id 由本行自己的 threadId 决定，
-    // cell 复用换行时随之更新，不留残留（见 TiebaHeroTransition）。
-    TiebaHeroTransition.mark(cardView, threadId: model.threadId)
     menuButton.isHidden = model.menuOptions.isEmpty
     bannerView.isHidden = true
     menuButton.isHidden = model.menuOptions.isEmpty
@@ -274,11 +262,13 @@ extension TiebaFeedRowView {
 
     // 头像：首字色块在下、图片在上（图片命中即盖住首字，无需回调切显隐）。
     avatarInitialLabel.text = String(model.avatarInitial.prefix(2)).uppercased()
+    // 紧凑头部：24pt 头像 + 12pt 圆角（style.txt 信息流字阶/密度）。
+    avatarContainer.layer.cornerRadius = TiebaFeedRowLayout.avatarCornerRadius
     avatarView.isHidden = false
     if !isSameRowReconfigure {
       tiebaLoadRowImage(
         url: model.avatarURL,
-        maxPixel: 44 * max(traitCollection.displayScale, 1),
+        maxPixel: TiebaFeedRowLayout.avatarSize * max(traitCollection.displayScale, 1),
         into: avatarView
       )
     }
@@ -299,6 +289,10 @@ extension TiebaFeedRowView {
     bannerBadgeLabel.isHidden = false
     // 铭牌文案是常量，但 resetContent 会清空全部文本，这里必须补回。
     bannerBadgeLabel.text = "置顶"
+    // 微徽章统一口径：4pt 圆角实底（位图徽章在标题里用同一组常量）。
+    bannerBadgeLabel.font = model.geometry.fonts.badge
+    bannerBadgeLabel.layer.cornerRadius = TiebaFeedRowLayout.microBadgeCornerRadius
+    bannerBadgeLabel.layer.cornerCurve = .continuous
     bannerTextLabel.isHidden = false
     if let attributed = model.bannerAttributed {
       bannerTextLabel.attributedText = attributed
@@ -309,8 +303,6 @@ extension TiebaFeedRowView {
   private func configureMedia(with model: TiebaFeedRowModel) {
     // 无媒体（或设置里隐藏了媒体）：清掉上一行的图片配对，否则复用后残留旧 id。
     guard model.showsMedia else {
-      TiebaHeroTransition.clear(singleMediaView.heroImageView)
-      for item in stripItems { TiebaHeroTransition.clear(item.heroImageView) }
       return
     }
     let scale = max(traitCollection.displayScale, 1)
@@ -351,7 +343,9 @@ extension TiebaFeedRowView {
           height: max(countSize.height, 16)
         )
       }
-      let cellRadius: CGFloat = model.mediaIsGrid ? TiebaPostRowLayout.imageRadius : 0
+      // 网格与横滑带统一 10pt 圆角（卡片档按同心圆 = 外圆角 − 卡内边距）。
+      // 之前横滑带写死 0、网格用帖子页的 Radius.small，两套数字。
+      let cellRadius = TiebaFeedRowLayout.cardMediaCornerRadius
       for (index, item) in stripItems.enumerated() {
         guard index < shown else {
           item.isHidden = true
@@ -372,9 +366,6 @@ extension TiebaFeedRowView {
           onPreviewCommit: mediaOpenHandler
         )
       }
-      // 进帖转场：图片带只配第 1 张（用户点卡片时看到的就是它），其余清掉避免撞 id。
-      TiebaHeroTransition.markImage(stripItems.first?.heroImageView, threadId: model.threadId)
-      for item in stripItems.dropFirst() { TiebaHeroTransition.clear(item.heroImageView) }
       // 图片请求整段一次做完（只解可见 + 2 格，其余随横滑补，见 extendStripLoadWindow）。
       if !isSameRow {
         stripLoadedIndexes.removeAll(keepingCapacity: true)
@@ -389,24 +380,22 @@ extension TiebaFeedRowView {
         media: media,
         isVideoPoster: model.showsVideoPoster,
         remainingCount: 0,
-        cornerRadius: TiebaListAppearance.cardRadius, // Radius.card - 4（MediaPager mediaWrap）
+        cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
         contentMode: .scaleAspectFill,
         imageContextMenu: model.showsImageContextMenu,
         contextMenuIndex: 0,
         onMenuAction: mediaMenuHandler,
         onPreviewCommit: mediaOpenHandler
       )
-      // 进帖转场：单图即首图。
-      TiebaHeroTransition.markImage(singleMediaView.heroImageView, threadId: model.threadId)
       if !isSameRow {
         let height = model.singleMediaHeight ?? 0
         if height > 0 {
-          // fit 显示档：位图 = 显示框像素 + 圆角烘焙（容器已去 clipsToBounds）。
-          // 半径与上方 configure(cornerRadius: 16) 同源（Radius.card - 4）。
+          // fit 显示档：位图 = 显示框像素（容器已去 clipsToBounds，圆角交给
+          // 叶子 UIImageView 的 layer.cornerRadius + masksToBounds 硬件裁切）。
           singleMediaView.loadDisplay(
             url: url,
             targetSize: CGSize(width: model.bodyColumnWidth, height: height),
-            cornerRadius: TiebaListAppearance.cardRadius,
+            cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
             scale: scale
           )
         } else {
@@ -444,7 +433,7 @@ extension TiebaFeedRowView {
     if !isSameRowReconfigure {
       tiebaLoadRowImage(
         url: model.forumAvatarURL,
-        maxPixel: 20 * max(traitCollection.displayScale, 1),
+        maxPixel: TiebaFeedRowLayout.chipAvatarSize * max(traitCollection.displayScale, 1),
         into: chipAvatarView
       )
     }
@@ -480,23 +469,38 @@ extension TiebaFeedRowView {
     }
   }
 
-  /// 标题串：「精品」前缀段按色板的 warning 补色（模型只存文案，换主题即变）。
+  /// 标题串：精品徽章按当前色板重建（位图内绘 4pt 微圆角实底，style.txt 第 8 条）。
   /// static：makeRuns 抽成静态纯函数后这里不能再读实例的 palette（预取路径没有实例）。
   private static func titleAttributed(
     _ attributed: NSAttributedString,
-    prefix: String?,
+    model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette
   ) -> NSAttributedString {
-    guard let prefix, !prefix.isEmpty, attributed.length >= (prefix as NSString).length else {
+    guard let badgeText = model.titleBadgeText, !badgeText.isEmpty else {
       return attributed
     }
-    let colored = NSMutableAttributedString(attributedString: attributed)
-    colored.addAttribute(
-      .foregroundColor,
-      value: palette.warning,
-      range: NSRange(location: 0, length: (prefix as NSString).length)
-    )
-    return colored
+    let fonts = model.geometry.fonts
+    let lineHeights = model.geometry.lineHeights
+    let composed = NSMutableAttributedString()
+    composed.append(TiebaFeedRowLayout.microBadge(
+      text: badgeText,
+      color: palette.warning,
+      font: fonts.title,
+      lineHeight: lineHeights.title
+    ))
+    composed.append(TiebaFeedRowLayout.makeAttributed(
+      text: " ",
+      font: fonts.title,
+      color: .label,
+      lineHeight: lineHeights.title
+    ))
+    composed.append(TiebaFeedRowLayout.makeAttributed(
+      text: model.titleText,
+      font: fonts.title,
+      color: .label,
+      lineHeight: lineHeights.title
+    ))
+    return composed
   }
 
   private func ensureStripItems(count: Int) {
@@ -588,7 +592,7 @@ extension TiebaFeedRowView {
       stripItems[index].loadDisplay(
         url: media.url,
         targetSize: frames[index].size,
-        cornerRadius: 0,
+        cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
         scale: scale
       )
     }

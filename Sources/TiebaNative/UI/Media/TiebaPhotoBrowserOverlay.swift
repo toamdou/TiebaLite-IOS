@@ -57,9 +57,6 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   private var totalItems = 0
   private var heightConstraint: NSLayoutConstraint?
   private var topPaddingConstraint: NSLayoutConstraint?
-  /// chrome 显隐的**可中断 + 可合并**转场（ControlledTransition 的首个落点，见 setVisible）。
-  private var visibilityTransition: TiebaControlledTransition?
-  private var visibilityProgress: TiebaDisplayLinkAnimator?
 
   init(title: String?) {
     self.title = title
@@ -248,12 +245,9 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
 
   // MARK: 显隐 / 动作
 
-  /// chrome 显隐：**可中断 + 可合并**的转场（ControlledTransition 的首个落点）。
-  /// 改前症状：每次切换都是一段独立的 UIView 动画；连点（tap-tap-tap 切显隐）时后一段从自己的
-  /// 起点重播曲线，与前一段「抢动画」，中间有一下顿挫，且两段之间没有语义接续。
-  /// 改后行为：新一段 merge 掉上一段未完成的属性，并从**当前呈现值**续跑
-  /// （以 layer.presentation() 为起点），全程只有一条曲线，随时可被下一次切换打断。
-  /// 时长/曲线与旧值同形：0.2s + easeInOut 的贝塞尔控制点 (0.42, 0, 0.58, 1)。
+  /// chrome 显隐：系统 UIView 动画淡入/淡出（原 ControlledTransition 已删除，改用系统原生）。
+  /// 时长与曲线与旧值同形：0.2s + easeInOut。`beginFromCurrentState` 保证连点时从当前呈现值
+  /// 续跑，不会跳回 0/1 再重播；`allowUserInteraction` 让动画期间仍可点按。
   func setVisible(_ visible: Bool, animated: Bool) {
     isUserInteractionEnabled = visible
     // C5（按报告给的 scale + alpha 近似，**不引私有 CAFilter**）：保存/分享两枚圆钮从"略小 +
@@ -265,42 +259,15 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     }
     let target: CGFloat = visible ? 1 : 0
     guard animated else {
-      visibilityProgress?.invalidate()
-      visibilityProgress = nil
-      visibilityTransition = nil
       alpha = target
       return
     }
-    let duration = TiebaAnimationDuration.tapFeedback
-    // [按上游调曲线] 改前 curve: .custom(0.42, 0, 0.58, 1)（标准 easeInOut）—— 起步与收尾一样"平"。
-    // 改后 curve: .spring —— 引擎的 .spring 在 iOS 26 上就是那颗系统弹簧（mass 1 / stiffness 555.027 /
-    // damping 47.118，ζ = 1.000 临界阻尼，出处见 TiebaMotionSpec.Spring.ios26Mass）。
-    // 手感变化：**起步更快、尾巴更长** —— chrome 像是"先亮起来再落定"，而不是匀速淡出；
-    // 因为 ζ 恰好 = 1.000，**不会过冲**（透明度也不会越过 1 再回来）。
-    // 可中断/可合并的语义一字未改：走的仍是 TiebaControlledTransition（本段注释上面那 4 行说的性质全部保留）。
-    let transition = TiebaControlledTransition(
-      duration: duration,
-      curve: .spring,
-      interactive: true
-    )
-    transition.animator.updateAlpha(layer: layer, alpha: target, completion: nil)
-    if let previous = visibilityTransition {
-      // 顺序要紧：先登记新属性、再 merge —— merge 逐条比对「同 layer + 同 keyPath」的属性，
-      // 新表为空时它什么也取消不掉。forceRestart：连点以新目标为准，旧段就地作废。
-      transition.merge(with: previous, forceRestart: true)
-    }
-    visibilityTransition = transition
-    visibilityProgress?.invalidate()
-    visibilityProgress = TiebaDisplayLinkAnimator(
-      duration: duration,
-      from: 0.0,
-      to: 1.0,
-      update: { [weak transition] progress in
-        transition?.animator.setAnimationProgress(progress)
-      },
-      completion: { [weak transition] in
-        transition?.animator.finishAnimation()
-      }
+    UIView.animate(
+      withDuration: TiebaAnimationDuration.tapFeedback,
+      delay: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
+      animations: { self.alpha = target },
+      completion: nil
     )
   }
 

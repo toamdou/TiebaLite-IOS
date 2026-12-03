@@ -572,7 +572,7 @@ public final class TiebaKindListContentView: UIView {
 
   private let prefetcher = TiebaNuke.makePrefetcher()
 
-  /// 甩动闸门：高速滑动期间不启动预取（见 prefetchItemsAt）。
+  /// 甩动闸门：**高速甩动**期间暂停/停止预取（P0-1；见 isScrollInteractionActive / setFlinging）。
   private var isFlinging = false
   /// 判定"甩起来了"的竖直速度阈值（pt/s）。取高值：正常拖动/慢滑不受影响，
   /// 只有真甩动（每秒掠过好几行）才闸。
@@ -614,9 +614,18 @@ public final class TiebaKindListContentView: UIView {
   private var deferredPrefetchIndexes: Set<Int> = []
   private var prefetchFlushScheduled = false
 
-  /// 触摸/拖拽/惯性窗口内一律不做主线程 TextKit 补测、不做新预取。
-  private var isScrollInteractionActive: Bool {
+  /// 触摸/拖拽/惯性窗口：主线程 TextKit 补测、几何失效、入场动画的让位口径。
+  /// **不再用于预取闸门**（P0-1：旧口径 dragging/decelerating 就 stopPrefetching，
+  /// 滚动期预取几乎永远执行不到，预取命中率归零）。
+  private var isTouchInteractionActive: Bool {
     collectionView.isDragging || collectionView.isDecelerating || collectionView.isTracking
+  }
+
+  /// 预取闸门（P0-1）：只有**高速甩动**（isFlinging，或平滑速度超过阈值）才暂停/停止预取；
+  /// 慢速跟手拖拽与减速期一律放行，让 Nuke 预取器自身的低优先级并发限流控压。
+  private var isScrollInteractionActive: Bool {
+    guard isTouchInteractionActive else { return false }
+    return isFlinging || abs(smoothedScrollVelocityY) > Self.flingVelocityThreshold
   }
 
   // MARK: 几何失效事务队
@@ -628,7 +637,7 @@ public final class TiebaKindListContentView: UIView {
   private lazy var geometryInvalidations = TiebaGeometryInvalidationQueue(
     apply: { [weak self] rebuild in
       guard let self else { return }
-      if self.isScrollInteractionActive {
+      if self.isTouchInteractionActive {
         self.deferredGeometryInvalidationPending = true
         self.deferredGeometryNeedsRebuild = self.deferredGeometryNeedsRebuild || rebuild
         return
@@ -753,7 +762,7 @@ public final class TiebaKindListContentView: UIView {
   /// 首屏入场只在上屏、非滚动、非 Reduce Motion、非低电量时启动；
   /// 其他情况保持终态，不创建一次性 CAAnimation。
   private var canPlayEntranceAnimation: Bool {
-    guard entrancePending, isScrollInteractionActive == false, window != nil else { return false }
+    guard entrancePending, isTouchInteractionActive == false, window != nil else { return false }
     guard UIAccessibility.isReduceMotionEnabled == false else { return false }
     return ProcessInfo.processInfo.isLowPowerModeEnabled == false
   }
@@ -842,10 +851,17 @@ public final class TiebaKindListContentView: UIView {
 
   // MARK: 初始化
 
+  /// 外观档订阅句柄（RAII：释放即注销）。
+  private var appearanceObservation: TiebaPreferenceObservation?
+  /// VoiceOver 开关通知句柄。
+  /// deinit（nonisolated）要移除观察者；NSObjectProtocol 不可跨隔离传递。
+  private nonisolated(unsafe) var voiceOverStatusObserver: NSObjectProtocol?
+
   public override init(frame: CGRect) {
     super.init(frame: frame)
-    isOpaque = false
-    backgroundColor = .clear
+    // [Alpha 混合] 扁平档：容器与 collectionView 都铺满不透明系统底，声明不透明
+    // 省掉每层 alpha 混合；卡片档保持透明（圆角卡之间的 grouped 页底要透出来）。
+    applyFlatSurface()
     clipsToBounds = true
 
     addSubview(collectionView)
@@ -867,6 +883,58 @@ public final class TiebaKindListContentView: UIView {
     refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
     refreshControl.tintColor = palette.base.primary
     collectionView.refreshControl = refreshControl
+
+    // 外观档（卡片 ↔ 扁平）切换：整表重配走的是同一批 cell/行实例，行视图的
+    // isOpaque / 行底色不会随配置自动回退 —— 由列表容器统一监听一次、重刷自身
+    // 与在屏行（避免每行各挂一套样式监听）。
+    appearanceObservation = TiebaPreferenceChange.observe(key: TiebaListAppearance.key) { [weak self] in
+      self?.refreshVisibleRowsSurface()
+    }
+    // VoiceOver 开关会让每行的无障碍停靠点拆分方式变化：此前每行各挂一条通知、
+    // 各自承担一次主队列回调；改为容器统一监听后只分发给在屏行，语义不变。
+    voiceOverStatusObserver = NotificationCenter.default.addObserver(
+      forName: UIAccessibility.voiceOverStatusDidChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      self?.refreshVisibleRowsAccessibilityLayout()
+    }
+  }
+
+  // MARK: - 外观/无障碍批量刷新
+
+  /// [Alpha 混合] 按当前外观档重设容器底色与不透明声明（幂等，不触发测量）。
+  private func applyFlatSurface() {
+    let flat = TiebaListAppearance.isFlat
+    isOpaque = flat
+    backgroundColor = flat ? .systemBackground : .clear
+    collectionView.isOpaque = flat
+    collectionView.backgroundColor = flat ? .systemBackground : .clear
+  }
+
+  /// 外观档切换后：重刷容器与在屏行的不透明声明（行视图按 cell 内容层直接查找）。
+  private func refreshVisibleRowsSurface() {
+    applyFlatSurface()
+    for cell in collectionView.visibleCells {
+      for case let row as TiebaFeedRowView in cell.contentView.subviews {
+        row.refreshFlatSurface()
+      }
+      for case let row as TiebaPostRowView in cell.contentView.subviews {
+        row.refreshFlatSurface()
+      }
+    }
+  }
+
+  /// VoiceOver 开关后：通知在屏行按新开关状态重排队内无障碍元素。
+  private func refreshVisibleRowsAccessibilityLayout() {
+    for cell in collectionView.visibleCells {
+      for case let row as TiebaFeedRowView in cell.contentView.subviews {
+        row.refreshAccessibilityLayoutForVoiceOverChange()
+      }
+      for case let row as TiebaPostRowView in cell.contentView.subviews {
+        row.refreshForVoiceOverStatusChange()
+      }
+    }
   }
 
   required init?(coder: NSCoder) {
@@ -874,7 +942,12 @@ public final class TiebaKindListContentView: UIView {
   }
 
   deinit {
+    if let voiceOverStatusObserver {
+      NotificationCenter.default.removeObserver(voiceOverStatusObserver)
+    }
     prefetcher.stopPrefetching()
+    // P2：延迟预取表随列表一起清掉，不把行下标残留在即将析构的 Set 里。
+    deferredPrefetchIndexes.removeAll()
     // 销毁即交还保活位（否则 pin 表会留下永不再显示的页键，等于把 LRU 预算漏掉）。
     TiebaRowPagePins.shared.unpin(pageKey)
   }
@@ -1099,7 +1172,7 @@ public final class TiebaKindListContentView: UIView {
   private func frameHeights(width: CGFloat, count: Int) -> [CGFloat] {
     guard count > 0 else { return [] }
     let window = syncRemeasureWindow(count: count)
-    let allowsSync = !isScrollInteractionActive
+    let allowsSync = !isTouchInteractionActive
 
     func markNonAuthoritativeVisible(_ authoritative: [Bool]) {
       guard allowsSync == false else { return }
@@ -1635,7 +1708,10 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     forItemAt indexPath: IndexPath
   ) {
     updateVisibleRange()
-    updateReachEnd()
+    // P1-5：willDisplay 不再重建触底闸门，统一走 updateReachEndDuringScroll 的缓存口径
+    // （旧的 updateReachEnd() 每个新 cell 都重读 contentSize/inset，且绕过了逐帧热路径的
+    // armed 节流语义，容易在回填/追加页后重复触发 reachEnd）。
+    updateReachEndDuringScroll(collectionView)
     endEntranceBatch()
   }
 
@@ -1654,7 +1730,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     smoothedScrollVelocityY = 0
     lastFlingEvaluationTime = 0
     updateScrollGate(dragging: true, decelerating: false)
-    prefetcher.stopPrefetching()
+    // P0-1：拖拽开始不再无条件 stopPrefetching —— 是否暂停交给高速甩动闸门
+    // （sampleScrollVelocity → setFlinging）。慢速跟手拖拽期仍允许 flush 预取。
     onScrollEmitPending = false
     deliverOnScroll(scrollView, force: true)
     updateReachEnd()
@@ -1674,14 +1751,14 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// 按 `contentOffset` 估出**滚动方向前方** 500pt 里的行，交给位图预热。
   ///
   /// 三个判据，缺一不可：
-  ///   ① `!isDragging` —— 手指按住拖动时主线程最忙（手势、吸合、上拉判定全在这一拍），
-  ///      让位。**惯性滑行期放行**：那正是新行涌进来、最需要提前量的窗口，
-  ///      旧代码在这里用 `isScrollInteractionActive == false` 把惯性期也一起挡掉了。
+  ///   ① `isScrollInteractionActive == false`（P0-1：仅高速甩动期让位）—— 高速甩动时
+  ///      主线程最忙，且 500pt 前方窗口几帧就被掠过，预热性价比低；慢速跟手拖拽与
+  ///      低速减速期放行，那正是新行涌进来、最需要提前量的窗口。
   ///   ② 0.1s 节流 —— `scrollViewDidScroll` 每帧都来，不节流等于每帧算一次布局。
   ///   ③ 在屏 + 有页键 —— 离屏预热是纯浪费（缓存还会被 byteBudget 挤掉）。
   private func prewarmAheadDuringScroll(_ scrollView: UIScrollView) {
     guard pageKey.isEmpty == false, tiebaIsOnScreen else { return }
-    guard scrollView.isDragging == false else { return }
+    guard isScrollInteractionActive == false else { return }
     let now = CACurrentMediaTime()
     guard now - lastAheadPrewarmTime >= Self.aheadPrewarmInterval else { return }
     lastAheadPrewarmTime = now
@@ -1821,15 +1898,19 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     lastGateDragging = dragging
     lastGateDecelerating = decelerating
     TiebaFeedScrollGate.shared.update(isDragging: dragging, isDecelerating: decelerating)
-    if dragging || decelerating {
-      prefetcher.stopPrefetching()
-    }
+    // P0-1：不再在 dragging/decelerating 时停预取（旧行为让滚动期预取形同虚设）。
+    // 只有高速甩动才暂停/停止，见 isScrollInteractionActive 与 setFlinging。
   }
 
   private func setFlinging(_ value: Bool) {
     guard value != isFlinging else { return }
     isFlinging = value
-    guard value == false else { return }
+    if value {
+      // 高速甩动：暂停在途预取，别让「预取 → 建任务/解码」的同步头段抢主线程；
+      // 闸门落下（setFlinging(false)）后立刻补一轮可见窗预取。
+      prefetcher.stopPrefetching()
+      return
+    }
     prefetchVisibleWindow()
   }
 
@@ -1874,7 +1955,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.scrollSettleWorkScheduled = false
-      guard self.isScrollInteractionActive == false else { return }
+      guard self.isTouchInteractionActive == false else { return }
       if self.deferredGeometryInvalidationPending {
         self.deferredGeometryInvalidationPending = false
         let rebuild = self.deferredGeometryNeedsRebuild
@@ -1894,7 +1975,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   }
 
   /// 放闸/停稳后只把当前可见窗口排进下一 runloop 的预取队；真正启动统一由
-  /// schedulePrefetchFlush 在非滚动窗口执行。
+  /// schedulePrefetchFlush 在「非高速甩动」窗口执行（慢速拖拽/减速期也放行，见 P0-1）。
   private func prefetchVisibleWindow() {
     guard pageKey.isEmpty == false, tiebaIsOnScreen else { return }
     enqueueDeferredPrefetch(collectionView.indexPathsForVisibleItems)
@@ -1952,8 +2033,9 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
 extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   public func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
     // 不在 prefetch 回调里直接启动 Nuke/位图烘制：先入有界队列，下一 runloop
-    // 且必须已经离开 tracking/decelerating 才真正执行。高刷甩动时主线程不再被
-    // "预取 → 解码/建任务"的同步头段打断。
+    // 且**不在高速甩动**时才真正执行（P0-1：慢速跟手拖拽/减速期放行，交给 Nuke
+    // 预取器自身的低优并发限流）。只有真甩动时主线程才不被"预取 → 解码/建任务"的
+    // 同步头段打断。
     enqueueDeferredPrefetch(indexPaths)
   }
 
@@ -1978,12 +2060,14 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       self.prefetchFlushScheduled = false
+      // P0-1：闸门口径 = 仅高速甩动；慢速拖拽/减速期放行。
       guard self.isScrollInteractionActive == false, self.tiebaIsOnScreen else { return }
       self.flushDeferredPrefetch()
     }
   }
 
   private func flushDeferredPrefetch() {
+    // P0-1：只有高速甩动期才压住；慢速拖拽/减速期放行（Nuke 自身低优并发限流兜底）。
     guard pageKey.isEmpty == false, tiebaIsOnScreen, isScrollInteractionActive == false else {
       return
     }
@@ -2013,39 +2097,24 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   /// 位图预热（只写缓存、不 attach）。窗口硬上限 16 行；同键在途直接跳过，
   /// 避免 prefetch 回调反复为同一行重建 runs 与 Job。
   ///
-  /// 闸门从「非滚动」放宽到「非拖动」：惯性滑行期允许预热，那正是新行涌进来的窗口。
-  /// 拖动中仍然让位 —— 那一拍主线程在跑手势、吸合与上拉判定。
+  /// 闸门从「非滚动」放宽到「非高速甩动」（P0-1）：慢速拖拽/减速期也允许预热，
+  /// 那正是新行涌进来的窗口；只有真甩动才让位。
   private func prewarmFeedBitmaps(at indexPaths: [IndexPath]) {
-    guard pageKey.isEmpty == false, collectionView.isDragging == false else { return }
+    guard pageKey.isEmpty == false, isScrollInteractionActive == false else { return }
     let traits = traitCollection
-    let scale = max(traits.displayScale, 1)
-    let styleRaw = traits.userInterfaceStyle.rawValue
     let palette = self.palette.base
-    let paletteFingerprint = palette.bitmapFingerprint(in: traits)
     for path in indexPaths.prefix(Self.maxBitmapPrewarmRows) {
       guard kind(at: path.item, pageKey: pageKey) == .feed else { continue }
       guard let model = feedModel(at: path.item), model.isTopBanner == false else { continue }
-      let size = model.plan.cardFrame.size
-      let key = TiebaFeedBitmapKey(
-        model: ObjectIdentifier(model),
-        size: size,
-        scale: scale,
-        styleRaw: styleRaw,
-        paletteFingerprint: paletteFingerprint
-      )
-      guard TiebaFeedBitmapStore.shared.isCachedOrPending(key) == false else { continue }
-      let job = TiebaFeedBitmapJob(
-        key: key,
-        runs: TiebaFeedRowView.makeRuns(
-          model: model,
-          palette: palette,
-          quoteVisible: TiebaFeedRowView.isQuoteVisible(model: model)
-        ),
-        size: size,
-        scale: scale,
-        opaque: false,
+      // P0-2 跨域契约：必须走画布同源入口（键 = 文字画布尺寸/裁剪后的 runs），
+      // 否则预热的键与可见画布键不一致，永不命中。
+      guard let job = TiebaFeedRowView.makeTextBitmapJob(
+        model: model,
+        palette: palette,
+        traits: traits,
         epoch: 0
-      )
+      ) else { continue }
+      guard TiebaFeedBitmapStore.shared.isCachedOrPending(job.key) == false else { continue }
       TiebaFeedBitmapStore.shared.prewarm(job, traits: traits, model: model)
     }
   }
@@ -2116,7 +2185,11 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
             // **只预取初始窗口**（可见 + 2 格，口径同 TiebaFeedRowView.extendStripLoadWindow）：
             // 展示侧已经改成懒加载，这里若仍预取全部 9 张，等于把省下的解码又做了一遍。
             // 网格没有横向滚动，stripPrefetchRange 会把 6 格全算进窗口，正好一次取完。
-            let cellRadius: CGFloat = row.mediaIsGrid ? TiebaPostRowLayout.imageRadius : 0
+            // 圆角必须与展示侧同值：展示侧（TiebaFeedRowView+Configure）网格/横滑带/单图
+            // 统一用 TiebaFeedRowLayout.cardMediaCornerRadius（扁平档 = mediaCornerRadius = 10，
+            // 卡片档 = 与外卡面同心）。旧值 grid=TiebaPostRowLayout.imageRadius、strip=0
+            // 都与展示侧不同 ⇒ 处理器不同 ⇒ 缓存键不同 ⇒ 这一趟预取白做。
+            let cellRadius = TiebaFeedRowLayout.cardMediaCornerRadius
             for index in stripPrefetchRange(row) {
               let media = row.media[index]
               appendDisplay(
@@ -2130,14 +2203,15 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
             // ⇒ 两键永不相等：预取整趟「下载→解码→fill 裁切→烘焙」白做，fill 位图还以展示永不
             // 查询的键塞进内存缓存。旧注释自称「同参数 ⇒ 同缓存键」，与实现相反。
             // 改后行为：单图支按 fit 档预取，尺寸取与展示侧**同一来源** row.bodyColumnWidth，
-            // 圆角同为 16 ⇒ 处理器与缓存键都与展示侧一致。
+            // 圆角同为展示侧的 TiebaFeedRowLayout.cardMediaCornerRadius（旧值 cardRadius 与
+            // 展示侧不一致 ⇒ 处理器/缓存键不一致 ⇒ 预取整趟白做）。
             let columnWidth = row.bodyColumnWidth
             let height = row.singleMediaHeight ?? 0
             if let url = row.media.first?.url, height > 0 {
               appendDisplay(
                 url,
                 size: CGSize(width: columnWidth, height: height),
-                radius: TiebaListAppearance.cardRadius,
+                radius: TiebaFeedRowLayout.cardMediaCornerRadius,
                 fit: false
               )
             } else {

@@ -193,6 +193,76 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
   }
 }
 
+// MARK: - 列表显示档处理器（保留完整构图）
+
+/// 列表显示档：**保留完整构图**的短边下采样（aspectFill 缩放、不裁切）。
+///
+/// 背景（2026-12-03 用户报"点开图片先放大被裁切的缩略图，完整图到了四周突然
+/// 多出来"）：`ImageProcessors.Resize(crop: true)` 的产物是"视图框形状"的位图
+/// （横图上下/左右被物理裁掉）。作为列表显示没问题，但同一张位图还会被查看器
+/// 转场当成首帧（`TiebaPhotoBrowserSession.installSourceThumbnail`）：缩放动画的
+/// 终点按图片真实比例落位，起手却是裁切比例 → 完整图到达时几何和内容一起跳。
+///
+/// 改法：按**短边**下采样、保留整张图（aspectFill + crop:false），列表视图仍是
+/// `.scaleAspectFill`，视觉与原先逐像素一致，但位图里带着完整构图，转场可复用。
+///
+/// 极端长图兜底：原始宽高比 > 3（横）或 < 1/3（竖）时，完整构图位图的像素量会
+/// 成倍于视图框（1:4 竖图 = 4×），列表滚动时解码/纹理上传被成倍放大，这类图退回
+/// `crop: true`。转场侧一旦发现源位图比例与条目真实宽高不符，会另取完整构图缩略图
+/// （见 `TiebaPhotoBrowserSession.installSourceThumbnail`），不会拿裁切位图当 zoom 图。
+struct TiebaAspectPreservingDisplayResize: ImageProcessing {
+  /// 保留完整构图的宽高比上界：超出（> N 或 < 1/N）视为极端长图，退回裁切。
+  static let maximumAspectRatio: CGFloat = 3
+
+  private let pixelSize: CGSize
+  private let fullComposition: ImageProcessors.Resize
+  private let cropped: ImageProcessors.Resize
+
+  init(pixelSize: CGSize) {
+    let size = CGSize(
+      width: max(pixelSize.width.rounded(), 1),
+      height: max(pixelSize.height.rounded(), 1)
+    )
+    self.pixelSize = size
+    // 必须允许放大：位图按短边=视图框短边落位，小图由视图放大（与原 crop 口径一致）。
+    fullComposition = ImageProcessors.Resize(
+      size: size,
+      unit: .pixels,
+      contentMode: .aspectFill,
+      crop: false,
+      upscale: true
+    )
+    cropped = ImageProcessors.Resize(
+      size: size,
+      unit: .pixels,
+      contentMode: .aspectFill,
+      crop: true,
+      upscale: true
+    )
+  }
+
+  /// 解码后的图（`UIImage.size` 在 Nuke 解码产物里 = 像素尺寸，scale 恒 1）比例
+  /// 是否极端。取不到尺寸时按"正常"处理（保留完整构图，宁可多占内存不裁构图）。
+  func isExtremeAspectRatio(_ size: CGSize) -> Bool {
+    guard size.width > 0, size.height > 0 else { return false }
+    let ratio = size.width / size.height
+    return ratio > Self.maximumAspectRatio || ratio < 1 / Self.maximumAspectRatio
+  }
+
+  func process(_ image: PlatformImage) -> PlatformImage? {
+    isExtremeAspectRatio(image.size)
+      ? cropped.process(image)
+      : fullComposition.process(image)
+  }
+
+  /// 缓存键：绑定像素尺寸 + 阈值版本。两个分支共用同一个键是安全的——同一张图
+  /// 在同一组参数下走哪条分支由图片自身比例唯一决定；阈值变了改版本号即可
+  /// （内存缓存随进程重启清空，DataCache 只存原始字节，不会留下旧产物）。
+  var identifier: String {
+    "com.tiebalite.display.aspect-preserving.w\(Int(pixelSize.width))h\(Int(pixelSize.height)).ratio\(Int(Self.maximumAspectRatio))"
+  }
+}
+
 // MARK: - TiebaNuke
 
 public enum TiebaNuke {
@@ -258,20 +328,32 @@ public enum TiebaNuke {
 
   // MARK: 共享管线（全 App 唯一）
 
+  /// 图片请求共用的 DataLoader（管线与 GIF 探测共用同一个 URLSession 连接池）。
+  ///
+  /// [B6] GIF 探测原来自己开一个 `URLSessionConfiguration.ephemeral` 会话：那是
+  /// 独立连接池 + 空 TLS 缓存，首屏每张动图判定都要重做 TLS 握手，与图片下载抢
+  /// 带宽（perf.txt 第 147–167 行）。改由这里统一建一条，`pipeline` 与探测共用：
+  /// 同 host 复用已建立的 HTTP/2 连接与 TLS session ticket。
+  private static let sharedImageDataLoader: DataLoader = makeHeaderInjectingDataLoader()
+
   /// 全 App 共享管线：Referer 注入 + 内存/磁盘上限对齐旧设置。
   ///
   /// 结构（均有文档依据）：
   /// - 磁盘层用 DataCache（cache-layers.md「Aggressive Disk Cache」）：
-  ///   忽略 Cache-Control 的持久 LRU；`dataCachePolicy = .storeAll`：带处理器的
-  ///   请求同时存处理后的图与**原始字节**，保存/分享的无处理器 loadData 才能
-  ///   命中展示请求落下的原图数据（`.automatic` 只给无处理器请求存原始字节，
-  ///   保存路径必然二次全量下载，2026-09-13 修复）。上限 400MB 仍然生效。
+  ///   忽略 Cache-Control 的持久 LRU；`dataCachePolicy = .storeOriginalData`：
+  ///   只存服务端下发的**原始字节**（对无处理器/有处理器的请求都存），保存/分享
+  ///   的无处理器 loadData 因此仍能命中展示请求落下的原图数据（`.automatic` 只给
+  ///   无处理器请求存原始字节，保存路径必然二次全量下载，2026-09-13 修复）。
+  ///   [B6] 从 `.storeAll` 改到 `.storeOriginalData`：后者**不再**把处理器产物
+  ///   （Resize / RoundedCorners 后的解码图）重新编码写盘——Nuke 对处理请求只
+  ///   做 `storeEncodedImage=false`，省掉每张图一次 CPU 编码 + 一份更大的 PNG。
+  ///   上限 400MB 仍然生效。
   /// - 手动启用 DataCache 时必须关掉原生 URLCache（cache-layers.md 明确要求），
   ///   这里由 makeHeaderInjectingDataLoader() 里 `urlCache = nil` 完成。
   /// - 内存层 ImageCache 存**已解码**位图（performance-guide），所以必须配
   ///   合 resizeProcessor 做目标尺寸下采样，不能全尺寸解码。
   public static let pipeline: ImagePipeline = {
-    let dataLoader = makeHeaderInjectingDataLoader()
+    let dataLoader = sharedImageDataLoader
     let imageCache = ImageCache(
       costLimit: memoryLimitBytes(forDiskBytes: defaultDiskLimitBytes),
       countLimit: defaultMemoryCountLimit
@@ -285,7 +367,8 @@ public enum TiebaNuke {
     var configuration = ImagePipeline.Configuration(dataLoader: dataLoader)
     configuration.dataCache = dataCache
     configuration.imageCache = imageCache
-    configuration.dataCachePolicy = .storeAll
+    // [B6] 见上方 pipeline 注释：只存原始字节，不再把处理器产物编码写盘。
+    configuration.dataCachePolicy = .storeOriginalData
     // 渐进式解码保持关闭：旧 expo-image 路径没有此行为，列表滚动优先省 CPU。
     configuration.isProgressiveDecodingEnabled = false
 
@@ -385,13 +468,25 @@ public enum TiebaNuke {
   /// 会被解成远超方框的位图。
   public enum Mode { case fill, fit }
 
-  /// 显示档处理器（aspectFill 视图专用）：按视图**精确显示尺寸**下采样（cover
-  /// 裁切）并把圆角烘焙进位图。两件事各自都是一次修正：
-  ///   1. 旧口径是"正方形上界 + crop:false"，横图/长图会被解成远超显示尺寸的
-  ///      位图（长图可达 4 倍像素），滚动时新图的解码与纹理上传成倍放大；
-  ///   2. 圆角烘焙后显示层不必再 masksToBounds，每帧一次离屏合成随之消失。
-  /// 视图侧因此只需 contentMode = .scaleAspectFill（与裁切后的位图逐像素等价），
-  /// contentMode = .scaleAspectFit 的视图不要用这个处理器（会被裁掉留白）。
+  /// 显示档处理器（aspectFill 视图专用）：按视图**精确显示尺寸**下采样，**保留完整
+  /// 构图**（aspectFill 缩放、crop:false，按短边对齐视图框）。只做这一件事：
+  ///   - 旧口径是"正方形上界 + crop:false"，横图/长图会被解成远超显示尺寸的
+  ///     位图（长图可达 4 倍像素），滚动时新图的解码与纹理上传成倍放大；
+  ///   - 12-03 起又去掉了 `crop: true`：裁切位图会被查看器转场当首帧，导致"先放大
+  ///     裁切图、完整图到了四周突然多出来"。现在位图 = 整张图按短边下采样，列表
+  ///     视图 `.scaleAspectFill` 只显示其中可见部分（视觉与原先逐像素一致），
+  ///     但转场可以复用完整构图。极端长图兜底见 `TiebaAspectPreservingDisplayResize`。
+  ///
+  /// [B6] 圆角不再烘焙进位图。原来在 resize 之后串一个 `ImageProcessors.RoundedCorners`：
+  ///   1. 它要 CPU 重绘整张位图（每张图一次）——Nuke 的处理器流水线是串行的，
+  ///      首屏十几张图叠起来非常可观（perf.txt 第 147–167 行）；
+  ///   2. 它把处理器链的缓存键带上圆角参数：列表预取用一套圆角、展示/进帖用另一套
+  ///      时键就对不上（预取白做）；而且圆角属于**视图层**的事，不该进图片缓存键。
+  /// 圆角改由视图层做（layer.cornerRadius + clipsToBounds，GPU 合成，无 CPU 重绘，
+  /// 这也是 D1 队接线的前提）。`cornerRadius` 参数为源码兼容保留、不再参与处理：
+  /// 调用方按现签名传值即可，传 0 与不传等价。
+  /// 视图侧只用 contentMode = .scaleAspectFill（可见区域与原先裁切位图逐像素等价）；
+  /// aspectFit 视图不要用这个处理器（会被 .scaleAspectFill 裁掉可见部分）。
   public static func displayProcessor(
     targetSize: CGSize,
     cornerRadius: CGFloat,
@@ -401,28 +496,15 @@ public enum TiebaNuke {
       width: max((targetSize.width * scale).rounded(), 1),
       height: max((targetSize.height * scale).rounded(), 1)
     )
-    let resize = ImageProcessors.Resize(
-      size: pixel,
-      unit: .pixels,
-      contentMode: .aspectFill,
-      crop: true,
-      // 允许放大：位图必须与显示框**逐像素同尺寸**，否则烘焙的圆角会随视图的
-      // 二次缩放被放大（小图尤其明显）。小图本来就要被视图放大，这里只是提前做。
-      upscale: true
-    )
-    guard cornerRadius > 0.5 else { return resize }
-    return ImageProcessors.Composition([
-      resize,
-      ImageProcessors.RoundedCorners(radius: cornerRadius * scale, unit: .pixels),
-    ])
+    return TiebaAspectPreservingDisplayResize(pixelSize: pixel)
   }
 
-  /// 单图 fit 显示档处理器（aspectFit 视图专用）：fit 缩放到视图**像素**尺寸 +
-  /// 圆角烘焙进位图。fit 产物 = 视图内的可见图矩形（长边贴边、短边留白），
-  /// 圆角在该矩形上生效；视图侧 contentMode = .scaleAspectFit 居中显示即与
-  /// 「clipsToBounds 圆角」逐像素等价，而每帧一次的离屏合成随之消失。
-  /// upscale: true 与 displayProcessor 同理——位图必须贴住显示像素，否则烘焙
-  /// 的圆角随视图的二次放大被放大（小图尤其明显）。
+  /// 单图 fit 显示档处理器（aspectFit 视图专用）：fit 缩放到视图**像素**尺寸。
+  /// 产物 = 视图内的可见图矩形（长边贴边、短边留白），视图侧
+  /// contentMode = .scaleAspectFit 居中显示即逐像素等价。
+  ///
+  /// [B6] 与 displayProcessor 同口径：圆角从处理器链移除，交给视图层裁切；
+  /// `cornerRadius` 参数为源码兼容保留、不再参与处理。
   public static func fitDisplayProcessor(
     targetSize: CGSize,
     cornerRadius: CGFloat,
@@ -432,18 +514,13 @@ public enum TiebaNuke {
       width: max((targetSize.width * scale).rounded(), 1),
       height: max((targetSize.height * scale).rounded(), 1)
     )
-    let resize = ImageProcessors.Resize(
+    return ImageProcessors.Resize(
       size: pixel,
       unit: .pixels,
       contentMode: .aspectFit,
       crop: false,
       upscale: true
     )
-    guard cornerRadius > 0.5 else { return resize }
-    return ImageProcessors.Composition([
-      resize,
-      ImageProcessors.RoundedCorners(radius: cornerRadius * scale, unit: .pixels),
-    ])
   }
 
   /// 视图加载的 options 组装：全 App 只有这一处知道「哪条管线 + 哪个降采样处理器
@@ -555,10 +632,10 @@ public enum TiebaNuke {
     var request = URLRequest(url: url)
     request.httpMethod = "HEAD"
     request.networkServiceType = .responsiveData
+    request.timeoutInterval = probeTimeout
     request.setValue(referer, forHTTPHeaderField: "Referer")
-    guard let (_, response) = try? await sharedSession.data(for: request),
-          let http = response as? HTTPURLResponse else { return nil }
-    let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+    guard let reply = await probeReply(for: request) else { return nil }
+    let contentType = reply.contentType
     if contentType.contains("image/gif") {
       gifProbeResults.withLock { $0[url] = true }
       return true
@@ -601,26 +678,59 @@ public enum TiebaNuke {
   private static func sniffGIFMagic(_ url: URL) async -> Bool? {
     var request = URLRequest(url: url)
     request.networkServiceType = .responsiveData
+    request.timeoutInterval = probeTimeout
     request.setValue(referer, forHTTPHeaderField: "Referer")
     request.setValue("bytes=0-5", forHTTPHeaderField: "Range")
-    guard let (data, response) = try? await sharedSession.data(for: request),
-          let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
-    else { return nil }
-    return data.starts(with: [0x47, 0x49, 0x46, 0x38])
+    guard let reply = await probeReply(for: request),
+          (200..<300).contains(reply.statusCode) else { return nil }
+    return reply.data.starts(with: [0x47, 0x49, 0x46, 0x38])
   }
 
-  /// 带防盗链头的轻量会话：仅供 HEAD 判定（图片字节一律走 pipeline，别用它取图）。
-  private static let sharedSession: URLSession = {
-    let config = URLSessionConfiguration.ephemeral
-    config.urlCache = nil
-    config.requestCachePolicy = .reloadIgnoringLocalCacheData
-    config.waitsForConnectivity = true
-    config.timeoutIntervalForRequest = 20
-    config.timeoutIntervalForResource = 60
-    config.httpShouldUsePipelining = true
-    config.httpMaximumConnectionsPerHost = 3
-    return URLSession(configuration: config)
-  }()
+  /// 一次探测请求的原始回复。只留判定要用的三样：URLResponse 不跨隔离域传。
+  private struct ProbeReply: Sendable {
+    let statusCode: Int
+    let contentType: String
+    let data: Data
+  }
+
+  /// 单次探测请求的硬超时（秒）。
+  ///
+  /// [B6] 为什么不能只靠 URLSession 超时：探测复用图片管线的 DataLoader 会话，
+  /// 该会话 `waitsForConnectivity = true`（保全弱网下图片加载）——离线/网络切换时
+  /// 系统会把请求挂起等网络恢复，`timeoutIntervalForRequest` 不生效。没有硬超时
+  /// 的话，单飞表会一直挂着一个永不完成的 Task，之后同 URL 的探测全被它拖住。
+  /// 超时按"未知"（nil）返回、不缓存结论，下次重新探测。
+  private static let probeTimeout: TimeInterval = 8
+
+  /// 探测请求 + 硬超时竞速：先完成者胜，另一个取消（取消 async data(for:) 会连带
+  /// 取消底层 URLSessionTask，不会留下挂起的连接）。
+  private static func probeReply(for request: URLRequest) async -> ProbeReply? {
+    await withTaskGroup(of: ProbeReply?.self) { group in
+      group.addTask { await fetchProbeReply(request) }
+      group.addTask {
+        try? await Task.sleep(for: .seconds(probeTimeout))
+        return nil
+      }
+      let first = await group.next() ?? nil
+      group.cancelAll()
+      return first
+    }
+  }
+
+  /// 走图片管线自己的 URLSession（`sharedImageDataLoader.session`）：同 host 复用
+  /// HTTP/2 连接与 TLS session ticket，不再单开 ephemeral 会话做重复握手。
+  /// async `data(for:)` 是 task 级 completion 实现，不会触发会话级 data delegate
+  ///（Nuke 的 _DataLoader 只登记自己创建的 task，别的请求进来会被它 cancel），
+  /// 所以这里直接借用这个 session 是安全的。
+  private static func fetchProbeReply(_ request: URLRequest) async -> ProbeReply? {
+    guard let (data, response) = try? await sharedImageDataLoader.session.data(for: request),
+          let http = response as? HTTPURLResponse else { return nil }
+    return ProbeReply(
+      statusCode: http.statusCode,
+      contentType: (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased(),
+      data: data
+    )
+  }
 
   /// 在场字节嗅探（响应已经下载完时的零成本判定）：Nuke 默认解码器按内容识别
   /// GIF 并把原始字节挂到 container.data，处理器只替换 .image（ImageProcessing
@@ -649,7 +759,13 @@ public enum TiebaNuke {
       let didShrink = limit < dataCache.sizeLimit
       dataCache.sizeLimit = limit
       if didShrink {
-        dataCache.sweep()
+        // [B6] sweep() 是同步磁盘遍历（整目录 stat + 删超限文件，几百毫秒级）：
+        // 原来在调用线程直接跑，而调用点是「设置 → 最大缓存大小」滑块回调与启动
+        // 路径，都是主线程 → 每次缩容卡一帧。挪到后台 utility；DataCache 自身线程
+        // 安全（@unchecked Sendable），与其它线程的读写并发安全。
+        Task.detached(priority: .utility) {
+          dataCache.sweep()
+        }
       }
     }
     if let imageCache = pipeline.configuration.imageCache as? ImageCache {
@@ -659,10 +775,26 @@ public enum TiebaNuke {
     }
   }
 
+  /// 只清**内存**层（系统内存告警专用）：已解码位图 + GIF 探测结论，**不动磁盘缓存**。
+  ///
+  /// [B6] 为什么不复用 clearCaches()：`caches: [.all]` 会把 DataCache（默认上限
+  /// 400MB 的原始图字节）一起删掉——内存告警时磁盘里那份非但没占内存压力，删了
+  /// 还让用户回到列表时全部重新下载（perf.txt 第 147–167 行）。内存告警只该释放
+  /// 已解码位图（ImageCache）与探测字典这类真占内存的东西。
+  ///
+  /// 线程：nonisolated，ImageCache 与 TiebaMutex 自身线程安全，任意线程可调。
+  public static func clearMemoryCache() {
+    pipeline.cache.removeAll(caches: [.memory])
+    // GIF 探测结论是会话级字典（URL → Bool），数据量小但属纯内存态：内存告警时
+    // 一并释放；清掉后下次重新 HEAD 判定即可（结论本来就不落盘）。
+    gifProbeResults.withLock { $0.removeAll(keepingCapacity: false) }
+  }
+
   /// 只清 Nuke 的两层缓存（手动"清理缓存"/系统内存告警用）。
   ///
   /// ⚠️ 内存层是已解码位图，只删 Caches 目录清不到它，必须走这个调用释放
   /// （内存告警时不清会被 watchdog 强杀）。
+  /// ⚠️ 内存告警路径**不要**用它（会连磁盘原图缓存一起清），改用 `clearMemoryCache()`。
   public static func clearCaches() {
     pipeline.cache.removeAll(caches: [.all])
   }

@@ -141,5 +141,4 @@ public nonisolated enum TiebaAnimationFrameRate {
   //   - 各处纯淡入（TiebaSplashController / TiebaNavigator / TiebaSignService /
   //     TiebaPhotoBrowser）：本 API 的
   //     省电判据本身就拒（isPureFade），而且它们同样是 UIView.animate，拿不到动画对象。
-  //   - Hero 转场（TiebaHeroTransition.swift）：动画由 Hero 内部创建持有，外面够不着。
 }

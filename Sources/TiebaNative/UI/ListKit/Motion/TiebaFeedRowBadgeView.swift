@@ -18,20 +18,26 @@ final class TiebaFeedRowBadgeView: UIView {
     self.backgroundless = backgroundless
     iconWidth = systemImage == nil ? 0 : 10
     super.init(frame: .zero)
-    if backgroundless {
-      backgroundColor = .clear
-      // 阴影挂在 label 的层上：无底时白色文字需要暗描边才在浅图上可读
-      //（容器层加阴影会连同透明背景一起被过滤掉，只能逐字描）。
-      label.layer.shadowColor = UIColor.black.cgColor
-      label.layer.shadowOpacity = 0.8
-      label.layer.shadowRadius = 1.5
-      label.layer.shadowOffset = CGSize(width: 0, height: 0.5)
-    } else {
-      backgroundColor = tiebaBadgeBackground
-    }
-    label.text = text
-    label.font = .systemFont(ofSize: 11, weight: .semibold)
+    backgroundColor = backgroundless ? .clear : tiebaBadgeBackground
+    let font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+    label.font = font
     label.textColor = .white
+    if backgroundless {
+      // 无底（GIF 角标）时白色文字需要暗描边才在浅图上可读。旧实现给 label.layer
+      // 加 shadow 且没有 shadowPath —— CoreAnimation 每帧都要离屏模糊；改成富文本
+      // 描边（strokeWidth 负值 = 填充 + 描边），只光栅化一次、零离屏合成。
+      label.attributedText = NSAttributedString(
+        string: text,
+        attributes: [
+          .font: font,
+          .foregroundColor: UIColor.white,
+          .strokeColor: UIColor.black.withAlphaComponent(0.8),
+          .strokeWidth: -3,
+        ]
+      )
+    } else {
+      label.text = text
+    }
     addSubview(label)
     iconView.tintColor = .white
     iconView.contentMode = .scaleAspectFit

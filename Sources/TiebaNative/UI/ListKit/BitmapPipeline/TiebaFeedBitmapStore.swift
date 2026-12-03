@@ -32,6 +32,8 @@ public final class TiebaFeedBitmapStore {
     let image: CGImage
     let bytes: Int
     var lastUsed: UInt64
+    /// P0-3：预热档（epoch == 0）。预算紧张时**先淘汰预热**，保护用户正看着的可见行。
+    let prewarm: Bool
   }
 
   /// 位图预算（原实现的值，不动）。典型卡片（370×220pt @3x）
@@ -40,7 +42,17 @@ public final class TiebaFeedBitmapStore {
   public var byteBudget = 24 * 1024 * 1024
   /// 单张位图上限（原实现）：展开后的长文卡可以到一千多 pt 高（十几 MB），
   /// 存它会把预算挤空、还把别的卡挤掉。这类卡仍然一次画好，只是不进缓存。
+  /// P0-2 之后文字画布只覆盖文字区（典型 358×~300pt @3x ≈ 1.2–2.0MB），普通卡远低于
+  /// 这条线；只有「展开长文 + 引用」这种文字本身占满整卡的行还会触线 —— 它们本来就
+  /// 不该常驻缓存，所以上限保持 8MB 不动（避免把 2–4MB 的长文卡也误伤成永不命中）。
   public var maxEntryBytes = 8 * 1024 * 1024
+  /// P0-3：预热档单独的小预算。预热是「可能用到」，不能挤掉「正在用」的可见行。
+  /// 超预算先淘汰最久未用的预热位图；可见行走整体 byteBudget 的 LRU。
+  public var prewarmByteBudget = 8 * 1024 * 1024
+  /// 预热档条数上限（预热行很小，按条数兜底一次，防止极小位图刷屏）。
+  public var maxPrewarmEntries = 32
+  /// 在途预热请求上限：列表一批最多 16 个，再多的排队价值为零（baker 预热队列深度只有 4）。
+  public var maxPrewarmInFlight = 24
 
   private var entries: [Entry] = []
   private var prewarmInFlight: Set<TiebaFeedBitmapKey> = []
@@ -97,17 +109,44 @@ public final class TiebaFeedBitmapStore {
 
   @discardableResult
   public func insert(_ result: TiebaFeedBitmapResult, model: AnyObject) -> Bool {
-    insert(image: result.image, key: result.key, bytes: result.bytes, model: model)
+    // result.epoch 原样带回提交时的 epoch：0 = 预取产物，> 0 = 可见行画布产物。
+    insert(
+      image: result.image,
+      key: result.key,
+      bytes: result.bytes,
+      model: model,
+      prewarm: result.epoch == 0
+    )
   }
 
   /// 存入并按预算淘汰最久未用的一张（绝不动刚存进来的这张）。
   /// - Returns: 是否真的进表（超 maxEntryBytes 时只画不存）。
   @discardableResult
   public func insert(image: CGImage, key: TiebaFeedBitmapKey, bytes: Int, model: AnyObject) -> Bool {
+    insert(image: image, key: key, bytes: bytes, model: model, prewarm: false)
+  }
+
+  @discardableResult
+  private func insert(
+    image: CGImage,
+    key: TiebaFeedBitmapKey,
+    bytes: Int,
+    model: AnyObject,
+    prewarm: Bool
+  ) -> Bool {
     guard bytes <= maxEntryBytes else { return false }
     useClock &+= 1
-    let fresh = Entry(model: ModelRef(model), key: key, image: image, bytes: bytes, lastUsed: useClock)
+    let fresh = Entry(
+      model: ModelRef(model),
+      key: key,
+      image: image,
+      bytes: bytes,
+      lastUsed: useClock,
+      prewarm: prewarm
+    )
     // 同键重复插入（在途去重漏网 / 预取与画布同时到）：只替换，不叠加。
+    // 画布产物比预热产物更可信（预热可能是上一次布局的键，见 invalidate 注释），
+    // 已有预热条目被可见产物覆盖时以可见为准。
     if let index = entries.firstIndex(where: { $0.key == key }) {
       entries[index] = fresh
     } else {
@@ -139,7 +178,10 @@ public final class TiebaFeedBitmapStore {
       // 只挡「手指按住拖动」，惯性期放行（04-11）：旧判据 `isScrolling == false` 把
       // 惯性期也挡了，而甩动恰恰全靠惯性期 —— 结果预烘永远发生在「已经看见」之后。
       TiebaFeedScrollGate.shared.isDragging == false,
+      // 同键去重：已在缓存 / 已在途的预热不再重复提交（列表预取回调会反复进来）。
       isCachedOrPending(job.key) == false,
+      // 在途预热数量封顶：baker 预热队列只留 4 条，再多的提交只会被挤掉，白占回调。
+      prewarmInFlight.count < maxPrewarmInFlight,
       totalBytes < byteBudget
     else { return }
     prewarmInFlight.insert(job.key)
@@ -161,7 +203,10 @@ public final class TiebaFeedBitmapStore {
 
   // MARK: - 淘汰
 
+  /// 分层淘汰（P0-3）：**先淘汰预热档**（超自己的小预算/条数就清最久未用的预热），
+  /// 再把总占用压回 byteBudget（整体 LRU，绝不动刚存进来的这张）。
   private func evict() {
+    evictPrewarm()
     var total = entries.reduce(0) { $0 + $1.bytes }
     while total > byteBudget, entries.count > 1 {
       var oldest = 0
@@ -171,6 +216,29 @@ public final class TiebaFeedBitmapStore {
       guard entries[oldest].lastUsed != useClock else { break }
       total -= entries[oldest].bytes
       entries.remove(at: oldest)
+      evictions += 1
+    }
+  }
+
+  /// 预热档子预算：只淘汰 prewarm == true 的条目（可见行一条都不动）。
+  private func evictPrewarm() {
+    var count = 0
+    var bytes = 0
+    for entry in entries where entry.prewarm {
+      count += 1
+      bytes += entry.bytes
+    }
+    while count > maxPrewarmEntries || bytes > prewarmByteBudget {
+      // 找最久未用的预热条目（不碰可见行）。
+      var oldest: Int?
+      for index in entries.indices where entries[index].prewarm {
+        if let current = oldest, entries[current].lastUsed <= entries[index].lastUsed { continue }
+        oldest = index
+      }
+      guard let index = oldest else { break }
+      bytes -= entries[index].bytes
+      count -= 1
+      entries.remove(at: index)
       evictions += 1
     }
   }

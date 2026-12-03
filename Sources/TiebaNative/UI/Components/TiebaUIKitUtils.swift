@@ -4,7 +4,7 @@
 // 本仓改名：dumpViews → tiebaDumpViews、dumpLayers → tiebaDumpLayers、findParentScrollView → tiebaFindParentScrollView、UIScreenScale → tiebaUIScreenScale、UIScreenPixel → tiebaUIScreenPixel —— 公开符号加本仓前缀，避免污染模块全局命名空间
 //
 // 【接线状态】本文件是**活文件**（有 5 个真实调用方，见各符号注释）：
-//   · UIColor.mixedWith(_:alpha:) —— UI/Transition/TiebaContainedViewLayoutTransition.swift:1798
+//   · UIColor.mixedWith(_:alpha:) —— 公开颜色工具（原调用方 TiebaContainedViewLayoutTransition.swift 已删除）
 //   · CGSize.fitted(_:)          —— UI/Media/TiebaShareSheet.swift:152
 //   · snapshotContentTree        —— 页面快照链路
 //   · tiebaUIScreenScale / tiebaUIScreenPixel —— 像素对齐与绘制路径
@@ -711,6 +711,32 @@ public extension CGPoint {
     nonisolated func offsetBy(dx: CGFloat, dy: CGFloat) -> CGPoint {
         return CGPoint(x: self.x + dx, y: self.y + dy)
     }
+}
+
+// [迁移] 原 UI/Transition/TiebaContainedViewLayoutTransition.swift 的视图侧「是否已在目标 frame」判据。
+// 三件套（TiebaContainedViewLayoutTransition 等）已删除，但该自由函数仍被
+// TiebaKindListView / TiebaKindListParts / TiebaAnimatedCountLabel 复用，故按原样迁到这里，语义不变。
+/// 「这个视图是否已经在目标 frame 上」——比 `view.frame.equalTo(frame)` 稳的一版。
+///
+/// `view.frame` 的 setter 在 identity transform 下只写两个存储量：`center` 与
+/// `bounds.size`。所以「有没有变」应当直接比这两个值 —— 比 `view.frame != target`
+/// 少一次 `center ± size/2` 的浮点往返，也就不会因为半像素抖动而每帧重设一次 frame。
+///
+/// 重设 frame 的代价不只是赋值本身：它会触发 `setNeedsLayout`，在 `layoutSubviews`
+/// 里做这件事就是**布局循环**（本次扫描在 3 个 cell 与 1 个列表宿主上发现同一写法）。
+func tiebaViewIsAlreadyAtFrame(_ view: UIView, _ frame: CGRect) -> Bool {
+    guard CATransform3DIsIdentity(view.layer.transform) else {
+        return view.frame.equalTo(frame)
+    }
+    guard view.bounds.origin == .zero else {
+        return view.frame.equalTo(frame)
+    }
+    let anchor = view.layer.anchorPoint
+    let expectedCenter = CGPoint(
+        x: frame.origin.x + anchor.x * frame.size.width,
+        y: frame.origin.y + anchor.y * frame.size.height
+    )
+    return view.center == expectedCenter && view.bounds.size == frame.size
 }
 
 // [移植] 上游 :989-1038 的 UIView.setMonochromaticEffect(_:) 与 setMonochromaticEffectAndAlpha(_:transition:)

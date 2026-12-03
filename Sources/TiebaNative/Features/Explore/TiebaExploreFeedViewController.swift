@@ -69,7 +69,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     super.viewDidLoad()
     view.backgroundColor = .clear
     applyPalette()
-    list.isHidden = true
+    // D2-3：列表不再整体隐藏 —— 空/错态改为覆盖层 + 触摸穿透，下拉刷新始终可用。
     applyEntrancePreference()
     // 本页实例常驻（explore 三个子页）：设置页改了值不会重走 viewDidLoad，
     // 订阅偏好广播即时生效（token 随 deinit 释放）。
@@ -84,6 +84,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
+    // 触摸穿透：状态层只负责画，手势落到底下仍可见的列表上（下拉刷新不被空态挡住）。
+    stateView.isUserInteractionEnabled = false
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.onScroll = { [weak self] scrollView in
       guard let self else { return }
@@ -170,6 +172,10 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
     list.palette = palette
+    // D2-3：外观档为扁平（通栏微距流）时去左右内缩，让行真正通栏；
+    // 卡片档保留 16pt 呼吸（与吧页/首页同一口径）。
+    let inset: CGFloat = TiebaListAppearance.isFlat ? 0 : 16
+    if list.horizontalInset != inset { list.horizontalInset = inset }
   }
 
   /// 入场动画开关（现读偏好；批次判定在列表内，见 endEntranceBatch）。
@@ -186,7 +192,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     guard segment != .concern || isLoggedIn else { return }
     // 偏好（字号/隐藏媒体/时间格式/屏蔽词）可能已变：行指纹变了才整页重测。
     republishIfPreferencesChanged()
-    if list.isHidden, !items.isEmpty { showList() }
+    // D2-3：列表不再整体隐藏（空态改覆盖层），改以状态层是否可见判断何时让位给正文。
+    if stateView.isHidden == false, !items.isEmpty { showList() }
   }
 
   /// 段被切到前台：页数据可能已被其它列表整页挤出度量缓存，按行数复查。
@@ -222,35 +229,27 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     )
   }
 
+  /// D2-3：空/错态不再把列表整体隐藏（那会把下拉刷新一起藏掉）；改为覆盖层 + 触摸穿透，
+  /// 列表始终在底下接收下拉手势，状态区由 stateView 绘制（等价于 backgroundView 行为）。
   private func showState(_ state: TiebaState, animated: Bool = false) {
-    let wasShowingList = list.isHidden == false
     let shouldAnimate = animated
-      && wasShowingList
+      && stateView.isHidden
       && UIAccessibility.isReduceMotionEnabled == false
       && view.window != nil
     stateView.state = state
     stateView.isHidden = false
-    if shouldAnimate {
-      stateView.alpha = 0
-      TiebaAnimation.animate(
-        curve: .easeOut,
-        duration: TiebaAnimationDuration.stateChange,
-        options: [.beginFromCurrentState, .allowUserInteraction],
-        animations: {
-          self.list.alpha = 0
-          self.stateView.alpha = 1
-        },
-        completion: { _ in
-          self.list.isHidden = true
-          self.list.alpha = 1
-          self.stateView.alpha = 1
-        }
-      )
-    } else {
-      list.isHidden = true
-      list.alpha = 1
+    stateView.isUserInteractionEnabled = false
+    guard shouldAnimate else {
       stateView.alpha = 1
+      return
     }
+    stateView.alpha = 0
+    TiebaAnimation.animate(
+      curve: .easeOut,
+      duration: TiebaAnimationDuration.stateChange,
+      options: [.beginFromCurrentState, .allowUserInteraction],
+      animations: { self.stateView.alpha = 1 }
+    )
   }
 
   private func handleStateButton(_ id: String) {
@@ -267,6 +266,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
       guard let self else { return }
       let fromState = self.stateView.isHidden == false
       self.list.isHidden = false
+      self.list.isUserInteractionEnabled = true
       self.scheduleTopAnchorAfterRefresh()
       let shouldAnimate = fromState
         && UIAccessibility.isReduceMotionEnabled == false
@@ -318,8 +318,10 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     DispatchQueue.main.async { [weak self] in
       guard let self, self.topAnchorGeneration == generation else { return }
       // 新行高度/header inset 落地后再锁定；这是一次刷新收尾，不在滚动热路径。
-      self.view.layoutIfNeeded()
-      self.list.layoutIfNeeded()
+      // 只标脏、让同一 runloop 的 CA commit 统一布局一次（下面嵌套的 async 块在
+      // 布局落地之后才跑）；不再连续同步 layoutIfNeeded() 强制布局两遍。
+      self.view.setNeedsLayout()
+      self.list.setNeedsLayout()
       self.captureListScrollViewIfNeeded()
       lockTop()
       DispatchQueue.main.async { [weak self] in

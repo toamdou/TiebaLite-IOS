@@ -32,16 +32,22 @@ public nonisolated enum TiebaDesignSystem {
 
   // MARK: - 圆角
 
-  /// 圆角四档。用 `Radius.card` 而不是 `14`。
+  /// 圆角**严格三档**（iOS 27 高密度目标规范）：micro / media / capsule。
+  /// 卡片档外圆角单列为 16（`card`），卡内元素用 `concentric(_:inset:)` 推导。
+  /// 旧常量名 `control` / `inset` 保留为别名（别处引用不破），新代码写 micro / media。
   public enum Radius {
-    /// 按钮、输入框、小徽章、标签。
-    public static let control: CGFloat = 6
-    /// 卡内小容器、图标底、引用块。
-    public static let inset: CGFloat = 10
+    /// micro = 6pt：LZ / 精 / 等级徽标、按钮、输入框、小徽章、标签。
+    public static let micro: CGFloat = 6
+    /// media = 10pt：图片、楼中楼框、引用块、卡内小容器、图标底。
+    public static let media: CGFloat = 10
+    /// 旧名别名（= micro），保留给存量代码。
+    public static let control: CGFloat = micro
+    /// 旧名别名（= media），保留给存量代码。
+    public static let inset: CGFloat = media
     /// 卡片、分组容器。**全仓卡片的唯一定义。**
-    /// iOS 26/27 观感：卡片圆角比旧版更大（14 → 20），与信息流行/骨架屏统一；
+    /// iOS 26/27 观感：卡片档外圆角收为 16pt（文档目标；旧版 20 已废）；
     /// 卡内元素用 `concentric(_:inset:)` 推导，避免"外圆内方"。
-    public static let card: CGFloat = 20
+    public static let card: CGFloat = 16
     /// 胶囊（用高度的一半，别写字面量）。
     public static func capsule(_ height: CGFloat) -> CGFloat { height / 2 }
   }
@@ -53,16 +59,64 @@ public nonisolated enum TiebaDesignSystem {
   public enum Typography {
     /// caption2 · 11pt —— 徽章、极次要标注。
     public static let caption: CGFloat = 11
-    /// footnote · 13pt —— 时间、IP 属地、计数、脚注。**元信息只能在这里。**
-    public static let meta: CGFloat = 13
-    /// subhead · 15pt —— 正文、摘要、列表副标题。
+    /// footnote · 12pt —— 时间、IP 属地、计数、脚注。**元信息只能在这里。**
+    /// iOS 27 高密度目标：元信息/计数 12pt regular（旧值 13）。
+    public static let meta: CGFloat = 12
+    /// subhead · 15pt —— 正文、列表副标题。
     public static let body: CGFloat = 15
-    /// body/headline · 17pt —— 昵称、帖子标题、列表主标题。
+    /// body/headline · 17pt —— 昵称、列表主标题。
     public static let title: CGFloat = 17
     /// title2 · 22pt —— 页面级标题（如主贴标题）。
     public static let heading: CGFloat = 22
     /// title1 · 28pt —— 大标题（设置页、我的页顶部）。
     public static let display: CGFloat = 28
+  }
+
+  /// 信息流 / 详情页的行内字阶（iOS 27 高密度目标规范的唯一一份）：
+  /// 标题 16 semibold（行高 22） > 摘要 14.5 regular（行高 20） > 作者 13.5 medium
+  /// > 元信息/计数 12 regular（等宽数字）；帖子详情正文 16/24，楼中楼 14/21。
+  /// 给信息流行 / 帖子行族取用；不替换上面 Typography 的通用档位。
+  public enum InfoFlow {
+    public static let title: CGFloat = 16
+    public static let titleLineHeight: CGFloat = 22
+    public static let summary: CGFloat = 14.5
+    public static let summaryLineHeight: CGFloat = 20
+    public static let author: CGFloat = 13.5
+    public static let meta: CGFloat = 12
+    /// 帖子详情正文 16 / 24。
+    public static let detailBody: CGFloat = 16
+    public static let detailBodyLineHeight: CGFloat = 24
+    /// 楼中楼正文 14 / 21。
+    public static let subpostBody: CGFloat = 14
+    public static let subpostLineHeight: CGFloat = 21
+  }
+
+  /// 等宽数字字体（Tabular Figures）：楼层号、回复数、点赞数、时间、等级等数字列
+  /// 纵向扫读时对齐、数字变动不左右抖动。
+  /// 其它队需要计数/时间字体时走这里（或 `TiebaFont.monospacedDigit(size:weight:)`）。
+  public static func monospacedDigitFont(
+    size: CGFloat,
+    weight: UIFont.Weight = Weight.regular,
+    scaledFor textStyle: UIFont.TextStyle? = nil
+  ) -> UIFont {
+    let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+    guard let textStyle else { return font }
+    return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: font)
+  }
+
+  /// 行高段落样式：`lineHeight` 为目标行高（含行距的排版口径），
+  /// `fontSize` 用来扣掉字体自带行高；`lineSpacing = max(0, lineHeight − fontSize)`。
+  public static func paragraphStyle(
+    lineHeight: CGFloat,
+    fontSize: CGFloat,
+    alignment: NSTextAlignment = .natural
+  ) -> NSMutableParagraphStyle {
+    let style = NSMutableParagraphStyle()
+    style.alignment = alignment
+    style.minimumLineHeight = lineHeight
+    style.maximumLineHeight = lineHeight
+    style.lineSpacing = max(0, lineHeight - fontSize)
+    return style
   }
 
   /// 字重只有三档语义。`semibold` 是"强调"，`regular` 是"默认"，`medium` 是"可点"。
@@ -166,10 +220,12 @@ public nonisolated enum TiebaDesignSystem {
   // MARK: - 自检 / lint 白名单
 
   /// 允许出现的圆角字面量（含 0 = 直角）。lint 脚本据此比对。
-  public static let allowedRadii: Set<CGFloat> = [0, 6, 10, 20]
+  /// 三档：micro 6 / media 10 / 卡片 16（`capsule` 由函数算，不列白名单）。
+  public static let allowedRadii: Set<CGFloat> = [0, 6, 10, 16]
 
-  /// 允许出现的字号字面量。lint 脚本据此比对。
-  public static let allowedTypeSizes: Set<CGFloat> = [11, 13, 15, 17, 22, 28]
+  /// 允许出现的字号字面量（旧档 11/13/15/17/22/28 + 高密度新档 12/13.5/14/14.5/16）。
+  /// lint 脚本据此比对。
+  public static let allowedTypeSizes: Set<CGFloat> = [11, 12, 13, 13.5, 14, 14.5, 15, 16, 17, 22, 28]
 
   /// 允许出现的间距字面量（含 0）。
   public static let allowedSpacings: Set<CGFloat> = [0, 2, 4, 8, 16, 24, 32]
@@ -180,12 +236,14 @@ public nonisolated enum TiebaDesignSystem {
     func expect(_ ok: Bool, _ label: String) { if !ok { failures.append(label) } }
 
     expect(allowedRadii.count == 4, "圆角白名单不是 4 档")
-    expect(allowedTypeSizes.count == 6, "字号白名单不是 6 档")
+    expect(allowedTypeSizes.count == 11, "字号白名单不是 11 档")
     expect(allowedSpacings.count == 7, "间距白名单不是 7 档（含 0）")
 
-    // 同心：卡片 20 配 16 内边距时内层应为 4；配 4 时 16。
-    expect(concentric(Radius.card, inset: Space.m) == 4, "同心圆角算错")
-    expect(concentric(Radius.card, inset: Space.xs) == 16, "同心圆角算错")
+    // 三档圆角必须可区分：micro 6 < media 10 < 卡片 16。
+    expect(Radius.micro == 6 && Radius.media == 10 && Radius.card == 16, "圆角三档数值漂移")
+    // 同心：卡片 16 配 16 内边距时内层应为 0；配 4 时 12。
+    expect(concentric(Radius.card, inset: Space.m) == 0, "同心圆角算错")
+    expect(concentric(Radius.card, inset: Space.xs) == 12, "同心圆角算错")
 
     // 层级：三级三档，不许两级同字号同字重。
     expect(Level.primary.size != Level.secondary.size, "主角与正文同字号")

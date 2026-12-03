@@ -113,7 +113,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
         NSCollectionLayoutBoundarySupplementaryItem(
           layoutSize: NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1),
-            heightDimension: .estimated(120)
+            heightDimension: .estimated(104)
           ),
           elementKind: UICollectionView.elementKindSectionHeader,
           alignment: .top
@@ -121,7 +121,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
         NSCollectionLayoutBoundarySupplementaryItem(
           layoutSize: NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1),
-            heightDimension: .estimated(146)
+            heightDimension: .estimated(44)
           ),
           elementKind: UICollectionView.elementKindSectionFooter,
           alignment: .bottom
@@ -283,7 +283,9 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
     needsTopAnchorAfterRefresh = wasUserRefresh
     isReloading = threads.isEmpty == false
     if threads.isEmpty { showState(.loading) }
-    collectionView.reloadData()
+    // 旧内容仍在（stale-while-revalidate）：只局部更新页头 loading 态，不再整表 reloadData；
+    // 真正的新数据在响应到达后由下面的一次性 reloadData 发布。
+    refreshHeaderReloadingState()
     Task { @MainActor in
       defer { refreshControl.endRefreshing() }
       do {
@@ -295,6 +297,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
         threads = hot.threads
         // 内容已到：先复位重载态再刷新页头，spinner/半透明才不会永久停在页头。
         isReloading = false
+        // 唯一一次整表发布：topics/tabs/threads 一次性上屏。
         collectionView.reloadData()
         if threads.isEmpty {
           cancelPendingTopAnchorRefresh()
@@ -315,12 +318,28 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
         if threads.isEmpty {
           showState(.error(message: error.localizedDescription, retryTitle: "刷新"), animated: true)
         } else {
-          collectionView.reloadData()
+          // 数据没变，只需把页头的重载态收掉（局部更新，不整表重载）。
+          refreshHeaderReloadingState()
           showList()
           pill.showResult(success: false, text: "加载失败")
         }
         if wasUserRefresh { TiebaSceneHaptics.fire("action-fail") }
       }
+    }
+  }
+
+  /// 页头 loading 态的局部更新：只改 spinner 行可见性与旧内容透明度（以及切 Tab 时的
+  /// chip 选中态），仅在 spinner 行高度变化时才失效一次布局重算页头自撑高度；
+  /// 不触发 cell 重建、不改变可见行数据 —— 替代此前「改 loading 态就整表 reloadData」。
+  private func refreshHeaderReloadingState() {
+    guard let header = collectionView.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionHeader,
+      at: IndexPath(item: 0, section: 0)
+    ) as? TiebaHotHeaderView else { return }
+    header.setActiveTab(activeTab)
+    if header.setLoading(isReloading) {
+      // 页头高度随 spinner 行出现/消失变化：弱失效布局（局部重算），不动 cell 数据。
+      collectionView.collectionViewLayout.invalidateLayout()
     }
   }
 
@@ -585,11 +604,11 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
 final class TiebaHotListCell: UICollectionViewCell {
   static let reuseIdentifier = "TiebaHotListCell"
 
-  /// 热榜前三名排名色（src/constants/rank.ts HOT_RANK_COLORS）。
+  /// 热榜前三名排名色：只保留单一语义色（红/橙/琥珀），不再给排名数字垫底色。
   static let topColors: [UIColor] = [
-    tiebaColor(from: "#FF3B30") ?? .systemRed,
-    tiebaColor(from: "#FF9500") ?? .systemOrange,
-    tiebaColor(from: "#FFCC00") ?? .systemYellow,
+    TiebaExploreSurface.readableLiked,
+    TiebaExploreSurface.readableWarning,
+    TiebaHotMetrics.thirdRankColor,
   ]
 
   private let cardView = UIView()
@@ -628,6 +647,8 @@ final class TiebaHotListCell: UICollectionViewCell {
 
     rankBadge.layer.cornerRadius = 10
     rankBadge.layer.cornerCurve = .continuous
+    // 排名只保留等宽数字本身：去掉旧 Top3 彩色圆底（冲突底色）。
+    rankBadge.backgroundColor = .clear
     rankLabel.font = fonts.rank
     rankLabel.adjustsFontForContentSizeCategory = true
     rankLabel.textAlignment = .center
@@ -648,6 +669,9 @@ final class TiebaHotListCell: UICollectionViewCell {
     authorLabel.textColor = palette.textSecondary
     authorLabel.numberOfLines = 1
     authorLabel.lineBreakMode = .byTruncatingTail
+    // 昵称弹性压缩：空间不够时先让昵称截断，别再写死 80pt 上限。
+    authorLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    authorLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
     dotLabel.text = "·"
     dotLabel.font = fonts.author
     dotLabel.adjustsFontForContentSizeCategory = true
@@ -749,9 +773,7 @@ final class TiebaHotListCell: UICollectionViewCell {
       body.topAnchor.constraint(equalTo: cardView.topAnchor, constant: TiebaHotMetrics.hotCardPadding),
       body.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -TiebaHotMetrics.hotCardPadding),
 
-      // hotUserName 的 maxWidth: 80（超出截断，把空间让给吧名 chip）
-      authorLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 80),
-
+      // 昵称不再写死 maxWidth: 80：让吧名 chip 与昵称按内容弹性压缩。
       // hotForumChip：paddingH 8 / paddingV 3
       forumLabel.leadingAnchor.constraint(equalTo: forumChip.leadingAnchor, constant: 8),
       forumLabel.trailingAnchor.constraint(equalTo: forumChip.trailingAnchor, constant: -8),
@@ -794,11 +816,10 @@ final class TiebaHotListCell: UICollectionViewCell {
     let row = thread.row
     rankColor = rank <= 3 ? Self.topColors[rank - 1] : palette.textTertiary
     rankLabel.text = "\(rank)"
-    // 22pt heavy 排名数字也要 ≥3:1；前三名保留红/橙语义但换更深可读档。
-    rankLabel.textColor = rank <= 1
-      ? palette.liked
-      : (rank <= 3 ? palette.warning : palette.textTertiary)
-    rankBadge.backgroundColor = rank <= 3 ? rankColor.withAlphaComponent(0.08) : .clear
+    // 20pt bold 等宽排名：仅 Top3 用单一语义色（红/橙/琥珀），其余走三级灰；
+    // 不再叠一层 8% 彩色圆底（旧版 Top3 底色与语义色互相打架）。
+    rankLabel.textColor = rankColor
+    rankBadge.backgroundColor = .clear
 
     titleLabel.text = TiebaSimpleRowParser.string(row["title"]) ?? ""
     let author = TiebaSimpleRowParser.string(row["authorNameShow"])
@@ -901,12 +922,38 @@ private enum TiebaHotMetrics {
   }
 
   struct Fonts {
-    let rank = TiebaHotMetrics.font(22, .heavy, .title2)
+    // 排名 20pt .bold 等宽（原 22pt heavy），12.5/11.5 非标字号收敛到 13/12。
+    let rank = TiebaHotMetrics.monoFont(20, .bold)
     let title = TiebaHotMetrics.font(17, .semibold, .headline)
-    let author = TiebaHotMetrics.font(12.5, .medium, .footnote)
-    let forum = TiebaHotMetrics.font(11.5, .medium, .caption1)
-    let action = TiebaHotMetrics.font(12, .regular, .footnote)
-    let hot = TiebaHotMetrics.font(12.5, .bold, .footnote)
+    let author = TiebaHotMetrics.font(13, .medium, .footnote)
+    let forum = TiebaHotMetrics.font(12, .medium, .caption1)
+    let action = TiebaHotMetrics.monoFont(12, .regular)
+    let hot = TiebaHotMetrics.monoFont(12, .bold)
+  }
+
+  /// 第三名琥珀色（比 warning 更沉一档，避免和橙、黄一起变成彩虹）。
+  static let thirdRankColor = UIColor { trait in
+    if trait.userInterfaceStyle == .dark {
+      return trait.accessibilityContrast == .high
+        ? UIColor(red: 1.0, green: 0.88, blue: 0.62, alpha: 1)
+        : UIColor(red: 1.0, green: 0.78, blue: 0.42, alpha: 1)
+    }
+    return trait.accessibilityContrast == .high
+      ? UIColor(red: 0.44, green: 0.28, blue: 0.0, alpha: 1)
+      : UIColor(red: 0.66, green: 0.42, blue: 0.0, alpha: 1)
+  }
+
+  /// 等宽数字字体（D2-6）：套用 TitiebaSimpleText 的应用内字号 × Dynamic Type
+  /// 之后，再给描述符加 kMonospacedNumbersSelector —— 计数/排名纵向对齐不抖动。
+  static func monoFont(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+    let base = TiebaSimpleText.font(size: size, weight: weight)
+    let descriptor = base.fontDescriptor.addingAttributes([
+      .featureSettings: [[
+        UIFontDescriptor.FeatureKey.featureIdentifier: kNumberSpacingType,
+        UIFontDescriptor.FeatureKey.typeIdentifier: kMonospacedNumbersSelector,
+      ]]
+    ])
+    return UIFont(descriptor: descriptor, size: base.pointSize)
   }
 }
 
@@ -942,12 +989,13 @@ final class TiebaHotHeaderView: UICollectionReusableView {
 
     let flame = UIImageView(image: UIImage(
       systemName: "flame.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
     ))
-    flame.tintColor = .systemRed
+    // 去彩虹：话题图标跟着唯一强调色走，不再用 systemRed。
+    flame.tintColor = TiebaExploreSurface.brandForeground
     flame.contentMode = .scaleAspectFit
     topicsTitle.text = "热门话题"
-    topicsTitle.font = TiebaHotMetrics.font(20, .semibold, .title2)
+    topicsTitle.font = TiebaHotMetrics.font(15, .semibold, .subheadline)
     topicsTitle.adjustsFontForContentSizeCategory = true
     topicsTitle.textColor = palette.text
     topicsHeader.axis = .horizontal
@@ -956,28 +1004,24 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     topicsHeader.addArrangedSubview(flame)
     topicsHeader.addArrangedSubview(topicsTitle)
 
-    configureScroll(topicScroll, row: topicRow, spacing: 10, horizontalInset: 14, height: 40)
-    configureScroll(tabScroll, row: tabRow, spacing: 8, horizontalInset: 14, height: 36)
-
-    tipLabel.text = "排名按热度计算 · 实时更新"
-    tipLabel.font = TiebaHotMetrics.font(12, .regular, .caption1)
-    tipLabel.adjustsFontForContentSizeCategory = true
-    tipLabel.textColor = palette.textTertiary
+    // 头部压缩（D2-4）：话题横滑带 32pt 胶囊、分类 Tab 32pt，标题行与两带之间
+    // 的留白合并成 6pt；合计 ~104pt（原 189pt）。
+    configureScroll(topicScroll, row: topicRow, spacing: 8, horizontalInset: 14, height: 32)
+    configureScroll(tabScroll, row: tabRow, spacing: 8, horizontalInset: 14, height: 32)
 
     spinnerRow.addSubview(spinner)
     topicsContainer.addSubview(topicsHeader)
     topicsContainer.addSubview(topicScroll)
     tabsContainer.addSubview(tabScroll)
-    tipContainer.addSubview(tipLabel)
     contentStack.axis = .vertical
     contentStack.spacing = 0
     contentStack.alignment = .fill
-    for view in [spinnerRow, topicsContainer, tabsContainer, tipContainer] as [UIView] {
+    for view in [spinnerRow, topicsContainer, tabsContainer] as [UIView] {
       contentStack.addArrangedSubview(view)
     }
     for view in [
-      contentStack, spinnerRow, topicsContainer, tabsContainer, tipContainer,
-      spinner, topicsHeader, tipLabel,
+      contentStack, spinnerRow, topicsContainer, tabsContainer,
+      spinner, topicsHeader,
     ] as [UIView] {
       view.translatesAutoresizingMaskIntoConstraints = false
     }
@@ -994,27 +1038,20 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       spinner.topAnchor.constraint(equalTo: spinnerRow.topAnchor, constant: 12),
       spinner.bottomAnchor.constraint(equalTo: spinnerRow.bottomAnchor, constant: -12),
 
-      // 热门话题：section paddingTop 16 / paddingBottom 6；标题行 paddingH 16、
-      // 与话题滚动区间距 12；滚动区 paddingH 14。
+      // 热门话题：顶部 8、标题行与横滑带 6、横滑带 32、底部 2；滚动区 paddingH 14。
       topicsHeader.leadingAnchor.constraint(equalTo: topicsContainer.leadingAnchor, constant: 16),
       topicsHeader.trailingAnchor.constraint(lessThanOrEqualTo: topicsContainer.trailingAnchor, constant: -16),
-      topicsHeader.topAnchor.constraint(equalTo: topicsContainer.topAnchor, constant: 16),
+      topicsHeader.topAnchor.constraint(equalTo: topicsContainer.topAnchor, constant: 8),
       topicScroll.leadingAnchor.constraint(equalTo: topicsContainer.leadingAnchor),
       topicScroll.trailingAnchor.constraint(equalTo: topicsContainer.trailingAnchor),
-      topicScroll.topAnchor.constraint(equalTo: topicsHeader.bottomAnchor, constant: 12),
-      topicScroll.bottomAnchor.constraint(equalTo: topicsContainer.bottomAnchor, constant: -6),
+      topicScroll.topAnchor.constraint(equalTo: topicsHeader.bottomAnchor, constant: 6),
+      topicScroll.bottomAnchor.constraint(equalTo: topicsContainer.bottomAnchor, constant: -2),
 
-      // 分类 Tab：paddingTop 14 / paddingBottom 8 / paddingH 14。
+      // 分类 Tab：顶部 6 / 高 32 / 底部 2（与话题带留白合并）。
       tabScroll.leadingAnchor.constraint(equalTo: tabsContainer.leadingAnchor),
       tabScroll.trailingAnchor.constraint(equalTo: tabsContainer.trailingAnchor),
-      tabScroll.topAnchor.constraint(equalTo: tabsContainer.topAnchor, constant: 14),
-      tabScroll.bottomAnchor.constraint(equalTo: tabsContainer.bottomAnchor, constant: -8),
-
-      // rankTip：paddingH 16 / paddingTop 10 / paddingBottom 8。
-      tipLabel.leadingAnchor.constraint(equalTo: tipContainer.leadingAnchor, constant: 16),
-      tipLabel.trailingAnchor.constraint(lessThanOrEqualTo: tipContainer.trailingAnchor, constant: -16),
-      tipLabel.topAnchor.constraint(equalTo: tipContainer.topAnchor, constant: 10),
-      tipLabel.bottomAnchor.constraint(equalTo: tipContainer.bottomAnchor, constant: -8),
+      tabScroll.topAnchor.constraint(equalTo: tabsContainer.topAnchor, constant: 6),
+      tabScroll.bottomAnchor.constraint(equalTo: tabsContainer.bottomAnchor, constant: -2),
     ])
   }
 
@@ -1030,12 +1067,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     onTopic: @escaping (TiebaFeedAPI.Hot.Topic) -> Void,
     onTab: @escaping (String) -> Void
   ) {
-    spinnerRow.isHidden = !isReloading
-    if isReloading { spinner.startAnimating() } else { spinner.stopAnimating() }
-    // stale-while-revalidate：换 tab 期间旧内容半透明（JS 的 opacity 0.5）。
-    for container in [topicsContainer, tabsContainer, tipContainer] {
-      container.alpha = isReloading ? 0.5 : 1
-    }
+    setLoading(isReloading)
 
     clear(topicRow)
     topicsContainer.isHidden = topics.isEmpty
@@ -1047,18 +1079,46 @@ final class TiebaHotHeaderView: UICollectionReusableView {
 
     clear(tabRow)
     tabsContainer.isHidden = tabs.isEmpty
+    tabChipCodes.removeAll()
     if !tabs.isEmpty {
       let all = TiebaHotTabChip(title: "全部", tint: tint)
       all.isSelected = activeTab == "all"
       all.onTap = { onTab("all") }
       tabRow.addArrangedSubview(all)
+      tabChipCodes.append(("all", all))
       // 分类只展示前 6 个（与旧页 slice(0, 6) 同）。
       for tab in tabs.prefix(6) {
         let chip = TiebaHotTabChip(title: tab.name, tint: tint)
         chip.isSelected = activeTab == tab.code
         chip.onTap = { onTab(tab.code) }
         tabRow.addArrangedSubview(chip)
+        tabChipCodes.append((tab.code, chip))
       }
+    }
+  }
+
+  /// 分类 chip 的 code：configure 时与 chip 一起记下来，供「只改选中态」的局部更新用。
+  private var tabChipCodes: [(code: String, chip: TiebaHotTabChip)] = []
+
+  /// 只刷新「重载中」外观（spinner 行 + 旧内容半透明），不重建话题/分类 chip。
+  /// 返回 spinner 行可见性是否变化 —— 变了才会改页头自撑高度，宿主据此决定是否失效布局。
+  /// 供宿主在请求发出/失败时做页头局部更新，替代整表 `reloadData()`。
+  @discardableResult
+  func setLoading(_ isReloading: Bool) -> Bool {
+    let heightChanged = spinnerRow.isHidden == isReloading
+    spinnerRow.isHidden = !isReloading
+    if isReloading { spinner.startAnimating() } else { spinner.stopAnimating() }
+    // stale-while-revalidate：换 tab 期间旧内容半透明（JS 的 opacity 0.5）。
+    for container in [topicsContainer, tabsContainer] {
+      container.alpha = isReloading ? 0.5 : 1
+    }
+    return heightChanged
+  }
+
+  /// 只更新分类 chip 的选中态：切 Tab 时立即反馈，不必等数据回来整块重建页头。
+  func setActiveTab(_ code: String) {
+    for entry in tabChipCodes {
+      entry.chip.isSelected = entry.code == code
     }
   }
 
@@ -1109,83 +1169,79 @@ final class TiebaHotHeaderView: UICollectionReusableView {
   }
 }
 
-/// 热门话题 chip（HotListContent.tsx topicChip）：胶囊 + 20pt 排名圆标 + 8 色轮换
-/// （src/constants/rank.ts TOPIC_CHIP_COLORS，bg 12%、border 30%）。圆角/描边/按压
-/// 态交给 UIButton.Configuration（不再手写 UIControl + layoutSubviews 解析描边色）。
-final class TiebaHotTopicChip: UIButton {
+/// 热门话题 chip（D2-4 去彩虹版）：统一 `.tertiarySystemFill` 无描边圆角胶囊，
+/// 32pt 高；`#` 淡色前缀 + 13pt .medium 标题。仅首项用唯一品牌色做 10% 微点缀，
+/// 不再有 8 色轮换实心圆标 + 1pt 彩色描边。
+///
+/// 用自绘 UIControl 而不是 UIButton.Configuration：`#` 前缀与标题需要两种颜色，
+/// UIButton.Configuration 的 attributedTitle 会把整段样式压在一条 Transformer 上。
+final class TiebaHotTopicChip: UIControl {
   var onTap: (() -> Void)?
 
+  private let prefixLabel = UILabel()
+  private let titleLabel = UILabel()
+  private let stack = UIStackView()
+
   init(index: Int, title: String) {
-    let colors = TiebaHotTopicChip.palette[index % TiebaHotTopicChip.palette.count]
     super.init(frame: .zero)
-    var config = UIButton.Configuration.plain()
-    config.image = Self.badgeImage(index: index, color: colors.rank)
-    config.title = title
-    config.imagePadding = 8   // rank badge 与文字 gap 8
-    config.cornerStyle = .capsule
-    config.titleLineBreakMode = .byTruncatingTail
-    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var out = incoming
-      out.font = TiebaHotMetrics.font(14, .semibold, .subheadline)
-      return out
-    }
-    // paddingH 14 / paddingV 10（badge 20 + 上下各 10 = 40 高）。
-    config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
-    config.background.backgroundColor = colors.background
-    config.background.strokeColor = colors.border
-    config.background.strokeWidth = 1
-    config.baseForegroundColor = TiebaHotMetrics.palette.text
-    configuration = config
-    configurationUpdateHandler = { button in
-      // JS pressed：opacity 0.8 + scale 0.95。
-      button.alpha = button.isHighlighted ? 0.8 : 1
-      button.transform = button.isHighlighted ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity
-    }
-    // 标题区 maxWidth 130（原 titleLabel ≤ 130）+ badge 20 + gap 8 + padding 28。
+    let palette = TiebaHotMetrics.palette
+    let isFirst = index == 0
+    let font = TiebaHotMetrics.font(13, .medium, .subheadline)
+    backgroundColor = isFirst
+      ? TiebaExploreSurface.brandForeground.withAlphaComponent(0.10)
+      : .tertiarySystemFill
+    layer.cornerCurve = .continuous
+    prefixLabel.text = "#"
+    prefixLabel.font = font
+    prefixLabel.textColor = isFirst
+      ? TiebaExploreSurface.brandForeground
+      : palette.textTertiary
+    prefixLabel.setContentHuggingPriority(.required, for: .horizontal)
+    titleLabel.text = title
+    titleLabel.font = font
+    titleLabel.textColor = palette.text
+    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.numberOfLines = 1
+    stack.axis = .horizontal
+    stack.alignment = .center
+    stack.spacing = 2
+    stack.addArrangedSubview(prefixLabel)
+    stack.addArrangedSubview(titleLabel)
+    stack.isUserInteractionEnabled = false
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      heightAnchor.constraint(equalToConstant: 32),
+      widthAnchor.constraint(lessThanOrEqualToConstant: 186),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+    ])
     setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    widthAnchor.constraint(lessThanOrEqualToConstant: 186).isActive = true
-    addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+    addTarget(self, action: #selector(handleTap), for: .touchUpInside)
     accessibilityLabel = "第\(index + 1)名 \(title)"
+    accessibilityTraits = .button
+    isAccessibilityElement = true
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  /// 20pt 排名圆标：数字 + 圆底合成一张图，按钮里不再塞子视图。
-  private static func badgeImage(index: Int, color: UIColor) -> UIImage {
-    let size = CGSize(width: 20, height: 20)
-    let image = UIGraphicsImageRenderer(size: size).image { context in
-      color.setFill()
-      context.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
-      let text = "\(index + 1)" as NSString
-      let attributes: [NSAttributedString.Key: Any] = [
-        .font: TiebaHotMetrics.font(11, .heavy, .caption2),
-        .foregroundColor: UIColor.white,
-      ]
-      let textSize = text.size(withAttributes: attributes)
-      text.draw(
-        at: CGPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2),
-        withAttributes: attributes
-      )
-    }
-    return image.withRenderingMode(.alwaysOriginal)
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    layer.cornerRadius = bounds.height / 2
   }
 
-  private static let palette: [(background: UIColor, rank: UIColor, border: UIColor)] = [
-    ("#FF3B3012", "#FF3B30", "#FF3B3030"),
-    ("#FF950012", "#FF9500", "#FF950030"),
-    ("#FFCC0012", "#CC9900", "#FFCC0030"),
-    ("#34C75912", "#34C759", "#34C75930"),
-    ("#5AC8FA12", "#5AC8FA", "#5AC8FA30"),
-    ("#007AFF12", "#007AFF", "#007AFF30"),
-    ("#5856D612", "#5856D6", "#5856D630"),
-    ("#AF52DE12", "#AF52DE", "#AF52DE30"),
-  ].map { entry in
-    (
-      tiebaColor(from: entry.0) ?? .clear,
-      tiebaColor(from: entry.1) ?? .clear,
-      tiebaColor(from: entry.2) ?? .clear
-    )
+  override var isHighlighted: Bool {
+    didSet {
+      // JS pressed：opacity 0.8 + scale 0.95。
+      alpha = isHighlighted ? 0.8 : 1
+      transform = isHighlighted ? CGAffineTransform(scaleX: 0.95, y: 0.95) : .identity
+    }
+  }
+
+  @objc private func handleTap() {
+    onTap?()
   }
 }
 
@@ -1232,53 +1288,42 @@ final class TiebaHotTabChip: UIButton {
 
 // MARK: - 页脚
 
-/// 「到底卡」（HotListContent.tsx hotFooter）：内容全展示后压在列表底部，
-/// 130pt 高、radius.card；无内容时整块收起（JS 的 hotListFooter 返回 null）。
+/// 轻量页脚（D2-4）：旧版 130pt 巨型空白圆角卡片压掉整整一条热榜，现在收敛为
+/// 44pt 无底色居中提示；无内容时整块收起（高度 0）。
 final class TiebaHotFooterView: UICollectionReusableView {
   static let reuseIdentifier = "TiebaHotFooterView"
 
-  private let card = UIView()
+  private let stack = UIStackView()
   private let titleLabel = UILabel()
   private let hintLabel = UILabel()
-  private var cardHeight: NSLayoutConstraint!
-  private var topInset: NSLayoutConstraint!
+  private var isVisible = true
+
+  /// 页脚目标高度：一行标题 + 一行提示，居中，无底色无描边。
+  private static let visibleHeight: CGFloat = 44
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    // 与热榜卡片同一份色板（深色/自定义主题下不再两套底色）。
     let palette = TiebaHotMetrics.palette
-    card.backgroundColor = palette.card
-    card.layer.cornerRadius = TiebaHotMetrics.cardRadius
-    card.layer.cornerCurve = .continuous
-    card.layer.borderWidth = 0
-    card.layer.borderColor = UIColor.clear.cgColor
-    titleLabel.text = "— 已展示全部热榜内容 —"
-    titleLabel.font = TiebaHotMetrics.font(13, .semibold, .footnote)
+    titleLabel.text = "已展示全部热榜内容"
+    titleLabel.font = TiebaHotMetrics.font(12, .medium, .footnote)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = palette.textTertiary
     hintLabel.text = "下拉刷新看看有没有新内容"
-    hintLabel.font = TiebaHotMetrics.font(12, .regular, .caption1)
+    hintLabel.font = TiebaHotMetrics.font(11, .regular, .caption1)
     hintLabel.adjustsFontForContentSizeCategory = true
-    hintLabel.textColor = palette.textTertiary
-    let stack = UIStackView(arrangedSubviews: [titleLabel, hintLabel])
+    hintLabel.textColor = palette.textTertiary.withAlphaComponent(0.8)
     stack.axis = .vertical
     stack.alignment = .center
-    stack.spacing = 6
-    for view in [card, stack] as [UIView] {
-      view.translatesAutoresizingMaskIntoConstraints = false
-    }
-    addSubview(card)
-    card.addSubview(stack)
-    cardHeight = card.heightAnchor.constraint(equalToConstant: 130)
-    topInset = card.topAnchor.constraint(equalTo: topAnchor, constant: 16)
+    stack.spacing = 2
+    stack.addArrangedSubview(titleLabel)
+    stack.addArrangedSubview(hintLabel)
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
     NSLayoutConstraint.activate([
-      card.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      topInset,
-      card.bottomAnchor.constraint(equalTo: bottomAnchor),
-      cardHeight,
-      stack.centerXAnchor.constraint(equalTo: card.centerXAnchor),
-      stack.centerYAnchor.constraint(equalTo: card.centerYAnchor),
+      stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+      stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+      stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
     ])
   }
 
@@ -1286,21 +1331,18 @@ final class TiebaHotFooterView: UICollectionReusableView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func configure(visible: Bool) {
-    card.isHidden = !visible
-    cardHeight.constant = visible ? 130 : 0
-    topInset.constant = visible ? 16 : 0
+    isVisible = visible
+    stack.isHidden = !visible
+    setNeedsLayout()
   }
 
   override func preferredLayoutAttributesFitting(
     _ layoutAttributes: UICollectionViewLayoutAttributes
   ) -> UICollectionViewLayoutAttributes {
-    let width = layoutAttributes.size.width
-    let size = systemLayoutSizeFitting(
-      CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
-      withHorizontalFittingPriority: .required,
-      verticalFittingPriority: .fittingSizeLevel
+    layoutAttributes.size = CGSize(
+      width: layoutAttributes.size.width,
+      height: isVisible ? Self.visibleHeight : 0
     )
-    layoutAttributes.size = CGSize(width: width, height: ceil(size.height))
     return layoutAttributes
   }
 }

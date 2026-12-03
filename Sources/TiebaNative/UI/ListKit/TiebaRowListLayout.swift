@@ -37,22 +37,33 @@ final class TiebaRowListLayout: UICollectionViewLayout {
   private var itemsBottom: CGFloat = 0
   /// prepare 用过的输入：等值时直接返回（页脚/主题变更会重复失效）。
   private var preparedInput = TiebaRowListLayoutInput()
+  /// 强失效标志：为 true 时下一趟 `prepare()` 无视"输入等值"短路、必定重建。
+  /// 只清标志不丢 `preparedInput`，这样重建仍能吃到旧行高前缀（见 invalidateAndRebuild）。
+  private var needsRebuild = false
 
-  /// 丢弃属性缓存并失效：下一次布局趟的 `prepare()` 必然重建（即使几何与上次逐位相同）。
+  /// 强失效：下一次布局趟的 `prepare()` 必然重建（即使几何与上次逐位相同）。
   ///
   /// 与裸 `invalidateLayout()` 的区别只在"几何恰好没变"这一种情形：那时裸失效会被
-  /// `guard input != preparedInput` 短路、留下按旧行数建的属性。清空 `preparedInput`
-  /// 保证重建一定发生。不直接调 prepare()——UIKit 在取属性前必调它，自己提前调只会
-  /// 在数据源尚未稳定的窗口里读行数。
+  /// `guard input != preparedInput` 短路、留下按旧行数建的属性。`needsRebuild` 让重建
+  /// 一定发生。不直接调 prepare()——UIKit 在取属性前必调它，自己提前调只会在数据源
+  /// 尚未稳定的窗口里读行数。
+  ///
+  /// [perf P0-5] **不再清空 `preparedInput`**：清空会让 `prepare()` 丢掉"上一版行高"
+  /// 这个前缀复用依据，追加页时纯追加判据永远不成立（reuse 恒 0 = 0..<N 全量重建，
+  /// 正好落在"滚到底加载下一页"那一刻）。现在强失效只标记"下一趟必须重建"：重建时
+  /// 仍先按"旧行高前缀 + 新尾部"判纯追加，追加页只给新增行造属性；行宽/内缩/页头高变化
+  /// 或任一前缀行行高变化时判据不成立，自动退回全量重建——与改动前语义一致。
   func invalidateAndRebuild() {
-    preparedInput = TiebaRowListLayoutInput()
+    needsRebuild = true
     invalidateLayout()
   }
 
   override func prepare() {
     super.prepare()
     let input = geometryProvider?() ?? TiebaRowListLayoutInput()
-    guard input != preparedInput else { return }
+    let forceRebuild = needsRebuild
+    guard forceRebuild || input != preparedInput else { return }
+    needsRebuild = false
     let previous = preparedInput
     preparedInput = input
 

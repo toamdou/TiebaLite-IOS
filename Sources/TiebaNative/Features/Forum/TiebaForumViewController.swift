@@ -53,6 +53,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "forum-\(forumName)")
   private var recordedVisit = false
   private var lastScrollY: CGFloat = 0
+  /// 上次已排预热的可见区间（滚动回调会高频重复同一段，用它收紧触发条件）。
+  private var lastWarmupRange: (start: Int, end: Int)?
   /// 顶边沿只认一次跨越：到达顶部时给一记克制回弹，后续贴顶帧不再重复起动画。
   private var wasAtTop = true
   /// C3：iPad 指针高亮（圆形）。实例必须强引用（UIPointerInteraction.delegate 是 weak）。
@@ -100,6 +102,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     list.backgroundColor = .clear
     list.isHidden = true
+    // 吧页列表去掉列内缩（style.txt：吧页通栏，与信息流 flat 卡片同一列）：
+    // 行宽 = 列表宽，页头/行/底栏共享同一条 16pt 内部栅格。
+    list.horizontalInset = 0
     list.onListEvent = { [weak self] event in self?.handleListEvent(event) }
     list.onScroll = { [weak self] scrollView in self?.handleScroll(scrollView) }
     stateView.isHidden = true
@@ -139,8 +144,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      fab.widthAnchor.constraint(equalToConstant: 52),
-      fab.heightAnchor.constraint(equalToConstant: 52),
+      fab.widthAnchor.constraint(equalToConstant: 50),
+      fab.heightAnchor.constraint(equalToConstant: 50),
       fab.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
       fab.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -462,13 +467,19 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private var rowInputsVersion = 0
   private var rowCache: (version: String, rows: [[String: Any]])?
 
+  /// 行派发的输入版本串（偏好/屏蔽表/字号/网格开关都会让它变）。
+  /// 抽出来给「点击路径只读缓存」判定用，保证两处同一口径。
+  private func rowVersionString() -> String {
+    "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(TiebaPreferenceSnapshot.bool("hideMedia", default: false))|\(TiebaPreferenceSnapshot.bool("showIpLocation", default: true))|\(TiebaPreferenceSnapshot.bool("imageGridLayout", default: false))|\(TiebaTypography.snapshot().bodyScale)"
+  }
+
   private func makeRows() -> [[String: Any]] {
     // 版本串里的字号 = **正文级当前倍率**（新两级体系）。不能再读旧键 fontScale：
     // 新体系只写 bodyFontSize，旧键不跟着动，版本串不变 ⇒ 行缓存把旧字号的整页行
     // 原样吐回来，用户拖完滑杆回吧页"没反应"。
     // Issue #5：网格开关必须进版本串。只把键塞进行字典、不更新版本串的话，
     // 切完开关回来版本串没变 ⇒ 命中旧 rowCache ⇒ 整页行原样吐回（"设置开了没反应"）。
-    let version = "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(TiebaPreferenceSnapshot.bool("hideMedia", default: false))|\(TiebaPreferenceSnapshot.bool("showIpLocation", default: true))|\(TiebaPreferenceSnapshot.bool("imageGridLayout", default: false))|\(TiebaTypography.snapshot().bodyScale)"
+    let version = rowVersionString()
     if let cached = rowCache, cached.version == version { return cached.rows }
     let hideMedia = TiebaPreferenceSnapshot.bool("hideMedia", default: false)
     let showIp = TiebaPreferenceSnapshot.bool("showIpLocation", default: true)
@@ -530,9 +541,18 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func publish(fresh: Bool) {
-    driver.publish(fresh: fresh) { [weak self] in
-      self?.makeRows() ?? []
-    }
+    // 行字典在主线程**发布路径**一次性构建并写回 rowCache：之后的点击/菜单/预热
+    // 路径都只读缓存，不再在主线程重跑屏蔽表扫描 + 逐行字典拷贝
+    //（style/perf 的「点击时主线程 makeRows」条目 → 预算从点击挪到发布）。
+    let rows = makeRows()
+    driver.publish(fresh: fresh) { rows }
+  }
+
+  /// 点击/菜单/预热路径的行数据读取口：命中发布期写好的缓存就直接复用，
+  /// 版本不匹配才回退重派（例如偏好刚变、下一次 publish 还没到）。
+  private func cachedRows() -> [[String: Any]] {
+    if let rowCache, rowCache.version == rowVersionString() { return rowCache.rows }
+    return makeRows()
   }
 
   // MARK: - 列表头
@@ -595,12 +615,40 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       handleHeaderAction(action, payload)
     case .reachEnd, .footerTap:
       loadMore()
+    case .visibleRangeChange(let start, let end, _):
+      // 可视区预热：进帖首屏图片/首楼提前拉（style/perf：吧页进帖触发点）。
+      // B 队 TiebaThreadWarmup 自带 320ms 防抖 + 每轮 2 条，这里只负责给 id。
+      scheduleWarmup(start: start, end: end)
     case .refreshRequested:
       isUserRefresh = true
       load(tab: currentTab, page: 1)
     default:
       break
     }
+  }
+
+  /// 列表可视区变化 → 预热范围内的帖子（只读行缓存，不重派）。
+  private func scheduleWarmup(start: Int, end: Int) {
+    guard end > start else { return }
+    // 触发条件收紧：滚动回调每帧都会带同一段可见区间，只有起点移动 ≥3 行
+    //（翻过一屏）或终点扩大 ≥6 行（新一批行进入可见区）才重新排一次。
+    // TiebaThreadWarmup 自身还有 320ms 合并 + 每轮 2 个上限，这里只去掉重复调用。
+    if let last = lastWarmupRange {
+      let moved = abs(start - last.start)
+      let grew = end - last.end
+      if moved < 3, grew < 6 { return }
+    }
+    let rows = cachedRows()
+    guard !rows.isEmpty else { return }
+    let lower = max(0, min(start, rows.count))
+    let upper = max(lower, min(end, rows.count))
+    guard lower < upper else { return }
+    let ids = rows[lower..<upper].compactMap { row in
+      TiebaSimpleRowParser.nonEmpty(row["id"])
+    }
+    guard !ids.isEmpty else { return }
+    lastWarmupRange = (start, end)
+    TiebaThreadWarmup.schedule(ids)
   }
 
   /// 页头动作（本页页头 = TiebaForumHeaderAction；payload 只带 avatar 的测量矩形）。
@@ -636,6 +684,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private func switchTab(_ tab: Int) {
     guard tab >= 0, tab <= 2, tab != currentTab else { return }
     currentTab = tab
+    lastWarmupRange = nil
     rowInputsVersion += 1
     list.headerSpec = headerSpec()
     publish(fresh: true)
@@ -649,7 +698,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func handleRowTap(index: Int, region: String, actionIndex: Int?) {
-    let rows = makeRows()
+    // 只读发布期缓存（不再在点击路径全量重派）。
+    let rows = cachedRows()
     guard rows.indices.contains(index) else { return }
     let row = rows[index]
     func value(_ key: String) -> String { TiebaSimpleRowParser.string(row[key]) ?? "" }
@@ -694,7 +744,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func handleMenuAction(index: Int, action: String) {
-    let rows = makeRows()
+    let rows = cachedRows()
     guard rows.indices.contains(index) else { return }
     let row = rows[index]
     switch action {
@@ -1148,12 +1198,17 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyFabConfiguration() {
-    // 原 GlassView（clear 玻璃）的 UIKit 对位：系统玻璃圆钮（iOS 26）；17 退回经典 gray。
-    var config: UIButton.Configuration = if #available(iOS 26.0, *) { .glass() } else { .gray() }
+    // style.txt：iOS 26 起原生 prominentGlass 圆钮（50×50，不再手写缩放/阴影）；
+    // 17 上退回既有玻璃档，无材质差异。
+    var config: UIButton.Configuration = if #available(iOS 26.0, *) {
+      .prominentGlass()
+    } else {
+      .gray()
+    }
     config.cornerStyle = .capsule
     config.image = UIImage(
       systemName: fabFunction == "back_to_top" ? "arrow.up" : "arrow.clockwise",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold)
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
     )
     config.baseForegroundColor = TiebaSimpleRowPalette.default.base.text
     fab.configuration = config
@@ -1184,15 +1239,13 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     guard fabHidden == false else { return }
     if fabPressActive == false {
       fabPressActive = true
+      // 原生 prominentGlass 自带按压反馈，不再手写缩放。
       TiebaSceneHaptics.fire("press")
     }
-    setFabPresentation(scale: 0.85, animated: true, spring: false)
   }
 
   @objc private func fabTouchUp() {
     fabPressActive = false
-    guard fabHidden == false else { return }
-    setFabPresentation(scale: 1, animated: true, spring: true)
   }
 
   /// FAB 的按压/回弹与显隐共用一个表示层 transform：先读 presentation 当前值，
@@ -1234,7 +1287,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private func hideFabIfVisible() {
     guard fabHidden == false else { return }
     fabHidden = true
-    setFabPresentation(scale: 0.92, animated: true, spring: true)
+    // 只做下滑位移，不再手写缩放（原生玻璃按钮的按压态由系统负责）。
+    setFabPresentation(scale: 1, animated: true, spring: true)
   }
 
   /// 刷新符号转一圈：只在 FAB 刷新入口触发，不改滚动路径；Reduce Motion 下不动。
@@ -1269,7 +1323,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       fabDirectionGate.reset()
       return
     }
-    guard let direction = fabDirectionGate.update(contentOffsetY: y) else { return }
+    guard let direction = fabDirectionGate.update(scrollView: scrollView) else { return }
     switch direction {
     case .forward:
       hideFabIfVisible()

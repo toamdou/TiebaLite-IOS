@@ -3,9 +3,13 @@
 // 未登录/鉴权中走状态视图；深链 tiebalite://notifications/N 选段。
 import UIKit
 
-final class TiebaNotificationsViewController: UIViewController, TiebaTabReselectable, TiebaTabRouteParamReceiving {
-  /// 分段 = TiebaTabSelector（选中/未选中两份文本交叉淡化 + 指示器跨项 lerp，见 UI/Components）。
-  private let segmented = TiebaTabSelector(items: TiebaMessageTab.allCases.map(\.title))
+final class TiebaNotificationsViewController: UIViewController, TiebaTabReselectable,
+  TiebaTabRouteParamReceiving, TiebaNativeScreen
+{
+  /// 顶栏分段：iOS 26+ 直接用系统 UISegmentedControl（Liquid Glass 原生材质）；
+  /// 更早系统回退 C 队的 TiebaTabSelector（白片指示器 + 横滑连续进度）。
+  /// 两个版本调用面收敛到 selectSegment / applyPagerFraction 两个助手，调用点不分叉。
+  private lazy var segmented: UISegmentedControl = makeSegmentControl()
   private let container = UIView()
   private let stateView = TiebaStateContentView()
   /// 三个列表实例常驻（UIPageViewController 装卸的是视图，VC 与滚动位置都在）。
@@ -22,11 +26,14 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// viewDidLoad 之前到达的深链目标段（宿主先切 tab 再投初始分段）。
   private var pendingIndex: Int?
 
+  // TiebaNativeScreen（C3）：标题「消息」+ 分段移进 navigationItem.titleView。
+  // 子 VC 的 navigationItem 会被导航控制器忽略，由宿主 syncNativeScreenChrome 落地。
+  var screenTitle: String? { "消息" }
+  var screenTitleView: UIView? { segmented }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaChromeTheme.current.background
-    segmented.select(0, animated: false)
-    segmented.onSelect = { [weak self] index in self?.handleSegmentSelect(index) }
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.isHidden = true
     stateView.onButtonPress = { [weak self] id in
@@ -41,17 +48,18 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     pager.view.translatesAutoresizingMaskIntoConstraints = false
     addChild(pager)
     container.addSubview(pager.view)
-    for subview in [segmented, container, stateView] as [UIView] {
+    // C3：根屏恢复系统可见导航栏后，分段移到 navigationItem.titleView（宿主落地，
+    // 见 screenTitleView），页内不再为它留一行：容器从栏下（安全区顶）铺到屏底。
+    // 这样 TiebaMessageListViewController 的 contentInsetTop = 6 仍相对「栏底」成立，
+    // 不必去改那个文件里假设容器已在栏下的布局代码。
+    for subview in [container, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
     NSLayoutConstraint.activate([
-      segmented.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-      segmented.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-      segmented.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
       container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      container.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 6),
+      container.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pager.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
       pager.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
@@ -59,7 +67,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       pager.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: segmented.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     pager.didMove(toParent: self)
@@ -120,6 +128,12 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     return resolved
   }
 
+  /// 主题切换：根背景 + 空态深浅色跟着主题走（系统分段控件材质由系统自动适配）。
+  func screenThemeDidChange() {
+    view.backgroundColor = TiebaChromeTheme.current.background
+    stateView.isDark = TiebaChromeTheme.current.dark
+  }
+
   /// 底栏重复点击：当前列表回顶 + 刷新，并刷新未读计数。
   func tabReselected() {
     current?.refreshFromReselect()
@@ -172,7 +186,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 单实例常驻：切换只换视图，子 VC 与其滚动位置/数据都常驻。
   private func performShow(_ index: Int) {
     guard index >= 0, index < lists.count else { return }
-    segmented.select(index, animated: true)
+    selectSegment(index, animated: true)
     let previous = activeIndex
     activeIndex = index
     guard TiebaUserAPI.isLoggedIn else { return }
@@ -200,10 +214,46 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     guard gesture.state == .changed else { return }
     let width = max(view.bounds.width, 1)
     // 手指左移（translation.x < 0）= 去下一页 ⇒ 连续位置 = 当前项 - 位移 / 页宽。
-    segmented.setSwitchPosition(
-      CGFloat(activeIndex) - gesture.translation(in: view).x / width,
-      isDragging: true
-    )
+    applyPagerFraction(CGFloat(activeIndex) - gesture.translation(in: view).x / width)
+  }
+
+  // MARK: - 分段控件（版本分叉只在这里）
+
+  /// 顶栏分段。iOS 26+ 系统控件原样上桌（不叠自绘白片，材质/圆角/命中/无障碍
+  /// 全由系统给）；更早系统退回 TiebaTabSelector，保持原有观感与跟手能力。
+  private func makeSegmentControl() -> UISegmentedControl {
+    let titles = TiebaMessageTab.allCases.map(\.title)
+    if #available(iOS 26.0, *) {
+      let control = UISegmentedControl(items: titles)
+      control.selectedSegmentIndex = 0
+      control.addTarget(self, action: #selector(handleSegmentValueChanged), for: .valueChanged)
+      return control
+    }
+    let legacy = TiebaTabSelector(items: titles)
+    legacy.select(0, animated: false)
+    legacy.onSelect = { [weak self] index in self?.handleSegmentSelect(index) }
+    return legacy
+  }
+
+  /// 选中某段。原生 UISegmentedControl 没有"动画选段"公开 API（系统惯例就是瞬时
+  /// 切换），旧系统自定义控件保留 0.25s 指示器滑动。
+  private func selectSegment(_ index: Int, animated: Bool) {
+    guard index >= 0, index < lists.count else { return }
+    if let legacy = segmented as? TiebaTabSelector {
+      legacy.select(index, animated: animated)
+    } else {
+      segmented.selectedSegmentIndex = index
+    }
+  }
+
+  /// 横滑连续进度 → 指示器跟手。原生系统控件由 UIPageViewController 自己给横向
+  /// 视觉反馈，不再需要外部灌入进度。
+  private func applyPagerFraction(_ position: CGFloat) {
+    (segmented as? TiebaTabSelector)?.setSwitchPosition(position, isDragging: true)
+  }
+
+  @objc private func handleSegmentValueChanged() {
+    handleSegmentSelect(segmented.selectedSegmentIndex)
   }
 
   // MARK: - 登录态与计数
@@ -211,6 +261,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   private func applyLoginState() {
     let loggedIn = TiebaUserAPI.isLoggedIn
     stateView.isHidden = loggedIn
+    // 分段已进 titleView：未登录时隐藏它（栏中间留空），登录后自动回来。
     segmented.isHidden = !loggedIn
     container.isHidden = !loggedIn
     guard loggedIn else {
@@ -308,7 +359,7 @@ extension TiebaNotificationsViewController: UIPageViewControllerDelegate {
       list.handleBecameVisible()
     }
     // completed = false（没拖过半、松手弹回）时连续位置停在半路，这一句负责滑回原位。
-    segmented.select(activeIndex, animated: true)
+    selectSegment(activeIndex, animated: true)
     finishStructureTransition()
   }
 }

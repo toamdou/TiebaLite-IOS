@@ -26,6 +26,12 @@ extension TiebaFeedRowPalette {
   ///   （画布传自己的 traitCollection）—— 后台线程的 UITraitCollection.current 是默认档，
   ///   用它算指纹会与渲染期的解析结果不一致。
   public func bitmapFingerprint(in traits: UITraitCollection) -> Int {
+    // 指纹要 resolve 13 个动态色（每次 13 次 components 取数组），比一次位图绘制
+    // 缓存命中的成本还高；列表每行每帧都会来问一次。按 (色板, 外观档) 做单槽缓存：
+    // 同一页面/同一档的连续请求直接命中（色板是值类型，用 Equatable 比对即可）。
+    if let cached = TiebaFeedRowPaletteFingerprintCache.shared.fingerprint(for: self, traits: traits) {
+      return cached
+    }
     var hasher = Hasher()
     // 顺序固定：字段一变（增删色）指纹即变，不会出现「新色板撞上旧色板」。
     Self.mix(card, into: &hasher, traits: traits)
@@ -42,7 +48,9 @@ extension TiebaFeedRowPalette {
     Self.mix(placeholder, into: &hasher, traits: traits)
     Self.mix(avatarFallback, into: &hasher, traits: traits)
     hasher.combine(isNight)
-    return hasher.finalize()
+    let fingerprint = hasher.finalize()
+    TiebaFeedRowPaletteFingerprintCache.shared.store(fingerprint, for: self, traits: traits)
+    return fingerprint
   }
 
   /// 便利入口：当前线程的外观档。
@@ -63,5 +71,51 @@ extension TiebaFeedRowPalette {
       hasher.combine(resolved.cgColor.alpha)
     }
     hasher.combine(resolved.cgColor.alpha)
+  }
+}
+
+// MARK: - 指纹单槽缓存
+
+/// 指纹计算的单槽缓存（线程安全）：BitmapPipeline 的键在渲染/布局两条线程都会算指纹。
+/// 键 = (色板, 外观档签名)；命中条件用 `==` 比对整块色板 —— 值相等即同一套颜色，
+/// 与颜色对象身份无关。
+private final class TiebaFeedRowPaletteFingerprintCache: @unchecked Sendable {
+  static let shared = TiebaFeedRowPaletteFingerprintCache()
+
+  private let lock = NSLock()
+  private var palette: TiebaFeedRowPalette?
+  private var traitsSignature: TiebaFeedRowPaletteTraitsSignature?
+  private var fingerprint: Int = 0
+
+  func fingerprint(for palette: TiebaFeedRowPalette, traits: UITraitCollection) -> Int? {
+    let signature = TiebaFeedRowPaletteTraitsSignature(traits)
+    lock.lock()
+    defer { lock.unlock() }
+    guard let cachedPalette = self.palette,
+          self.traitsSignature == signature,
+          cachedPalette == palette else { return nil }
+    return fingerprint
+  }
+
+  func store(_ fingerprint: Int, for palette: TiebaFeedRowPalette, traits: UITraitCollection) {
+    let signature = TiebaFeedRowPaletteTraitsSignature(traits)
+    lock.lock()
+    defer { lock.unlock() }
+    self.palette = palette
+    self.traitsSignature = signature
+    self.fingerprint = fingerprint
+  }
+}
+
+/// 参与动态色解析的外观档字段（只取真正会影响解析结果的三个维度）。
+private struct TiebaFeedRowPaletteTraitsSignature: Equatable {
+  let userInterfaceStyle: UIUserInterfaceStyle
+  let accessibilityContrast: UIAccessibilityContrast
+  let displayGamut: UIDisplayGamut
+
+  init(_ traits: UITraitCollection) {
+    userInterfaceStyle = traits.userInterfaceStyle
+    accessibilityContrast = traits.accessibilityContrast
+    displayGamut = traits.displayGamut
   }
 }

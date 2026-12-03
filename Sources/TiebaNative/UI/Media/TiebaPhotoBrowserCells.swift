@@ -170,9 +170,19 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     thumbTask?.cancel()
     fullTask?.cancel()
     stopGIFPlayback()
+    // 首帧来源（12-03 与转场源对齐）：优先 Nuke 内存缓存里的**展示档**——它既是
+    // 转场终点，也是 installSourceThumbnail 喂给转场的那张位图（同一 request、同一
+    // 实例），二次点开/预取命中时整条链路一帧都不换图，自然不会闪出裁切缩略图。
+    // 缓存未命中才用转场起手的 seedImage（列表位图，displayProcessor 已保证是完整构图）。
+    let displayRequest = TiebaPhotoBrowserImageLoader.request(
+      item,
+      pixelSize: targetPixelSize,
+      containerSize: containerSize
+    )
+    let cachedDisplay = TiebaNuke.pipeline.cache[displayRequest]
     // seedImage = 转场起手那张位图（缩放动画结束时屏幕上就是它）。先垫上，
     // 落地那一帧与动画最后一帧逐像素一致：不会出现"落进黑底、过一会才冒出来"。
-    imageView.image = seedImage
+    imageView.image = cachedDisplay?.image ?? seedImage
     // 大图还没到，但接口给了真实宽高：先把几何摆成"它最终会占的矩形"，
     // 进入转场才能拿到正确终点（否则只能按缩略图长宽比猜，落地再跳一下）。
     contentSizeHint = item.width > 0 && item.height > 0
@@ -187,19 +197,17 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     wantsLongFit = item.isLongImage(in: containerSize)
     spinner.stopAnimating()
 
-    // 展示档已在内存缓存里（二次进入 / 预取命中）：直接把清晰图当首帧。
-    // 这一格就是转场终点，落地时它已经是最终那张位图 —— 放大动画结束时不会再
-    // "缩略图突然换成大图"。缓存未命中才走下面的两级加载。
-    let displayRequest = TiebaPhotoBrowserImageLoader.request(
-      item,
-      pixelSize: targetPixelSize,
-      containerSize: containerSize
-    )
-    if let cached = TiebaNuke.pipeline.cache[displayRequest] {
-      apply(container: cached, isThumb: false, isGif: false, generation: generation)
+    // 展示档已在内存缓存里（二次进入 / 预取命中）：它就是转场终点，落地时已经是
+    // 最终那张位图 —— 放大动画结束时不会再"缩略图突然换成大图"。缓存未命中才走
+    // 下面的两级加载（先缩略图后大图）。
+    if let cachedDisplay {
+      apply(container: cachedDisplay, isThumb: false, isGif: false, generation: generation)
     }
 
-    if let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
+    if cachedDisplay != nil {
+      // 命中展示档：缩略图这一级直接跳过（apply(isThumb:) 也会被 fullImageReady 挡住，
+      // 跑了只是白下载一次缩略图）。
+    } else if let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
       thumbTask = Task { [weak self] in
         guard let container = try? await TiebaPhotoBrowserImageLoader.load(thumbRequest, isGif: false) else {
           return

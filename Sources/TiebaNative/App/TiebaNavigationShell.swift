@@ -442,9 +442,20 @@ public final class TiebaRouteHostViewController: UIViewController {
     let child = nativeChild
     child.overrideUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
     guard let screen = child as? TiebaNativeScreen else { return }
-    navigationItem.title = screen.screenTitle ?? ""
+    // 屏声明优先；没声明时回落到路由表标题（如「我的」这类纯静态标题的根屏，
+    // 页面里不必重复抄一份字符串）。
+    navigationItem.title =
+      screen.screenTitle ?? TiebaRouteTable.entry(named: route.name)?.title ?? ""
     if let style = screen.preferredScreenStatusBarStyle { statusBarStyleOverride = style }
     navigationItem.rightBarButtonItems = screen.screenRightBarItems
+    // C3：根屏恢复系统可见导航栏后，原生搜索与居中 titleView 也属于「子页声明、
+    // 宿主落地」的形态（navigationItem 同样是宿主的）。nil 即清除，避免宿主复用
+    // 时残留上一屏的 titleView / 搜索框。
+    navigationItem.titleView = screen.screenTitleView
+    navigationItem.searchController = screen.screenSearchController
+    // 系统默认值即 true；这里显式写一次，保证屏内旋屏/重进时行为一致（搜索框随滚动收起）。
+    // 搜索页声明 false：搜索栏是本屏主体，不能被滚动卷走。
+    navigationItem.hidesSearchBarWhenScrolling = screen.screenHidesSearchBarWhenScrolling
     // nil = 保留系统返回箭头（只替换显式声明左侧按钮的屏，如登录页的 xmark）。
     if let left = screen.screenLeftBarItems { navigationItem.leftBarButtonItems = left }
   }

@@ -32,6 +32,10 @@ struct TiebaPostRowPlanInputs {
   var videoPlaceholder: TiebaPostMediaPlaceholder?
   var audio: (src: String, duration: Double)?
   var toolbar: TiebaPostToolbarModel?
+  /// 楼中楼页的父楼是否已展开全文（只在 role == .context 生效）。
+  var contextExpanded = false
+  /// 子回复紧凑档（楼中楼页）：头像 30pt、内容列 56pt；帖子页回复仍走 36pt/64pt。
+  var compactReply = false
 }
 
 struct TiebaPostRowPlan {
@@ -89,6 +93,14 @@ struct TiebaPostRowPlan {
 
   var subPostTextFrames: [CGRect] = []
   var subPostsMoreFrame: CGRect?
+  /// 楼中楼预览每行的 TextNode layout（测量期一并排好，展示期直接贴；见 apply(cachedLayout:)）。
+  var subPostLayouts: [TiebaTextNodeLayout?] = []
+  /// 父楼正文被 5 行上限截断时的「展开全文」命中帧；无截断/已展开为 nil。
+  var contextExpandFrame: CGRect?
+  /// 父楼正文是否被行数上限截断（视图据此决定是否提供展开入口）。
+  var contextTextTruncated = false
+  /// 楼层发际线（reply 行底 1px，x = contentX、右端距屏 16pt）；hero/context 为 nil。
+  var hairlineFrame: CGRect?
   var toolbarFrame: CGRect?
   var toolbarTextFrame: CGRect?
   var toolbarSeeLzFrame: CGRect?
@@ -109,9 +121,18 @@ struct TiebaPostRowPlan {
     let isAX = TiebaPostRowLayout.nameFont.pointSize >= 20
     // 上下文（楼中楼页的父楼）与回复同尺：40pt 主贴头像会让父楼的昵称/正文
     // 比下面的楼中楼整体右移 18pt，两段内容对不齐。
-    let avatarSide = (inputs.isMain && role != .context)
-      ? TiebaPostRowLayout.avatarSideMain
-      : TiebaPostRowLayout.avatarSide
+    // 楼中楼页的子回复再收一档（30pt 头像 / 56pt 内容列）：与父楼 36pt 形成主次差，
+    // 单屏能多装 25% 子回复。帖子页回复仍走 36pt（compactReply = false）。
+    let avatarSide: CGFloat
+    if inputs.isMain {
+      avatarSide = role == .context
+        ? TiebaPostRowLayout.avatarSide
+        : TiebaPostRowLayout.avatarSideMain
+    } else {
+      avatarSide = inputs.compactReply
+        ? TiebaPostRowLayout.subReplyAvatarSide
+        : TiebaPostRowLayout.avatarSide
+    }
     // 卡片档下回复也是一张独立白卡；扁平档保留通栏行 + 更大底部留白。
     // 帖子页内部固定扁平：动态页可以用卡片，但楼层/楼中楼不再卡片化。
     let isCardAppearance = false
@@ -144,7 +165,10 @@ struct TiebaPostRowPlan {
         contentW = max(cardW - pad * 2 - avatarSide - TiebaPostRowLayout.avatarGap, 0)
       } else {
         cardW = width
-        contentX = replyInset + avatarSide + 12
+        // 子回复紧凑档：16 + 30 + 10 = 56pt 内容列（父楼/帖子页回复是 16 + 36 + 12 = 64pt）。
+        contentX = replyInset + avatarSide + (
+          inputs.compactReply ? TiebaPostRowLayout.avatarGap : 12
+        )
         contentW = max(width - replyInset - contentX, 0)
       }
     }
@@ -153,7 +177,9 @@ struct TiebaPostRowPlan {
     } else {
       contentX
     }
-    contentMaxLines = isContext ? 2 : 0
+    // 父楼摘要默认最多 5 行（旧版 2 行把长父楼永远截死）；点「展开全文」后原地不限行。
+    // hero / 回复仍不限行。
+    contentMaxLines = isContext ? (inputs.contextExpanded ? 0 : 5) : 0
     // 正文/楼中楼的行距因子：TextNode 不读段落样式的 minimumLineHeight，只能按「基准字体 + 目标行高」反推
     //（唯一换算在 TiebaTextLineMetrics）。字号/行高与 buildContent 同源：主贴 15pt/22pt、楼中楼 14pt/20pt，都乘字号缩放。
     let textScale = CGFloat(inputs.fontScale)
@@ -162,8 +188,8 @@ struct TiebaPostRowPlan {
       targetLineHeight: 26 * textScale
     )
     subPostLineSpacing = TiebaTextLineMetrics.lineSpacingFactor(
-      for: UIFont.systemFont(ofSize: 15 * textScale, weight: .regular),
-      targetLineHeight: 23 * textScale
+      for: UIFont.systemFont(ofSize: 14 * textScale, weight: .regular),
+      targetLineHeight: 21 * textScale
     )
 
     let cardTop: CGFloat
@@ -314,14 +340,16 @@ struct TiebaPostRowPlan {
         max(18, ceil(font.lineHeight) + 6)
       ))
     }
-    let floorText = inputs.post.floor > 0 ? "\(inputs.post.floor)楼" : ""
+    // E4：楼层从灰底胶囊改成纯文本「#3」（等宽数字 12pt / tertiaryLabel）：
+    // badge 宽度不再预留两侧胶囊内边距，高度按文本行高，视觉上就是一段信息文本。
+    let floorText = inputs.post.floor > 0 ? "#\(inputs.post.floor)" : ""
     if isReply, inputs.post.floor > 0, isAX {
-      let font = TiebaPostRowLayout.lzFont
+      let font = TiebaPostRowLayout.floorFont
       badgeSpecs.append((
         "floor",
         floorText,
-        min(TiebaSimpleText.singleLineWidth(floorText, font: font) + 12, maxBadgeWidth),
-        max(18, ceil(font.lineHeight) + 6)
+        min(TiebaSimpleText.singleLineWidth(floorText, font: font) + 4, maxBadgeWidth),
+        max(16, ceil(font.lineHeight))
       ))
     }
 
@@ -401,12 +429,13 @@ struct TiebaPostRowPlan {
     var metaWidth = fullNameMaxWidth
     var floorHeight: CGFloat = 0
     if isReply, inputs.post.floor > 0, isAX == false {
-      let floorFont = TiebaPostRowLayout.lzFont
+      // 楼层号与 meta 同行，纯文本不画底：只在文本宽度外留 4pt 间距。
+      let floorFont = TiebaPostRowLayout.floorFont
       let floorW = min(
-        TiebaSimpleText.singleLineWidth(floorText, font: floorFont) + 12,
+        TiebaSimpleText.singleLineWidth(floorText, font: floorFont) + 4,
         max(metaWidth, 0)
       )
-      floorHeight = max(ceil(floorFont.lineHeight) + 4, metaLineHeight)
+      floorHeight = max(ceil(floorFont.lineHeight), metaLineHeight)
       floorFrame = CGRect(x: metaX, y: metaStartY, width: floorW, height: floorHeight)
       metaX += floorW + 4
       metaWidth = max(metaWidth - floorW - 4, 0)
@@ -515,6 +544,29 @@ struct TiebaPostRowPlan {
       let height = layout?.size.height ?? 0
       textFrame = CGRect(x: contentX, y: y, width: contentW, height: height)
       y += height
+      gap = blockGap
+    }
+
+    // ── 父楼「展开全文」 ──
+    // 父楼从"永远 2 行"改成默认 5 行 + 原地展开：5 行仍然放不下时才出现这行按钮，
+    // 点一下整段父楼按不限行重排（Subposts 页重建模型，不 push 新页面）。
+    if isContext, inputs.contextExpanded == false,
+       let layout = contentLayout, layout.truncated {
+      gap = 0
+      contextTextTruncated = true
+      let expandFont = TiebaPostRowLayout.actionFont
+      let expandWidth = min(
+        TiebaSimpleText.singleLineWidth("展开全文", font: expandFont) + 24,
+        contentW
+      )
+      let expandHeight = max(28, ceil(expandFont.lineHeight) + 12)
+      contextExpandFrame = CGRect(
+        x: contentX + contentW - expandWidth,
+        y: y + 4,
+        width: expandWidth,
+        height: expandHeight
+      )
+      y += 4 + expandHeight
       gap = blockGap
     }
 
@@ -647,25 +699,35 @@ struct TiebaPostRowPlan {
     if isContext == false, !subPosts.isEmpty || inputs.post.subPostNum > 0 {
       flushGap()
       y += TiebaPostRowLayout.subPostTop
-      // 预览整段收进一个浅底圆角框：框自己就是"这段是别人的回复"的分区，旧版
-      // 逐条上方的分隔线与块顶那条 hairline 随之取消。内容列（contentX/contentW）
-      // 一字不动，框只是左右各外扩 subPostBoxPadding。
+      // 预览整段收进一个浅底圆角框：框自己就是"这段是别人的回复"的分区。
+      // E3：框与内容列同宽（x = contentX / width = contentW），不再左右各外扩 10pt
+      // 怼到距屏幕边缘只剩 6pt；内部文字左右各缩进 boxPadding（10pt），框圆角走 media 档 10pt。
       let boxPadding = TiebaPostRowLayout.subPostBoxPadding
+      let textX = contentX + boxPadding
+      let textW = max(contentW - boxPadding * 2, 0)
       let boxTop = y
       var subY = boxTop + boxPadding
-      for (idx, sub) in subPosts.enumerated() {
+      for (idx, _) in subPosts.enumerated() {
         if idx > 0 {
-          // 行与行之间仍留 2×gap（旧版这两段之间还夹着一条分隔线，框内不再画线）。
-          subY += TiebaPostRowLayout.subPostDividerGap * 2
+          // 条间留白 8pt（旧版 2×gap=16 过松，E3 收紧；框内不再画分隔线）。
+          subY += TiebaPostRowLayout.subPostDividerGap
         }
         // 名字与正文在**同一条富文本**里（名字 + 冒号 + 正文，见 TiebaPostRowText.subPostLine）：
         // 一个文本框吃满整行宽，不再有"名字框 + 正文框"两套排版，首行基线不可能错开。
         let nameLine = TiebaPostRowLayout.subPostLineHeight(inputs.fontScale)
         let attributed = inputs.subPostTexts.indices.contains(idx) ? inputs.subPostTexts[idx] : nil
-        let height = attributed.map {
-          TiebaPostRowText.measureBody($0, width: contentW, maxLines: 2, lineSpacing: subPostLineSpacing)
-        } ?? 0
-        subPostTextFrames.append(CGRect(x: contentX, y: subY, width: contentW, height: height))
+        // E1/P0-4：测量期把 TextNode layout 一并存进 plan，主线程只贴布局结果、不再同步重排。
+        let layout = attributed.flatMap {
+          TiebaPostRowText.measureBodyLayout(
+            $0,
+            width: textW,
+            maxLines: 2,
+            lineSpacing: subPostLineSpacing
+          )
+        }
+        let height = layout?.size.height ?? 0
+        subPostLayouts.append(layout)
+        subPostTextFrames.append(CGRect(x: textX, y: subY, width: textW, height: height))
         subY += max(height, nameLine)
       }
       let moreText: String?
@@ -679,15 +741,20 @@ struct TiebaPostRowPlan {
       if let moreText {
         subY += 8
         let moreFont = TiebaPostRowLayout.moreFont
-        let moreWidth = min(TiebaSimpleText.singleLineWidth(moreText, font: moreFont), contentW)
-        subPostsMoreFrame = CGRect(x: contentX, y: subY, width: moreWidth, height: ceil(moreFont.lineHeight))
+        let moreWidth = min(TiebaSimpleText.singleLineWidth(moreText, font: moreFont), textW)
+        subPostsMoreFrame = CGRect(
+          x: textX,
+          y: subY,
+          width: moreWidth,
+          height: ceil(moreFont.lineHeight)
+        )
         subY += subPostsMoreFrame?.height ?? 0
       }
       let boxHeight = max(subY + boxPadding - boxTop, 0)
       subPostsBoxFrame = CGRect(
-        x: contentX - boxPadding,
+        x: contentX,
         y: boxTop,
-        width: contentW + boxPadding * 2,
+        width: contentW,
         height: boxHeight
       )
       // 回复的楼中楼预览跟随 conversation body 列；hero 仍可吃满整张主贴卡。
@@ -717,6 +784,18 @@ struct TiebaPostRowPlan {
       width: cardW,
       height: max(cardBottom - cardTop, 0)
     )
+
+    // 回复行底部发丝线（contentX … 屏宽-16）：行与行之间在有 12pt 留白时仍要一条
+    // 极淡的边界，否则整页回复看起来是一整块。父楼（context）用色阶带分层，不画。
+    if isReply {
+      let line = inputs.hairline
+      hairlineFrame = CGRect(
+        x: contentX,
+        y: max(cardFrame.maxY - line, cardFrame.minY),
+        width: max(cardFrame.maxX - contentX - 16, 0),
+        height: line
+      )
+    }
 
     // ── hero → 回复之间的 section divider + masthead ──
     var bottom = cardFrame.maxY

@@ -76,6 +76,9 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   /// 标题前缀（精品 →「精品 」）。颜色不写进测量期的串：绘制期按
   /// palette.warning 补（换主题即变，与 primary/liked 同机制）。
   public let titlePrefix: String?
+  /// 精品徽章文案（"精"）：非 nil 时绘制期用位图内嵌的 4pt 微圆角实底徽章重建标题串
+  ///（模型里那份 titleAttributed 是测量用占位，颜色/主题无关，见 makeRuns）。
+  public let titleBadgeText: String?
   public let abstractText: String
   /// 长文截断判据（TweetCard.tsx:221 weightedTextLength > 120/fontScale）。
   public let isCollapsible: Bool
@@ -236,18 +239,26 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     let collapseCandidate = TiebaRowDict.bool(raw["collapsible"])
       ?? (weighted > TiebaFeedRowLayout.longTextWeightedChars / max(fontScale, 0.1))
     let collapsed = collapseCandidate && !expanded
-    let titleLineLimit = collapsed ? 2 : 0
-    let abstractLineLimit = collapsed ? TiebaFeedRowLayout.collapseLines - 2 : 0
+    let titleLineLimit = collapsed ? TiebaFeedRowLayout.titleMaxLines : 0
+    let abstractLineLimit = collapsed
+      ? TiebaFeedRowLayout.collapseLines - TiebaFeedRowLayout.titleMaxLines
+      : 0
 
     var titleAttributed: NSAttributedString?
+    // 精品：从纯文字前缀升级为位图内绘的 4pt 微圆角实底徽章（style.txt 第 8 条）。
+    // 这里用占位色只定尺寸；绘制期 makeRuns 按当前色板重建同尺寸徽章（换主题即变）。
+    let titleBadgeText: String? = (isGood && !titleText.isEmpty) ? "精" : nil
     if !titleText.isEmpty {
-      // RN 仅在 title 非空时渲染标题行（isGood 前缀随之；title 为空时前缀也不出现）。
       let composed = NSMutableAttributedString()
-      if isGood {
-        // 前缀色不在这里定：模型不知道主题，绘制期按 palette.warning 覆盖
-        // titlePrefix 范围（换主题即变）；测量只吃 font/行高，与色无关。
+      if let titleBadgeText {
+        composed.append(TiebaFeedRowLayout.microBadge(
+          text: titleBadgeText,
+          color: .systemOrange,
+          font: fonts.title,
+          lineHeight: lineHeights.title
+        ))
         composed.append(TiebaFeedRowLayout.makeAttributed(
-          text: "精品 ",
+          text: " ",
           font: fonts.title,
           color: .label,
           lineHeight: lineHeights.title
@@ -285,55 +296,40 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     // 同上：摘要的未取整自然高（截断态 = 实排出的那几行；未截断态 = 全文高）。
     let naturalAbstractHeight = abstractMeasure?.exactHeight
 
-    // 名字行尾部元信息：@昵称 + 时间 合成一个 attributed（见 metaAttributed 注释）。
+    // 名字行尾部元信息（style.txt：昵称 + `· 5小时前 · 广东`）：时间/吧名/IP 合成
+    // 一个 attributed，统一 12pt 等宽数字次级灰。作者 handle 存在时排在最前。
     // 搜索卡（#16）的元信息独占第二行，内容改成「时间 · 吧名」（昵称已在第一行）。
     var metaAttributed: NSAttributedString?
-    var searchMetaText: String?
+    var metaParts: [String] = []
     if searchStyle {
       let forumNameForMeta = TiebaRowDict.nonEmpty(raw["forumName"]) ?? ""
-      var parts: [String] = []
-      if let timeText { parts.append(timeText) }
+      if let timeText { metaParts.append(timeText) }
       if !forumNameForMeta.isEmpty {
-        parts.append(forumNameForMeta.hasSuffix("吧") ? forumNameForMeta : "\(forumNameForMeta)吧")
+        metaParts.append(forumNameForMeta.hasSuffix("吧") ? forumNameForMeta : "\(forumNameForMeta)吧")
       }
-      let metaText = parts.joined(separator: " · ")
-      if !metaText.isEmpty {
-        searchMetaText = metaText
-        metaAttributed = TiebaFeedRowLayout.makeAttributed(
-          text: metaText,
-          font: fonts.time,
-          color: .secondaryLabel,
-          lineHeight: lineHeights.subhead
-        )
-      }
-    } else if handleText != nil || timeText != nil {
-      let composed = NSMutableAttributedString()
-      if let handleText {
-        composed.append(TiebaFeedRowLayout.makeAttributed(
-          text: handleText,
-          font: fonts.handle,
-          color: .secondaryLabel,
-          lineHeight: lineHeights.subhead
-        ))
-        if timeText != nil, composed.length > 0 {
-          // 空隙烘进前一段的最后一个字符（kern 加在字符之后）⇒ 合成串的排版宽度
-          // = handleWidth + headerTextGap + timeWidth，与原来两段各排一次完全相等。
-          composed.addAttribute(
-            .kern,
-            value: TiebaFeedRowLayout.headerTextGap,
-            range: NSRange(location: composed.length - 1, length: 1)
-          )
-        }
-      }
+    } else {
+      if let handleText { metaParts.append(handleText) }
       if let timeText {
-        composed.append(TiebaFeedRowLayout.makeAttributed(
-          text: timeText,
-          font: fonts.time,
-          color: .secondaryLabel,
-          lineHeight: lineHeights.subhead
-        ))
+        // 发帖时间去掉「发帖于 」前缀（style.txt 口径是「· 5小时前」）；「回复于」保留语义。
+        metaParts.append(timeText.hasPrefix("发帖于 ")
+          ? String(timeText.dropFirst("发帖于 ".count))
+          : timeText)
       }
-      metaAttributed = composed
+      // IP 并入元信息行（不再单占一行）：头部压成紧凑单行。
+      if let ipText { metaParts.append(ipText) }
+    }
+    let metaText = metaParts.isEmpty
+      ? nil
+      : (searchStyle
+        ? metaParts.joined(separator: TiebaFeedRowLayout.metaSeparator)
+        : "· " + metaParts.joined(separator: TiebaFeedRowLayout.metaSeparator))
+    if let metaText {
+      metaAttributed = TiebaFeedRowLayout.makeAttributed(
+        text: metaText,
+        font: fonts.time,
+        color: .secondaryLabel,
+        lineHeight: lineHeights.subhead
+      )
     }
 
     // 只有真被截断才给「显示更多」：按钮存在与否 = 有没有被藏起来的文字。
@@ -519,11 +515,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
 
     // ── 高度块（测量一次；plan() 只做算术叠加）──
     let nameRowHeight = lineHeights.subhead
-    let ipHeight = fonts.ip.lineHeight
-    let headerHeight = max(
-      TiebaFeedRowLayout.avatarSize,
-      nameRowHeight + (ipText == nil ? 0 : 1 + ipHeight)
-    )
+    // 元信息（含 IP）已并入名字行的同一个串 ⇒ 头部恒为单行：24pt 头像与 18pt 名字行取大。
+    let headerHeight = max(TiebaFeedRowLayout.avatarSize, nameRowHeight)
 
     var bodyHeight: CGFloat = 0
     if let titleHeight { bodyHeight += titleHeight }
@@ -588,13 +581,11 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
       actionHeight: actionHeight,
       displayNameWidth: TiebaRowText.singleLineWidth(displayName, font: fonts.displayName),
       // 搜索卡第二行是「时间 · 吧名」一整段（昵称已在第一行），宽度按整段算。
-      handleWidth: searchStyle
-        ? nil
-        : handleText.map { TiebaRowText.singleLineWidth($0, font: fonts.handle) },
-      timeWidth: searchStyle
-        ? searchMetaText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) }
-        : timeText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) },
-      ipWidth: ipText.map { TiebaRowText.singleLineWidth($0, font: fonts.ip) },
+      // 作者 handle / 时间 / IP 全并进 metaAttributed 一个串：宽度按整段量，
+      // 头部因此恒为紧凑单行（style.txt）。
+      handleWidth: nil,
+      timeWidth: metaText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) },
+      ipWidth: nil,
       showMoreWidth: showMoreHeight == nil
         ? nil
         : TiebaRowText.singleLineWidth(showMoreText, font: fonts.showMore),
@@ -626,6 +617,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.metaAttributed = metaAttributed
     self.titleText = titleText
     self.titlePrefix = isGood ? "精品 " : nil
+    self.titleBadgeText = titleBadgeText
     self.abstractText = abstractText
     self.isCollapsible = isCollapsible
     self.showMoreText = showMoreText

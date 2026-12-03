@@ -1,114 +1,53 @@
-// 发现 tab 根屏：紧凑 iOS 26 玻璃分段（推荐 | 关注 | 热榜）+ 三个常驻子页。
-// 分段指示器跟手、切页淡入 + 轻微位移/弹簧收势；子页滚动只在跨阈值时收缩 chrome。
+// 发现 tab 根屏（C3）：原生导航栏 + 居中 UISegmentedControl（推荐 | 关注 | 热榜）+ 三个常驻子页。
+// C3：根屏恢复系统可见导航栏后，分段从页内自绘行收进 navigationItem.titleView ——
+// 省掉页内一整行「标题 + 分段」布局与 chromeTopInset 传导，也直接吃到 Liquid Glass 栏。
+// 分段指示器跟手、切页淡入 + 轻微位移/弹簧收势；切换只换视图，子页滚动位置与数据常驻。
 import UIKit
 
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "关注", "热榜"])
-  private let titleLabel = UILabel()
+  /// 原生分段（iOS 26 起 UISegmentedControl 自带 Liquid Glass 折射滑块，不自绘玻璃容器）。
+  /// 宿主把它落到 navigationItem.titleView（子 VC 的 navigationItem 会被忽略）。
+  private let segmented = UISegmentedControl(items: ["推荐", "关注", "热榜"])
   private let container = UIView()
-  /// 顶栏玻璃背板：列表全屏出血后，标题/分段浮在内容之上，滚动时这层玻璃渐显，
-  /// 让内容从玻璃下面穿过（iOS 26/27 的栏观感），而不是被一块不透明矩形压住。
-  // 用 regular 玻璃 + 薄白染色而不是 clear：标题下面压着正文时必须还有一层磨砂，
-  // 否则文字一起透上来会糊成一片。
-  private let headerGlass = TiebaGlassContainerView.makeEffect(
-    tint: UIColor { traits in
-      traits.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.06)
-        : UIColor.white.withAlphaComponent(0.38)
-    },
-    clear: false
-  )
-  /// 头部玻璃底边（相对 view 顶部）：子页列表的 contentInsetTop 以此为基准。
-  private var headerGlassBottom: CGFloat = 0
   private let personalized = TiebaExploreFeedViewController(segment: .personalized)
   private let concern = TiebaExploreFeedViewController(segment: .concern)
   private let hot = TiebaHotListViewController()
   private var segments: [UIViewController] { [personalized, concern, hot] }
   private var activeIndex = 0
   private var current: UIViewController?
-  private var chromeIsCompact = false
-  private var compactHeaderConstraints: [NSLayoutConstraint] = []
-  private var accessibilityHeaderConstraints: [NSLayoutConstraint] = []
-  private var headerTraitRegistration: UITraitChangeRegistration?
+
+  // TiebaNativeScreen：标题由分段本身承担（navigationItem.title 留空，避免与 titleView 叠加）。
+  var screenTitleView: UIView? { segmented }
 
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
-    configureChromeReporting()
-    titleLabel.text = "动态"
-    titleLabel.font = TiebaSimpleText.font(size: 28, weight: .semibold)
-    titleLabel.adjustsFontForContentSizeCategory = true
-    titleLabel.numberOfLines = 1
-    titleLabel.textColor = TiebaExploreSurface.readablePrimary
-    titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-    titleLabel.accessibilityTraits = .header
+    segmented.selectedSegmentIndex = 0
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
-    segmented.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    headerGlass.isUserInteractionEnabled = false
-    headerGlass.alpha = 0
-    headerGlass.clipsToBounds = true
-    for subview in [container, headerGlass, titleLabel, segmented] as [UIView] {
-      subview.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(subview)
+    // titleView 由导航栏按 intrinsic content size 摆放：三段文字都要抢满宽度，不能被压缩。
+    segmented.setContentCompressionResistancePriority(.required, for: .horizontal)
+    segmented.setContentHuggingPriority(.required, for: .horizontal)
+    if #available(iOS 26.0, *) {
+      // iOS 26 原生分段自动采用 Liquid Glass；这里只让系统保留默认材质，不自绘背景。
+      segmented.selectedSegmentTintColor = nil
     }
-    let safe = view.safeAreaLayoutGuide
+    // 列表容器全屏出血：内容从屏幕最顶开始画，靠子页自己的 contentInsetTop 让出
+    // 状态栏 + 导航栏高度（系统安全区是**唯一**口径，见 TiebaExploreFeedViewController.applyInsets）。
+    container.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(container)
     NSLayoutConstraint.activate([
-      titleLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 20),
-      segmented.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
       container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      // 列表容器全屏出血：内容从屏幕最顶开始画，靠子页的 contentInsetTop 让出
-      // 状态栏 + 头部高度（旧版容器顶到 segmented.bottom+8，滚动内容被硬边界切断，
-      // 观感就是"顶着一个不透明大矩形"）。
       container.topAnchor.constraint(equalTo: view.topAnchor),
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      headerGlass.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      headerGlass.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      headerGlass.topAnchor.constraint(equalTo: view.topAnchor),
-      headerGlass.bottomAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 8),
     ])
-    compactHeaderConstraints = [
-      titleLabel.centerYAnchor.constraint(equalTo: segmented.centerYAnchor),
-      segmented.topAnchor.constraint(equalTo: safe.topAnchor, constant: 2),
-      segmented.leadingAnchor.constraint(
-        greaterThanOrEqualTo: titleLabel.trailingAnchor,
-        constant: 12
-      ),
-    ]
-    accessibilityHeaderConstraints = [
-      titleLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8),
-      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -20),
-      segmented.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
-      segmented.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-    ]
-    updateHeaderLayout(animated: false)
-    headerTraitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
-      (controller: TiebaExploreViewController, _: UITraitCollection) in
-      controller.updateHeaderLayout(animated: true)
-      controller.personalized.contentSizeDidChange()
-      controller.concern.contentSizeDidChange()
-      controller.hot.contentSizeDidChange()
-    }
     show(0, animated: false)
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    let bottom = segmented.frame.maxY + 8
-    if abs(bottom - headerGlassBottom) > 0.5 {
-      headerGlassBottom = bottom
-      personalized.chromeTopInset = bottom
-      concern.chromeTopInset = bottom
-      hot.chromeTopInset = bottom
-    }
-    updateHeaderGlassAlpha()
   }
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     // 只让当前可见段做零网络的本地回推（不可见段会白发一次）。
     (segments[activeIndex] as? TiebaExploreFeedViewController)?.handleFocus()
-    updateChrome(for: activeIndex, animated: false)
     #if DEBUG
     // 无头 UI 冒烟：用 simctl launch 的 env 自动触发一次「底栏重按刷新」，
     // 用于对刷新后的 top anchor 做截图/日志验收。Release 不存在此路径。
@@ -127,30 +66,6 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
-  }
-
-  /// AX 下标题与分段改为纵向，分段占满宽度；标准字号保留标题在左、分段在右。
-  private func updateHeaderLayout(animated: Bool) {
-    let accessibilityLayout = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-    NSLayoutConstraint.deactivate(compactHeaderConstraints)
-    NSLayoutConstraint.deactivate(accessibilityHeaderConstraints)
-    NSLayoutConstraint.activate(
-      accessibilityLayout ? accessibilityHeaderConstraints : compactHeaderConstraints
-    )
-    titleLabel.font = TiebaSimpleText.font(size: 28, weight: .semibold)
-    segmented.invalidateIntrinsicContentSize()
-    guard animated, UIAccessibility.isReduceMotionEnabled == false else {
-      view.setNeedsLayout()
-      return
-    }
-    TiebaAnimation.animate(
-      curve: .easeOut,
-      duration: TiebaAnimationDuration.stateChange,
-      options: [.beginFromCurrentState, .allowUserInteraction],
-      animations: {
-        self.view.layoutIfNeeded()
-      }
-    )
   }
 
   @objc private func handleSegmentChange() {
@@ -189,7 +104,6 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
         .scaledBy(x: 0.994, y: 0.994)
     }
     (next as? TiebaExploreFeedViewController)?.handleBecameVisible()
-    updateChrome(for: index, animated: false)
     container.layoutIfNeeded()
 
     guard shouldAnimate, let old else {
@@ -226,7 +140,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     )
   }
 
-  // MARK: - 子页装配 / chrome
+  // MARK: - 子页装配
 
   private func attach(_ child: UIViewController) {
     addChild(child)
@@ -248,63 +162,6 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     child.view.layer.removeAllAnimations()
     child.view.removeFromSuperview()
     child.removeFromParent()
-  }
-
-  private func configureChromeReporting() {
-    personalized.onChromeScrollChange = { [weak self] offsetY in
-      self?.handleChildScroll(offsetY)
-    }
-    concern.onChromeScrollChange = { [weak self] offsetY in
-      self?.handleChildScroll(offsetY)
-    }
-    hot.onChromeScrollChange = { [weak self] offsetY in
-      self?.handleChildScroll(offsetY)
-    }
-  }
-
-  /// 只跨阈值时改一次 transform / alpha；不在滚动回调里 setNeedsLayout/layoutIfNeeded。
-  private func handleChildScroll(_ offsetY: CGFloat) {
-    let shouldCompact = chromeIsCompact ? offsetY > 4 : offsetY > 22
-    if shouldCompact != chromeIsCompact {
-      chromeIsCompact = shouldCompact
-      segmented.setChromeCompact(shouldCompact, animated: true)
-    }
-    updateHeaderGlassAlpha(offsetY: offsetY)
-  }
-
-  /// 顶栏玻璃随滚动渐显：静止位（offsetY = -insetTop）时完全透明，往上滚 44pt 内渐到实。
-  /// 只在 alpha 变化明显时写属性，避免滚动回调里高频触发隐式动画。
-  private func updateHeaderGlassAlpha(offsetY: CGFloat? = nil) {
-    let offset = offsetY ?? currentChromeOffsetY
-    let inset = headerGlassBottom + TiebaExploreSurface.pageTopInset
-    let progress = min(max((offset + inset) / 44, 0), 1)
-    let target = progress
-    guard abs(target - headerGlass.alpha) > 0.01 else { return }
-    headerGlass.alpha = target
-  }
-
-  private var currentChromeOffsetY: CGFloat {
-    switch activeIndex {
-    case 0: return personalized.chromeScrollOffsetY
-    case 1: return concern.chromeScrollOffsetY
-    default: return hot.chromeScrollOffsetY
-    }
-  }
-
-  /// 切到新子页时同步它的既有滚动位置：新页若停留在下方，chrome 不会先展开再收。
-  private func updateChrome(for index: Int, animated: Bool) {
-    let offsetY: CGFloat
-    switch index {
-    case 0: offsetY = personalized.chromeScrollOffsetY
-    case 1: offsetY = concern.chromeScrollOffsetY
-    default: offsetY = hot.chromeScrollOffsetY
-    }
-    let shouldCompact = chromeIsCompact ? offsetY > 4 : offsetY > 22
-    if shouldCompact != chromeIsCompact {
-      chromeIsCompact = shouldCompact
-      segmented.setChromeCompact(shouldCompact, animated: animated)
-    }
-    updateHeaderGlassAlpha(offsetY: offsetY)
   }
 
   private static var pageDampingRatio: CGFloat {

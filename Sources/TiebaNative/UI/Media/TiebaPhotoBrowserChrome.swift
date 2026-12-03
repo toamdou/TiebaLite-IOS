@@ -19,34 +19,26 @@ final class TiebaPhotoBrowserActionController {
   /// 会话构造，而会话只在主线程建（TiebaPhotoBrowser.present 内部对自己切主，
   /// 见文件头"展示入口全部可从任意线程调用"）——真被后台构造会立刻 trap。
   private let pill = MainActor.assumeIsolated { TiebaPhotoBrowserPillView() }
-  private var pillBottomConstraint: NSLayoutConstraint?
   private var isSaving = false
   private var isSharing = false
   /// 动作进行中自持：查看器被关闭（会话释放）时保存/分享不半路丢失。
   private var selfRetain: TiebaPhotoBrowserActionController?
 
-  /// 把胶囊挂到宿主 view：底部居中，位置对齐旧查看器
-  /// bottom = max(insets.bottom,16)+96（相对屏幕底），最大宽 min(宿主 82%, 浮动条上限)。
+  /// 把胶囊挂到宿主 view：底部居中，底边锚**安全区底**再上移 96pt
+  /// （旧实现锚在 view 底、再把 96 叠在屏幕底，home 指示条机型上位置错误；
+  /// 锚到 safeAreaLayoutGuide 后由系统统一处理底部安全区，无需再算差值）。
+  /// 最大宽 min(宿主 82%, 浮动条上限)。
   func attach(to host: UIView) {
     pillHost = host
     pill.translatesAutoresizingMaskIntoConstraints = false
     host.addSubview(pill)
-    let bottom = pill.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -96)
-    pillBottomConstraint = bottom
     NSLayoutConstraint.activate([
       pill.centerXAnchor.constraint(equalTo: host.centerXAnchor),
-      bottom,
+      pill.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -96),
       pill.widthAnchor.constraint(lessThanOrEqualTo: host.widthAnchor, multiplier: 0.82),
       pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
       pill.widthAnchor.constraint(greaterThanOrEqualToConstant: 112),
     ])
-    updatePillBottomInset(host.safeAreaInsets.bottom)
-  }
-
-  /// 底部避让随安全区更新：目标 = 屏幕底往上 max(insets.bottom,16)+96
-  /// （旧查看器公式）；本约束锚在 view 底，故取差值。
-  func updatePillBottomInset(_ safeAreaBottom: CGFloat) {
-    pillBottomConstraint?.constant = -(max(safeAreaBottom, 16) + 96 - safeAreaBottom)
   }
 
   /// 执行动作（穷举 switch：新增动作必须在这里落地，不再有 default 静默吞掉）。
@@ -92,14 +84,9 @@ final class TiebaPhotoBrowserActionController {
             self.releaseWhenIdle()
             switch result {
             case .success:
-              // 旧查看器 hapticForScene('action-success')。无 view 初始化已标待废弃
-              // （UIFeedbackGenerator.h:21）：改挂 pill（控制器持有、必在窗口内），档位/时序不变。
-              // 降级：init(view:) 是 17.5 起；17.0–17.4 退回经典 init()（时序不变）。
-              if #available(iOS 17.5, *) {
-                UINotificationFeedbackGenerator(view: self.pill).notificationOccurred(.success)
-              } else {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-              }
+              // 旧查看器 hapticForScene('action-success') → 场景触觉统一入口
+              // （档位/波形吃用户的 hapticsSceneStyles 覆盖，与其它页面同一套语义）。
+              TiebaSceneHaptics.fire("action-success")
               self.pill.showResult(success: true, text: "保存成功")
             case .failure(let error):
               self.pill.hide()
@@ -141,14 +128,8 @@ final class TiebaPhotoBrowserActionController {
     guard !isSharing else { return }
     isSharing = true
     retainWhileBusy()
-    // 旧查看器 hapticForScene('press')。init(style:) 已标待废弃
-    // （UIImpactFeedbackGenerator.h:38）：改挂 pill，档位/时序不变。
-    // 降级：init(style:view:) 是 17.5 起；17.0–17.4 退回经典 init(style:)（时序不变）。
-    if #available(iOS 17.5, *) {
-      UIImpactFeedbackGenerator(style: .light, view: pill).impactOccurred()
-    } else {
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    }
+    // 旧查看器 hapticForScene('press') → 场景触觉统一入口（与其它页面同一套语义）。
+    TiebaSceneHaptics.fire("press")
     pill.show(text: "正在准备分享…", progress: 0)
     TiebaPhotoBrowserImageLoader.data(
       item.url,

@@ -100,6 +100,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             kind: .confirm,
             title: "清除图片缓存",
             icon: "trash.fill",
+            destructive: true,
             confirmTitle: "清除图片缓存",
             confirmMessage: "图片与吧头像缓存将被清除（可在下次浏览时重新加载）；登录状态和应用设置不会被清除。",
             confirmLabel: "确定清除"
@@ -109,6 +110,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             kind: .confirm,
             title: "重置所有设置",
             icon: "arrow.counterclockwise",
+            destructive: true,
             confirmTitle: "重置所有设置",
             confirmMessage: "这将恢复默认主题、偏好等，请重启应用以生效。",
             confirmLabel: "确定重置"
@@ -118,6 +120,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             kind: .confirm,
             title: "清除全部数据",
             icon: "trash.slash",
+            destructive: true,
             confirmTitle: "清除全部数据",
             confirmMessage: "将清除登录状态、设置、历史、屏蔽数据与本地凭据，且不可恢复。",
             confirmLabel: "确定清除"

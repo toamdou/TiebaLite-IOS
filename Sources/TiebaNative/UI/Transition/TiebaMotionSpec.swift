@@ -32,7 +32,7 @@
 //     · 越界回调 48.0（ListView.swift:903）—— 下拉刷新走系统 UIRefreshControl；
 //     · 吸顶头连续因子 clamp(距离/头高)（ListView.swift:3996-4017）—— 页级 reload 架构下无吸顶头；
 //     · 遮罩 (1−p)·0.15 / 阴影 (1−p)·0.9 / 后层 (p−1)·w·0.3（NavigationTransitionCoordinator.swift:161,175-176）
-//       —— 本仓 push/pop 由系统 + Hero 承担，没有"自绘 + 进度映射"的转场宿主；
+//       —— 本仓 push/pop 由系统 UINavigationController 承担（Hero 已整批删除），没有"自绘 + 进度映射"的转场宿主；
 //     · sheet 展开分母 100pt（ResizableSheetComponent.swift:586-587）—— 系统 UISheetPresentationController；
 //     · 弹簧阻尼 180 大面板 / 图集转场（GalleryControllerNode.swift:462）—— 图集转场在 Vendor 的
 //       UIView.animate 动画体里，改 CASpringAnimation 要重写 vendor 动画体。
@@ -62,8 +62,8 @@ enum TiebaMotionSpec {
         /// 同一段位移下前 1/3 就走掉大部分行程。
         /// 改了会怎样：把 damping 调小立刻开始过冲（面板会和背后的遮罩错开一帧，像"没贴住"）；
         /// 把 stiffness 调小则整体变慢变"绵"。
-        /// 调用方：① UI/Transition/TiebaTransitionSupport.swift 的 `springValue`（引擎 .spring 曲线解析解）；
-        /// ② UI/Components/TiebaCAAnimationUtils.swift 的 `tiebaMake26SpringAnimation`（CA 弹簧工厂）。
+        /// 调用方：UI/Components/TiebaCAAnimationUtils.swift 的 `tiebaMake26SpringAnimation`（CA 弹簧工厂）。
+        /// （原引擎 .spring 曲线解析解 tiebaTransitionSupport.springValue 已随三件套删除，2026-12）
         /// nonisolated：消费者（引擎的曲线求解器、CALayer 动画工厂）都在 nonisolated 上下文里；
         /// 三个都是不可变 Sendable 值，跨 actor 只读安全，不需要任何绕过标注。
         nonisolated static let ios26Mass: CGFloat = 1.0

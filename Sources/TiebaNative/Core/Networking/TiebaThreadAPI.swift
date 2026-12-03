@@ -263,10 +263,21 @@ enum TiebaThreadAPI {
       ) else { return }
       guard TiebaPageCache.isScopeCurrent(scope),
             (try? await decodePageData(data, threadId: threadId, page: page)) != nil else { return }
-      TiebaPageCache.shared.store(
+      // L1 内存 + 后台落盘：用户等这页时直接内存命中。
+      TiebaPageCache.shared.storeInBackground(
         scope: scope,
         payload: data,
         ttl: TiebaPageCacheKind.thread.freshTTL
+      )
+      // SWR：过期旧值已经先返回给调用方，回源成功后广播一次，在屏页面可按
+      // (kind, pageKey) 过滤做局部刷新（不订阅也不影响旧值可用）。
+      NotificationCenter.default.post(
+        name: TiebaPageCache.didRevalidateNotification,
+        object: nil,
+        userInfo: [
+          TiebaPageCache.revalidatedKindKey: scope.kind.rawValue,
+          TiebaPageCache.revalidatedPageKeyKey: scope.pageKey,
+        ]
       )
     }
   }
@@ -278,7 +289,14 @@ enum TiebaThreadAPI {
     seeLz: Bool,
     sort: TiebaThreadSort
   ) async throws -> Data {
-    try await TiebaForumAPI.protoPost(path: "/c/f/pb/page", cmd: "302001&format=protobuf") { common in
+    // 业务语义合并键：预热、SWR 回源与用户进帖拉的是同一页时必须合并在途
+    // （commonRequest 的毫秒时间戳让 body 哈希必不同，不传键合并率恒 0）。
+    let coalescingKey = "threadpage|\(threadId)|\(page)|\(postId ?? "")|\(seeLz ? "lz" : "all")|\(sort.rawValue)"
+    return try await TiebaForumAPI.protoPost(
+      path: "/c/f/pb/page",
+      cmd: "302001&format=protobuf",
+      coalescingKey: coalescingKey
+    ) { common in
       var request = Tieba_PbPage_PbPageRequestData()
       request.common = common
       request.kz = Int64(threadId) ?? 0
@@ -291,7 +309,9 @@ enum TiebaThreadAPI {
       // 与 JS encodePbPageRequest 的非零常量逐项一致（其余保持 proto 默认 0）。
       request.rn = 15
       request.withFloor = 1
-      request.floorRn = 4
+      // 楼中楼预览只取前 3 条（见 post() 的 subPosts.prefix(3)）；原来拉 4 条
+      // 白丢 ~10% 响应体积（perf.txt: 冗余载荷）。
+      request.floorRn = 3
       request.floorSortType = 1
       request.qType = 2
       request.sourceType = 2
@@ -335,7 +355,12 @@ enum TiebaThreadAPI {
     page: Int
   ) async throws -> TiebaThreadFloorPage {
     guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidURL }
-    let data = try await TiebaForumAPI.protoPost(path: "/c/f/pb/floor", cmd: "302002&format=protobuf") { common in
+    let coalescingKey = "threadfloor|\(threadId)|\(postId)|\(forumId)|\(page)"
+    let data = try await TiebaForumAPI.protoPost(
+      path: "/c/f/pb/floor",
+      cmd: "302002&format=protobuf",
+      coalescingKey: coalescingKey
+    ) { common in
       var request = Tieba_PbFloor_PbFloorRequestData()
       request.common = common
       request.kz = Int64(threadId) ?? 0
@@ -352,15 +377,22 @@ enum TiebaThreadAPI {
       wrapper.data = request
       return wrapper
     }
-    let response = try Tieba_PbFloor_PbFloorResponse(serializedBytes: data)
-    if response.hasError, response.error.errorCode != 0 {
-      throw TiebaViewModelError(
-        code: Double(response.error.errorCode),
-        message: response.error.errorMsg
-      )
-    }
-    guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
-    return makeFloorPage(response.data, threadId: threadId, page: page)
+    // 解码下放：楼中楼页在主线程打开时会连父楼内容一起解，原实现同步解析
+    //（perf.txt: 楼中楼解码阻塞点击）。detached + userInitiated 与 pbPage 同范式。
+    let started = DispatchTime.now().uptimeNanoseconds
+    let result = try await Task.detached(priority: .userInitiated) {
+      let response = try Tieba_PbFloor_PbFloorResponse(serializedBytes: data)
+      if response.hasError, response.error.errorCode != 0 {
+        throw TiebaViewModelError(
+          code: Double(response.error.errorCode),
+          message: response.error.errorMsg
+        )
+      }
+      guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
+      return makeFloorPage(response.data, threadId: threadId, page: page)
+    }.value
+    TiebaPageCache.debugDidDecode(kind: .thread, pageKey: "floor:\(threadId)", started: started)
+    return result
   }
 
   // MARK: - 映射（语义对齐 JS thread.ts 的 pbPage 投影；本页直接读生成类型）

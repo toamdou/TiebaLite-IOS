@@ -1,8 +1,9 @@
-// 原生顶栏 chrome（v34/v37 定稿实现）。
+// 原生顶栏 chrome（2026-09-16 定案：栏外观全部交还系统）。
 //
-// 职责：栏外观透明化 + 外部写入规范化（setter swizzle）+ 路由门控的滚动边缘
-// 模糊（UIScrollEdgeEffect.Style.soft）+ 窗口/导航容器底色与**窗口级深浅**
-// （应用主题 ≠ 系统外观的唯一决策落点，setChromeDarkMode）+ 幂等重挂入口。
+// 职责：窗口/导航容器底色与**窗口级深浅**（应用主题 ≠ 系统外观的唯一决策落点，
+// setChromeDarkMode）+ 栏内手势挂钩（双击回顶 / 按压触觉）+ 幂等重挂入口。
+// **栏级 appearance 一个字节都不写**：栏材质、滚动边缘效果、标题字体全部由 UIKit
+// 自动渲染（写 appearance 会让 UIKit 退出自动 Liquid Glass 渲染管线）。
 import Foundation
 import ObjectiveC
 import UIKit
@@ -21,13 +22,6 @@ enum TiebaChrome {
     /// 应用实际主题（JS 下发）：nil = 跟随系统，非 nil = 应用手动指定深/浅。
     static var darkMode: Bool? = nil
     static var scrollHooked = false
-    /// 已写过"透明外观"的栏（弱引用，随栏释放自动清理）。
-    /// 只写一次：写 appearance 会让 UIKit 重建栏底，周期性重写 = 周期性重建。
-    static let transparentAppearanceBars = NSHashTable<UINavigationBar>.weakObjects()
-    /// 上一次把字体写进栏 appearance 时的**字号世代**（TiebaTypography.generation）。
-    /// 栏外观是"写过即不再写"的记账（transparentAppearanceBars），字体变了必须让
-    /// 全部栏重写一次——这里存世代当失效信号，见 applyChromeTypographyIfNeeded。
-    static var typographyGeneration: UInt64 = .max
 
     // ── 空转治理（2026-09-12 发热审查）──
     // force 每次要做两趟视图树全量遍历：collectChromeBars 扫所有窗口的
@@ -177,43 +171,19 @@ enum TiebaChrome {
   static func installNavBarChromeHooks() {
     _ = navChromeHooks
     _ = navChromeScrollHooks
-    _ = typographyObserverInstall
   }
 
-  /// 界面字号变化 → 导航栏标题字体要重贴。
-  /// 栏 appearance 只在挂载时写一次（见 applyBarAppearance 的记账），没有这个
-  /// 信号就会出现"设置里调了界面字号，顶栏标题还是旧大小"。这里只标脏 + 排一次
-  /// tick，真正的重写在重扫里做（事件驱动，不新增周期任务）。
-  private static var typographyObserver: NSObjectProtocol?
-
-  /// 幂等：装一次观察者（TiebaPreferenceChange 是主队列广播）。
-  private static let typographyObserverInstall: Void = {
-    typographyObserver = TiebaPreferenceChange.observe(
-      keys: [
-        TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
-      ]
-    ) {
-      // 回调是裸闭包（非隔离），标脏/排 tick 都是 @MainActor 状态：先回主线程。
-      // 广播本身在主队列，onMain 会就地同步执行。
-      onMain {
-        TiebaChrome.markChromeDirty()
-        TiebaChrome.scheduleChromeTick()
-      }
-    }
-    return ()
-  }()
-
-  // 顶栏 chrome 的幂等重挂入口（v3 起，2026-08-22；v34 起职责收窄）：窗口
-  // 底色/窗口 trait、导航容器底色、栏外观（透明）、双击回顶手势、滚动边缘模糊
-  // 按路由幂等重挂。**全事件驱动、无周期任务**（2026-09-12 起）：入口=启动首扫
-  // + 回前台（didBecomeActive）+ 转场完成（didShow）+ bar/滚动视图的
-  // didMoveToWindow/layoutSubviews + JS 侧主题与路由门控 setter。
+  // 顶栏 chrome 的幂等重挂入口（v3 起，2026-08-22；2026-09-16 职责收窄到最小）：
+  // 窗口底色/窗口 trait、导航容器底色、栏内手势按路由幂等重挂。**栏外观不重挂**——
+  // 一个字节的 appearance 都不写（见文件头）。**全事件驱动、无周期任务**
+  //（2026-09-12 起）：入口=回前台（didBecomeActive）+ 转场完成（didShow）+
+  // bar/滚动视图的 didMoveToWindow/layoutSubviews + JS 侧主题与路由门控 setter。
   //
   // 历史（勿再回头）：v3–v33 曾在渲染层直接操作 _UIBarBackground 里的
   // UIVisualEffectView（设 systemMaterial/ultraThin + 渐变 mask）自建磨砂——
   // iOS 27 上栏底材质会被 UIKit 按 appearance 重建（双图层感/矩形磨砂），
-  // v34 起全部撤除；2026-09-16 定案为"两态 appearance + 系统滚动边缘效果"
-  //（见 applyBarAppearance），不再自建任何材质层。
+  // v34 起全部撤除；此后试过"两态 appearance"也被否（见文件头），2026-09-16
+  // 最终定案：零 appearance 写入，材质/边缘效果全交系统自动管线。
   static let navChromeHooks: Void = {
     let nc = NotificationCenter.default
     nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
@@ -295,20 +265,19 @@ enum TiebaChrome {
       let moveBlock: @convention(block) (AnyObject) -> Void = { bar in
         moveOriginalFn(bar, moveSelector)
         guard let navBar = bar as? UINavigationBar else { return }
-        // 下面的 appearance / 手势安装写的都是 @MainActor 状态，而这里是非隔离的
+        // 下面的手势安装写的都是 @MainActor 状态，而这里是非隔离的
         // ObjC block：必须 assumeIsolated 才能通过 Swift 6.4 的检查。契约成立
         // 的原因：didMoveToWindow 由 UIKit 在主线程调用（本块是该方法的
-        // swizzle 实现）。用 assumeIsolated 而不是派主队列——外观必须在返回前
-        // 同步写入，否则"首帧即深色"失效（先白后黑回归）；若哪天真被后台触达，
+        // swizzle 实现）。用 assumeIsolated 而不是派主队列——手势必须在返回前
+        // 同步装好，否则首帧的第一次点击/双击会落空；若哪天真被后台触达，
         // 会立刻 trap 而不是带病写栏状态（响亮失败优于隐性竞争）。
         MainActor.assumeIsolated {
-          // 栏入窗即写一次"两态外观"（见 applyBarAppearance），另外装两个手势：
-          // 双击回顶、栏内按压触觉。
-          TiebaChrome.ensureBarAppearance(for: navBar)
+          // 栏入窗即装两个手势：双击回顶、栏内按压触觉。
+          // 栏外观**不写**（零 appearance 写入，见文件头）。
           TiebaChrome.installNavDoubleTapToTop(on: navBar)
           TiebaChrome.installChromePressHaptics(on: navBar)
-          // 其余（滚动边缘效果、窗口/导航容器底色、底栏）由重扫负责：标脏 + 合并
-          // 排一次 tick，等本层级变更走完再做全量遍历。
+          // 其余（窗口/导航容器底色）由重扫负责：标脏 + 合并排一次 tick，
+          // 等本层级变更走完再做全量遍历。
           TiebaChrome.markChromeDirty()
           TiebaChrome.scheduleChromeTick()
         }
@@ -388,17 +357,14 @@ enum TiebaChrome {
       }
       installHook(on: UIScrollView.self, selector: moveSelector, block: scrollBlock)
     }
-    // 启动首扫（原 1.5s timer 的第一拍职责）：钩子安装时可能已经有滚动视图/
-    // 导航栏挂载过（swizzle 装晚了错过 didMoveToWindow），标脏 + 立即扫一次，
-    // 保证首屏状态确定（needsRescan 初值就是 true，这里只是显式化）。
-    TiebaChrome.markChromeDirty()
-    onMain {
-      _ = TiebaChrome.forceNavBarLiquidGlass()
-    }
+    // 启动期不做"窗口未 key 前的空扫"：钩子安装时窗口还没 key、栏还没挂上，那一趟
+    // 全树遍历必然扫不到任何东西（2026-09 删除的 16 次遍历之一）。首屏状态由
+    // didMoveToWindow 挂载钩子 + 首次 didBecomeActive 事件驱动，needsRescan 初值
+    // 本来就是 true，不需要在这里显式标脏。
     return ()
   }()
 
-  // ── 原生顶栏（2026-09-11 用户定调，2026-09-16 定案）──
+  // ── 原生顶栏（2026-09-11 用户定调，2026-09-16 最终定案）──
   // 用户要求："顶栏完全使用 UIKit，并遵循 iOS 26 之后的 UIKit 设计规范"。
   //
   // 定案一句话：**一个字节的栏级 appearance 都不写**，顶栏（含那层模糊）完全由
@@ -413,124 +379,28 @@ enum TiebaChrome {
   //     旧世界的磨砂，四边是硬的 ⇒ "顶栏模糊退化成最差的版本"；
   //   · 自建 UIVisualEffectView + CAGradientLayer 渐变 mask（手写溶解带）：能做出
   //     软边，但不是系统渲染的玻璃，观感与 Liquid Glass 不同、栏底还会留一条亮边
-  //     ⇒ "非常拉跨，根本不是 iOS 26 里 UIKit 实现模糊的接口"。
+  //     ⇒ "非常拉跨，根本不是 iOS 26 里 UIKit 实现模糊的接口"；
+  //   · 两态 appearance（standard 默认材质 + scrollEdge 透明 + shadowColor=.clear）：
+  //     仍是 appearance 写入，会把 UIKit 拽出自适应管线，且字体烙进 appearance 后
+  //     每次改字号都要全栏重写 ⇒ 一律撤除（2026-10 审查 P0）。
   //
-  // 定案（2026-09-16，最终）：**两态 appearance + 系统的滚动边缘效果**，不自建层。
-  //   · standard/compact = `configureWithDefaultBackground()`：内容滚到栏下时用系统
-  //     自己的材质（iOS 26 的 Liquid Glass；随深浅/背景自适应，不会偏亮）；
-  //   · scrollEdge = `configureWithTransparentBackground()`：停在顶部时栏底留白，
-  //     那一段由 `UIScrollEdgeEffect`（软边 = 无边界渐变）承担；
-  //   · 四态都 `shadowColor = .clear`（用户不要那条分隔线/亮边）；
-  //   · 顶边**不写**边缘效果（强行写 soft = 每个滚动视图每帧多渲一层模糊，
-  //     用户实测删掉后滑动变好）；底边显式关（用户不要那块糊）。
+  // 处置：删掉 applyBarAppearance / ensureBarAppearance（栏外观记账一并删除）+
+  // hideBottomScrollEdgeEffects（不再关 `scroll.bottomEdgeEffect.isHidden`，交给
+  // 系统 `UIScrollEdgeEffect` 自动渲染上下边缘）。栏标题字体回到系统 headline 档
+  // （Dynamic Type 自动跟随；应用内界面字号不再改写栏标题，这是"交还系统"的代价，
+  // 也是正确取舍：栏是系统 chrome，不参与内容字号缩放）。
+  //
   // 反面清单（都试过、都被否）：四态全透明（栏永远没材质 ⇒ "只有状态栏有模糊"）、
   // 自塞 UIBlurEffect（"矩形硬边、最差版本"）、自建 UIGlassEffect 玻璃层盖满顶部
   // （"顶栏偏亮、与背景不协调" + 退出页面后残留一秒）、UIBlurEffect + 渐变 mask
   //（"非常拉跨、栏底一条亮边"）。
 
-  /// 栏外观 = **两态**（这是最终定案，见文件头"原生顶栏"节）：
-  ///   · standard / compact：`configureWithDefaultBackground()` —— 内容滚到栏下时用
-  ///     系统自己的材质（iOS 26 的 Liquid Glass，材质随深浅与背景自适应，不会偏亮）；
-  ///   · scrollEdge / compactScrollEdge：`configureWithTransparentBackground()` —— 内容
-  ///     停在顶部时栏底留白，那一段的渐隐由系统的滚动边缘效果承担
-  ///     （`UIScrollEdgeEffect`，软边 = 无边界）。
-  /// `shadowColor = .clear` 四个态都写：用户点名不要那条分隔线/亮边。
-  ///
-  /// 为什么必须是"两态"而不是全透明：`UINavigationBar.h` 的 scrollEdgeAppearance
-  /// 说明「未设时用 modified standardAppearance」，`UIViewController.h` 的
-  /// setContentScrollView 段又说栏底背景模糊由被跟踪的滚动视图决定、跟踪不到就
-  /// **透明**。之前把四个态全写透明 ⇒ 栏永远拿不到材质，只剩滚动边缘效果那一条
-  /// ⇒ 用户报"只有状态栏区域有模糊"。
-  private static func applyBarAppearance(to bar: UINavigationBar) {
-    ChromeState.transparentAppearanceBars.add(bar)
-    let standard = UINavigationBarAppearance()
-    standard.configureWithDefaultBackground()
-    standard.shadowColor = .clear
-    let scrollEdge = UINavigationBarAppearance()
-    scrollEdge.configureWithTransparentBackground()
-    scrollEdge.shadowColor = .clear
-    // 栏标题字体：系统默认是 headline(17 semibold)。**显式写一份 = 界面字号 ×
-    // 系统 Dynamic Type**（TiebaSimpleText.scaledFont 与全仓界面文本同一条换算），
-    // 不写就永远停在系统 17pt —— 设置里调界面字号，顶栏标题不动（用户口径：
-    // "字体大小调节意味着很多界面组件都要同步调节"）。其余栏元素（返回键、
-    // 右侧按钮）走各自 VC 的 UIButton.Configuration，不在这里。
-    let titleFont = TiebaSimpleText.scaledFont(
-      size: 17, weight: .semibold, scale: TiebaTypography.uiScale())
-    standard.titleTextAttributes = [.font: titleFont]
-    scrollEdge.titleTextAttributes = [.font: titleFont]
-    bar.standardAppearance = standard
-    bar.compactAppearance = standard
-    bar.scrollEdgeAppearance = scrollEdge
-    bar.compactScrollEdgeAppearance = scrollEdge
-    // item 级外观优先于栏级：置 nil 继承栏级（历史上 RNScreens 写的就是这一层）。
-    if let item = bar.topItem {
-      if item.standardAppearance != nil { item.standardAppearance = nil }
-      if item.scrollEdgeAppearance != nil { item.scrollEdgeAppearance = nil }
-      if item.compactAppearance != nil { item.compactAppearance = nil }
-      if item.compactScrollEdgeAppearance != nil { item.compactScrollEdgeAppearance = nil }
-    }
-  }
-
-  /// 幂等补写：新栏（挂载/启动首扫时已经存在的那些）写一次，写过的不再碰。
-  @discardableResult
-  private static func ensureBarAppearance(for bar: UINavigationBar) -> Bool {
-    guard !ChromeState.transparentAppearanceBars.contains(bar) else { return false }
-    applyBarAppearance(to: bar)
-    return true
-  }
-
-  /// 顶层可见页面视图（presented 链 → 导航栈顶）：底边边缘效果的作用域。
-  private static func topScreenView() -> UIView? {
-    let windows = UIApplication.shared.connectedScenes
-      .compactMap { $0 as? UIWindowScene }
-      .flatMap { $0.windows }
-    let keyWindow = windows.first { $0.isKeyWindow && $0.windowLevel == .normal } ?? windows.first
-    guard let window = keyWindow, var vc = window.rootViewController else { return nil }
-    while let presented = vc.presentedViewController { vc = presented }
-    if let nav = vc as? UINavigationController, let top = nav.topViewController { vc = top }
-    return vc.view
-  }
-
-  /// 底边边缘效果一律显式关掉（用户 2026-09-14 报"底栏区域带模糊"要删；底栏是
-  /// 悬浮药丸玻璃，内容从它下面穿过就是系统原生观感）。iOS 26 特有；17 无此层，跳过。
-  ///
-  /// effect 的 `hidden` 默认 false = 系统 automatic，所以要写才关得掉。判据用
-  /// **effect 自身状态**而不是"写过没写过"的记账：这样即使它被 UIKit 重建复位，
-  /// 下一轮也会被纠回来（自愈），而稳态下（已 hidden）一次都不写——写边缘效果会走
-  /// NSISEngine，每轮都写就是周期性触发布局引擎操作。
-  ///
-  /// ⚠️ 写它会连带把另一条边（顶边）复位成系统默认——顶边我们不写了（自动态即
-  /// 目标态），所以这个副作用无害；但**不要**再回头去"重申顶边"，那等于给每个滚动
-  /// 视图每帧多渲一层被玻璃层盖住的模糊。
-  @discardableResult
-  private static func hideBottomScrollEdgeEffects() -> Bool {
-    guard let screen = topScreenView(), screen.bounds.height > 0 else { return false }
-    var changed = false
-    screen.forEachSubviewRecursively { view in
-      guard let scroll = view as? UIScrollView else { return }
-      if hideEdgeEffect(scroll) { changed = true }
-    }
-    return changed
-  }
-
-  /// 幂等隐藏一个滚动视图的底边边缘效果（目标状态只有一个：hidden）。
-  /// iOS 26 才有 UIScrollEdgeEffect；17 上根本没有这层模糊，直接返回 false（什么都没改）。
-  @discardableResult
-  private static func hideEdgeEffect(_ scroll: UIScrollView) -> Bool {
-    if #available(iOS 26.0, *) {
-      let effect = scroll.bottomEdgeEffect
-      guard !effect.isHidden else { return false }
-      effect.isHidden = true
-      return true
-    }
-    return false
-  }
 
   @discardableResult
   static func forceNavBarLiquidGlass(tick: Bool = false) -> Bool {
-    // 全部工作（视图树遍历 + effect/mask 写入）只允许主线程：setEffect:
-    // 内部走 NSISEngine，非主线程直接触发 Auto Layout 断言 SIGABRT。
-    // 各入口理论都应主线程，这里统一兜底跳转而非崩溃。
+    // 全部工作（视图树遍历 + 手势安装 + 底色写入）只允许主线程：UIKit 的
+    // 布局引擎与 AX 桥接都不接受后台触碰。各入口理论都应主线程，这里统一
+    // 兜底跳转而非崩溃。
     guard Thread.isMainThread else {
       onMain { _ = TiebaChrome.forceNavBarLiquidGlass(tick: tick) }
       return false
@@ -554,9 +424,9 @@ enum TiebaChrome {
     ChromeState.lastScanAt = now
     ChromeState.needsRescan = false
     let chromeBars = collectChromeBars()
-    // 无导航栏（splash/首帧前）直接短路：不碰 CATransaction。此前每 1.5s
-    // 无条件 CATransaction.flush() 会反复强制主线程完成挂起布局，打断
-    // 首帧渲染事务，splash（原生首帧自动隐藏）被拖住数秒。
+    // 无导航栏（splash/首帧前）也能安全执行：这里只做幂等底色比较，
+    // 不再有 CATransaction.flush()（2026-10 审查 P0：强制 flush 会打断首帧
+    // 渲染事务，splash 被拖住数秒；栏外观已交还系统，也没有脏布局要消化）。
     // 窗口底色同步（幂等比较，零成本）：深色模式下 push 转场窗口透底不发白。
     // 只写主窗口（key 且 .normal）：系统临时浮层（上下文菜单等）被刷成不透明
     // 底色后，菜单收起时残留窗口会把整屏盖成纯色——长按图片退出后"整个画面
@@ -588,46 +458,23 @@ enum TiebaChrome {
         navView.backgroundColor = navContainerBG
       }
     }
-    guard !chromeBars.navBars.isEmpty || !chromeBars.tabBars.isEmpty else { return false }
-    var applied = false
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    // 界面字号变过 ⇒ 作废"栏外观已写"的记账，让下面每个栏都重写一次 appearance
-    // （字体烙在 appearance 里，不重写就停在旧档）。世代只在字号真变时 +1。
-    if ChromeState.typographyGeneration != TiebaTypography.generation {
-      ChromeState.transparentAppearanceBars.removeAllObjects()
-      ChromeState.typographyGeneration = TiebaTypography.generation
-    }
+    guard !chromeBars.navBars.isEmpty else { return false }
     for navBar in chromeBars.navBars {
       // 栏内按压判定（轻触觉）与双击回顶手势：两者在 bar 挂载钩子里
       // 已装好（见 navChromeScrollHooks.didMoveToWindow），这里幂等补齐
       // （钩子安装晚于某根栏挂载时的漏网，判重零成本）。
       installNavDoubleTapToTop(on: navBar)
       installChromePressHaptics(on: navBar)
-      if ensureBarAppearance(for: navBar) { applied = true }
-      // 栏 trait 不再逐栏写：深色常驻+系统浅色时原生栏材质（含 UISearchBar）
-      // 曾按系统渲染成浅色，现在由窗口级 override 一次覆盖整棵树
-      //（setChromeDarkMode，含 presented 里的栏）；导航容器的漏白底色已在上面的
-      // collectNavigationContainerViews 循环同步。栏外观一个字节都不写（见文件头
-      // "原生顶栏"节）：交给 UIKit 的自动 Liquid Glass 管线。
+      // 栏外观**一个字节都不写**（见文件头"原生顶栏"节）：没有 appearance
+      // 写作，也就没有 CATransaction / flush 的必要（2026-10 删除）。
+      // 栏 trait 不逐栏写：由窗口级 override 一次覆盖整棵树
+      //（setChromeDarkMode，含 presented 里的栏）。
     }
     // 底栏不装按压手势：底栏项的视图层级不是公开的 UIControl 保证（栏内 hitTest
     // 找不到 UIControl ⇒ 手势永远不发触觉）；底栏触觉走 UITabBarControllerDelegate。
-    // 只关底边（用户明确不要那块糊）。顶边**不写**：栏在滚动边缘态是透明的，
-    // 那一段的渐隐交给系统的滚动边缘效果（automatic）；我们曾强行写过 soft，
-    // 每个滚动视图每帧多渲一层模糊，用户实测"删掉它滑动变好"（2026-09-16）。
-    if hideBottomScrollEdgeEffects() {
-      applied = true
-    }
-    CATransaction.commit()
-    // Fabric 的 JS 线程会在任意时刻 flush CA transaction：若导航栏仍带 dirty
-    // layout，会在 JS 线程执行 Auto Layout（UIKit 限制仅主线程）→ SIGABRT。
-    // 这里在主线程强制完成布局，把脏标记消化掉。仅在真写了材质时才 flush：
-    // 每轮无条件同步布局本身就会干扰滚动/系统动画（实测卡顿源）。
-    if applied {
-      CATransaction.flush()
-    }
-    return applied
+    // `scroll.bottomEdgeEffect` 也不写了：上下边缘效果统一交系统 automatic 渲染
+    //（2026-10 审查 P0：显式关底边等于让 UIKit 退出自动 Liquid Glass 管线）。
+    return false
   }
 
   /// 扫描全部窗口的 VC 层级找 UINavigationController（可能嵌套）的 view：

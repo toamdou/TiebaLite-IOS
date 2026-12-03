@@ -1,23 +1,28 @@
-// 微光（shimmer）做成**遮罩**：三层白的渐变当内容视图的 mask，对 position.x 加一条
-// 无限循环的 additive 动画 —— 于是微光**贴着内容的轮廓**走，圆角/圆/SF Symbol 自动跟随。
+// 微光（shimmer）做成**顶层高光带**：一条横向渐变（透明 → 亮 → 透明）盖在内容之上，
+// 只对 position.x 加一条无限循环的动画 —— 全程在 Render Server 上跑，主线程不参与逐帧。
 //
 // 移植自上游 submodules/ShimmeringMask/Sources/ShimmeringMaskView.swift:36-41（三档 alpha）、
-// :46（contentView.layer.mask = maskLayer）、:68-81（travelDelta = containerWidth + gradientWidth，
-// additive position.x，repeatCount = .infinity）、:104-124（mask 宽度与 locations 由 dipHalfFraction 反推）。
+// :68-81（travelDelta = containerWidth + gradientWidth，additive position.x，repeatCount = .infinity）。
 //
-// 与"叠一条亮带"的区别（本仓 TiebaSkeletonBoneView 是亮带式）：亮带会溢出到形状之外，
-// 想裁进形状就得 masksToBounds —— 而那会把连续曲率/圆角/发光一起切掉，且**盖不住文字、
-// 图标、SF Symbol**（它们不是矩形）。mask 式没有这个限制。
+// [性能 2026-12-03] 改法：不再给 contentView.layer 挂 mask。mask 是离屏合成：CA 每帧都要把
+// 内容与遮罩重新栅格化再混合一次，扫光期间一直占着 GPU 离屏缓冲（列表里每个头像占位都在扫）。
+// 高光带只是叠加一层渐变，动画只改该层的 position.x —— 走的是 CA 的合成器快路径，
+// 不新增离屏 pass。代价是亮带不再严格贴着内容轮廓（会盖到内容之外），本仓唯一调用点是
+// 吧页页头的**占位块**（圆角浅色块），矩形亮带与占位块形状一致，观感不退化。
+//
+// 基线亮度沿用原 mask 口径：内容压到 baseAlpha 一档（contentView.alpha = baseAlpha），
+// 亮带峰值补到 (1 - baseAlpha)，扫过处亮度与原实现接近。
 import UIKit
 
 final class TiebaShimmerMaskView: UIView {
   /// 被扫过的内容（调用方往里塞任意视图：圆、图标、文字、图片都行）。
   let contentView = UIView()
 
-  private let maskLayer = CAGradientLayer()
+  /// 顶层高光带。加在 contentView 的 layer 之后 ⇒ 显示在最上层。
+  private let highlightLayer = CAGradientLayer()
   private let baseAlpha: CGFloat
   private let duration: Double
-  /// 光带（暗带）宽度。上游由调用方按内容尺寸给，这里按自身宽度取一个比例。
+  /// 光带宽度。上游由调用方按内容尺寸给，这里按自身宽度取一个比例。
   var gradientWidth: CGFloat = 90 {
     didSet { if gradientWidth != oldValue { setNeedsLayout() } }
   }
@@ -26,23 +31,27 @@ final class TiebaShimmerMaskView: UIView {
     didSet { updateAnimation() }
   }
 
-  /// baseAlpha = 基线不透明度（亮带处恒为 1.0）。上游取 [1, peak, 1]（把亮内容压出一条
+  /// baseAlpha = 基线不透明度（亮带处补满）。上游取 [1, peak, 1]（把亮内容压出一条
   /// **暗带**）；本仓内容是平色占位块/灰图标，暗带读起来像"闪黑"，所以取反：基线压暗一档、
-  /// **亮带扫过**才是微光。mask 只能把内容压暗、不能提亮，这是唯一能用 mask 做出亮带的方式。
+  /// **亮带扫过**才是微光。
   init(baseAlpha: CGFloat = 0.5, duration: Double = 1.5) {
     self.baseAlpha = baseAlpha
     self.duration = duration
     super.init(frame: .zero)
-    maskLayer.startPoint = CGPoint(x: 0, y: 0.5)
-    maskLayer.endPoint = CGPoint(x: 1, y: 0.5)
-    maskLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-    maskLayer.colors = [
-      UIColor(white: 1.0, alpha: baseAlpha).cgColor,
-      UIColor(white: 1.0, alpha: 1.0).cgColor,
-      UIColor(white: 1.0, alpha: baseAlpha).cgColor,
+    highlightLayer.startPoint = CGPoint(x: 0, y: 0.5)
+    highlightLayer.endPoint = CGPoint(x: 1, y: 0.5)
+    highlightLayer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+    // 透明 → 亮 → 透明：亮带两端自然收边，不要一条硬边矩形。
+    highlightLayer.colors = [
+      UIColor(white: 1.0, alpha: 0).cgColor,
+      UIColor(white: 1.0, alpha: max(0, min(1, 1 - baseAlpha))).cgColor,
+      UIColor(white: 1.0, alpha: 0).cgColor,
     ]
+    highlightLayer.locations = [0, 0.5, 1]
+    highlightLayer.isHidden = true
     addSubview(contentView)
-    contentView.layer.mask = maskLayer
+    contentView.alpha = baseAlpha
+    layer.addSublayer(highlightLayer)
   }
 
   @available(*, unavailable)
@@ -55,15 +64,9 @@ final class TiebaShimmerMaskView: UIView {
     guard size.width > 0, size.height > 0 else { return }
     // 光带完整地从画面外扫到画面外：容器宽 + 光带宽 的两倍余量（上游 :105 同式）。
     let travelDistance = size.width + gradientWidth
-    let maskWidth = size.width + 2 * travelDistance
-    let dipHalfFraction = maskWidth > 0 ? (gradientWidth * 0.5) / maskWidth : 0
-    maskLayer.locations = [
-      (0.5 - dipHalfFraction) as NSNumber,
-      0.5 as NSNumber,
-      (0.5 + dipHalfFraction) as NSNumber,
-    ]
-    maskLayer.bounds = CGRect(origin: .zero, size: CGSize(width: maskWidth, height: size.height))
-    maskLayer.position = CGPoint(x: -gradientWidth * 0.5, y: size.height * 0.5)
+    highlightLayer.bounds = CGRect(origin: .zero, size: CGSize(width: gradientWidth, height: size.height))
+    // 起点在画面左外侧（动画 fromValue 的落点，见 updateAnimation）。
+    highlightLayer.position = CGPoint(x: -travelDistance - gradientWidth * 0.5, y: size.height * 0.5)
     updateAnimation()
   }
 
@@ -81,18 +84,19 @@ final class TiebaShimmerMaskView: UIView {
     let shouldRun = window != nil && !isHidden && !isSuspended
       && !UIAccessibility.isReduceMotionEnabled && UIApplication.shared.applicationState == .active
     guard shouldRun else {
-      maskLayer.removeAnimation(forKey: "shimmer")
+      highlightLayer.removeAnimation(forKey: "shimmer")
+      highlightLayer.isHidden = true
       return
     }
-    guard maskLayer.animation(forKey: "shimmer") == nil else { return }
-    let travelDelta = bounds.width + gradientWidth
+    highlightLayer.isHidden = false
+    guard highlightLayer.animation(forKey: "shimmer") == nil else { return }
+    // position.x 从画面左外侧平移到右外侧：只改一个图层的位置，内容层不动、不重绘。
     let animation = CABasicAnimation(keyPath: "position.x")
-    animation.fromValue = 0.0
-    animation.toValue = travelDelta
+    animation.fromValue = -gradientWidth * 0.5
+    animation.toValue = bounds.width + gradientWidth * 1.5
     animation.duration = duration
     animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    animation.isAdditive = true
     animation.repeatCount = .infinity
-    maskLayer.add(animation, forKey: "shimmer")
+    highlightLayer.add(animation, forKey: "shimmer")
   }
 }

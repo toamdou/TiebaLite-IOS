@@ -52,6 +52,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   private var lastPublishedFingerprints: [String: String] = [:]
   private var lastPublishedWidth: CGFloat = 0
   private var lastPublishedToolbar = ""
+  /// 首屏渐进发布的当前可见上限（nil = 全量）。只在首次填充的一小段时间内非 nil。
+  private var firstScreenLimit: Int?
+  private var firstScreenTask: Task<Void, Never>?
+  /// 首个页面是否已落地：渐进发布只发生在它之前（之后的 fresh 换页说明已有内容、
+  /// 骨架早撤了，再做截断只会让已渲染的列表闪一下缺行）。
+  private var hasLandedFirstPage = false
   /// 显示设置（现读偏好；布局路径不重复查 KV）。
   private var showShortcut = true
   /// 控制浮条入场只在该次 appear 后触发一次，避免 viewWillAppear 的
@@ -143,6 +149,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     }
     showShortcut = TiebaPreferenceSnapshot.bool("showShortcutInThread", default: true)
     floatingBar.isHidden = !showShortcut
+    // [B5] 容器宽先交给 driver：数据比首帧布局先到时不必等布局趟再补发（见方法注释）。
+    primeDriverWidthIfNeeded()
     reload()
   }
 
@@ -460,7 +468,14 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 工具栏刷新 / 媒体可见性）。
   override func publish(fresh: Bool) {
     // 行来源 = 钉住的主贴（第 0 行）+ 回复；主贴卡与回复工具栏只挂在第 0 行上。
-    let source = (mainPost.map { [$0] } ?? []) + posts
+    let allSource = (mainPost.map { [$0] } ?? []) + posts
+    // [B5] 首屏渐进发布（见 startFirstScreenStaging）：首次填充整页时先只发布
+    // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层随后按帧 append 到列表。
+    if fresh { cancelFirstScreenStaging() }
+    if fresh, !hasLandedFirstPage {
+      startFirstScreenStaging(total: allSource.count, headCount: firstScreenHeadCount)
+    }
+    let source = firstScreenVisibleSource(allSource)
     // 纯追加判据：新行以旧行**逐行为前缀**（只比 id，O(行数) 的整数比较）。
     // 加载下一页时成立 ⇒ 驱动不换页键 ⇒ diffable 只 insert 尾部，既有 cell 不销毁。
     // 内容变化（点赞/编辑/换排序）由内容身份 diffable 处理，不该靠换页键 ——
@@ -549,6 +564,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       box.fingerprints = fingerprints
     } land: { [weak self] key in
       guard let self else { return }
+      self.hasLandedFirstPage = true
       self.rowPosts = box.posts
       self.lastPublishedModels = box.models
       self.lastPublishedFingerprints = box.fingerprints
@@ -567,6 +583,80 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       self.list.refreshToolbar(index: 0)
       self.refreshMediaVisibility()
     }
+  }
+
+  // MARK: - 首屏渐进发布（B5）
+
+  /// 首屏先发布的回复数（不含主贴）：主贴 + 前 4 楼先落地，骨架据此先撤。
+  private static let firstScreenReplyHeadCount = 4
+  /// 后续每批追加的楼层数。
+  private static let firstScreenAppendBatchSize = 4
+  /// 批次间让帧间隔（约一帧 @60Hz）：要真的把控制权交回布局/CA 提交，`Task.yield()`
+  /// 只在同优先级任务间让位，不保证本帧已完成提交。
+  private static let firstScreenFrameDelay: Duration = .milliseconds(16)
+
+  /// 首屏先发布的行数：有主贴卡时 = 主贴 + 前 4 楼；深链没有主贴时 = 前 4 楼。
+  private var firstScreenHeadCount: Int {
+    (mainPost == nil ? 0 : 1) + Self.firstScreenReplyHeadCount
+  }
+
+  /// 当前轮发布应交给 driver 的行：渐进期按上限截断，其余时候全量。
+  private func firstScreenVisibleSource(_ allSource: [TiebaThreadPost]) -> [TiebaThreadPost] {
+    guard let limit = firstScreenLimit, limit < allSource.count else { return allSource }
+    return Array(allSource.prefix(limit))
+  }
+
+  /// 取消渐进发布并清掉可见上限（下一趟发布直接对齐全量）。
+  private func cancelFirstScreenStaging() {
+    firstScreenTask?.cancel()
+    firstScreenTask = nil
+    firstScreenLimit = nil
+  }
+
+  /// 首屏分批追加：先让「主贴 + 前 4 楼」第一批落地上屏，之后每隔约一帧把可见上限
+  /// +4 再发一次（fresh:false ⇒ appendOnly ⇒ 页键不变 ⇒ diffable 只在尾部 insert，
+  /// 既有行不重建、不重测）。
+  ///
+  /// 为什么不一次发全量：一次 publish 的 prepare 在后台把**整页所有行**测量完才
+  /// land，首屏一页 16 楼 = 主贴正文 + 15 楼正文的 CoreText 串行排版，几十到上百
+  /// 毫秒；骨架要等它 land 才撤。分批后首帧只要 5 行就能出，剩余楼层在用户看首屏
+  /// 的同时补齐。收尾按**彼时全量**再发一次，保证分批期间新到的数据（loadMore/
+  /// 事件）不会因为分批的 total 已过时停在截断态。
+  private func startFirstScreenStaging(total: Int, headCount: Int) {
+    guard total > headCount else { return }
+    cancelFirstScreenStaging()
+    firstScreenLimit = headCount
+    firstScreenTask = Task { @MainActor [weak self] in
+      while true {
+        try? await Task.sleep(for: Self.firstScreenFrameDelay)
+        // 被新一轮 fresh 发布取消 / 页面销毁：直接退出（cancel 后这里也会走到）。
+        guard !Task.isCancelled, let self, let current = self.firstScreenLimit else { return }
+        let next = min(current + Self.firstScreenAppendBatchSize, total)
+        if next >= total {
+          // 最后一批：清上限后按**此刻全量**发布（顺带补齐分批期间新到的行）。
+          self.firstScreenLimit = nil
+          self.firstScreenTask = nil
+          self.publish(fresh: false)
+          return
+        }
+        self.firstScreenLimit = next
+        self.publish(fresh: false)
+      }
+    }
+  }
+
+  /// 用容器宽预置 driver 的宽度闸门（首帧布局趟之前就位：数据先到时不必等布局再
+  /// 补发一次发布）。
+  ///
+  /// 与基类 viewDidLayoutSubviews 用**同一算式**（行宽 = 容器宽 − 2×列内缩）：此时
+  /// list 还没布局、bounds 为 0，用 view.bounds 顶替；`columnInset` 按同一容器宽
+  /// 算，保证与布局趟读回的值一致。拿不到宽度（0）就跳过，退回基类的常规路径。
+  private func primeDriverWidthIfNeeded() {
+    guard driver.publishedWidth == 0 else { return }
+    let containerWidth = view.bounds.width
+    guard containerWidth > 0 else { return }
+    let inset = TiebaLayout.columnInset(for: containerWidth)
+    driver.updateWidth(containerWidth - inset * 2)
   }
 
   /// 行模型输入指纹：作者族 + 计数 + 内容段数/纯文本/图片档。不逐字段 Equatable

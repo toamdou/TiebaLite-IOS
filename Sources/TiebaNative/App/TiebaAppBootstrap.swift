@@ -73,23 +73,28 @@ public final class TiebaAppBootstrap {
     TiebaChrome.installNavBarChromeHooks()
     TiebaChrome.installChromeHapticsHooks()
 
-    // 首帧前唯一保留的 IO：冷启动把持久化会话读进内存快照（原生后台签到/通知/
-    // 各页 isLoggedIn 都读它，而 TiebaSession 目前只在登录路径 load）。
-    TiebaBackgroundSnapshot.shared.load()
-
-    // 主题/偏好必须在深链压栈前落地：selectTab 在栈深 > 1 时会 popToRoot，
-    // 挪到延迟段会把冷启动深链顶掉；这几条都是 SQLite 点查，不是首帧瓶颈。
-    applyBootPreferences()
+    // 首帧前只留零 I/O 的挂载：trait 观察、启动图、内存告警观察。
+    // [P1 冷启 I/O] 持久化会话读（Keychain IPC）、偏好点查（首次读会触发 SQLite
+    // 打开/建库）都挪到首帧后的一跳主队列里：启动图已 preventAutoHide、280ms 后
+    // 才淡出，这一跳在淡出前完成，用户看不见；同时深链压栈（applyLaunchRouteIfNeeded
+    // 自带 1.5s 延迟）与 selectTab 仍在同一跳里先于深链落地，不会被顶掉。
     observeTraitChanges(on: window)
     startSplash()
     installMemoryWarningObserver()
-    #if DEBUG
-    applyLaunchRouteIfNeeded()
-    #endif
 
-    // 其余启动项（僵尸会话清理 / 157KB 描述符解析 / 磁盘清扫 / 后台任务重排）
-    // 全部离开主线程：@MainActor 类里的 Task{} 会继承主 actor，必须显式 detached。
-    Task.detached(priority: .utility) { await TiebaAppBootstrap.runDeferredWork() }
+    DispatchQueue.main.async {
+      // Keychain IPC：冷启动把持久化会话读进内存快照（原生后台签到/通知/
+      // 各页 isLoggedIn 都读它，而 TiebaSession 目前只在登录路径 load）。
+      TiebaBackgroundSnapshot.shared.load()
+      // 主题/偏好：SQLite 点查（首读顺带开库）。必须早于深链压栈。
+      self.applyBootPreferences()
+      #if DEBUG
+      self.applyLaunchRouteIfNeeded()
+      #endif
+      // 其余启动项（僵尸会话清理 / 157KB 描述符解析 / 磁盘清扫 / 后台任务重排）
+      // 全部离开主线程：@MainActor 类里的 Task{} 会继承主 actor，必须显式 detached。
+      Task.detached(priority: .utility) { await TiebaAppBootstrap.runDeferredWork() }
+    }
   }
 
   #if DEBUG
@@ -152,7 +157,8 @@ public final class TiebaAppBootstrap {
     TiebaNavigator.shared.setTabBarMinimizeEnabled(
       TiebaPreferences.bool("tabBarMinimizeEnabled", default: true)
     )
-    applyCacheLimits()
+    // [P1 冷启 I/O] 图片缓存上限不在这里设：内存档偏低时 setCacheLimits 会同步
+    // 触发 DataCache.sweep()（全目录磁盘遍历），已挪进延迟段（runDeferredWork）。
     applyStartTab()
   }
 
@@ -195,7 +201,12 @@ public final class TiebaAppBootstrap {
 
   /// 图片缓存上限（设置→最大缓存大小，默认 400MB）。内存档口径见
   /// TiebaNuke.memoryLimitBytes(forDiskBytes:)（磁盘/4 夹 32–96MB，唯一一份公式）。
-  private func applyCacheLimits() {
+  ///
+  /// [P1 冷启 I/O] nonisolated static：`setCacheLimits` 线程安全（Nuke 内部锁），
+  /// 但缩容分支会同步 `dataCache.sweep()` 全目录扫描 —— 必须离开首帧主线程执行，
+  /// 由 runDeferredWork（协作线程池）调用；设置页改档仍走自己的主线程路径（用户
+  /// 主动动作，那次 sweep 是预期成本）。
+  private nonisolated static func applyCacheLimits() {
     let mb = max(0, TiebaPreferences.number("cacheMaxSizeMb", default: 400))
     let bytes = Int(mb * 1024 * 1024)
     TiebaNuke.setCacheLimits(
@@ -234,6 +245,10 @@ public final class TiebaAppBootstrap {
     ) { _ in
       TiebaNuke.clearCaches()
       TiebaFeedRowTextCanvas.invalidateCache()
+      // 页缓存 L1（内存里的 JSON 响应）与字体度量缓存同样在告警时回收：
+      // 前者整表 64 项、后者大字号行高表，都是纯可重建数据。
+      TiebaPageCache.shared.clearMemoryCache()
+      TiebaFont.clearCache()
       // GIF 帧缓存也要放：一屏十几张动图时，帧位图（查看器单帧 603KB × 8 帧窗）是那一刻
       // 最大的一块可回收内存。在屏的播放器只清帧（下一拍按需在后台重解，观感是"跳一帧"），
       // 离屏的直接整份回收（连 CGImageSource 里那 MB 级压缩字节一起还掉）——
@@ -249,6 +264,9 @@ public final class TiebaAppBootstrap {
   /// nonisolated static：@MainActor 类的实例方法默认继承主 actor，这些
   /// Keychain/JSON/磁盘工作不能占主线程；主 actor 只接收末尾的挂载点。
   private nonisolated static func runDeferredWork() async {
+    // [P1 冷启 I/O] 图片缓存上限挪到这里：缩容档会同步 sweep 整个磁盘缓存目录，
+    // 放在首帧主线程上就是一次可感知的启动卡顿（B 队容器线程上进行，主线程零成本）。
+    applyCacheLimits()
     // 描述符解析最先完成：注册表契约是"先于任何请求建表"，本段在首帧前发起，
     // 任何页面请求都排在首帧 + 网络 RTT 之后，远慢于一次本地解析。
     TiebaProtoRegistry.shared.loadBundled()

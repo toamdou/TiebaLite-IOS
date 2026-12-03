@@ -69,9 +69,19 @@ extension TiebaFeedRowView {
     }
 
     cardView.frame = plan.cardFrame
-    // 画布与 label 宿主铺满卡片、同在 (0,0)：label 的 frame（place() 写的卡片坐标）
-    // 就是画布坐标，绘制时零换算。
-    textCanvas.frame = cardView.bounds
+    // P0-2（perf.txt 第 30 行）：画布**只覆盖文字区**（头像右侧的昵称/元信息/标题/摘要/
+    // 引用帖三段），不再铺满整卡。旧实现 `cardView.bounds` 把最高 420pt 的媒体区与底部
+    // 操作栏也包进同一张透明位图：390pt 宽 @3x 单卡 8.42MB，直接超过 Store 的 8MB 单条
+    // 上限 → 每次滑过都白白光栅化 8–12MB 透明像素再被拒收（0 命中）。
+    //
+    // 画布坐标 = 卡片坐标（画布是 cardView 子视图）；紧凑帧由 runs 的**并集包围盒**得出
+    // （有引用卡/多段正文时就是它们的外接矩形），上下边界随实际 run 走，不写死任何测量
+    // 常量。存入缓存的键只含尺寸，原点由同一个 runs 决定 → 同模型必然同帧，无需进键。
+    let canvas = Self.makeTextCanvasInput(
+      runs: runs,
+      in: CGRect(origin: .zero, size: plan.cardFrame.size)
+    )
+    textCanvas.frame = canvas.frame
     place(avatarContainer, plan.avatarFrame)
     avatarContainer.layer.cornerRadius = avatarContainer.bounds.width / 2
     avatarInitialLabel.frame = avatarContainer.bounds
@@ -144,7 +154,88 @@ extension TiebaFeedRowView {
 
     // 静态文字一次性交给画布（runs 已在 configure 时按模型+色板生成）。
     // 传模型身份 + 色板：画布据此取缓存位图，命中则完全跳过光栅化。
-    textCanvas.update(runs: runs, model: model, palette: palette)
+    // P0-2：画布挪到了文字区原点，runs 必须同步换成**画布局部坐标**（减 canvas 原点）。
+    textCanvas.update(runs: canvas.runs, model: model, palette: palette)
+  }
+
+  /// P0-2：把「卡片坐标的 runs」裁成「紧包文字区的画布帧 + 画布局部 runs」。
+  ///
+  /// - 画布帧 = 所有 run 绘制矩形的并集包围盒，外扩 1pt 吃掉字形抗锯齿的毛边，
+  ///   再与卡片矩形求交（引用卡/正文不会越出卡片；万一测量漂移也不让它画到卡外）。
+  /// - 无文字（纯图卡 / 置顶横幅以外的空卡）→ `.zero`，画布清空即可。
+  /// - runs 为空或整体退化时返回 `.zero`，调用方的 `applyBitmap` 会走 setContents(nil)。
+  ///
+  /// 注意：这里**只做几何**，不碰 isOpaque（画布恒 false，圆的卡面/引用卡底在它下面）。
+  static func makeTextCanvasInput(
+    runs: [TiebaFeedRowTextCanvas.Run],
+    in cardBounds: CGRect
+  ) -> (frame: CGRect, runs: [TiebaFeedRowTextCanvas.Run]) {
+    guard !runs.isEmpty, cardBounds.width > 1, cardBounds.height > 1 else {
+      return (.zero, [])
+    }
+    var union: CGRect?
+    for run in runs {
+      union = union.map { $0.union(run.frame) } ?? run.frame
+    }
+    guard var frame = union else { return (.zero, []) }
+    frame = frame.insetBy(dx: -1, dy: -1).intersection(cardBounds)
+    guard !frame.isNull, frame.width > 1, frame.height > 1 else {
+      return (.zero, [])
+    }
+    // 统一取整到整点：画布帧是像素渲染的输入，非整点会让 @2x 下多出一列半像素，
+    // 平白长宽各多 1px（缓存键也会因亚像素噪声不稳定）。
+    frame = frame.integral.intersection(cardBounds)
+    let shifted = runs.map { run in
+      TiebaFeedRowTextCanvas.Run(
+        attributed: run.attributed,
+        frame: run.frame.offsetBy(dx: -frame.minX, dy: -frame.minY),
+        naturalHeight: run.naturalHeight
+      )
+    }
+    return (frame, shifted)
+  }
+
+  /// P0-2 的预取侧入口：构造与画布**逐字段同键、同 runs、同尺寸**的 Job。
+  ///
+  /// ⚠️ 跨域契约：`TiebaKindListView.prewarmFeedBitmaps` 以前用 `plan.cardFrame.size`
+  /// 与卡片坐标的 runs 建 Job —— 画布裁到文字区后，那样建的键与画布键尺寸不同，
+  /// 预热会永远不命中（还要白烘一整卡）。列表侧必须改走本函数（或等价的
+  /// `makeTextCanvasInput` + 本函数的键字段），否则 P0-2 的命中率收益归零。
+  /// 传 epoch: 0（纯预取）；可见画布走画布自己的 update。
+  static func makeTextBitmapJob(
+    model: TiebaFeedRowModel,
+    palette: TiebaFeedRowPalette,
+    traits: UITraitCollection,
+    epoch: UInt64
+  ) -> TiebaFeedBitmapJob? {
+    let rawRuns = makeRuns(
+      model: model,
+      palette: palette,
+      quoteVisible: isQuoteVisible(model: model)
+    )
+    let canvas = makeTextCanvasInput(
+      runs: rawRuns,
+      in: CGRect(origin: .zero, size: model.plan.cardFrame.size)
+    )
+    guard canvas.frame.width > 1, canvas.frame.height > 1, !canvas.runs.isEmpty else {
+      return nil
+    }
+    let scale = max(traits.displayScale, 1)
+    let key = TiebaFeedBitmapKey(
+      model: ObjectIdentifier(model),
+      size: canvas.frame.size,
+      scale: scale,
+      styleRaw: traits.userInterfaceStyle.rawValue,
+      paletteFingerprint: palette.bitmapFingerprint(in: traits)
+    )
+    return TiebaFeedBitmapJob(
+      key: key,
+      runs: canvas.runs,
+      size: canvas.frame.size,
+      scale: scale,
+      opaque: false,
+      epoch: epoch
+    )
   }
 
   /// 行坐标 → 卡片坐标。static：静态 makeRuns 也要做这条换算（预取路径没有视图实例），

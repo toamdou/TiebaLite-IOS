@@ -69,6 +69,10 @@ final class TiebaPostRowModel: @unchecked Sendable {
   /// 主贴卡标题原文（回复行为空）。**必须留**：同步补测要按新宽度用同一份输入重建模型，
   /// 少了它就重建不出同一张卡（原来它只是 init 的形参、用完即弃）。
   let sourceTitle: String
+  /// 楼中楼页子回复紧凑档（头像 30pt / 内容列 56pt）；帖子页回复为 false。
+  let compactReply: Bool
+  /// 楼中楼页父楼是否「展开全文」（只对 role == .context 生效；默认 5 行）。
+  let contextExpanded: Bool
 
   let avatarURL: URL?
   let nameText: String
@@ -185,7 +189,32 @@ final class TiebaPostRowModel: @unchecked Sendable {
       forumName: forumName,
       containerWidth: containerWidth,
       title: sourceTitle,
-      heroThreadId: heroThreadId
+      heroThreadId: heroThreadId,
+      compactReply: compactReply,
+      contextExpanded: contextExpanded
+    )
+  }
+
+  /// 父楼「展开全文」：只翻转展开状态，其余输入原样重建（plan 随之按不限行重测）。
+  /// 父楼模型只有一个，展开后的句柄交给 Subposts 页的 `parentModel` 替换。
+  func expandedContext() -> TiebaPostRowModel {
+    TiebaPostRowModel(
+      pageKey: pageKey,
+      index: index,
+      post: post,
+      isMain: isMain,
+      canDelete: canDelete,
+      threadAuthorId: threadAuthorId,
+      toolbar: toolbar,
+      preferences: preferences,
+      blockFilter: blockFilter,
+      palette: palette,
+      forumName: forumName,
+      containerWidth: containerWidth,
+      title: sourceTitle,
+      heroThreadId: heroThreadId,
+      compactReply: compactReply,
+      contextExpanded: true
     )
   }
 
@@ -203,13 +232,17 @@ final class TiebaPostRowModel: @unchecked Sendable {
     forumName: String,
     containerWidth: CGFloat,
     title: String = "",
-    heroThreadId: String? = nil
+    heroThreadId: String? = nil,
+    compactReply: Bool = false,
+    contextExpanded: Bool = false
   ) {
     self.pageKey = pageKey
     self.index = index
     self.post = post
     self.isMain = isMain
     self.sourceTitle = title
+    self.compactReply = compactReply
+    self.contextExpanded = contextExpanded
     self.isLz = !post.authorId.isEmpty && post.authorId == threadAuthorId
     self.canDelete = canDelete
     self.threadAuthorId = threadAuthorId
@@ -308,7 +341,9 @@ final class TiebaPostRowModel: @unchecked Sendable {
       video: self.video,
       videoPlaceholder: self.videoPlaceholder,
       audio: self.audio,
-      toolbar: toolbar
+      toolbar: toolbar,
+      contextExpanded: contextExpanded,
+      compactReply: compactReply
     ))
     self.plan = plan
     self.measuredHeight = plan.rowHeight
@@ -330,7 +365,9 @@ final class TiebaPostRowModel: @unchecked Sendable {
       palette: model.palette,
       forumName: model.forumName,
       containerWidth: model.containerWidth,
-      title: model.titleText?.string ?? ""
+      title: model.titleText?.string ?? "",
+      compactReply: model.compactReply,
+      contextExpanded: model.contextExpanded
     )
   }
 

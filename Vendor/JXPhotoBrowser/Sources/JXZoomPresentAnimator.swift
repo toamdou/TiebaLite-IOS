@@ -95,16 +95,14 @@ open class JXZoomPresentAnimator: NSObject, UIViewControllerAnimatedTransitionin
                 ctx.completeTransition(false)
                 return
             }
-            // 落地这一步是**换视图**：临时图（缩略图，aspectFill）换成真图（aspectFit）。
-            // 直接 remove 会在同一帧里把内容换掉，看着像"闪一下"；这里 0.18s 交叉淡出，
-            // 让内容替换发生在两帧之间而不是一帧之内。0.12s 太快：缩略图与大图是两张
-            // 不同分辨率的位图，淡出窗口太短时人眼仍读成"突然变清晰"。
-            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut]) {
-                zoomView.alpha = 0
-            } completion: { _ in
-                zoomView.removeFromSuperview()
-                ctx.completeTransition(true)
-            }
+            // 12-03：这里原来还有一段 0.18s 交叉淡出（zoomView.alpha → 0），用来掩盖
+            // "临时图（裁切缩略图）→ 真图（完整构图）"的换视图跳变。转场源现在保证
+            // 是完整构图（TiebaAspectPreservingDisplayResize + Session 的
+            // transitionImage 兜底），缩放终点与目标 imageView 同形同图，落地直接撤
+            // 临时图即可；淡出反而会把"两张图各半透明叠在一起"暴露 180ms，看起来
+            // 像整屏闪一下。故删除，落地即时完成。
+            zoomView.removeFromSuperview()
+            ctx.completeTransition(true)
         }
     }
     

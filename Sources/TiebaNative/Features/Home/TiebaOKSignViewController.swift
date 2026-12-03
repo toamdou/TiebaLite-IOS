@@ -3,12 +3,9 @@
 // TiebaBackgroundSync 的 BGTask 登记；进度观察走 addProgressObserver。
 //
 // 动效接线（见 docs/uikit-migration/22-接线-display-nodes.md）：
-//   · 签到完成 → TiebaSignSuccessOverlay：UI/Nodes/TiebaConfettiView 撒彩带 +
-//     UI/Drawing/TiebaCheckNode 画对勾。对勾的入场缓动不是 UIView.animate 的固定曲线，
-//     而是 Core/TiebaDisplayLinkAnimator 的 TiebaConstantDisplayLinkAnimator 逐帧驱动 +
-//     UI/Drawing/TiebaSpring 的 cubic-bezier 求值（带一点回弹）。
-//   · 首次进入 → UI/Nodes/TiebaTooltipController 锚在导航栏「?」按钮上的引导气泡
-//     （看过一次记进偏好；之后仍可点「?」再看）。
+//   · D2-6：签到完成不再放 3 秒彩带 / 对勾浮层 —— 只给一次成功触觉 + 主 CTA 的柔和微光。
+//   · 右上角「?」= 原生 UIAlertController 说明 Sheet，承载原先表尾的长免责文案；
+//     首次进入自动展开一次（记进偏好），之后随时可点。
 import UIKit
 
 final class TiebaOKSignViewController: UIViewController {
@@ -17,12 +14,10 @@ final class TiebaOKSignViewController: UIViewController {
   private var observerID: UUID?
   private var resultDismissed = false
   private var isScheduled = false
-  /// 签到成功的浮层（彩带 + 对勾），播完自己从父视图摘掉并把这里置空。
-  private var successOverlay: TiebaSignSuccessOverlay?
-  /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍放彩带
-  ///（进度观察者每个吧都会回调一次，不这样判会连放几十次）。
+  /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍（进度观察者每个吧都会回调一次，
+  /// 不这样判会连给几十次成功触觉）。
   private var wasSigning = false
-  /// 本次签到是否已经庆祝过（取消/重试等重复回调都会落回这里去重）。
+  /// 本次签到是否已经反馈过（取消/重试等重复回调都会落回这里去重）。
   private var didCelebrate = false
   /// 导航栏「?」按钮：既是首次引导气泡的锚点，也是随时再看的入口。
   private var helpButton: UIButton?
@@ -53,7 +48,7 @@ final class TiebaOKSignViewController: UIViewController {
     // 首次进入给一次锚定引导（一次性，与站内其它引导同款记偏好）。
     if !TiebaPreferences.bool("okSignGuideShown", default: false) {
       TiebaPreferences.set("okSignGuideShown", bool: true)
-      showGuideTooltip()
+      presentAboutSheet()
     }
   }
 
@@ -86,29 +81,39 @@ final class TiebaOKSignViewController: UIViewController {
     let autoSign = TiebaPreferences.bool("autoSign", default: false)
     let autoSignTime = TiebaPreferences.string("autoSignTime", default: "08:00")
 
-    var sections = [
-      TiebaFormSection(
-        title: "一键签到",
-        rows: [
-          TiebaFormRow(
-            id: "manualSign",
-            kind: .prominentButton,
-            title: loggedIn ? "一键签到" : "请先登录",
+    // 首屏 hero（D2-2）：一行「今日签到状态汇总」+ 一颗主 CTA。
+    // 汇总取关注吧快照的 isSign（TiebaFollowedForums 跨天会按天作废签到位），
+    // 拿不到快照（未登录 / 后台刷新中）就只显示 CTA，不再堆说明文案行。
+    let snapshot = TiebaFollowedForums.currentSnapshot() ?? []
+    let signedCount = snapshot.filter(\.isSign).count
+    var statusRow = TiebaFormRow(
+      id: "todayStatus",
+      kind: .status,
+      title: loggedIn ? "今日签到" : "一键签到",
+      statusItems: loggedIn && snapshot.isEmpty == false
+        ? [TiebaFormStatusItem(
             icon: "checkmark.circle.fill",
-            disabled: !loggedIn,
-            override: TiebaFormColor.resolve(accent),
-            buttonLarge: true
-          ),
-          TiebaFormRow(
-            id: "manualSignHint",
-            kind: .text,
-            title: "点击立即签到所有关注的贴吧",
-            override: TiebaFormColor.resolve("secondaryLabel"),
-            textStyle: "caption"
-          ),
-        ]
-      )
+            text: "\(signedCount) / \(snapshot.count) 个吧",
+            color: TiebaFormColor.resolve("systemGreen")
+          )]
+        : []
+    )
+    statusRow.trailingText = loggedIn
+      ? (snapshot.isEmpty ? "下拉刷新关注吧列表" : nil)
+      : "登录后可用"
+    var heroRows: [TiebaFormRow] = [
+      statusRow,
+      TiebaFormRow(
+        id: "manualSign",
+        kind: .prominentButton,
+        title: loggedIn ? "一键签到" : "请先登录",
+        icon: "checkmark.circle.fill",
+        disabled: !loggedIn,
+        override: TiebaFormColor.resolve(accent),
+        buttonLarge: true
+      ),
     ]
+    var sections = [TiebaFormSection(title: nil, rows: heroRows)]
 
     if isSigning {
       let done = service.progressDone
@@ -219,8 +224,6 @@ final class TiebaOKSignViewController: UIViewController {
         value: TiebaPreferences.bool("signSilent", default: false) ? "1" : "0"
       ),
     ]
-    sections.append(TiebaFormSection(title: "进度显示", rows: displayRows))
-
     var autoRows = [
       TiebaFormRow(
         id: "autoSign",
@@ -242,10 +245,12 @@ final class TiebaOKSignViewController: UIViewController {
         textStyle: "caption"
       ))
     }
+    // D2-2：常驻配置只留两组 —— 「自动签到」与「签到策略」（进度显示并入自动签到）。
+    autoRows.append(contentsOf: displayRows)
     sections.append(TiebaFormSection(title: "自动签到", rows: autoRows))
 
     sections.append(TiebaFormSection(
-      title: "签到行为",
+      title: "签到策略",
       rows: [
         TiebaFormRow(
           id: "slowSignMode",
@@ -296,19 +301,6 @@ final class TiebaOKSignViewController: UIViewController {
         }
       ))
     }
-
-    sections.append(TiebaFormSection(
-      title: "关于一键签到",
-      rows: [
-        TiebaFormRow(
-          id: "aboutSign",
-          kind: .text,
-          title: "一键签到会依次为您关注的每一个贴吧签到。开启自动签到后，应用会在每天指定时间通过后台任务自动签到。频繁签到可能被贴吧系统临时限制，建议开启慢速模式降低风险。",
-          override: TiebaFormColor.resolve("secondaryLabel"),
-          textStyle: "caption"
-        )
-      ]
-    ))
 
     form.sections = sections
   }
@@ -460,47 +452,29 @@ final class TiebaOKSignViewController: UIViewController {
     button.accessibilityLabel = "一键签到说明"
     button.addAction(UIAction { [weak self] _ in
       TiebaSceneHaptics.fire("press")
-      self?.showGuideTooltip()
+      self?.presentAboutSheet()
     }, for: .touchUpInside)
     navigationItem.rightBarButtonItem = UIBarButtonItem(customView: button)
     helpButton = button
   }
 
-  /// 锚定气泡（全仓首个）：锚点 = 导航栏那颗「?」，点气泡外任意处置关闭。
-  private func showGuideTooltip() {
-    // 连点「?」/引导与手动弹重叠时会撞上「已有 presentation 在进行中」，这里直接挡住。
+  /// 右上角「?」：原生说明 Sheet（承载原先表尾的长免责文案）。
+  private func presentAboutSheet() {
     guard presentedViewController == nil else { return }
-    var configuration = TiebaTooltipConfiguration(baseFontSize: 17)
-    configuration.timeout = 4.0
-    configuration.dismissByTapOutside = true
-    // 首次引导：整屏压暗、在「?」上挖一个洞（反相挖洞遮罩，见 UI/Components）。
-    configuration.spotlightsSource = true
-    let tooltip = TiebaTooltipController(
-      content: .text("点「一键签到」会依次为每个关注的吧签到；开启每日自动签到后到点自动完成，无需手动操作。"),
-      configuration: configuration,
-      anchor: .view { [weak self] in
-        // 还没上屏时返回 nil：气泡退化成居中，不会锚到一个不在窗口里的矩形。
-        guard let button = self?.helpButton, button.window != nil else { return nil }
-        return (button, button.bounds)
-      }
+    let alert = UIAlertController(
+      title: "关于一键签到",
+      message: "一键签到会依次为您关注的每一个贴吧签到。开启「每日自动签到」后，应用会在每天指定时间通过后台任务自动完成，无需手动操作。频繁签到可能被贴吧系统临时限制，建议开启「慢速模式」降低风险；遇到失败可选择「失败自动停止」。",
+      preferredStyle: .alert
     )
-    tooltip.present(on: self)
+    alert.addAction(UIAlertAction(title: "知道了", style: .cancel))
+    present(alert, animated: true)
   }
 
-  /// 签到成功的彩带 + 对勾。纯新增浮层，不改页面任何既有行为。
+  /// 签到成功：一次成功触觉（D2-6：不再放 3 秒全屏彩带/对勾浮层；本轮 reload 由
+  /// 进度观察者驱动，这里不再重入 reload）。
   private func playSignSuccess() {
-    // 页面 pop / 切 tab 后服务回调照常触发：离屏跑 3 秒 display link + 彩带粒子纯属白跑
-    //（Home 版同款逻辑有同样的在屏检查，这里此前不对称）。
     guard view.window != nil else { return }
     TiebaSceneHaptics.fire("action-success")
-    successOverlay?.removeFromSuperview()
-    let overlay = TiebaSignSuccessOverlay(frame: view.bounds)
-    overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    view.addSubview(overlay)
-    successOverlay = overlay
-    overlay.play { [weak self] in
-      self?.successOverlay = nil
-    }
   }
 
   /// 切「通知栏」/关灵动岛时结束在场的签到 Live Activity（与旧页同款清理）。
@@ -508,97 +482,5 @@ final class TiebaOKSignViewController: UIViewController {
     Task { @MainActor in
       await TiebaLiveActivityManager.shared.endAllInterrupted()
     }
-  }
-}
-
-// MARK: - 签到成功动效
-
-/// 签到成功的浮层：彩带（UI/Nodes/TiebaConfettiView）+ 对勾（UI/Drawing/TiebaCheckNode）。
-///
-/// 对勾的入场缓动不用 UIView.animate 的固定曲线，而是拿 Core/TiebaDisplayLinkAnimator 的
-/// TiebaConstantDisplayLinkAnimator 逐帧驱动、每帧用 UI/Drawing/TiebaSpring.bezierPoint
-/// 求 cubic-bezier(0.34, 1.56, 0.64, 1)（y 过 1 ⇒ 末尾回弹一下）。好处有两个：
-/// 曲线本身可调（不用去凑 CAMediaTimingFunction 的控制点），且走共享 display link 驱动，
-/// 与彩带那路动画在同一条 CADisplayLink 上、前后台自动暂停。
-private final class TiebaSignSuccessOverlay: UIView {
-  private static let checkSide: CGFloat = 56
-  /// 对勾入场时长；整层存活时长（彩带落完自己会收，这里负责收尾淡出）。
-  private static let appearDuration: Double = 0.42
-  private static let totalDuration: Double = 3.0
-  private static let fadeOutDuration: Double = 0.3
-
-  private let confetti: TiebaConfettiView
-  private let checkNode: TiebaCheckNode
-  private var animator: TiebaConstantDisplayLinkAnimator?
-  private var startTime: CFTimeInterval = 0
-  private var onFinished: (() -> Void)?
-
-  override init(frame: CGRect) {
-    confetti = TiebaConfettiView(frame: CGRect(origin: CGPoint.zero, size: frame.size))
-    checkNode = TiebaCheckNode(
-      theme: .plain(backgroundColor: .systemGreen, strokeColor: .white, borderColor: .clear),
-      content: .check(isRectangle: false)
-    )
-    super.init(frame: frame)
-
-    isUserInteractionEnabled = false
-    backgroundColor = .clear
-
-    confetti.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    addSubview(confetti)
-
-    let side = Self.checkSide
-    checkNode.frame = CGRect(
-      x: (frame.width - side) / 2, y: (frame.height - side) / 2,
-      width: side, height: side
-    )
-    checkNode.autoresizingMask = [
-      .flexibleTopMargin, .flexibleBottomMargin, .flexibleLeftMargin, .flexibleRightMargin,
-    ]
-    checkNode.transform = CGAffineTransform(scaleX: 0.01, y: 0.01)
-    checkNode.alpha = 0
-    addSubview(checkNode)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func play(onFinished: @escaping () -> Void) {
-    self.onFinished = onFinished
-    startTime = CACurrentMediaTime()
-    // 对勾本身由 CheckNode 自己的图层动画画出来（see TiebaCheckNode.setSelected）。
-    checkNode.setSelected(true, animated: true)
-    let animator = TiebaConstantDisplayLinkAnimator(update: { [weak self] in
-      self?.tick()
-    })
-    self.animator = animator
-    animator.isPaused = false
-  }
-
-  private func tick() {
-    let elapsed = CACurrentMediaTime() - startTime
-    let t = CGFloat(min(1.0, elapsed / Self.appearDuration))
-    // 回弹曲线：t=1 时 bezierPoint 被夹到 1.0（TiebaSpring 内部对 >= 0.997 做了夹取）。
-    let eased = TiebaSpring.bezierPoint(0.34, 1.56, 0.64, 1.0, t)
-    let scale = max(0.01, eased)
-    checkNode.transform = CGAffineTransform(scaleX: scale, y: scale)
-    checkNode.alpha = min(1.0, t * 3.0)
-
-    let fadeStart = Self.totalDuration - Self.fadeOutDuration
-    if elapsed >= Self.totalDuration {
-      finish()
-    } else if elapsed >= fadeStart {
-      alpha = CGFloat(max(0.0, (Self.totalDuration - elapsed) / Self.fadeOutDuration))
-    }
-  }
-
-  private func finish() {
-    animator?.isPaused = true
-    animator?.invalidate()
-    animator = nil
-    removeFromSuperview()
-    let onFinished = self.onFinished
-    self.onFinished = nil
-    onFinished?()
   }
 }

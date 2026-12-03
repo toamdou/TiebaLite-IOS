@@ -57,38 +57,43 @@ enum TiebaExploreSurface {
       : UIColor(red: 0.69, green: 0.05, blue: 0.19, alpha: 1)
   }
 
-  /// 品牌填充（按钮底）：亮/暗都是 #2563EB 的同色相档，配白字 ≥4.5:1。
+  /// 全队唯一强调色：沉稳钴蓝 #1A62D6（替代电光蓝 #0A6CFF）。
+  /// 亮底配白字约 5.6:1；暗色前景提亮到同色相浅档，小字号仍 ≥4.5:1。
   static let brandFill = UIColor { trait in
     if trait.accessibilityContrast == .high {
-      return UIColor(red: 0.02, green: 0.34, blue: 0.80, alpha: 1)
+      return UIColor(red: 0.05, green: 0.26, blue: 0.62, alpha: 1)
     }
-    return UIColor(red: CGFloat(0x0A) / 255, green: CGFloat(0x6C) / 255, blue: 1, alpha: 1)
+    return UIColor(red: 0x1A / 255, green: 0x62 / 255, blue: 0xD6 / 255, alpha: 1)
   }
 
   /// 品牌前景（链接/强调文字）：暗色底需要更亮的同色相版本才能满足 4.5:1。
   static let brandForeground = UIColor { trait in
     if trait.userInterfaceStyle == .dark {
       return trait.accessibilityContrast == .high
-        ? UIColor(red: 0.76, green: 0.86, blue: 1, alpha: 1)
-        : UIColor(red: 0.39, green: 0.66, blue: 1, alpha: 1)
+        ? UIColor(red: 0.78, green: 0.87, blue: 1, alpha: 1)
+        : UIColor(red: 0.42, green: 0.63, blue: 1.0, alpha: 1)
     }
     return trait.accessibilityContrast == .high
-      ? UIColor(red: 0.02, green: 0.27, blue: 0.67, alpha: 1)
-      : UIColor(red: CGFloat(0x0A) / 255, green: CGFloat(0x6C) / 255, blue: 1, alpha: 1)
+      ? UIColor(red: 0.05, green: 0.26, blue: 0.62, alpha: 1)
+      : UIColor(red: 0x1A / 255, green: 0x62 / 255, blue: 0xD6 / 255, alpha: 1)
   }
 
   /// 页面/卡片以系统背景为主；整块内容面不再叠 secondary/tonal 灰。
   /// 灰只留在 0.5px 分界、小 chip、头像/图片占位这些低面积元素上。
+  ///
+  /// 色阶收敛（D2-5）：旧实现把吧名 chip 做成 10% 品牌蓝底 + 灰色字，
+  /// 淡蓝底配灰字发脏、且和全屏唯一强调色抢注意力。现在 chip 走中性
+  /// `.secondarySystemFill` + 近黑字（≥4.5:1），强调色只留给可点控件/链接。
   static func palette() -> TiebaFeedRowPalette {
     var palette = TiebaFeedRowPalette.default
     palette.card = TiebaAccessibleColors.elevatedSurface
     palette.borderCard = UIColor.separator.withAlphaComponent(0.28)
     palette.placeholder = .tertiarySystemFill
-    // 吧名 chip 用低面积品牌 tint，给纯白 feed 一点点颜色锚点；不是大面积灰底。
-    palette.chip = brandForeground.withAlphaComponent(0.10)
-    palette.onChip = readableSecondary
+    palette.chip = .secondarySystemFill
+    palette.onChip = readablePrimary
     palette.avatarFallback = .secondarySystemFill
-    palette.primary = brandForeground
+    // 正文/标题保持中性墨黑；强调色只出现在链接与可点控件（tintColor）。
+    palette.primary = readablePrimary
     palette.text = readablePrimary
     palette.textSecondary = readableSecondary
     palette.textTertiary = readableTertiary

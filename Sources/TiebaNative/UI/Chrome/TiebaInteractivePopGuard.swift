@@ -27,7 +27,11 @@ enum TiebaInteractivePopGuard {
   /// **横向可滚动**的 UIScrollView（UIPageViewController 内部就是这种 scrollView，
   /// 自动覆盖）⇒ 屏蔽；其余放行。
   static func shouldBlockInteractivePop(at point: CGPoint, in root: UIView) -> Bool {
-    guard let hit = hitTestView(at: point, in: root) else { return false }
+    // 用系统 hitTest 取命中视图：hidden / alpha≈0 / 不接收触摸 / 越出父层 bounds 的层
+    // 由 UIKit 按**真实触摸同口径**跳过，不再手写一套可能与系统分叉的递归（旧实现
+    // 每次手势都要遍历整棵子树，且漏掉 UIApplication 的一些命中规则）。
+    // point 是 root 坐标系（调用方 gestureRecognizer.location(in: host)），直接喂即可。
+    guard let hit = root.hitTest(point, with: nil) else { return false }
     var node: UIView? = hit
     while let current = node {
       if current is TiebaHorizontalGestureHost {
@@ -49,16 +53,4 @@ enum TiebaInteractivePopGuard {
     return overflow > 1
   }
 
-  /// 命中点最深的可交互视图（沿 subviews 下探，跳过 hidden / alpha 0 / 不接收触摸的层）。
-  private static func hitTestView(at point: CGPoint, in view: UIView) -> UIView? {
-    guard !view.isHidden, view.alpha > 0.01, view.isUserInteractionEnabled else { return nil }
-    guard view.bounds.contains(point) else { return nil }
-    for subview in view.subviews.reversed() {
-      let converted = view.convert(point, to: subview)
-      if let hit = hitTestView(at: converted, in: subview) {
-        return hit
-      }
-    }
-    return view
-  }
 }

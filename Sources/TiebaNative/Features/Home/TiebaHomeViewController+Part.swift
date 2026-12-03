@@ -73,7 +73,8 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   private let card = UIView()
   /// 行底通栏发际线（扁平档用；单列时才是"行与行的分隔"，双列由网格间距分隔）。
   private let rowHairline = UIView()
-  private let avatar = TiebaForumAvatarView(size: 38)
+  /// 34pt 吧徽（D2-1 行高 52pt：34 圆角 10 吧徽 + 15pt 吧名 + 12pt 副文）。
+  private let avatar = TiebaForumAvatarView(size: 34)
   private let nameLabel = UILabel()
   private let metaLabel = UILabel()
   private let chip = UIView()
@@ -103,19 +104,22 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     nameLabel.font = TiebaSimpleText.font(size: 15, weight: .semibold)
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.numberOfLines = 1
-    metaLabel.font = TiebaSimpleText.font(size: 12, weight: .regular)
+    // 计数（关注数）等宽数字：数值变化不左右抖。
+    metaLabel.font = TiebaHomeAccessibleColor.tabular(12, .regular, .caption1)
     metaLabel.textColor = TiebaHomeAccessibleColor.secondaryText
-    levelLabel.font = TiebaSimpleText.font(size: 12, weight: .bold)
+    // D2-6：等级数字等宽（tabular figures），换级不左右抖。
+    levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
     checkIcon.contentMode = .center
     let textColumn = UIStackView(arrangedSubviews: [nameLabel, metaLabel])
     textColumn.axis = .vertical
     textColumn.spacing = 2
     textColumn.translatesAutoresizingMaskIntoConstraints = false
-    chip.layer.cornerRadius = 4
+    // 去掉灰绿方框：极细 6pt 低饱和胶囊，仅承载 Lv 数字。
+    chip.layer.cornerRadius = 6
     chip.layer.cornerCurve = .continuous
     chip.translatesAutoresizingMaskIntoConstraints = false
     chipStack.axis = .horizontal
-    chipStack.spacing = 4
+    chipStack.spacing = 2
     chipStack.alignment = .center
     chipStack.translatesAutoresizingMaskIntoConstraints = false
     chipStack.addArrangedSubview(levelLabel)
@@ -143,10 +147,10 @@ final class TiebaHomeForumCell: UICollectionViewCell {
       toChip,
       chip.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
       chip.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-      chipStack.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 6),
-      chipStack.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -6),
-      chipStack.topAnchor.constraint(equalTo: chip.topAnchor, constant: 4),
-      chipStack.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -4),
+      chipStack.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 5),
+      chipStack.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -5),
+      chipStack.topAnchor.constraint(equalTo: chip.topAnchor, constant: 2),
+      chipStack.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -2),
     ])
     card.addInteraction(UIContextMenuInteraction(delegate: self))
     rowHairline.isHidden = true
@@ -158,10 +162,13 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   override func layoutSubviews() {
     super.layoutSubviews()
     let thickness = 1 / max(traitCollection.displayScale, 1)
+    // insetGrouped 语义：发际线从文字列起点缩进（吧徽 38 + 左 14 + 间 10 ≈ 62pt），
+    // 不再从屏幕左缘拉满一条"断线"。
+    let indent: CGFloat = rowHairline.isHidden ? 0 : 58
     rowHairline.frame = CGRect(
-      x: 0,
+      x: indent,
       y: bounds.height - thickness,
-      width: bounds.width,
+      width: max(bounds.width - indent, 0),
       height: thickness
     )
     if TiebaListAppearance.isFlat == false {
@@ -180,8 +187,8 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   func configure(forum: TiebaForumInfo, showsHairline: Bool) {
     card.backgroundColor = TiebaListAppearance.rowSurface(card: .systemBackground)
     card.layer.cornerRadius = TiebaListAppearance.surfaceRadius(20)
-    card.layer.borderWidth = 0
-    card.layer.borderColor = UIColor.clear.cgColor
+    // 不再在 configure 里把 borderWidth 归零：卡片档的 1px 分隔线由 layoutSubviews 统一画，
+    // 改前这里覆盖掉它 ⇒ 每行成了孤立白药丸。
     rowHairline.backgroundColor = .separator
     rowHairline.isHidden = !showsHairline
     let tint = TiebaChromeTheme.current.tint
@@ -197,17 +204,17 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     textToChip?.isActive = accessibilityLayout == false
     textToEdge?.isActive = accessibilityLayout
     levelLabel.text = forum.levelId > 0 ? "Lv.\(forum.levelId)" : nil
-    // 等级色与帖子行同一套（Kotlin getIconColorByLevel）：不同等级不同颜色，
-    // 不再统一用主题色（用户 2026-09-17 要求）。
-    levelLabel.textColor = TiebaPostRowLayout.levelColor(forum.levelId) ?? tint
+    // D2-6：单屏一种强调色 —— 等级数字不再一人一色（8 色彩虹的来源），统一次级前景；
+    // 已签只在数字旁给 10pt 柔和绿勾。
+    levelLabel.textColor = TiebaHomeAccessibleColor.secondaryText
     checkIcon.image = UIImage(
       systemName: "checkmark",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
     )
-    checkIcon.tintColor = tint
+    checkIcon.tintColor = .systemGreen
     checkIcon.isHidden = !forum.isSign
     chip.isHidden = accessibilityLayout || (forum.levelId <= 0 && forum.isSign == false)
-    chip.backgroundColor = .tertiarySystemFill
+    chip.backgroundColor = UIColor.tertiarySystemFill.withAlphaComponent(0.72)
     var spoken: [String] = ["\(forum.displayName)吧"]
     if forum.memberCount > 0 {
       spoken.append("\(TiebaForumFormat.count(forum.memberCount))关注")
@@ -288,9 +295,9 @@ final class TiebaHistoryPill: UIControl {
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
-    // 44pt 仍是命中区；视觉胶囊缩到 34pt，避免最近访问行看起来像一排大按钮。
+    // 30pt 行内：视觉胶囊 26pt（命中区仍由父级 30pt 行承担），比原 34pt 更轻。
     surface.backgroundColor = .tertiarySystemFill
-    surface.layer.cornerRadius = 17
+    surface.layer.cornerRadius = 13
     surface.layer.cornerCurve = .continuous
     surface.isUserInteractionEnabled = false
     label.font = TiebaSimpleText.font(size: 13, weight: .medium)
@@ -308,8 +315,8 @@ final class TiebaHistoryPill: UIControl {
     NSLayoutConstraint.activate([
       surface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
       surface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-      surface.topAnchor.constraint(equalTo: topAnchor, constant: 5),
-      surface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+      surface.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+      surface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
       stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 8),
       stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -10),
       stack.topAnchor.constraint(equalTo: surface.topAnchor),
@@ -393,6 +400,18 @@ final class TiebaHomeStateCell: UICollectionViewCell {
 }
 
 extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
+  /// 「最近访问」= 列表第一个可滚 Section Header：高度由登录态/偏好/折叠态派生；
+  /// 0 = 不出现（原先固定占掉的 92pt 全部还给内容）。
+  func collectionView(
+    _ collectionView: UICollectionView,
+    layout collectionViewLayout: UICollectionViewLayout,
+    referenceSizeForHeaderInSection section: Int
+  ) -> CGSize {
+    let height = historyHeaderHeight
+    guard height > 0 else { return .zero }
+    return CGSize(width: collectionView.bounds.width, height: height)
+  }
+
   /// 状态项高度 = 列表可见区高度（状态块因此在可见区居中，且列表仍可下拉刷新）；
   /// 吧卡片仍用 viewDidLayoutSubviews 算出的 itemSize。
   func collectionView(
@@ -411,3 +430,97 @@ extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
   }
 }
 
+// MARK: - 最近访问 section header
+
+/// 「最近访问」从"固定钉在顶栏下方、不可滚动的一整块"收编为列表第一个可滚
+/// Section Header：标题行 28pt（13pt .semibold 次级标题 + 极简折叠 chevron），
+/// 展开时再叠一条 30pt 横向吧胶囊行。高度由 TiebaHomeViewController.historyHeaderHeight
+/// 统一给出（flow layout 代理），内部只负责摆内容。
+final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
+  static let reuseID = "TiebaHomeHistoryHeaderView"
+
+  var onToggle: (() -> Void)?
+  var onOpenForum: ((String) -> Void)?
+
+  private let titleLabel = UILabel()
+  private let toggleButton = UIButton(type: .system)
+  private let pillsScroll = UIScrollView()
+  private let pillsStack = UIStackView()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    titleLabel.text = "最近访问"
+    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+    titleLabel.adjustsFontForContentSizeCategory = true
+    titleLabel.textColor = TiebaHomeAccessibleColor.secondaryText
+    titleLabel.numberOfLines = 1
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(titleLabel)
+
+    var toggle = UIButton.Configuration.plain()
+    toggle.image = UIImage(systemName: "chevron.up")
+    toggle.imagePadding = 3
+    toggle.baseForegroundColor = TiebaHomeAccessibleColor.brandForeground
+    toggle.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 10)
+    toggle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+      return outgoing
+    }
+    toggleButton.configuration = toggle
+    toggleButton.addAction(UIAction { [weak self] _ in self?.onToggle?() }, for: .touchUpInside)
+    toggleButton.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(toggleButton)
+
+    pillsScroll.showsHorizontalScrollIndicator = false
+    pillsScroll.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
+    pillsScroll.clipsToBounds = true
+    pillsScroll.translatesAutoresizingMaskIntoConstraints = false
+    pillsStack.axis = .horizontal
+    pillsStack.spacing = 8
+    pillsStack.alignment = .center
+    pillsStack.translatesAutoresizingMaskIntoConstraints = false
+    pillsScroll.addSubview(pillsStack)
+    addSubview(pillsScroll)
+
+    NSLayoutConstraint.activate([
+      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+      toggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+      toggleButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+      toggleButton.heightAnchor.constraint(equalToConstant: 28),
+      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -4),
+      pillsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+      pillsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+      pillsScroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
+      pillsScroll.heightAnchor.constraint(equalToConstant: 30),
+      pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),
+      pillsStack.trailingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.trailingAnchor),
+      pillsStack.topAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.topAnchor),
+      pillsStack.bottomAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.bottomAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(recentForums: [TiebaHomeViewController.RecentForum], expanded: Bool) {
+    pillsScroll.isHidden = expanded == false
+    var toggle = toggleButton.configuration ?? .plain()
+    toggle.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
+    toggle.title = expanded ? "收起" : "展开"
+    toggleButton.configuration = toggle
+    pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    for forum in recentForums {
+      let pill = TiebaHistoryPill()
+      pill.configure(name: forum.forumName, avatar: forum.avatar)
+      pill.addAction(UIAction { [weak self] _ in
+        self?.onOpenForum?(forum.forumName)
+      }, for: .touchUpInside)
+      pill.heightAnchor.constraint(equalToConstant: 30).isActive = true
+      pillsStack.addArrangedSubview(pill)
+    }
+    setNeedsLayout()
+  }
+}

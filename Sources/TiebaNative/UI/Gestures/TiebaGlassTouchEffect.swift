@@ -125,6 +125,9 @@ final class TiebaGlassTouchEffect {
     }
 
     func setStretchVector(_ value: CGPoint, animated: Bool) {
+        // iOS 26+ 原生玻璃（UIGlassEffect.isInteractive）自带跟手指的光学形变；
+        // 再叠 20pt 橡胶拉伸就是两套形变打架（视觉上"果冻两层"），直接关闭。
+        if #available(iOS 26.0, *) { return }
         self.state.stretchVector = value
         self.applyCurrentTransform(animated: animated)
     }
@@ -160,6 +163,9 @@ final class TiebaGlassTouchEffect {
     }
 
     private func currentTransform(for state: State, view: UIView) -> CATransform3D {
+        // iOS 26+：形变全部交还系统玻璃。旧的 pressed 缩放 + 20pt 拉伸是 iOS 17 时代
+        // 手动模拟玻璃手感的补丁，在新系统上只会让按钮"软塌"。
+        if #available(iOS 26.0, *) { return CATransform3DIdentity }
         let referenceView = self.highlightContainerView ?? view
         let viewWidth = max(1.0, referenceView.bounds.width)
         let viewHeight = max(1.0, referenceView.bounds.height)
@@ -232,6 +238,11 @@ final class TiebaGlassTouchEffect {
 
     private func updateRadialHighlight(animated: Bool) {
         guard self.highlightContainerView != nil else {
+            return
+        }
+        // iOS 26+：300×300 白色径向光斑是"玻璃上有一团雾"的元凶，系统玻璃不需要它。
+        if #available(iOS 26.0, *) {
+            self.radialHighlightLayer.opacity = 0
             return
         }
         let baseAlpha: Float = 0.1

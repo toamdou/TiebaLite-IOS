@@ -147,17 +147,12 @@ extension TiebaFeedRowView {
   /// "share" 分享帖子 · "copy-content" 复制帖子内容 · "dislike" 不感兴趣 ·
   /// "block" 屏蔽作者 —— **启用本菜单的页面必须四个都接线**。
   func syncCardMenuInteraction() {
-    let enabled = model?.showsCardContextMenu == true && model?.isTopBanner != true
-    if enabled {
-      if cardMenuInteraction == nil {
-        let interaction = UIContextMenuInteraction(delegate: self)
-        textCanvas.addInteraction(interaction)
-        cardMenuInteraction = interaction
-      }
-    } else if let interaction = cardMenuInteraction {
-      textCanvas.removeInteraction(interaction)
-      cardMenuInteraction = nil
-    }
+    // 交互只在首次启用时挂一次：之后只切开关（delegate 首行 guard showsCardContextMenu），
+    // 不再随「换行 / 换页 / 关闭菜单」反复 add/remove —— 那会重建系统手势识别器。
+    guard cardMenuInteraction == nil else { return }
+    let interaction = UIContextMenuInteraction(delegate: self)
+    textCanvas.addInteraction(interaction)
+    cardMenuInteraction = interaction
   }
 
   /// 菜单身份 = 页键 # 行号 # 帖子 id。菜单是异步的：动作触发那一刻本视图可能已被

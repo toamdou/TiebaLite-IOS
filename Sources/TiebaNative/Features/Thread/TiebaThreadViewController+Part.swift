@@ -223,13 +223,14 @@ final class TiebaThreadFloatingBar: UIView {
 
   var onAction: ((Action) -> Void)?
 
-  /// 浮动栏是 chrome：底层用系统液态玻璃，上面只铺一层很薄的卡片色 tint 保证文字
-  /// 可读；阴影画在容器层，layoutSubviews 里固定 shadowPath。材质只在 init 建一次，
-  /// 滚动路径绝不新建 UIVisualEffectView / mask / shadow。
-  private let glass = TiebaGlassContainerView.makeEffect(clear: true)
-  private let background = UIView()
+  /// 浮动栏是 chrome：iOS 26 直接走系统 `.regular` 液态玻璃（材质自带自适应底色与
+  /// 边缘高光，`isInteractive` 由 makeEffect 打开），**不再叠卡片色 tint、不再画
+  /// 手写黑投影**（style.txt:161-182 / 232-248：悬浮件零手工白边与黑投影）。
+  /// 材质只在 init 建一次，滚动路径绝不新建 UIVisualEffectView / mask / shadow。
+  private let glass = TiebaGlassContainerView.makeEffect()
+  private static let cornerRadius: CGFloat = 27
   private let copyButton = TiebaThreadFloatingBar.makeButton("link")
-  // 点赞图标与计数分开摆（计数在图标正上方，不再画进按钮里当角标）。
+  // 点赞图标与计数水平并排（不再上下堆叠：纵向排布在大字号下会顶出 54pt 胶囊顶边）。
   private let agreeButton = TiebaThreadFloatingBar.makeButton(nil)
   private let agreeIcon = UIImageView()
   private let agreeCount = UILabel()
@@ -250,24 +251,13 @@ final class TiebaThreadFloatingBar: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    // 不自裁：投影画在本层，圆角由 background 自己裁（子视图都在界内）。
+    // 玻璃自裁圆角（子视图都在界内）；没有投影，宿主层不需要 shadowPath。
     clipsToBounds = false
-    layer.cornerRadius = 27
-    layer.cornerCurve = .continuous
-    layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOpacity = 0.14
-    layer.shadowRadius = 18
-    layer.shadowOffset = CGSize(width: 0, height: 8)
     glass.isUserInteractionEnabled = false
     glass.clipsToBounds = true
-    glass.layer.cornerRadius = 27
+    glass.layer.cornerRadius = TiebaThreadFloatingBar.cornerRadius
     glass.layer.cornerCurve = .continuous
     addSubview(glass)
-    background.layer.cornerRadius = 27
-    background.layer.cornerCurve = .continuous
-    background.clipsToBounds = true
-    background.isUserInteractionEnabled = false
-    addSubview(background)
     for highlight in [agreeHighlight, collectHighlight] {
       highlight.isUserInteractionEnabled = false
       highlight.isHidden = true
@@ -287,9 +277,9 @@ final class TiebaThreadFloatingBar: UIView {
     agreeIcon.contentMode = .scaleAspectFit
     agreeIcon.isUserInteractionEnabled = false
     addSubview(agreeIcon)
-    // 帖子详情的点赞数（正文级）：等宽数字保留，字号随正文字号走。
-    agreeCount.font = TiebaFont.with(
-      size: 11 * TiebaTypography.bodyScale(), weight: .semibold, traits: .monospacedNumbers)
+    // 帖子详情的点赞数（正文级）：固定 12pt 等宽数字，与心形图标水平并排（♡ 128）。
+    // 固定字号是刻意的：计数只是数量级提示，不随 Dynamic Type 放大去挤占 54pt 胶囊。
+    agreeCount.font = TiebaFont.with(size: 12, weight: .semibold, traits: .monospacedNumbers)
     agreeCount.textAlignment = .center
     agreeCount.isUserInteractionEnabled = false
     addSubview(agreeCount)
@@ -317,13 +307,9 @@ final class TiebaThreadFloatingBar: UIView {
     observedIsCollected = isCollected
     observedZanNum = zanNum
     self.palette = palette
+    // 玻璃材质自适应明暗；只指定 UI style，不再叠 card tint、不勾 hairline、不打投影。
     let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
     glass.overrideUserInterfaceStyle = darkAppearance ? .dark : .light
-    background.backgroundColor = palette.card.withAlphaComponent(darkAppearance ? 0.26 : 0.14)
-    // 浮动玻璃条不再勾深色 hairline；边界交给玻璃材质和 shadow。
-    background.layer.borderWidth = 0
-    background.layer.borderColor = UIColor.clear.cgColor
-    layer.shadowOpacity = darkAppearance ? 0.32 : 0.14
     agreeIcon.image = UIImage(
       systemName: hasAgree ? "heart.fill" : "heart",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
@@ -390,7 +376,7 @@ final class TiebaThreadFloatingBar: UIView {
       scrollDirectionGate.reset()
       return
     }
-    guard let direction = scrollDirectionGate.update(contentOffsetY: y) else { return }
+    guard let direction = scrollDirectionGate.update(scrollView: scrollView) else { return }
     switch direction {
     case .forward:
       if !barHidden { setBarHidden(true) }
@@ -432,7 +418,7 @@ final class TiebaThreadFloatingBar: UIView {
   /// 形成一条看不见的 54pt 死带。
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
     let hit = super.hitTest(point, with: event)
-    if hit === self || hit === buttonStack || hit === background || hit === glass {
+    if hit === self || hit === buttonStack || hit === glass {
       return nil
     }
     return hit
@@ -441,13 +427,7 @@ final class TiebaThreadFloatingBar: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     glass.frame = bounds
-    glass.layer.cornerRadius = layer.cornerRadius
-    background.frame = bounds
-    // 投影轮廓按实际尺寸给（没有它 Core Animation 每帧从图层内容算轮廓）。
-    layer.shadowPath = UIBezierPath(
-      roundedRect: bounds,
-      cornerRadius: layer.cornerRadius
-    ).cgPath
+    glass.layer.cornerRadius = TiebaThreadFloatingBar.cornerRadius
     // 先让 stack 落位：下面 layoutAgreeContent 读的是 agreeButton.frame（箭头/计数）。
     buttonStack.frame = bounds
     buttonStack.layoutIfNeeded()
@@ -472,30 +452,38 @@ final class TiebaThreadFloatingBar: UIView {
     }
   }
 
-  /// 点赞计数绝对定位在图标正上方；图标**恒钉按钮垂直中心**。
-  /// 改前症状：计数+图标整组垂直居中 ⇒ 计数从无到有使组高变化，心形图标被往下推约 7.5pt
-  ///（首楼点赞 0→1 的瞬间像误触抖动）。
-  /// 改后行为：图标位置与计数有无无关（与同排其它三键一致），计数固定在图标上方 2pt，只做显隐。
+  /// 点赞态 = 心形 + 计数**水平并排**，整组居中在按钮槽内；图标恒为垂直中心。
+  /// 改前症状：计数钉在 20pt 心形正上方 2pt，纵向往外溢 —— 54pt 胶囊顶边把计数裁掉，
+  /// 大字号时整个数字只剩半截（style.txt:161-182）。
+  /// 改后行为：横向排列，计数有无只改组宽，不影响图标位置，也不会再顶出胶囊。
   private func layoutAgreeContent() {
     let iconSide: CGFloat = 20
+    let gap: CGFloat = 4
     let hasCount = !(agreeCount.text ?? "").isEmpty
+    agreeCount.isHidden = !hasCount
+    var countWidth: CGFloat = 0
+    var countHeight: CGFloat = 0
+    if hasCount {
+      agreeCount.sizeToFit()
+      countWidth = ceil(agreeCount.bounds.width) + 2
+      countHeight = ceil(agreeCount.font.lineHeight)
+    }
+    let totalWidth = iconSide + (hasCount ? gap + countWidth : 0)
+    let startX = agreeButton.frame.midX - totalWidth / 2
+    let midY = agreeButton.frame.midY
     agreeIcon.frame = CGRect(
-      x: agreeButton.frame.midX - iconSide / 2,
-      y: agreeButton.frame.midY - iconSide / 2,
+      x: startX,
+      y: midY - iconSide / 2,
       width: iconSide,
       height: iconSide
     ).integral
-    agreeCount.isHidden = !hasCount
     if hasCount {
-      agreeCount.sizeToFit()
-      let countHeight = ceil(agreeCount.font.lineHeight)
-      let width = ceil(agreeCount.bounds.width) + 2
       agreeCount.frame = CGRect(
-        x: agreeButton.frame.midX - width / 2,
-        y: agreeIcon.frame.minY - 2 - countHeight,
-        width: width,
+        x: startX + iconSide + gap,
+        y: midY - countHeight / 2,
+        width: countWidth,
         height: countHeight
-      )
+      ).integral
     }
   }
 

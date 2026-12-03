@@ -69,10 +69,34 @@ enum TiebaSession {
 
   static var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 
+  /// activeUid 的内存缓存条目：除 uid 外还记录读取时的快照 uid 作一致性哨兵。
+  private struct ActiveUidCacheEntry {
+    var uid: String
+    var snapshotUid: String
+  }
+
+  /// activeUid 的内存缓存。旧实现每次访问都要抢 TiebaKvStore 的全局锁 + 一条
+  /// SQLite 点查，而 activeUid 在启动、请求组装、账号页等路径被反复读取。
+  /// 写入方只有本文件（active_id 是 private key），所以缓存 + 写入点显式失效安全。
+  /// 快照 uid 不一致时视为外部改动（如「清除全部数据」绕过本类型清 KV/快照），
+  /// 自动失效重读，避免缓存给出过期 uid。
+  private static let activeUidCache = TiebaMutex<ActiveUidCacheEntry?>(nil)
+
   /// 活跃账号 uid：KV 的 active_id 优先，缺失回落后台快照（JS 同判据）。
   static var activeUid: String {
+    let snapshotUid = TiebaBackgroundSnapshot.shared.uid
+    if let cached = activeUidCache.withLock({ $0 }), cached.snapshotUid == snapshotUid {
+      return cached.uid
+    }
     let stored = TiebaKvStore.shared.get(key: activeIdKey) ?? ""
-    return stored.isEmpty ? TiebaBackgroundSnapshot.shared.uid : stored
+    guard !stored.isEmpty else { return snapshotUid }
+    activeUidCache.withLock { $0 = ActiveUidCacheEntry(uid: stored, snapshotUid: snapshotUid) }
+    return stored
+  }
+
+  /// 失效 activeUid 缓存（任何写/删 active_id、切号、清快照的路径都要调用）。
+  private static func invalidateActiveUidCache() {
+    activeUidCache.withLock { $0 = nil }
   }
 
   // MARK: - 账号读取
@@ -177,6 +201,7 @@ enum TiebaSession {
     }
     sessionLog.info("孤儿登录态已清理（Keychain 有凭据但沙盒已清空）")
     snapshot.clear()
+    invalidateActiveUidCache()
     for field in credentialFields {
       TiebaKeychain.delete(key: "tiebalite.active.\(field)")
     }
@@ -240,6 +265,7 @@ enum TiebaSession {
       return try await activate(next)
     }
     TiebaBackgroundSnapshot.shared.clear()
+    invalidateActiveUidCache()
     TiebaFollowedForums.invalidate()
     NotificationCenter.default.post(name: didChangeNotification, object: nil)
     return nil
@@ -396,10 +422,6 @@ enum TiebaSession {
     try setSecure("tiebalite.active.tbs", account.tbs)
     try setSecure("tiebalite.active.zid", account.zid)
     try saveMetadata(account)
-    guard let meta = TiebaJSON.stringify(["uid": account.uid]) else {
-      throw TiebaSessionError.persistFailed("current_meta encode failed")
-    }
-    try TiebaKvStore.shared.set(key: currentMetaKey, value: meta)
   }
 
   /// 账号 JSON + 列表 upsert（保留既有的 levelId/levelName 等档案字段）。
@@ -420,24 +442,32 @@ enum TiebaSession {
     guard let recordText = TiebaJSON.stringify(record) else {
       throw TiebaSessionError.persistFailed("account encode failed")
     }
-    try TiebaKvStore.shared.set(key: accountPrefix + account.uid, value: recordText)
     var list = rawAccountList().filter { TiebaJSON.string($0, "uid") != account.uid }
     list.append(record)
     guard let listText = TiebaJSON.stringify(list) else {
       throw TiebaSessionError.persistFailed("account list encode failed")
     }
-    try TiebaKvStore.shared.set(key: accountListKey, value: listText)
-    try TiebaKvStore.shared.set(key: activeIdKey, value: account.uid)
+    guard let metaText = TiebaJSON.stringify(["uid": account.uid]) else {
+      throw TiebaSessionError.persistFailed("current_meta encode failed")
+    }
+    // 账号 JSON / 账号列表 / active_id / current_meta 一次事务落盘：旧实现是
+    // 3–4 条独立事务，中途失败会留下「列表已写、active_id 没写」的半截状态
+    // （登录成功但重启掉线的 111 家族）。失败整批回滚并抛出，activate 整体失败。
+    try TiebaKvStore.shared.batchWrite([
+      (accountPrefix + account.uid, recordText),
+      (accountListKey, listText),
+      (activeIdKey, account.uid),
+      (currentMetaKey, metaText),
+    ])
+    invalidateActiveUidCache()
   }
 
   /// 删除账号（非当前账号路径也走这里）。列表重写前必须确证 account_list 读到了：
   /// 读失败/解析失败时按空列表写回 = 其余账号元数据被清（同 112 的教训）。
+  /// 所有 KV 删除/重写合并成一次事务：旧实现逐键 remove，中途失败会留下
+  /// 「账号已删、列表没删 / active_id 还在」的半截状态。
   private static func deleteAccountData(uid: String) {
-    do {
-      try TiebaKvStore.shared.remove(key: accountPrefix + uid)
-    } catch {
-      sessionLog.error("删除账号元数据失败：\(error.localizedDescription, privacy: .public)")
-    }
+    var writes: [(key: String, value: String?)] = [(accountPrefix + uid, nil)]
     let existing: [[String: Any]]?
     switch TiebaKvStore.shared.lookup(key: accountListKey) {
     case .unavailable(let reason):
@@ -452,23 +482,24 @@ enum TiebaSession {
       }
     }
     if let existing, let text = TiebaJSON.stringify(existing.filter { TiebaJSON.string($0, "uid") != uid }) {
-      do {
-        try TiebaKvStore.shared.set(key: accountListKey, value: text)
-      } catch {
-        sessionLog.error("重写账号列表失败：\(error.localizedDescription, privacy: .public)")
-      }
+      writes.append((accountListKey, text))
     }
+    // 删的是当前账号：活跃凭据与 current_meta 一并清（JS clearAllAuthSync）。
+    let isActive = (TiebaKvStore.shared.get(key: activeIdKey) ?? "") == uid
+    if isActive {
+      writes.append((activeIdKey, nil))
+      writes.append((currentMetaKey, nil))
+    }
+    do {
+      try TiebaKvStore.shared.batchWrite(writes)
+    } catch {
+      sessionLog.error("删除账号元数据失败：\(error.localizedDescription, privacy: .public)")
+    }
+    if isActive { invalidateActiveUidCache() }
     for field in credentialFields {
       TiebaKeychain.delete(key: "tiebalite.account.\(uid).\(field)")
     }
-    // 删的是当前账号：活跃凭据与 current_meta 一并清（JS clearAllAuthSync）。
-    if (TiebaKvStore.shared.get(key: activeIdKey) ?? "") == uid {
-      do {
-        try TiebaKvStore.shared.remove(key: activeIdKey)
-        try TiebaKvStore.shared.remove(key: currentMetaKey)
-      } catch {
-        sessionLog.error("清理 active_id/current_meta 失败：\(error.localizedDescription, privacy: .public)")
-      }
+    if isActive {
       for field in credentialFields {
         TiebaKeychain.delete(key: "tiebalite.active.\(field)")
       }

@@ -116,7 +116,11 @@ enum TiebaForumAPI {
   }
 
   private static func protoForumInfo(forumId: String) async throws -> Tieba_RecommendForumInfo? {
-    let data = try await protoPost(path: "/c/f/forum/getforumdetail", cmd: "303021&format=protobuf") { common in
+    let data = try await protoPost(
+      path: "/c/f/forum/getforumdetail",
+      cmd: "303021&format=protobuf",
+      coalescingKey: "forumdetail|\(forumId)"
+    ) { common in
       var request = Tieba_GetForumDetail_GetForumDetailRequestData()
       request.common = common
       request.forumID = Int64(forumId) ?? 0
@@ -139,7 +143,11 @@ enum TiebaForumAPI {
   }
 
   private static func protoRules(forumId: String) async throws -> TiebaForumRules? {
-    let data = try await protoPost(path: "/c/f/forum/forumRuleDetail", cmd: "309690") { common in
+    let data = try await protoPost(
+      path: "/c/f/forum/forumRuleDetail",
+      cmd: "309690",
+      coalescingKey: "forumrules|\(forumId)"
+    ) { common in
       var request = Tieba_ForumRuleDetail_ForumRuleDetailRequestData()
       request.forumID = Int64(forumId) ?? 0
       request.common = common
@@ -187,7 +195,11 @@ enum TiebaForumAPI {
   // MARK: - 吧务团队（proto）
 
   static func bawuTeam(forumId: String) async throws -> TiebaBawuTeam {
-    let data = try await protoPost(path: "/c/f/forum/getBawuInfo", cmd: "301007") { common in
+    let data = try await protoPost(
+      path: "/c/f/forum/getBawuInfo",
+      cmd: "301007",
+      coalescingKey: "bawu|\(forumId)"
+    ) { common in
       var request = Tieba_GetBawuInfo_GetBawuInfoRequestData()
       request.common = common
       request.forumID = UInt64(forumId) ?? 0
@@ -270,7 +282,11 @@ enum TiebaForumAPI {
   }
 
   static func members(forumId: String) async throws -> TiebaForumMembers {
-    let data = try await protoPost(path: "/c/f/forum/getMemberInfo", cmd: "301004") { common in
+    let data = try await protoPost(
+      path: "/c/f/forum/getMemberInfo",
+      cmd: "301004",
+      coalescingKey: "members|\(forumId)"
+    ) { common in
       var request = Tieba_GetMemberInfo_GetMemberInfoRequestData()
       request.common = common
       request.forumID = UInt64(forumId) ?? 0
@@ -400,6 +416,7 @@ enum TiebaForumAPI {
     cmd: String,
     extraHeaders: [String: String] = [:],
     clientVersion: String = clientVersion,
+    coalescingKey: String? = nil,
     makeRequest: (Tieba_CommonRequest) -> R
   ) async throws -> Data {
     let snapshot = TiebaBackgroundSnapshot.shared
@@ -411,7 +428,7 @@ enum TiebaForumAPI {
     if !snapshot.stoken.isEmpty {
       formFields.append(["stoken", snapshot.stoken])
     }
-    let headers: [String: String] = [
+    var headers: [String: String] = [
       "User-Agent": Self.v12UserAgent,
       "Accept-Language": "zh-CN,zh;q=0.9",
       "x_bd_data_type": "protobuf",
@@ -425,6 +442,11 @@ enum TiebaForumAPI {
       "c3_aid": cuid,
       "client_type": "2",
     ].merging(extraHeaders) { _, new in new }
+    // 业务语义合并键（page|forum|pn|sort…）：commonRequest 里 4 个毫秒时间戳让
+    // body 哈希必不同，不传这个键在途合并率恒为 0（perf.txt P0）。
+    if let coalescingKey, !coalescingKey.isEmpty {
+      headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
+    }
     let protoData = try makeRequest(commonRequest(clientVersion: clientVersion)).serializedData()
     // 只读通道的有限重试（本文件调用点全是读：frsPage/pbPage/个人主页/信息流/
     // 吧详情/吧规/吧务/成员/黑名单）：切网瞬间、地铁里的一次抖动不再直接把页面
@@ -453,13 +475,23 @@ enum TiebaForumAPI {
   }
 
   /// 只读请求是否值得重试：传输层错误（未连上/超时/连接中断）与服务端 5xx。
+  ///
+  /// 两个历史坑（perf.txt: 重试）：
+  /// - 本文件 proto 通道走 `TiebaHttpClient.sendData`，非 2xx 抛的是
+  ///   `TiebaClientError.httpStatus`；原实现只认 `TiebaForumAPIError.http`
+  ///   （那是 webGETText 的错误类型）⇒ 5xx 实际永不重试。两类都认。
+  /// - `notConnectedToInternet` 重试只会在退避里空等（没网时第二次一样失败），
+  ///   剔除以快速失败、把"无网络"直接交给上层展示。
   private static func shouldRetryRead(_ error: Error) -> Bool {
+    if let clientError = error as? TiebaClientError, case .httpStatus(let status) = clientError {
+      return status >= 500
+    }
     if let apiError = error as? TiebaForumAPIError, case .http(let status) = apiError {
       return status >= 500
     }
     if let urlError = error as? URLError {
       switch urlError.code {
-      case .timedOut, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,
+      case .timedOut, .cannotConnectToHost, .networkConnectionLost,
         .dnsLookupFailed, .cannotFindHost, .secureConnectionFailed:
         return true
       default:
@@ -626,5 +658,275 @@ enum TiebaForumAPI {
 
   private static func firstNonEmpty(_ values: String...) -> String {
     values.first { !$0.isEmpty } ?? ""
+  }
+}
+
+// MARK: - 吧页 thread 列表：生成类型直解（去掉整包 JSON 中转）
+
+extension TiebaForumAPI {
+  /// 吧页列表一页的强类型解码（perf.txt「上游列表 6 段式 JSON 解码」）。
+  ///
+  /// 旧链路：`FrsPageResponse` → `jsonUTF8Bytes()`（整包序列化）→ `JSONSerialization`
+  /// （整包反序列化）→ 描述符递归归一化（`TiebaProtoRegistry` 每字段加锁）→ JS 形状
+  /// 字典 → `TiebaViewModelMapper.mapProtoThread` 再逐条 bridge。每页 45/90 条线程都
+  /// 要付一次整包 JSON 编解码 + 反射。这里直接遍历生成类型构造行字典，只保留
+  /// ListKit 需要的 `[String: Any]` 行协议，不再经过 JSON/反射/Mapper。
+  ///
+  /// 返回值键与 `TiebaViewModelMapper.mapResponse(mapper: "frsPage")` 完全一致
+  /// （threads / hasMore / forum / rawIsLike / rawUserLevel / goodClassify /
+  /// navTabInfo），调用方无需感知映射层已换成强类型直解。
+  static func decodeFrsPageList(
+    data: Data,
+    page: Int,
+    forumName: String
+  ) throws -> [String: Any] {
+    let response: Tieba_FrsPage_FrsPageResponse
+    do {
+      response = try Tieba_FrsPage_FrsPageResponse(serializedBytes: data)
+    } catch {
+      throw TiebaForumAPIError.invalidResponse
+    }
+    if response.hasError, response.error.errorCode != 0 {
+      throw TiebaViewModelError(
+        code: Double(response.error.errorCode),
+        message: response.error.errorMsg
+      )
+    }
+    // 空 data 与 JS `if (!data) throw` 同语义。
+    guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
+    let payload = response.data
+    let forum: Tieba_FrsPage_ForumInfo? = payload.hasForum ? payload.forum : nil
+
+    // userList 建一次表，N 条线程共用（对齐 mapProtoThread 的 prebuiltUserMap）。
+    var userMap: [String: Tieba_User] = [:]
+    userMap.reserveCapacity(payload.userList.count)
+    for user in payload.userList where user.id != 0 {
+      userMap[String(user.id)] = user
+    }
+
+    var threads: [[String: Any]] = []
+    threads.reserveCapacity(payload.threadList.count)
+    for thread in payload.threadList {
+      // 广告/直播卡（ala_info）剔除，与 JS `!t.isAd` 过滤同语义。
+      guard !thread.hasAlaInfo else { continue }
+      threads.append(threadRow(thread, forum: forum, forumName: forumName, userMap: userMap))
+    }
+
+    // hasMore = pageData ? (pageData.hasMore === 1) : (threads.length >= 20)。
+    let hasMore: Bool
+    if payload.hasPage {
+      hasMore = payload.page.hasMore_p == 1
+    } else {
+      hasMore = threads.count >= 20
+    }
+
+    var out: [String: Any] = [:]
+    out["threads"] = threads
+    out["hasMore"] = hasMore
+    if let forum, page == 1 {
+      out["forum"] = forumDetail(forum, anti: payload.hasAnti ? payload.anti : nil, forumName: forumName)
+      // rawIsLike / rawUserLevel 只用于「服务端没给关注态/等级」时读关注缓存兜底；
+      // proto3 的 0 等同字段缺失（旧 JSON 链路里 0 会被省略），所以 0 不产出。
+      if forum.isLike != 0 { out["rawIsLike"] = forum.isLike == 1 }
+      if forum.userLevel != 0 { out["rawUserLevel"] = NSNumber(value: forum.userLevel) }
+    } else {
+      out["forum"] = NSNull()
+    }
+    out["goodClassify"] = (forum?.goodClassify ?? []).map { classify -> [String: Any] in
+      let classId = classify.classID != 0 ? classify.classID : Int32(clamping: classify.id)
+      let className = classify.className.isEmpty ? classify.name : classify.className
+      return ["classId": String(classId), "className": className] as [String: Any]
+    }
+    out["navTabInfo"] = NSNull()
+    return out
+  }
+
+  /// 吧名片数据（仅 page==1 且服务端下发 forum 时产出；键与 mapFrsPageData 一致）。
+  private static func forumDetail(
+    _ forum: Tieba_FrsPage_ForumInfo,
+    anti: Tieba_Anti?,
+    forumName: String
+  ) -> [String: Any] {
+    var detail: [String: Any] = [:]
+    detail["forumId"] = String(forum.id)
+    detail["forumName"] = forum.name.isEmpty ? forumName : forum.name
+    detail["avatar"] = forum.avatar
+    detail["memberCount"] = NSNumber(value: forum.memberNum)
+    detail["threadCount"] = NSNumber(value: forum.threadNum)
+    detail["intro"] = forum.slogan
+    detail["isLike"] = forum.isLike == 1
+    if forum.userLevel > 0 { detail["levelId"] = NSNumber(value: forum.userLevel) }
+    if !forum.levelName.isEmpty { detail["levelName"] = forum.levelName }
+    detail["curScore"] = NSNumber(value: forum.curScore)
+    detail["levelupScore"] = NSNumber(value: forum.levelupScore)
+    detail["tbs"] = anti?.tbs ?? ""
+    if forum.hasSignInInfo, forum.signInInfo.hasUserInfo {
+      let user = forum.signInInfo.userInfo
+      detail["signInInfo"] = [
+        "isSignIn": user.isSignIn == 1,
+        "contSignNum": NSNumber(value: user.contSignNum),
+        "userSignRank": NSNumber(value: user.userSignRank),
+        // 生成类型无 sign_bonus_point 字段：旧链路也只会读到 0，保持一致。
+        "signBonusPoint": NSNumber(value: 0),
+      ] as [String: Any]
+    }
+    return detail
+  }
+
+  /// 单条 thread → 行字典（逐键对齐 mapProtoThread 的输出，行协议不变）。
+  private static func threadRow(
+    _ thread: Tieba_ThreadInfo,
+    forum: Tieba_FrsPage_ForumInfo?,
+    forumName: String,
+    userMap: [String: Tieba_User]
+  ) -> [String: Any] {
+    let authorId: String
+    if thread.authorID != 0 {
+      authorId = String(thread.authorID)
+    } else if thread.hasAuthor, thread.author.id != 0 {
+      authorId = String(thread.author.id)
+    } else {
+      authorId = ""
+    }
+    let author: Tieba_User? = thread.hasAuthor ? thread.author : userMap[authorId]
+    let authorName = author?.name ?? ""
+    let authorNameShow = {
+      if let show = author?.nameShow, !show.isEmpty { return show }
+      return authorName
+    }()
+    let authorIP = author?.ip ?? ""
+
+    // 不能拿 id 兜 threadId：回复类推荐卡的 id 是回复 pid、threadId 才是帖子本体。
+    let idValue = thread.id != 0 ? thread.id : thread.threadID
+    var out: [String: Any] = [:]
+    out["id"] = idValue != 0 ? String(idValue) : ""
+    out["isAd"] = false
+    out["threadId"] = thread.threadID != 0 ? String(thread.threadID) : ""
+    out["firstPostId"] = thread.firstPostID != 0 ? String(thread.firstPostID) : ""
+    out["postId"] = thread.postID != 0 ? String(thread.postID) : ""
+    out["isDeleted"] = thread.isDeleted != 0
+    out["title"] = thread.title
+    if thread.forumID != 0 {
+      out["forumId"] = String(thread.forumID)
+    } else if thread.hasForumInfo, thread.forumInfo.id != 0 {
+      out["forumId"] = String(thread.forumInfo.id)
+    } else if let forum {
+      out["forumId"] = String(forum.id)
+    } else {
+      out["forumId"] = ""
+    }
+    // 与旧 mapProtoThread 的 coalesce(rd.forumName, fname, 请求 kw) 顺序一致：
+    // 帖子自带的吧名优先，其次页头吧名，最后回退请求参数。
+    if !thread.forumName.isEmpty {
+      out["forumName"] = thread.forumName
+    } else if !forumName.isEmpty {
+      out["forumName"] = forumName
+    } else if thread.hasForumInfo, !thread.forumInfo.name.isEmpty {
+      out["forumName"] = thread.forumInfo.name
+    } else if let forum, !forum.name.isEmpty {
+      out["forumName"] = forum.name
+    } else {
+      out["forumName"] = ""
+    }
+    if thread.hasForumInfo, !thread.forumInfo.avatar.isEmpty {
+      out["forumAvatar"] = thread.forumInfo.avatar
+    } else if let forum, !forum.avatar.isEmpty {
+      out["forumAvatar"] = forum.avatar
+    } else {
+      out["forumAvatar"] = ""
+    }
+    out["authorId"] = authorId
+    out["authorName"] = authorName
+    out["authorNameShow"] = authorNameShow
+    out["authorPortrait"] = author?.portrait ?? ""
+    out["authorLevelId"] = NSNumber(value: author?.levelID ?? 0)
+    out["authorIP"] = authorIP
+    out["replyNum"] = NSNumber(value: Int(thread.replyNum))
+    out["viewNum"] = NSNumber(value: Int(thread.viewNum))
+    let lastTimeValue: Double
+    if thread.lastTimeInt != 0 {
+      lastTimeValue = Double(thread.lastTimeInt)
+    } else {
+      lastTimeValue = Double(thread.lastTime) ?? 0
+    }
+    out["lastTime"] = millis(lastTimeValue)
+    out["createTime"] = millis(Double(thread.createTime))
+    out["isTop"] = thread.isTop == 1
+    out["isGood"] = thread.isGood == 1
+    // ThreadInfo 无 isVideo 字段；旧 JSON 链路同样只能从 videoInfo 判定。
+    out["isVideo"] = thread.hasVideoInfo
+    let mediaList = mediaRows(thread.media)
+    out["mediaList"] = mediaList
+    out["abstract"] = thread.abstract.map(\.text).joined()
+    if thread.agreeNum != 0 {
+      out["zanNum"] = NSNumber(value: Int(thread.agreeNum))
+    } else if thread.hasAgree {
+      out["zanNum"] = NSNumber(value: thread.agree.agreeNum)
+    } else {
+      out["zanNum"] = NSNumber(value: 0)
+    }
+    out["shareNum"] = NSNumber(value: thread.shareNum)
+    out["hasAgree"] = thread.hasAgree && thread.agree.hasAgree_p == 1
+    out["isShareThread"] = thread.isShareThread == 1
+    if thread.hasOriginThreadInfo {
+      let origin = thread.originThreadInfo
+      // content 保持旧链路的数组形状（[PbContent] → 字典数组），引用卡解析逻辑不变。
+      let content: [[String: Any]] = origin.content.map { segment in
+        [
+          "type": NSNumber(value: segment.type),
+          "text": segment.text.isEmpty ? segment.c : segment.text,
+        ] as [String: Any]
+      }
+      out["originThreadInfo"] = [
+        "title": origin.title,
+        "content": content,
+        "forumName": origin.fname,
+        "threadId": origin.tid,
+        "isDeleted": origin.isDeleted != 0,
+        "media": mediaRows(origin.media),
+      ] as [String: Any]
+    }
+    return out
+  }
+
+  /// 媒体数组（对齐 mapMediaList：图片/原图/小图/长图标记；视频类型走 videoInfo）。
+  private static func mediaRows(_ medias: [Tieba_Media]) -> [[String: Any]] {
+    var rows: [[String: Any]] = []
+    rows.reserveCapacity(medias.count)
+    for media in medias {
+      // proto Media.type 是 int32（JSON 里是数字），旧链路 `type == "video"` 永不命中。
+      let src = httpsURL(firstNonEmpty(media.bigPic, media.srcPic, media.originPic))
+      guard !src.isEmpty else { continue }
+      var row: [String: Any] = ["type": "image", "src": src]
+      let originSrc = httpsURL(firstNonEmpty(media.originPic, media.bigPic))
+      if !originSrc.isEmpty { row["originSrc"] = originSrc }
+      if !media.srcPic.isEmpty, media.srcPic != media.bigPic {
+        let small = httpsURL(media.srcPic)
+        if !small.isEmpty { row["smallSrc"] = small }
+      }
+      row["width"] = NSNumber(value: media.width == 0 ? 300 : Int(media.width))
+      row["height"] = NSNumber(value: media.height == 0 ? 300 : Int(media.height))
+      row["isLongPic"] = media.isLongPic == 1
+      row["showOriginalBtn"] = media.showOriginalBtn == 1
+      rows.append(row)
+    }
+    return rows
+  }
+
+  /// 旧链路 toHttpsImgUrl 的等价实现（只改 http:// 与 // 前缀）。
+  private static func httpsURL(_ value: String) -> String {
+    if value.hasPrefix("http://") {
+      return "https://" + value.dropFirst("http://".count)
+    }
+    if value.hasPrefix("//") {
+      return "https://" + value.dropFirst(2)
+    }
+    return value
+  }
+
+  /// 旧链路 toMillis：毫秒级时间戳原样，秒级 *1000。
+  private static func millis(_ value: Double) -> NSNumber {
+    guard value.isFinite, value > 0 else { return NSNumber(value: 0) }
+    return NSNumber(value: value >= 100_000_000_000 ? value : value * 1000)
   }
 }

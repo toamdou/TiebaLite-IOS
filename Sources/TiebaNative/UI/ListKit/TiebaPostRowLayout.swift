@@ -19,13 +19,18 @@ enum TiebaPostRowLayout {
   static var cardRadius: CGFloat { TiebaListAppearance.cardRadius }
   static let avatarSide: CGFloat = 36
   static let avatarSideMain: CGFloat = 40
+  /// 楼中楼页子回复的头像边长：比父楼摘要（36pt）小一档，形成天然主次差；
+  /// 内容列随之上收到 56pt（16 + 30 + 10），单屏能多装 25% 子回复。
+  static let subReplyAvatarSide: CGFloat = 30
   static let avatarGap: CGFloat = 10
   /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的 `isCardAppearance = false`）。
   /// 楼层行没有卡面，这三项就是它**唯一**的边距来源：骨架屏、已知主贴占位卡
   /// 都必须读这里，否则首包落地会横移/换形状。
   static let replyInset: CGFloat = 16
-  static let replyTopPadding: CGFloat = 14
-  static let replyBottomPadding: CGFloat = 20
+  /// 楼层节奏（E 队 2026-12 收紧）：上 12 / 下 12，比旧版 14/20 每楼省 10pt；
+  /// 楼层之间的归属改由 1px 发际线（contentX…宽度-16）交代，不再靠大片白空。
+  static let replyTopPadding: CGFloat = 12
+  static let replyBottomPadding: CGFloat = 12
   static let nameRowGap: CGFloat = 3
   static let authorBottom: CGFloat = 12
   static let levelGap: CGFloat = 6
@@ -43,10 +48,11 @@ enum TiebaPostRowLayout {
   static let gridSpacing: CGFloat = 6
   static let audioHeight: CGFloat = 52
   static let subPostTop: CGFloat = 10
-  /// 框内行距的一半（两行之间共 2×gap，与旧版"分隔线上下各一份"同值）。
+  /// 楼中楼预览框：**条与条之间**留白 8pt（旧版 2×8=16 过松，E 队 2026-12 收紧）。
+  /// 注意这是单份间距，plan 里不要再乘 2。
   static let subPostDividerGap: CGFloat = 8
-  /// 楼中楼预览框：内容列到框边的距离，以及框的圆角。框把预览整段收进一个浅底
-  /// 圆角矩形（取代旧版"逐条上方一条分隔线 + 块顶一条 hairline"）。
+  /// 楼中楼预览框：框内文字左右缩进（框本身与内容列同宽 x=contentX/width=contentW，
+  /// 不再向外扩 10pt 贴边），以及框的圆角（media 档 10pt）。
   static let subPostBoxPadding: CGFloat = 10
   static let subPostBoxRadius: CGFloat = TiebaDesignSystem.Radius.inset
   /// 主贴回复工具栏（ThreadHeader.replyToolbar：paddingVertical 12×2 + 药丸 30）。
@@ -96,7 +102,23 @@ enum TiebaPostRowLayout {
   static let titleLineLimit = 0
   static var metaFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .regular) }
   static var badgeFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .bold) }
+  /// 徽标圆角（micro 档 = 6pt；C 队 Radius.micro 落地后改为引用同一 token）。
+  static let badgeRadius: CGFloat = 6
   static var lzFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .semibold) }
+  /// 楼层号（「#3」）在 E4 里从灰底小方框改成纯文本：等宽数字 + 12pt + tertiaryLabel，
+  /// 宽高都按文本自身算，不再预留胶囊内边距。
+  static var floorFont: UIFont {
+    let base = TiebaSimpleText.bodyFont(size: 12, weight: .regular)
+    // 等宽数字走 featureSettings：kNumberSpacingType + kMonospacedNumbersSelector
+    //（与 TiebaFont 里同一套键名，旧键名语义相反且已废弃）。
+    let descriptor = base.fontDescriptor.addingAttributes([
+      UIFontDescriptor.AttributeName.featureSettings: [
+        [UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+         UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector]
+      ]
+    ])
+    return UIFont(descriptor: descriptor, size: base.pointSize)
+  }
   static var actionFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .medium) }
   static var moreFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .semibold) }
   static var pillFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .semibold) }
@@ -106,21 +128,22 @@ enum TiebaPostRowLayout {
   }
   /// 箭头占的宽度（10pt 字形 + 与标题的 4pt 间距）：药丸宽度要算上它。
   static let pillChevronWidth: CGFloat = 14
-  /// 楼中楼名字的字体。**必须与正文同一个 pointSize**（正文是 14×应用倍率的 systemFont）：
-  /// 名字现在并进同一条富文本，字号不一致时 20pt 行盒里首行基线又会对不上。
+  /// 楼中楼名字的字体。**必须与楼中楼正文同一个 pointSize**（14pt × 应用倍率）：
+  /// 名字现在并进同一条富文本，字号不一致时 21pt 行盒里首行基线又会对不上。
   static func subPostNameFont(_ scale: Double) -> UIFont {
-    UIFont.systemFont(ofSize: 15 * scale, weight: .semibold)
+    UIFont.systemFont(ofSize: 14 * scale, weight: .semibold)
   }
   static var replyCountFont: UIFont { TiebaSimpleText.bodyFont(size: 15, weight: .semibold) }
 
-  /// 楼中楼预览的行盒高度（与 buildContent(isSubPost:) 的 20×scale 同值）。
-  static func subPostLineHeight(_ scale: Double) -> CGFloat { ceil(23 * scale) }
+  /// 楼中楼预览的行盒高度（14pt 字 / 21pt 行高，与 plan 的测量目标同值）。
+  static func subPostLineHeight(_ scale: Double) -> CGFloat { ceil(21 * scale) }
 
   /// 名字标签必须与正文文本框共用同一行盒，否则正文首行会掉到名字右下角。
+  /// 统一 21×scale：旧版 20×scale 与正文 23×scale 撕裂，首行会上下错位。
   static func subPostNameParagraph(_ scale: Double) -> NSParagraphStyle {
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = 20 * scale
-    paragraph.maximumLineHeight = 20 * scale
+    paragraph.minimumLineHeight = 21 * scale
+    paragraph.maximumLineHeight = 21 * scale
     paragraph.lineBreakMode = .byTruncatingTail
     return paragraph
   }

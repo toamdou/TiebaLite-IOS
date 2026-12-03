@@ -13,7 +13,6 @@
 //     URLSession 让 HTTP/2 自行多路复用；提供 waitsForConnectivity 开关。
 //   - 单例 NWPathMonitor 只提供快照，不按请求创建；超时按网络类型调整。
 import Foundation
-import CryptoKit
 #if DEBUG
 import os
 private let tiebaNetworkPerfLog = Logger(subsystem: "com.tiebalite.app", category: "network-perf")
@@ -93,6 +92,8 @@ private struct TiebaInFlightEntry: Sendable {
   let id: UUID
   let task: Task<TiebaHttpTransportResponse, Error>
   var waiters: Int
+  /// 合并命中时给这条共享任务提权用（多个 waiter 取最高优先级）。
+  let priorityBox: TiebaURLSessionTaskBox
 }
 
 /// URLSessionDataTask 的取消把手。Task 取消时只做一次 cancel，不跨 actor 传递
@@ -101,15 +102,34 @@ private final class TiebaURLSessionTaskBox: @unchecked Sendable {
   private let lock = NSLock()
   private var task: URLSessionDataTask?
   private var cancellationRequested = false
+  /// 合并命中时多个 waiter 共享一条底层任务：优先级取所有 waiter 的最高档。
+  /// 低优先级预热在途时被用户点开（高优先级）复用，就要把底层任务提权，
+  /// 否则高优先级请求会跟在 utility 预热后面排队。
+  private var desiredPriority: Float
+
+  init(desiredPriority: Float) {
+    self.desiredPriority = desiredPriority
+  }
 
   func install(_ task: URLSessionDataTask) {
     lock.lock()
     self.task = task
+    task.priority = desiredPriority
     let shouldCancel = cancellationRequested
     lock.unlock()
     if shouldCancel {
       task.cancel()
     }
+  }
+
+  /// 只升不降：已按最高优先级调度的任务不会被后来加入的低优先级 waiter 降级。
+  func raisePriority(to priority: Float) {
+    lock.lock()
+    if priority > desiredPriority { desiredPriority = priority }
+    let desired = desiredPriority
+    let task = self.task
+    lock.unlock()
+    task?.priority = desired
   }
 
   func cancel() {
@@ -181,7 +201,11 @@ final class TiebaHttpClient: @unchecked Sendable {
   }
 
   private static func makeSessionConfiguration(waitsForConnectivity: Bool) -> URLSessionConfiguration {
-    let configuration = URLSessionConfiguration.ephemeral
+    // 用 .default 而不是 .ephemeral：ephemeral 不落 TLS session ticket / DNS 缓存，
+    // 冷启动后每个域名都要重新完整握手（perf.txt: 会话票据 / TLS 复用）。Cookie 与
+    // URLCache 在这里已显式关闭（nil / never / reloadIgnoringLocalCacheData），
+    // 行为与 ephemeral 一致，只多出系统级连接缓存。
+    let configuration = URLSessionConfiguration.default
     configuration.timeoutIntervalForRequest = 30
     configuration.timeoutIntervalForResource = 180
     configuration.urlCache = nil
@@ -263,6 +287,12 @@ final class TiebaHttpClient: @unchecked Sendable {
 
   private func perform(_ originalRequest: URLRequest) async throws -> TiebaHttpTransportResponse {
     var request = originalRequest
+    // API 层用私有头传业务语义合并键（如 page|forumId|pn）；它是本进程内部约定，
+    // 服务端不该看到，发送前剔除。
+    let explicitCoalescingKey = request.value(forHTTPHeaderField: Self.coalescingKeyHeader)
+    if explicitCoalescingKey != nil {
+      request.setValue(nil, forHTTPHeaderField: Self.coalescingKeyHeader)
+    }
     let waitsForConnectivity = waitsForConnectivityEnabled.withLock { $0 }
     let baseTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : 15
     request.timeoutInterval = TiebaNetworkMonitor.shared.adjustedTimeout(
@@ -274,7 +304,11 @@ final class TiebaHttpClient: @unchecked Sendable {
     request.networkServiceType = .responsiveData
 
     do {
-      if let key = Self.coalescingKey(for: request, waitsForConnectivity: waitsForConnectivity) {
+      if let key = Self.coalescingKey(
+        for: request,
+        waitsForConnectivity: waitsForConnectivity,
+        explicitKey: explicitCoalescingKey
+      ) {
         return try await coalescedPerform(
           request: request,
           key: key,
@@ -299,21 +333,25 @@ final class TiebaHttpClient: @unchecked Sendable {
     key: TiebaRequestKey,
     waitsForConnectivity: Bool
   ) async throws -> TiebaHttpTransportResponse {
+    // 合并命中时按调用方优先级给在途任务提权（只升不降）。
+    let priority = Self.urlSessionTaskPriority(Task.currentPriority)
     let acquisition = inFlight.withLock { table -> (entry: TiebaInFlightEntry, isDedupeHit: Bool) in
       if var existing = table[key] {
+        existing.priorityBox.raisePriority(to: priority)
         existing.waiters += 1
         table[key] = existing
         return (existing, true)
       }
       let id = UUID()
+      let priorityBox = TiebaURLSessionTaskBox(desiredPriority: priority)
       let task = Task<TiebaHttpTransportResponse, Error> {
         defer {
           self.finishInFlight(key: key, id: id)
         }
         let session = waitsForConnectivity ? self.waitingSession : self.immediateSession
-        return try await self.transport(request, session: session)
+        return try await self.transport(request, session: session, cancellationBox: priorityBox)
       }
-      let entry = TiebaInFlightEntry(id: id, task: task, waiters: 1)
+      let entry = TiebaInFlightEntry(id: id, task: task, waiters: 1, priorityBox: priorityBox)
       table[key] = entry
       return (entry, false)
     }
@@ -377,24 +415,42 @@ final class TiebaHttpClient: @unchecked Sendable {
     }
   }
 
+  /// API 层传业务语义合并键的私有头：值形如 page|forumName|pn|sort。
+  /// 同 key 才合并；不同账号请求的 Cookie 不同 → 头哈希不同，不会跨账号串数据。
+  static let coalescingKeyHeader = "X-Tieba-Coalescing-Key"
+
   private static func coalescingKey(
     for request: URLRequest,
-    waitsForConnectivity: Bool
+    waitsForConnectivity: Bool,
+    explicitKey: String?
   ) -> TiebaRequestKey? {
     // body stream 无法在不消费流的前提下做稳定哈希；这类请求不参与合并。
     guard request.httpBodyStream == nil else { return nil }
     let headers = request.allHTTPHeaderFields ?? [:]
-    let canonicalHeaders = headers
-      .map { (key: $0.key.lowercased(), value: $0.value) }
-      .sorted { $0.key < $1.key }
-      .map { "\($0.key):\($0.value)" }
-      .joined(separator: "\n")
-    let body = request.httpBody ?? Data()
+    var canonicalHeaders = ""
+    canonicalHeaders.reserveCapacity(256)
+    for pair in headers.map({ (key: $0.key.lowercased(), value: $0.value) })
+      .sorted(by: { $0.key < $1.key })
+    {
+      canonicalHeaders += pair.key
+      canonicalHeaders += ":"
+      canonicalHeaders += pair.value
+      canonicalHeaders += "\n"
+    }
+    // 显式业务键优先：commonRequest 每次都写毫秒时间戳/firstInstallTime 等
+    // 不稳定字段，body 哈希必不同 → 在途合并率 0（perf.txt: 4 个时间戳）。
+    // 这里只要求 headers 一致（含账号 Cookie），body 的不稳定字段不参与比较。
+    let bodyHash: String
+    if let explicitKey, !explicitKey.isEmpty {
+      bodyHash = "k:" + explicitKey
+    } else {
+      bodyHash = lightweightHash(request.httpBody ?? Data())
+    }
     return TiebaRequestKey(
       method: (request.httpMethod ?? "GET").uppercased(),
       url: request.url?.absoluteString ?? "",
-      headersHash: sha256Hex(Data(canonicalHeaders.utf8)),
-      bodyHash: sha256Hex(body),
+      headersHash: lightweightHash(canonicalHeaders),
+      bodyHash: bodyHash,
       timeoutMillis: Int((request.timeoutInterval * 1000).rounded()),
       cachePolicyRaw: Int(request.cachePolicy.rawValue),
       networkServiceTypeRaw: Int(request.networkServiceType.rawValue),
@@ -412,13 +468,31 @@ final class TiebaHttpClient: @unchecked Sendable {
     return flags
   }
 
-  private static func sha256Hex(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  /// 合并键只做相等判断，不需要密码学强度：SHA-256 的两次哈希 + 全量头排序
+  /// 拼接在每条请求上都产生无谓分配（perf.txt: 请求合并冲突/开销）。FNV-1a 足够
+  /// 稳定且零额外分配。
+  private static func lightweightHash(_ string: String) -> String {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in string.utf8 {
+      hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
+    }
+    return String(hash, radix: 16)
+  }
+
+  private static func lightweightHash(_ data: Data) -> String {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    data.withUnsafeBytes { raw in
+      for byte in raw {
+        hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
+      }
+    }
+    return String(hash, radix: 16)
   }
 
   private func transport(
     _ request: URLRequest,
-    session: URLSession
+    session: URLSession,
+    cancellationBox sharedBox: TiebaURLSessionTaskBox? = nil
   ) async throws -> TiebaHttpTransportResponse {
 #if DEBUG
     let started = DispatchTime.now().uptimeNanoseconds
@@ -429,8 +503,11 @@ final class TiebaHttpClient: @unchecked Sendable {
     }
 #endif
 
-    let taskPriority = Self.urlSessionTaskPriority(Task.currentPriority)
-    let cancellationBox = TiebaURLSessionTaskBox()
+    // 合并路径复用 waiter 共享的 box（优先级由 coalescedPerform 管理并可在命中时
+    // 提权）；非合并路径按当前 Swift Task 优先级新建。
+    let cancellationBox = sharedBox ?? TiebaURLSessionTaskBox(
+      desiredPriority: Self.urlSessionTaskPriority(Task.currentPriority)
+    )
     let response = try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation {
         (continuation: CheckedContinuation<TiebaHttpTransportResponse, Error>) in
@@ -450,7 +527,6 @@ final class TiebaHttpClient: @unchecked Sendable {
             setCookies: Self.setCookieStrings(http, url: request.url)
           ))
         }
-        task.priority = taskPriority
         cancellationBox.install(task)
         task.resume()
       }

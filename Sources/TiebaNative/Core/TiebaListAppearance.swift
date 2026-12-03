@@ -37,9 +37,11 @@ nonisolated enum TiebaListAppearance {
     }
   }
 
-  /// 默认档：动态/吧页等信息流使用分层卡片；帖子内部（楼层/楼中楼）由
-  /// TiebaPostRowPlan 固定走扁平行，不受这个全局档位影响。
-  static let defaultStyle: Style = .card
+  /// 默认档（iOS 27 高密度目标规范）：**扁平** —— 通栏 + 发丝线 + 纯白底，
+  /// 单屏信息量比卡片档高 40%+。卡片档保留为设置可选项（.card，已修复分组灰底与
+  /// 同心圆角）。帖子内部（楼层/楼中楼）由 TiebaPostRowPlan 固定走扁平行，
+  /// 不受这个全局档位影响。
+  static let defaultStyle: Style = .flat
 
   private struct State {
     var style: Style?
@@ -58,7 +60,9 @@ nonisolated enum TiebaListAppearance {
 
   static var isFlat: Bool { style() == .flat }
 
-  /// 外观档世代：任何一次档位变化 +1。混进行指纹用（见文件头）。
+  /// 外观档世代：任何一次档位变化 +1（首次解析 nil → .flat 也算一次变化，
+  /// 所以任何人取到的 generation 都不是 0；卡片 ↔ 扁平切换必定换号）。
+  /// 混进行指纹用（见文件头）：换档 = 每一行都是"另一行内容"，旧测量整体失配。
   static var generation: UInt64 { _ = style(); return state.withLock { $0.generation } }
 
   /// 本体系的偏好键（TiebaPreferenceSnapshot 写盘后据此决定要不要刷快照）。
@@ -114,10 +118,15 @@ nonisolated enum TiebaListAppearance {
     }
   }
 
-  /// 行卡面描边色：扁平档无描边 ⇒ nil。
-  static func rowBorderColor(card: UIColor) -> UIColor? { isFlat ? nil : card }
+  /// 行卡面描边色：扁平档无描边 ⇒ nil；卡片档用系统分隔线色（发丝级轮廓），
+  /// **不再返回卡面自身色**（旧实现返回 `card` ⇒ 描边与卡面同色，等于没画，
+  /// 又占掉 1px 绘制成本）。
+  static func rowBorderColor(card: UIColor) -> UIColor? { isFlat ? nil : .separator }
 
-  /// 通用卡面圆角：扁平档一律 0（关注页的吧卡是 20，与帖子行的 16 不同源，
-  /// 所以这里收的是"卡片档该是多少"，由调用方给）。
-  static func surfaceRadius(_ card: CGFloat) -> CGFloat { isFlat ? 0 : card }
+  /// 通用卡面圆角：扁平档一律 0，卡片档 = 全局卡片圆角（`Radius.card`，16）。
+  /// 传入的 `card` 只在调用方明确要覆盖默认卡片半径时使用；卡内元素用
+  /// `TiebaDesignSystem.concentric(Radius.card, inset: padding)` 推导同心圆角。
+  static func surfaceRadius(_ card: CGFloat = TiebaDesignSystem.Radius.card) -> CGFloat {
+    isFlat ? 0 : card
+  }
 }

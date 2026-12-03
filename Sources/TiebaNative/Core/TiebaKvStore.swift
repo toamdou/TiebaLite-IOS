@@ -88,7 +88,7 @@ enum TiebaKvError: LocalizedError {
 }
 
 /// 读结果三态（112）：missing 才是「确证不存在/为空」，unavailable 表示读不出来
-/// ——库不可用、打开粘滞失败、旧 MMKV 导入还没完成/失败（缺失键未必真缺失）。
+/// ——库不可用、打开失败（含退避窗口内）、旧 MMKV 导入还没完成/失败（缺失键未必真缺失）。
 /// get() 沿用 nil 合并两态；需要区分的地方（清理、账号列表重写）用 lookup()。
 enum TiebaKvReadResult {
   case value(String)
@@ -130,9 +130,25 @@ final class TiebaKvStore: @unchecked Sendable {
 
   private let lock = NSLock()
   private var database: OpaquePointer?
-  /// 打开失败的描述：命中后本进程不再重试（避免每次 kv 调用都撞一次磁盘错误），
-  /// 但也不吞——写操作会把它抛给 JS。
+  /// 最近一次打开失败的描述（**只作报错文案，不再当粘滞闸**）：写路径把它抛给
+  /// JS，lookup() 回 .unavailable 的原因也读它。
+  ///
+  /// [B9] 旧实现失败一次就往这里赋值、`openLocked()` 见到非 nil 直接短路：锁屏
+  /// 瞬间的 EPERM/EACCES 或一次瞬时锁竞争就能让本进程**永久**失去 KV（偏好/账号
+  /// 元数据全程读空、写全抛），体验上就是"数据丢了"。现在失败可重试，只有可计数
+  /// 的真失败才在 `openRetryNotBefore` 的退避窗口内不再撞磁盘（见 openLocked）。
   private var openFailure: String?
+  /// 打开失败后的退避截止时刻（`DispatchTime` 单调时钟，不受系统对时影响）。
+  /// nil = 可立即重试。
+  private var openRetryNotBefore: DispatchTime?
+  /// 当前退避时长（秒）：连续失败翻倍，上限 openRetryBackoffCap，打开成功清零。
+  private var openRetryBackoff: TimeInterval = 0
+  /// 退避起点（秒）。数值选小：退避只为挡"每次 kv 调用都同步撞一遍 sqlite3_open"
+  /// 的热路径浪费，不能挡住瞬时故障恢复后的正常读写 —— 0.5s 足够让一次瞬时故障
+  /// 在下次交互前过去。
+  private static let openRetryBackoffInitial: TimeInterval = 0.5
+  /// 退避上限（秒）：8s 后不再翻倍，仍持续重试（只降频、不放弃）。
+  private static let openRetryBackoffCap: TimeInterval = 8
 
   /// 单键读写的三条语句缓存（11-06）。
   ///
@@ -354,6 +370,10 @@ final class TiebaKvStore: @unchecked Sendable {
           Self.log.error("derive cache clear failed for \(table, privacy: .public): \(failure, privacy: .public)")
         }
       }
+      // 页面缓存的实际数据已迁到 Caches/page_cache.db（TiebaSQLite.pageCache），
+      // 与主库物理隔离，上面那条 DELETE 清不到；连 L1 一起清（异步排队，
+      // 不阻塞本调用，也不碰本类的锁，无锁序风险）。
+      TiebaPageCache.shared.clearDiskCache()
       TiebaDatabaseSchema.removeMigrationBackups(forDatabasePath: databaseURL.path)
     }
   }
@@ -379,9 +399,24 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 懒打开（首次调用发生在 JS 线程，@JS 同步成员）。返回 nil = 库不可用，
   /// 原因记在 openFailure / 日志里。建表/导入失败也走 catch：连接必须关掉并把
   /// database 复原，否则下次调用会拿一条半初始化的句柄继续用。
+  ///
+  /// [B9] 失败**不再粘滞**：只有 `openRetryNotBefore` 的退避窗口内才直接返回 nil，
+  /// 窗口一过立即重试（成功即清退避与失败描述）；锁屏 EPERM/EACCES、fd 打满、
+  /// ENOSPC/EAGAIN 这类瞬时错误连退避都不设 —— 下次调用立刻重试。
   private func openLocked() -> OpaquePointer? {
     if let database { return database }
-    if openFailure != nil { return nil }
+    if let notBefore = openRetryNotBefore, DispatchTime.now() < notBefore {
+      // 退避窗口内：不再撞磁盘。openFailure 保留上次原因（写路径照旧抛给 JS）。
+      return nil
+    }
+    // 退避到点（或从未退避）：清掉窗口再试 —— 失败分支会重新设置它。
+    openRetryNotBefore = nil
+    return openDatabaseLocked()
+  }
+
+  /// 真正尝试打开一次（调用方已确认不在退避窗口内）。
+  /// 失败时按错误类型决定是否设置退避：可计数失败 0.5s 起翻倍，瞬时失败不设。
+  private func openDatabaseLocked() -> OpaquePointer? {
     var failureErrno: Int32 = 0
     do {
       let handle = try TiebaSQLiteCore.open(path: databaseURL.path, profile: .keyValueStore)
@@ -399,8 +434,9 @@ final class TiebaKvStore: @unchecked Sendable {
       Self.log.error("kv open failed (errno \(failureErrno, privacy: .public)): \(detail, privacy: .public)")
       openFailure = detail
     }
-    // 11-02：连续失败达阈值才删库重建，而且**只重建一次**（再失败就老实记 openFailure，
-    // 交给下次启动）。锁屏/瞬时锁竞争这类错误在 shouldCount 里已被过滤，不会走到这里。
+    // 11-02：连续失败达阈值才删库重建，而且**只重建一次**（再失败就老实走下面的
+    // 退避，交给下次重试）。锁屏/瞬时锁竞争这类错误在 shouldCount 里已被过滤，
+    // 不会走到这里。
     if TiebaSQLiteOpenValve.recordFailureAndShouldWipe(
       databaseURL.path,
       systemErrno: failureErrno
@@ -411,7 +447,27 @@ final class TiebaKvStore: @unchecked Sendable {
       openFailure = nil
       if let rebuilt = rebuildLocked() { return rebuilt }
     }
+    scheduleRetryBackoffLocked(systemErrno: failureErrno)
     return nil
+  }
+
+  /// 失败后的重试节流（[B9]）：
+  /// - 瞬时错误（`shouldCount == false`：锁屏 EPERM/EACCES、fd 打满、ENOSPC/EAGAIN…）
+  ///   → **不设退避**，下次 kv 调用立刻重试（旧实现正是在这里永久放弃）；
+  /// - 可计数错误（磁盘 IO、schema 损坏、拿不到 errno 的 0…）→ 退避 0.5s 起翻倍、
+  ///   上限 8s：只降重试频率，不永久放弃。
+  private func scheduleRetryBackoffLocked(systemErrno: Int32) {
+    guard TiebaSQLiteOpenValve.shouldCount(systemErrno: systemErrno) else {
+      openRetryNotBefore = nil
+      openRetryBackoff = 0
+      return
+    }
+    let backoff =
+      openRetryBackoff == 0
+      ? Self.openRetryBackoffInitial
+      : min(openRetryBackoff * 2, Self.openRetryBackoffCap)
+    openRetryBackoff = backoff
+    openRetryNotBefore = .now() + backoff
   }
 
   /// 删库重建（owner 专属，只由 `openLocked` 在阈值达成时调用一次）。
@@ -452,6 +508,11 @@ final class TiebaKvStore: @unchecked Sendable {
     enableWALLocked(handle)
     // 一次成功即清零连续失败计数（上游 clearOpenFailures 同款）。
     TiebaSQLiteOpenValve.clear(databaseURL.path)
+    // [B9] 成功即清失败缓存与退避：旧实现只在重建路径清 openFailure，正常重试
+    // 成功后仍留着旧文案，后续若再失败会被 lookup 报成上一次的错误。
+    openFailure = nil
+    openRetryNotBefore = nil
+    openRetryBackoff = 0
     scheduleLegacyImportLocked(handle)
     return handle
   }

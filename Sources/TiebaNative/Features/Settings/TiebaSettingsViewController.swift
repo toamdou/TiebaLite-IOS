@@ -80,12 +80,12 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       TiebaFormSection(
         title: "使用习惯",
         rows: [
-          iconRow("/settings/habit", "使用习惯", "首页、浏览、贴子、内容等偏好", "slider.horizontal.3", "#8E8E93", dark: dark),
+          iconRow("/settings/habit", "使用习惯", "首页与列表、阅读与贴子、媒体与隐私", "slider.horizontal.3", "#8E8E93", dark: dark),
           toggleRow(
             "/pref/hapticFeedback", "振动反馈", "点击、长按、成功/失败等操作反馈",
             "iphone.radiowaves.left.and.right", "#8E8E93", on: hapticFeedback, dark: dark
           ),
-          iconRow("/settings/haptics", "振动设置", "为每个场景单独选择振动强度", "waveform", "#FF9500", dark: dark),
+          iconRow("/settings/haptics", "振动设置", "预设方案（清脆/克制/关闭）与按场景微调", "waveform", "#FF9500", dark: dark),
           iconRow("/settings/oksign", "一键签到", "自动签到关注的贴吧", "checkmark.circle", "#34C759", dark: dark),
         ]
       ),

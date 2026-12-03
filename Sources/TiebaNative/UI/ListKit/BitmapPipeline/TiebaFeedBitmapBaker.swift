@@ -15,8 +15,16 @@
 //   limitProvider       ←→ _ASAsyncTransaction.mm:224-228（UITrackingRunLoopMode 时 --maxThreads）
 //   renderSync          ←→ _ASDisplayLayer.mm:150-158 的 displayImmediately
 //   取消                ←→ ASDisplayNode+AsyncDisplay.mm:341-351（sentinel）+ :216-219（分段）
-// 丢弃的：优先级桶（drawingPriority 是「预加载档 vs 可视档」两级需求，接收方只有一个需求档，
-// 报告 §2.3 裁决丢弃）。
+//
+// P0-3（perf.txt 第 31 行）：**两级队列**。原先所有 Job 共用一条 FIFO，滚动期每 0.1s
+// 提交的 16 个不可取消预热任务会排在可见 Cell 前面（并发只有 1–2 路），可见卡文字要等
+// 50–150ms 才出来。现在：
+//   - 高优「可见」队列（job.epoch > 0）：后进先出（LIFO）——最新提交的多半是刚滚入
+//     视口、用户正盯着的那几行；drain() 永远先消费它；
+//   - 低优「预热」队列（job.epoch == 0）：FIFO，**排队深度上限 4**，新批次把最旧的预热
+//     挤掉（被挤掉的等待者拿 nil，预取方只清在途标记、不持有像素）。预热只有在可见
+//     队列空了才开跑，且仍受 limitProvider 的并发上限约束。
+//   - 同一 key 先预热、后又被可见行列需要时**原地提权**到可见队列（不重烘两份）。
 
 import UIKit
 
@@ -35,6 +43,10 @@ public final class TiebaFeedBitmapBaker: Sendable {
     public var cancelled = 0
     /// 同步兜底（主线程）次数 —— 滚动中这个数必须为 0。
     public var syncRenders = 0
+    /// P0-3：预热排队超过深度上限被挤掉 / 新批次淘汰的次数（诊断用）。
+    public var prewarmEvicted = 0
+    /// P0-3：先预热、后被可见行需要而原地提权的次数。
+    public var prewarmPromoted = 0
   }
 
   /// 一个等待者 = 一次提交（同一份 Job 可能被多处同时需要 → 在途去重后挂多个等待者）。
@@ -44,22 +56,35 @@ public final class TiebaFeedBitmapBaker: Sendable {
     let completion: @Sendable (TiebaFeedBitmapResult?) -> Void
   }
 
+  /// 调度档位。由 job.epoch 派生：epoch == 0 是预取，> 0 是可见行画布。
+  private enum Tier: Sendable {
+    case visible
+    case prewarm
+  }
+
   /// 在途 / 待跑的一次烘制。
   private struct Entry: Sendable {
     let job: TiebaFeedBitmapJob
     let traits: TiebaFeedTraitSnapshot
     var waiters: [Waiter]
+    /// 档位可变：预热的 Entry 被可见行复用时会提权（见 submit 的去重分支）。
+    var tier: Tier
   }
 
   private struct State: Sendable {
     var entries: [TiebaFeedBitmapKey: Entry] = [:]
-    /// 已入队但还没开跑的 key（FIFO；与 ASDK「第一个线程按 FIFO 取」同序，
-    /// _ASAsyncTransaction.mm:233-234）。
-    var order: [TiebaFeedBitmapKey] = []
+    /// 高优可见待跑队列（LIFO：append + popLast）。
+    var visibleOrder: [TiebaFeedBitmapKey] = []
+    /// 低优预热待跑队列（FIFO：append + removeFirst），长度受 maxPrewarmPending 限制。
+    var prewarmOrder: [TiebaFeedBitmapKey] = []
     /// 已经在绘制线程上的数量。
     var active = 0
     var statistics = Statistics()
   }
+
+  /// 预热队列深度上限（P0-3 要求 ≤4）：多出来的预热没有展示价值 —— 等它们跑完，
+  /// 用户早就滚过去了。只留最近一批里的最后 4 个。
+  private static let maxPrewarmPending = 4
 
   private let state = TiebaMutex(State())
   /// 并发队列（对应 _ASDisplayLayer.mm:124-135 的 displayQueue）。
@@ -85,8 +110,8 @@ public final class TiebaFeedBitmapBaker: Sendable {
   /// - Parameters:
   ///   - epochProbe: 取消判据的读端（画布传自己那个 Atomic 的 probe）。
   ///     产出的 result.epoch 就是本 Job 的 epoch，调用方比对后决定收不收。
-  ///   - completion: nil = 被取消 / 绘制失败。**同一 key 的重复提交不会各烘一遍**：
-  ///     后来者挂成等待者，一起拿同一张位图（各自的 epoch 不同，各判各的）。
+  ///   - completion: nil = 被取消 / 绘制失败 / 预热被新批次淘汰。**同一 key 的重复提交
+  ///     不会各烘一遍**：后来者挂成等待者，一起拿同一张位图（各自的 epoch 不同，各判各的）。
   public func submit(
     _ job: TiebaFeedBitmapJob,
     traits: UITraitCollection,
@@ -95,21 +120,54 @@ public final class TiebaFeedBitmapBaker: Sendable {
   ) {
     let waiter = Waiter(epoch: job.epoch, probe: epochProbe, completion: completion)
     let snapshot = TiebaFeedTraitSnapshot(traits)
+    let tier: Tier = job.epoch == 0 ? .prewarm : .visible
     let cap = limitProvider()
     var starts: [TiebaFeedBitmapKey] = []
+    var evicted: [Waiter] = []
     state.withLock { state in
       state.statistics.submitted += 1
       if var existing = state.entries[job.key] {
         // 在途去重：像素输入完全相同（键相等），只需要多挂一个等待者。
         existing.waiters.append(waiter)
+        // P0-3：先预热、后被可见行需要 → 原地提权，别再排到预热队尾去。
+        if tier == .visible, existing.tier == .prewarm {
+          existing.tier = .visible
+          if let index = state.prewarmOrder.firstIndex(of: job.key) {
+            state.prewarmOrder.remove(at: index)
+          }
+          state.visibleOrder.append(job.key)
+          state.statistics.prewarmPromoted += 1
+        }
         state.entries[job.key] = existing
         state.statistics.deduplicated += 1
+        starts = Self.drain(&state, cap: cap)
         return
       }
-      state.entries[job.key] = Entry(job: job, traits: snapshot, waiters: [waiter])
-      state.order.append(job.key)
+      // P0-3：预热队满 → 挤掉最旧的一条预热（新批次优先），等待者拿 nil。
+      if tier == .prewarm {
+        while state.prewarmOrder.count >= Self.maxPrewarmPending,
+          let oldest = state.prewarmOrder.first
+        {
+          state.prewarmOrder.removeFirst()
+          if let removed = state.entries.removeValue(forKey: oldest) {
+            evicted.append(contentsOf: removed.waiters)
+            state.statistics.prewarmEvicted += 1
+          }
+        }
+      }
+      state.entries[job.key] = Entry(
+        job: job,
+        traits: snapshot,
+        waiters: [waiter],
+        tier: tier
+      )
+      switch tier {
+      case .visible: state.visibleOrder.append(job.key)
+      case .prewarm: state.prewarmOrder.append(job.key)
+      }
       starts = Self.drain(&state, cap: cap)
     }
+    for waiter in evicted { waiter.completion(nil) }
     for key in starts { start(key) }
   }
 
@@ -132,12 +190,27 @@ public final class TiebaFeedBitmapBaker: Sendable {
 
   // MARK: - 调度
 
-  /// 有空额度就从待跑队列头部取（调用方持锁）。
+  /// 有空额度就从待跑队列取（调用方持锁）。**永远先消费可见档**：可见档 LIFO，
+  /// 只有可见档空了才轮到预热档 FIFO（P0-3）。
   private static func drain(_ state: inout State, cap: Int) -> [TiebaFeedBitmapKey] {
     var starts: [TiebaFeedBitmapKey] = []
-    while state.active < max(cap, 1), !state.order.isEmpty {
-      let key = state.order.removeFirst()
-      guard state.entries[key] != nil else { continue }
+    while state.active < max(cap, 1) {
+      var next: TiebaFeedBitmapKey?
+      while let key = state.visibleOrder.popLast() {
+        guard let entry = state.entries[key], entry.tier == .visible else { continue }
+        next = key
+        break
+      }
+      if next == nil {
+        // 预热档：FIFO 取头；已被提权/移除的 key 直接跳过。
+        while let key = state.prewarmOrder.first {
+          state.prewarmOrder.removeFirst()
+          guard let entry = state.entries[key], entry.tier == .prewarm else { continue }
+          next = key
+          break
+        }
+      }
+      guard let key = next else { break }
       state.active += 1
       state.statistics.started += 1
       starts.append(key)
@@ -149,7 +222,7 @@ public final class TiebaFeedBitmapBaker: Sendable {
     queue.async {
       let entry = self.state.withLock { $0.entries[key] }
       guard let entry else {
-        // 理论上到不了这里（entry 只在 finish 里移除）。防御性收尾，别漏还额度。
+        // 理论上到不了这里（entry 只在 finish / 预热淘汰里移除）。防御性收尾，别漏还额度。
         self.finish(key: key, image: nil, bytes: 0)
         return
       }
@@ -190,6 +263,7 @@ public final class TiebaFeedBitmapBaker: Sendable {
   /// 取消判据：**所有「可取消等待者」都过期**才放弃。
   ///   - epoch == 0 的等待者是预取（probe 恒 0），不参与判据 —— 报告 §5.5：预取 Job
   ///     的语义是「没有取消需求」；
+  ///   - 但预热 Entry 若被可见行复用（提权），它就带上了 epoch > 0 的等待者，照常参与判据；
   ///   - 只要还有一个等待者背后的画布代次没动，这次烘制就仍然有人要
   ///     （同一 key 可能被画布与预取同时需要）。
   private static func cancellationProbe(for waiters: [Waiter]) -> @Sendable () -> Bool {

@@ -112,10 +112,16 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
       }
       do {
         let result = try await TiebaForumAPI.rules(forumId: forumId)
+        // 幂等发布：内容与当前一致时跳过整表 reloadData（长吧规尤其贵，会重建所有自撑
+        // 高度 cell 并丢掉滚动位置）；只有内容变化才重建 sections 并一次性发布。
+        let previous = rules
         rules = result
         if let result {
-          buildSections(result)
-          table.reloadData()
+          let unchanged = previous.map { Self.sameRules($0, result) } ?? false
+          if !unchanged {
+            buildSections(result)
+            table.reloadData()
+          }
           showState(.content)
         } else {
           showState(.empty)
@@ -125,6 +131,41 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
         if rules == nil { showState(.error(error.localizedDescription)) }
       }
       isUserRefresh = false
+    }
+  }
+
+  /// 两次拉取的吧规内容是否一致（模型未标 Equatable 且不在本文件，就地逐字段比较）。
+  private static func sameRules(_ lhs: TiebaForumRules, _ rhs: TiebaForumRules) -> Bool {
+    lhs.title == rhs.title
+      && lhs.publishTime == rhs.publishTime
+      && lhs.preface == rhs.preface
+      && lhs.authorName == rhs.authorName
+      && lhs.authorPortrait == rhs.authorPortrait
+      && lhs.sections.count == rhs.sections.count
+      && zip(lhs.sections, rhs.sections).allSatisfy { pair in
+        let (left, right) = pair
+        return left.title == right.title && sameSegments(left.segments, right.segments)
+      }
+  }
+
+  private static func sameSegments(_ lhs: [TiebaRuleSegment], _ rhs: [TiebaRuleSegment]) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    return zip(lhs, rhs).allSatisfy { pair in
+      let (left, right) = pair
+      switch (left, right) {
+      case let (.text(a, aBold), .text(b, bBold)):
+        return a == b && aBold == bBold
+      case let (.image(a, aWidth, aHeight), .image(b, bWidth, bHeight)):
+        return a == b && aWidth == bWidth && aHeight == bHeight
+      case let (.link(aURL, aTitle), .link(bURL, bTitle)):
+        return aURL == bURL && aTitle == bTitle
+      case let (.quote(a), .quote(b)):
+        return a == b
+      case (.lineBreak, .lineBreak):
+        return true
+      default:
+        return false
+      }
     }
   }
 

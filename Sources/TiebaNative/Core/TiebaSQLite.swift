@@ -217,6 +217,11 @@ enum TiebaSQLiteCore {
     /// 这两类写入都不在 JS 线程的同步热路径上（关系表走 AsyncFunction 队列，
     /// 迁移在 utility 队列），多一次 fsync 不会卡 UI。
     case relational
+    /// 页面缓存独立库（Caches/page_cache.db）。缓存丢了能重建、写入量大（每次
+    /// 进帖/翻页都写一页 protobuf），所以和 KV 同档：WAL + `synchronous=NORMAL`，
+    /// 不为每次 COMMIT 做 fsync。独立文件 = 不与主库的 FULL 事务抢同一把库锁
+    ///（perf.txt: 页面缓存拖慢主线程 SQL）。
+    case cache
   }
 
   /// SQLITE_TRANSIENT：让 SQLite 复制绑定值（Swift 侧临时 C 串不能传 STATIC）。
@@ -277,6 +282,9 @@ enum TiebaSQLiteCore {
       // 刻意不写 synchronous：保持 SQLite 默认（FULL）。写一行 FULL 只是把
       // 默认值抄一遍，反而会在未来默认值变化时造成"以为显式声明过"的误解。
       break
+    case .cache:
+      // 可重建的页面缓存：WAL 的标准搭配，掉电最多丢最后一笔提交。
+      _ = executeScript(db, "PRAGMA synchronous = NORMAL;")
     }
     // 临时表与排序中间结果放内存：这两条连接的临时数据都很小，落盘只多一次
     // I/O，还会把临时文件写进备份/清理要扫的目录。
@@ -289,6 +297,9 @@ enum TiebaSQLiteCore {
     case .relational:
       // 关系表查询是范围扫（history 列表），2 MiB（SQLite 的默认值）够用；
       // 与 KV 同库同进程，总内存要留出余量。
+      _ = executeScript(db, "PRAGMA cache_size = -2000;")
+    case .cache:
+      // 页面缓存点查为主，2 MiB 与主库一致，别让第二个连接再占一大块内存。
       _ = executeScript(db, "PRAGMA cache_size = -2000;")
     }
     // 关掉 mmap：同一个文件上两条连接若映射档位不同，页的可见性就依赖各自的
@@ -377,6 +388,29 @@ enum TiebaDatabaseSchema {
   static let mainDatabaseName = TiebaSQLite.mainDatabase
   static let pageCacheTable = "tieba_page_cache"
   static let forumAvatarTable = "tieba_forum_avatar_cache"
+  /// 页面缓存库文件名（Caches/page_cache.db，独立于主库；schema 由连接自建）。
+  static let pageCacheDatabaseName = "page_cache.db"
+
+  /// 页面缓存表 schema：主库迁移（迁移前的老数据）与独立页面缓存库共用同一份。
+  static let pageCacheSchema = """
+    CREATE TABLE IF NOT EXISTS \(pageCacheTable) (
+      cache_key TEXT PRIMARY KEY NOT NULL,
+      kind TEXT NOT NULL,
+      account_key TEXT NOT NULL,
+      page_key TEXT NOT NULL,
+      payload BLOB NOT NULL,
+      fetched_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      last_access_at INTEGER NOT NULL,
+      byte_count INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_scope_fresh
+      ON \(pageCacheTable)(page_key, account_key, fetched_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_account_kind_access
+      ON \(pageCacheTable)(account_key, kind, last_access_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_expiry
+      ON \(pageCacheTable)(expires_at);
+    """
 
   private static let migrationGate = TiebaMutex<Bool>(false)
   private static let migrationLaunchGate = TiebaMutex<Bool>(false)
@@ -548,26 +582,7 @@ enum TiebaDatabaseSchema {
   }
 
   private static func migratePageCache(_ db: OpaquePointer) throws {
-    let sql = """
-      CREATE TABLE IF NOT EXISTS \(pageCacheTable) (
-        cache_key TEXT PRIMARY KEY NOT NULL,
-        kind TEXT NOT NULL,
-        account_key TEXT NOT NULL,
-        page_key TEXT NOT NULL,
-        payload BLOB NOT NULL,
-        fetched_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        last_access_at INTEGER NOT NULL,
-        byte_count INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_scope_fresh
-        ON \(pageCacheTable)(page_key, account_key, fetched_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_account_kind_access
-        ON \(pageCacheTable)(account_key, kind, last_access_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_expiry
-        ON \(pageCacheTable)(expires_at);
-      """
-    try execute(db, sql, version: 2)
+    try execute(db, pageCacheSchema, version: 2)
   }
 
   private static func migrateForumAvatarCache(_ db: OpaquePointer) throws {
@@ -713,6 +728,14 @@ enum TiebaDatabaseSchema {
 final class TiebaSQLite: Sendable {
   static let shared = TiebaSQLite()
 
+  /// 页面缓存独立实例（Caches/page_cache.db）：自己的连接、自己的库文件。
+  /// 与主库物理隔离——主库那条连接在 JS 线程上跑 `synchronous=FULL` 事务，
+  /// 页面缓存的写入/查询不该和它抢同一把库锁，也不该把它的事务时长拖长。
+  static let pageCache = TiebaSQLite(cacheDirectory: FileManager.default.urls(
+    for: .cachesDirectory,
+    in: .userDomainMask
+  )[0])
+
   /// 库目录/默认库名与 TiebaKvStore 逐字一致（同一个文件）。
   private static let databaseDirectory = "SQLite"
   static let mainDatabase = "tiebalite.db"
@@ -747,12 +770,32 @@ final class TiebaSQLite: Sendable {
 
   /// 库名 → 连接。
   private let connections = TiebaMutex<[String: TiebaSQLiteConnection]>([:])
+  /// 实例的库目录与连接档位（主库 Documents/SQLite + FULL；页面缓存 Caches + NORMAL）。
+  private let databaseDirectoryURL: URL
+  private let profile: TiebaSQLiteCore.Profile
+  /// 异步入口省略 `database:` 时的默认库（shared = 主库，pageCache = 页面缓存库）。
+  private let primaryDatabaseName: String
 
-  private init() {}
+  /// 异步读/写/入队的串行队列（每个实例一条）。所有异步工作都排在这一条队列上，
+  /// 天然保持"先发起先执行"的顺序；真正的语句互斥仍由 connections 锁保证。
+  /// 用 `.utility`：异步入口面向后台数据，不该和主线程抢 QoS。
+  private let ioQueue = DispatchQueue(label: "com.tiebalite.sqlite.io", qos: .utility)
 
-  private var databaseDirectoryURL: URL {
-    FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+  #if DEBUG
+  private static let asyncLog = Logger(subsystem: "com.tiebalite.app", category: "sqlite-async")
+  #endif
+
+  private init() {
+    databaseDirectoryURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
       .appendingPathComponent(Self.databaseDirectory, isDirectory: true)
+    profile = .relational
+    primaryDatabaseName = Self.mainDatabase
+  }
+
+  private init(cacheDirectory: URL) {
+    databaseDirectoryURL = cacheDirectory
+    profile = .cache
+    primaryDatabaseName = TiebaDatabaseSchema.pageCacheDatabaseName
   }
 
   private func databaseURL(named name: String) -> URL {
@@ -917,6 +960,164 @@ final class TiebaSQLite: Sendable {
     }
   }
 
+  // MARK: - 异步入口（主线程不阻塞）
+  //
+  // 为什么要有这一层：`TiebaHomeViewController.readRecentForums` 这类"页面渲染前
+  // 顺手读一下本地库"的调用点，之前是在主线程上同步 `query`——主库那条连接同时被
+  // JS 的 `synchronous=FULL` 事务占用时，主线程最多要等 busy_timeout（1s），
+  // 一帧直接掉光。这里把"取连接 + 执行"整体挪到串行 IO 队列，主线程只 await。
+  //
+  // 并发语义（与既有同步 API 完全一致，不新增第二套锁）：
+  //   - 所有异步工作排在本实例的 ioQueue 上，语句执行仍由 connections 锁串行化；
+  //   - `writeAsync` 在**同一把锁内**完成 BEGIN → body → COMMIT，事务期间别的线程
+  //     的语句进不来——这是旧 begin/commit 三段式做不到的（旧写法里别线程的 SQL
+  //     会挤进事务中间，事务回滚时被一起带走）。同步的 `transaction(database:)`
+  //     是给旧调用点迁移用的同款实现。
+  //   - body 只在执行期间持有句柄，不要把它带出闭包；body 里不要回调本实例的
+  //     同步 API（NSLock 不可重入，会死锁）。
+
+  /// 异步读：在串行 IO 队列上取连接执行 body，结果回到调用方。
+  /// 不额外开事务（单条读语句自带隐式事务）；要一致快照就放进 `writeAsync`。
+  func readAsync<T: Sendable>(
+    database: String? = nil,
+    _ body: @escaping @Sendable (OpaquePointer) throws -> T
+  ) async throws -> T {
+    let name = database ?? primaryDatabaseName
+    return try await withCheckedThrowingContinuation { continuation in
+      ioQueue.async {
+        do {
+          let result = try self.withConnectionLocked(name) { db in
+            try body(db)
+          }
+          continuation.resume(returning: result)
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
+  }
+
+  /// 异步写事务：BEGIN IMMEDIATE → body → COMMIT，body 抛错整批 ROLLBACK。
+  /// 事务期间 connections 锁一直被持有（单写多读的既有串行语义不变）。
+  func writeAsync<T: Sendable>(
+    database: String? = nil,
+    _ body: @escaping @Sendable (OpaquePointer) throws -> T
+  ) async throws -> T {
+    let name = database ?? primaryDatabaseName
+    return try await withCheckedThrowingContinuation { continuation in
+      ioQueue.async {
+        do {
+          let result = try self.withTransactionLocked(name) { db in
+            try body(db)
+          }
+          continuation.resume(returning: result)
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
+  }
+
+  /// 异步写入队：不等结果、按调用顺序串行执行。给"可丢"的写用（页面缓存回写这类：
+  /// 失败等价于缓存 miss，不影响业务正确性），主线程/异步上下文都能调，不阻塞。
+  func enqueue(
+    database: String? = nil,
+    _ body: @escaping @Sendable (OpaquePointer) throws -> Void
+  ) {
+    let name = database ?? primaryDatabaseName
+    ioQueue.async {
+      do {
+        try self.withTransactionLocked(name) { db in
+          try body(db)
+        }
+      } catch {
+        // 缓存写失败只丢一次命中，不向上抛（调用方全是 fire-and-forget 路径）。
+        #if DEBUG
+        Self.asyncLog.error("async enqueue failed: \(String(describing: error), privacy: .public)")
+        #endif
+      }
+    }
+  }
+
+  /// 同步事务（闭包持有锁的版本）：给旧 begin/commit/rollback 三段式调用点迁移用。
+  /// 语义与 `writeAsync` 相同，只是不换队列——调用方须保证不在主线程调用。
+  func transaction<T>(database: String, _ body: (OpaquePointer) throws -> T) throws -> T {
+    try withTransactionLocked(database) { db in
+      try body(db)
+    }
+  }
+
+  /// 锁内取连接并执行。取连接 6 行必须内联（把 table 以 inout 传给助手会触发
+  /// region-isolation，见 exec 的注释），这里把整段抽出来，body 只拿句柄。
+  private func withConnectionLocked<T>(
+    _ database: String,
+    _ body: (OpaquePointer) throws -> T
+  ) throws -> T {
+    try connections.withLock { table in
+      let connection: TiebaSQLiteConnection
+      if let cached = table[database] {
+        connection = cached
+      } else {
+        let created = try openLocked(database)
+        table[database] = created
+        connection = created
+      }
+      return try body(connection.handle)
+    }
+  }
+
+  /// 锁内完整事务（同步核心，异步入口与同步 transaction 共用）。
+  private func withTransactionLocked<T>(
+    _ database: String,
+    _ body: (OpaquePointer) throws -> T
+  ) throws -> T {
+    try connections.withLock { table in
+      let connection: TiebaSQLiteConnection
+      if let cached = table[database] {
+        connection = cached
+      } else {
+        let created = try openLocked(database)
+        table[database] = created
+        connection = created
+      }
+      // 与 begin() 同款：最外层 BEGIN IMMEDIATE，嵌套退化成保存点。
+      let startingDepth = connection.transactionDepth
+      let isOutermost = startingDepth == 0
+      try execLocked(
+        connection.handle,
+        sql: isOutermost ? "BEGIN IMMEDIATE;" : "SAVEPOINT tieba_nested;"
+      )
+      connection.transactionDepth = startingDepth + 1
+      do {
+        let result = try body(connection.handle)
+        connection.transactionDepth = startingDepth
+        if isOutermost {
+          try execLocked(connection.handle, sql: "COMMIT;")
+        } else {
+          try execLocked(connection.handle, sql: "RELEASE tieba_nested;")
+        }
+        return result
+      } catch {
+        // body 抛错或 COMMIT/RELEASE 抛错：整批回滚，深度收敛回事务开始前。
+        connection.transactionDepth = startingDepth
+        do {
+          if isOutermost {
+            try execLocked(connection.handle, sql: "ROLLBACK;")
+          } else {
+            try execLocked(connection.handle, sql: "ROLLBACK TO tieba_nested;")
+            try execLocked(connection.handle, sql: "RELEASE tieba_nested;")
+          }
+        } catch {
+          // 回滚自己失败 ⇒ 连接状态不可信：摘掉并关闭，下次访问重开干净连接。
+          // 原始错误照抛（与 rollback() 同款，不吞）。
+          table.removeValue(forKey: database)
+          sqlite3_close_v2(connection.handle)
+        }
+        throw error
+      }
+    }
+  }
+
   /// 关闭连接（遗留库迁移读完就关，回收句柄）。
   func close(database: String) {
     connections.withLock { table in
@@ -950,7 +1151,7 @@ final class TiebaSQLite: Sendable {
     do {
       handle = try TiebaSQLiteCore.open(
         path: databaseURL(named: database).path,
-        profile: .relational
+        profile: profile
       )
     } catch let error as TiebaSQLiteCoreError {
       throw TiebaSQLiteError.databaseUnavailable(error.detail)
@@ -968,6 +1169,16 @@ final class TiebaSQLite: Sendable {
       } catch {
         sqlite3_close_v2(handle)
         throw error
+      }
+    } else if database == TiebaDatabaseSchema.pageCacheDatabaseName {
+      // 页面缓存库的 schema 由本连接自建（不依赖主库迁移版本）：缓存表缺失时
+      // 页面缓存自动 miss，建表成功后立即可用。
+      if let failure = TiebaSQLiteCore.executeScript(
+        handle,
+        TiebaDatabaseSchema.pageCacheSchema
+      ) {
+        sqlite3_close_v2(handle)
+        throw TiebaSQLiteError.databaseUnavailable(failure)
       }
     }
     return connection

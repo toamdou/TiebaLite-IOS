@@ -90,10 +90,11 @@ enum TiebaPostRowText {
     isSubPost: Bool = false
   ) -> (build: TiebaPostTextBuild, images: [TiebaThreadImage]) {
     let scale = preferences.fontScaleClamped
-    // 长文阅读正文按 iOS 默认 body 语义靠拢：主贴/楼层 17pt/25pt，
-    // 楼中楼 15pt/22pt；应用内正文字号滑杆仍在此基准上独立缩放。
-    let fontSize = (isSubPost ? 15 : 17) * scale
-    let lineHeight = (isSubPost ? 23 : 26) * scale
+    // 长文阅读正文按 iOS 默认 body 语义靠拢：主贴/楼层 17pt/26pt，
+    // 楼中楼 14pt/21pt（与 TiebaPostRowPlan 的 subPostLineSpacing 同源，也与
+    // 子回复名字的 14pt 字阶对齐）；应用内正文字号滑杆仍在此基准上独立缩放。
+    let fontSize = (isSubPost ? 14 : 17) * scale
+    let lineHeight = (isSubPost ? 21 : 26) * scale
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight

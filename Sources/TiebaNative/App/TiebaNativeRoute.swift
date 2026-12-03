@@ -25,6 +25,15 @@ public protocol TiebaNativeScreen: UIViewController {
   var screenRightBarItems: [UIBarButtonItem]? { get }
   /// 本屏自绘的左侧栏按钮（nil = 保留系统的返回箭头）。
   var screenLeftBarItems: [UIBarButtonItem]? { get }
+  /// 本屏声明的导航栏居中 titleView（原生分段等）。nil = 不设。
+  /// 与 left/right items 同理：子 VC 的 navigationItem 会被忽略，必须由宿主落地。
+  var screenTitleView: UIView? { get }
+  /// 本屏的原生搜索控制器（落到宿主的 navigationItem.searchController）。nil = 无。
+  /// 控制器由页面自己持有（导航栏会跟着 item 复用它，页面别每次现造新的）。
+  var screenSearchController: UISearchController? { get }
+  /// 原生搜索栏是否随滚动收起。默认 true（系统默认）；搜索页这类「搜索栏就是本屏主体」
+  /// 的页面声明 false，避免一进来就被卷走。
+  var screenHidesSearchBarWhenScrolling: Bool { get }
   /// 应用主题变化（含**跟随系统**时的实时切换，见 TiebaAppBootstrap.observeTraitChanges）。
   /// 导航壳会对在场的每个宿主（含其子 VC 树）回调一次；需要重着色自绘内容的屏在这里
   /// 重取主题重刷（一般就是调自己的 applyPalette）。
@@ -36,6 +45,9 @@ public extension TiebaNativeScreen {
   var preferredScreenStatusBarStyle: UIStatusBarStyle? { nil }
   var screenRightBarItems: [UIBarButtonItem]? { nil }
   var screenLeftBarItems: [UIBarButtonItem]? { nil }
+  var screenTitleView: UIView? { nil }
+  var screenSearchController: UISearchController? { nil }
+  var screenHidesSearchBarWhenScrolling: Bool { true }
   func screenThemeDidChange() {}
 }
 

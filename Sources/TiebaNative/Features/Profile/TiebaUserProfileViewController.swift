@@ -313,7 +313,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       "subtitleWeight": 400,
       "subtitleMarginTop": 2,
       "chevron": true,
-      "marginH": 10,
+      // 内层不再设 marginH：吧 tab 的列表已 list.horizontalInset = 10，
+      // 行内再给 10 会叠成 20pt 双重缩进（解析器默认 marginH = 0）。
       "marginV": 4,
       "paddingH": 12,
       "paddingV": 12,
@@ -487,6 +488,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     else { return }
     TiebaSceneHaptics.fire("press")
     // payload 只带页头测量的头像矩形（协议约定的唯一字典通路）→ 转场取测量值。
+    let sourceFrame = TiebaPhotoTransition.measuredFrame(in: payload)
     TiebaPhotoBrowser.present(
       items: [
         TiebaPhotoItem(
@@ -499,9 +501,11 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       ],
       initialIndex: 0,
       transition: TiebaPhotoTransition(
-        frame: TiebaPhotoTransition.measuredFrame(in: payload),
+        frame: sourceFrame,
         contextTitle: nil
-      )
+      ),
+      // 页头头像是圆形：源 Cell 直接点名圆角，省掉查看器对整窗视图树的扫描。
+      sourceCornerRadius: sourceFrame.map { $0.width / 2 }
     )
   }
 
@@ -648,7 +652,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   private func toggleFollow() {
     guard let detail else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
-      showLoginPrompt()
+      TiebaNavigator.shared.navigate(.login)
       return
     }
     let portrait = detail.portrait
@@ -664,7 +668,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
         isFollowing = !next
         syncHeader()
         TiebaSceneHaptics.fire("action-fail")
-        showAlert(title: "错误", message: error.localizedDescription)
+        pill.showResult(success: false, text: error.localizedDescription)
       }
     }
   }
@@ -672,7 +676,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   private func toggleBlock() {
     guard let detail else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
-      showLoginPrompt()
+      TiebaNavigator.shared.navigate(.login)
       return
     }
     let next = !isBlocked
@@ -691,10 +695,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
         isBlocked = next
         syncHeader()
         TiebaSceneHaptics.fire(next ? "action-success" : "toggle")
-        showAlert(title: next ? "已拉黑" : "已取消拉黑", message: next ? "该用户已被拉黑" : "该用户已恢复访问")
+        pill.showResult(success: true, text: next ? "已拉黑该用户" : "已取消拉黑")
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        showAlert(title: "错误", message: next ? "拉黑失败" : "取消拉黑失败")
+        pill.showResult(success: false, text: next ? "拉黑失败" : "取消拉黑失败")
       }
     }
   }
@@ -703,7 +707,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     guard let detail else { return }
     TiebaClipboard.setString(detail.uidText)
     TiebaSceneHaptics.fire("action-success")
-    showAlert(title: "已复制", message: "贴吧UID: \(detail.uidText)")
+    pill.showResult(success: true, text: "已复制贴吧UID：\(detail.uidText)")
   }
 
   private func presentSocial(mode: String) {
@@ -718,26 +722,14 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     present(nav, animated: true)
   }
 
-  private func showLoginPrompt() {
-    let alert = UIAlertController(title: "提示", message: "请先登录", preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    alert.addAction(UIAlertAction(title: "去登录", style: .default) { _ in
-      TiebaNavigator.shared.navigate(.login)
-    })
-    present(alert, animated: true)
-  }
-
-  private func showAlert(title: String, message: String) {
-    guard presentedViewController == nil else { return }
-    let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "好", style: .default))
-    present(alert, animated: true)
-  }
-
   /// 列表色板跟导航壳主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
+    // 根背景与滚动头卡也要跟主题：此前只刷了列表色板/骨架深浅，
+    // 切深色或换主题后页面底与页头仍是旧色（漏刷）。
+    view.backgroundColor = TiebaChromeTheme.current.background
+    syncHeader()
   }
 
   private func applyPalette() {

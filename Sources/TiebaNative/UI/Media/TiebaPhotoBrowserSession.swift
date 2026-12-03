@@ -1,6 +1,7 @@
 // 从 TiebaPhotoBrowser.swift 拆出（H10 千行文件拆分）：浏览会话（转场与手势状态机）。
 // 纯搬运：整类型逐字搬走。
 
+import ImageIO
 import JXPhotoBrowser
 import Nuke
 import UIKit
@@ -22,6 +23,8 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private let sourceFrameProvider: TiebaPhotoBrowser.SourceFrameProvider?
   /// 被点那一格已加载的压缩图（权威转场源）；nil = 退回窗口扫描找源图视图。
   private let sourceImage: UIImage?
+  /// 被点那一格的圆角（调用方点名，权威几何）；nil = 退回窗口层级扫描。
+  private let sourceCornerRadius: CGFloat?
   /// 展示完成回调（见 TiebaPhotoBrowser.present）；触发一次后即清空。
   private var onPresented: (@MainActor @Sendable () -> Void)?
   /// 关闭回调（见 TiebaPhotoBrowser.present）；触发一次即丢（会话随即释放）。
@@ -65,6 +68,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     transition: TiebaPhotoTransition,
     sourceImage: UIImage?,
     sourceFrameProvider: TiebaPhotoBrowser.SourceFrameProvider?,
+    sourceCornerRadius: CGFloat?,
     onClose: (@MainActor @Sendable () -> Void)?,
     onPresented: (@MainActor @Sendable () -> Void)?,
     host: UIViewController
@@ -76,6 +80,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     self.contextTitle = transition.contextTitle
     self.transitionFrame = transition.frame
     self.sourceFrameProvider = sourceFrameProvider
+    self.sourceCornerRadius = sourceCornerRadius
     self.onClose = onClose
     self.onPresented = onPresented
     super.init()
@@ -198,21 +203,31 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   /// 权威源；横滑带格 / 单图 / 九宫格同一条路径）。它恒隐藏，只承担转场起止几何，
   /// 由 JXZoomPresentAnimator 拿它的 image 做"缩略图放大到全屏"的缩放动画。
   ///
+  /// 12-03 起这里有了第二职责：**喂给转场的必须是完整构图**（见 `transitionImage`）。
+  /// 列表位图对极端长图会退回裁切兜底（`TiebaNuke.TiebaAspectPreservingDisplayResize`），
+  /// 再拿它当 zoom 首帧就会出现"先放大裁切图、完整图到了四周突然多出来"。
+  ///
   /// ⚠️ 源图拿不到时**不装缩略图**（框架降级 Fade）。绝不按矩形截屏：那截到的是
   /// "那个矩形位置上的屏幕内容"，源图未解析时会露出整张卡片（真机实证）。
   private func installSourceThumbnail(hostView: UIView) {
     guard let window = hostView.window else { return }
-    let resolved: (frame: CGRect, image: UIImage)
+    let resolved: (frame: CGRect, image: UIImage?)
     if let sourceImage, let frame = transitionFrame, frame.width >= 2, frame.height >= 2 {
       resolved = (frame, sourceImage)
-    } else if let scanned = transitionSource(in: window), let image = scanned.image {
-      resolved = (scanned.frame, image)
+    } else if let scanned = transitionSource(in: window) {
+      resolved = (scanned.frame, scanned.image)
     } else {
+      return
+    }
+    guard resolved.frame.width >= 2, resolved.frame.height >= 2,
+          resolved.frame.width.isFinite, resolved.frame.height.isFinite else { return }
+    let item = items.indices.contains(initialIndex) ? items[initialIndex] : nil
+    guard let image = transitionImage(fallback: resolved.image, item: item, hostView: hostView) else {
       return
     }
 
     let thumbView = TiebaPhotoSourceThumbnailView(frame: hostView.convert(resolved.frame, from: nil))
-    thumbView.image = resolved.image
+    thumbView.image = image
     thumbView.contentMode = .scaleAspectFill
     thumbView.clipsToBounds = true
     thumbView.backgroundColor = .clear
@@ -220,14 +235,120 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     thumbView.isHidden = true
     // 10-10：转场起手必须与列表里那张缩略图**完全同形**，圆角也算形的一部分。
     // 不改的话，放大动画的第一帧是方角图，紧接着落进圆角/方角的查看器，看起来像
-    // "图闪了一下"。取源图视图（或它最近的裁剪祖先）的圆角，随后在 present 里收到 0。
-    let sourceRadius = TiebaPhotoBrowserSession.cornerRadius(at: resolved.frame, in: window)
+    // "图闪了一下"。圆角优先用调用方点名的值（源 Cell 自己知道，O(1)）；没传才退回
+    // 窗口层级扫描（整棵视图树 DFS，点图时同步执行，能省则省）。
+    let sourceRadius = sourceCornerRadius
+      ?? TiebaPhotoBrowserSession.cornerRadius(at: resolved.frame, in: window)
     thumbView.layer.cornerRadius = sourceRadius
     thumbView.layer.cornerCurve = .continuous
     hostView.addSubview(thumbView)
     sourceThumbnailView = thumbView
     // 初始页几何快照：翻回第一页/重算失败时恢复（不退回被点图的矩形）。
     sourceThumbnailInitialFrame = thumbView.frame
+  }
+
+  /// 转场首帧用图：**完整构图优先**，绝不把裁切位图当 zoom 图。
+  ///
+  /// 顺序：
+  /// 1. 展示档已在 Nuke 内存缓存（二次点开 / 预取命中）→ 直接用它。它就是查看器
+  ///    首帧（`TiebaPhotoBrowserImageCell.configure` 里同一个 request 命中缓存），
+  ///    落地时不换图、不闪，清晰度也够；
+  /// 2. 列表那张位图与条目真实宽高比一致（displayProcessor 已保留完整构图）→ 直接用；
+  /// 3. 比例不符（极端长图被 displayProcessor 兜底裁切）→ 从 Nuke DataCache 的原始
+  ///    字节速解一张完整构图小缩略图（`fullCompositionThumbnail(for:)`）。
+  ///
+  /// 第 3 步失败 / 没有源图 → 维持旧行为返回 nil（不装缩略图，框架降级 Fade）。
+  private func transitionImage(
+    fallback: UIImage?,
+    item: TiebaPhotoItem?,
+    hostView: UIView
+  ) -> UIImage? {
+    guard let fallback, let item else { return fallback }
+    // 与 cell 配置时的 `downsamplingPixelSize(for:)` 同口径（present 之前 browser.view
+    // 还没布局，用窗口尺寸代替；查看器全屏 present，present 之后两者相等）。
+    let containerSize = hostView.window?.bounds.size ?? hostView.bounds.size
+    let request = TiebaPhotoBrowserImageLoader.request(
+      item,
+      pixelSize: Self.expectedDisplayPixelSize(for: hostView),
+      containerSize: containerSize
+    )
+    if let cached = TiebaNuke.pipeline.cache[request] {
+      return cached.image
+    }
+    if !TiebaPhotoBrowserSession.isAspectMismatch(fallback, item: item) {
+      return fallback
+    }
+    return fullCompositionThumbnail(for: item) ?? fallback
+  }
+
+  /// 列表位图与条目真实宽高比是否不符（= displayProcessor 的极端长图裁切兜底生效了）。
+  /// 3% 容差：服务端宽高是整数、位图尺寸会 round，正常抖动在 1px 量级。
+  private static func isAspectMismatch(_ image: UIImage, item: TiebaPhotoItem) -> Bool {
+    guard item.width > 0, item.height > 0,
+          image.size.width > 0, image.size.height > 0 else { return false }
+    let expected = item.width / item.height
+    let actual = image.size.width / image.size.height
+    let ratio = actual / expected
+    return ratio > 1.03 || ratio < 0.97
+  }
+
+  /// 与 `downsamplingPixelSize(for:)` 同口径的屏幕像素尺寸（present 之前浏览器 view
+  /// 还没布局，用宿主窗口尺寸 × 屏幕 scale 代替）。
+  private static func expectedDisplayPixelSize(for hostView: UIView) -> CGSize {
+    let size = hostView.window?.bounds.size ?? hostView.bounds.size
+    let scale = TiebaPhotoBrowserSession.displayScale(for: hostView)
+    return CGSize(width: max(size.width, 1) * scale, height: max(size.height, 1) * scale)
+  }
+
+  /// 从 Nuke DataCache 的原始字节里解一张**完整构图**小缩略图（最长边 600px）。
+  ///
+  /// - 为什么读 DataCache：列表展示档下载过的原始字节按 `dataCachePolicy =
+  ///   .storeOriginalData` 落在磁盘；Nuke 写入时把 processors/thumbnail 清空后算键
+  ///   （TaskFetchOriginalData.makeSanitizedRequest），所以用无处理器的
+  ///   `ImageRequest(url:)` 就能命中同一份数据。
+  /// - 为什么用 CGImageSource：直接对原始字节解缩略图，不做整图解码；
+  ///   `FromImageAlways` 避免用 EXIF 里那张更小的内嵌缩略图，`WithTransform` 把 EXIF
+  ///   方向烘进像素（否则竖拍图比例是横的，转场终点几何会错）。
+  /// - ⚠️ 同步：`JXZoomPresentAnimator` 在 `browser.present(from:)` 的调用栈里同步读走
+  ///   缩略图 image，异步回填赶不上首帧（要么首帧仍是裁切图，要么得把整个 present
+  ///   改成异步，生命周期风险不值得）。这里只读一个文件 + 解 600px，且只在"比例
+  ///   不符"的罕见路径触发。
+  private func fullCompositionThumbnail(for item: TiebaPhotoItem) -> UIImage? {
+    // 展示档可能落在 url 档，也可能落在 thumbUrl 档，依次试（只读已下载的数据，不触发网络）。
+    var candidates = [TiebaNuke.secureURL(item.url)]
+    if let thumbUrl = item.thumbUrl {
+      let secure = TiebaNuke.secureURL(thumbUrl)
+      if secure != candidates[0] { candidates.append(secure) }
+    }
+    for url in candidates {
+      guard let data = TiebaNuke.pipeline.cache.cachedData(for: ImageRequest(url: url)) else {
+        continue
+      }
+      if let image = TiebaPhotoBrowserSession.makeFullCompositionThumbnail(data: data) {
+        return image
+      }
+    }
+    return nil
+  }
+
+  /// 原始字节 → 完整构图缩略图（最长边 ≤ 600px）。ImageIO 是纯 CPU 同步 API，
+  /// 不碰 UIKit 视图状态，主线程短任务安全。
+  private static func makeFullCompositionThumbnail(
+    data: Data,
+    maxPixelSize: CGFloat = 600
+  ) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize),
+    ]
+    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+      return nil
+    }
+    // scale = 1：size 即像素尺寸，比例与真实图一致（转场几何只认比例）。
+    return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
   }
 
   /// 转场源 = 被点图片视图的窗口 frame + 已解码图（免截屏、免下载）。  /// 矩形若是卡片/媒体容器（图片视图完整落在其中）→ 连几何一起收敛到图片视图；
@@ -584,7 +705,6 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     lastSafeAreaInsets = insets
     // 页码点位置于安全区之上（旧底部缩略条 paddingBottom = max(insets.bottom,16)）。
     indicator?.position = .bottom(padding: max(insets.bottom, 16) + 8)
-    actions.updatePillBottomInset(insets.bottom)
     if let browser, let indicator {
       // position 变更走 reloadData 应用（JXPageIndicatorOverlay.swift:90-100）。
       indicator.reloadData(numberOfItems: items.count, pageIndex: browser.pageIndex)

@@ -1,4 +1,3 @@
-import Hero
 import Nuke
 import NukeExtensions
 import UIKit
@@ -8,11 +7,12 @@ import UIKit
 //
 // 状态只有一份：当前 tab 那条栈的 viewControllers 就是当前导航栈，tabBar 就是底栏。
 //
-// ⚠️ 仍未处理的既有并发标注（改了会连带改 40+ 个调用方文件）：
-// 本类仍是 NSObject + @unchecked Sendable，pushRoute/navigate 等非隔离入口里还剩几处
-// MainActor.assumeIsolated。正确解法是整类 @MainActor，但那会让 Core/Features 里 40+ 个
-// 文件（网络回调、深链入口）的调用点一起需要 hop，留给 Lead 决策
-//（见 docs/uikit-migration/22-接线-viewport.md 的「没做到」一节）。
+// 并发（2026-10 审查 P0 的落地）：整类标了 `@MainActor`。本类碰的全是 UIKit
+// （栈、底栏、窗口、宿主 VC），主线程是它的**固有前提**——此前用
+// `@unchecked Sendable` + 散落的 `MainActor.assumeIsolated` 只是在向编译器
+// 承诺"调用方一定在主线程"，写错了就是运行时 trap。现在由编译器检查。
+// 唯一的下层入口 TiebaAppHooks.Routing 是 @Sendable 闭包：其中的实现用
+// `onMain` 跳板进主线程（离线回调也能安全调用），不再有 assumeIsolated。
 
 /// 底栏重复点击的**原生**受理面：tab 根屏已是原生 VC 时（不再有 JS 侧
 /// TAB_RESELECT 订阅），由壳直接回调，语义与 JS 的 tabReselect 分发一致。
@@ -31,6 +31,8 @@ protocol TiebaTabRouteParamReceiving: UIViewController {
 
 /// NSObject 基类不是装饰：UINavigationControllerDelegate 继承自
 /// NSObjectProtocol，Swift 里不能给纯 Swift 类声明这个 conformance。
+/// @MainActor：状态只允许主线程碰（见文件头"并发"节），由编译器保证。
+@MainActor
 public final class TiebaNavigator: NSObject, @unchecked Sendable {
   public static let shared = TiebaNavigator()
 
@@ -102,13 +104,40 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // 依赖倒置的注入点：Core / UI 不认本类，只认 TiebaAppHooks（见该文件的说明）。
     // 装壳时把"下层需要的能力"接上；未装壳前这些口子是 no-op，与改前
     // "调用发生在装壳前也一样落空"语义一致。
+    //
+    // 并发：这些闭包是 @Sendable 的（调用点横跨主 actor 与后台网络回调），而本类
+    // 现在受 @MainActor 隔离 ⇒ 闭包体内一律用 `onMain` 跳板：已在主线程就地同步
+    // 执行（保留"当前屏立即切换"的语义），后台回调则派到主队列。
+    // 返回值（navigate/open）在后台线程上无法同步给出：navigate 走主队列后返回
+    // true（"已受理"），深链消费判定只看是否识别，不看是否已在屏上完成；这与
+    // 改前"后台直接调 UIKit"的未定义行为相比是明确收敛。
     TiebaAppHooks.routing = TiebaAppHooks.Routing(
-      setTabBadge: { index, text in TiebaNavigator.shared.setTabBadge(index: index, text: text) },
-      navigate: { TiebaNavigator.shared.navigate($0) },
-      open: { TiebaNavigator.shared.open(url: $0) },
-      scrollCurrentToTop: { TiebaNavigator.shared.scrollCurrentToTop() },
-      applyTheme: { TiebaNavigator.shared.applyTheme($0) },
-      setDefaultStatusBarStyle: { TiebaNavigator.shared.setDefaultStatusBarStyle($0) },
+      setTabBadge: { index, text in
+        onMain { TiebaNavigator.shared.setTabBadge(index: index, text: text) }
+      },
+      navigate: { route in
+        guard Thread.isMainThread else {
+          onMain { _ = TiebaNavigator.shared.navigate(route) }
+          return true
+        }
+        return MainActor.assumeIsolated { TiebaNavigator.shared.navigate(route) }
+      },
+      open: { url in
+        guard Thread.isMainThread else {
+          onMain { _ = TiebaNavigator.shared.open(url: url) }
+          return true
+        }
+        return MainActor.assumeIsolated { TiebaNavigator.shared.open(url: url) }
+      },
+      scrollCurrentToTop: {
+        onMain { TiebaNavigator.shared.scrollCurrentToTop() }
+      },
+      applyTheme: { theme in
+        onMain { TiebaNavigator.shared.applyTheme(theme) }
+      },
+      setDefaultStatusBarStyle: { style in
+        onMain { TiebaNavigator.shared.setDefaultStatusBarStyle(style) }
+      },
       showSignToast: { text, presenter in TiebaSignToast.show(text, on: presenter) }
     )
 
@@ -138,11 +167,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       tabRootHosts[idx] = host
       let nav = TiebaRootNavigationController(rootViewController: host)
       nav.delegate = self
-      nav.setNavigationBarHidden(true, animated: false)
-      // Hero 默认关闭；帖子页改直接骨架屏后连进帖这一跳也不开（见 armHero）。
-      // ⚠️ 开启会把现有 delegate 存进 previousNavigationDelegate 并转发 willShow/didShow，
-      // 而本仓顶栏系统靠 didShow 驱动 ⇒ 必须先设本仓 delegate 再开 Hero（本行之上已设）。
-      nav.hero.navigationAnimationType = .auto
+      // C3：根屏不再 `setNavigationBarHidden(true)` —— 原生搜索 / titleView 分段 /
+      // Liquid Glass 栏都要求系统栏真实可见（路由表里 tab 根屏的 chrome 已从
+      // .hidden 改为 .standard）。压栈页仍由 shouldHideBar 逐屏决定去留；只换根屏
+      // 状态，不引入任何 bar appearance 写入，外观交给 iOS 26 系统渲染。
       tabNavs[idx] = nav
       if #unavailable(iOS 18.0) {
         // 降级：iOS 17 用经典 UITabBarItem（无 UITab / preferredPlacement /
@@ -171,12 +199,11 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
           image: UIImage(systemName: spec.normal),
           identifier: TiebaRouteTable.tabNames[idx]
         ) { _ in nav }
-        // 选中态实心变体是原 UITabBarItem 时代的既有观感，不能丢；但 `selectedImage`
-        // 的**声明**要 26.6+ 的 SDK 才有（CI 是 SDK 26.5，直接写编译不过），运行时
-        // 26.1+ 已支持 ⇒ 按 KVC 落值，缺这个键就跳过。
-        if #available(iOS 26.1, *), item.responds(to: NSSelectorFromString("setSelectedImage:")) {
-          item.setValue(UIImage(systemName: spec.selected), forKey: "selectedImage")
-        }
+        // 选中态实心变体是原 UITabBarItem 时代的既有观感；但 `UITab.selectedImage`
+        // 在用到它的本仓 CI SDK（26.5）里还没有**声明**，只能 KVC 落值。
+        // 2026-10 审查 P0：KVC 写 UIKit 私有/未声明键属于未定义行为（版本一变就
+        // 静默失效或 crash），已删除。选中态改由系统 tint + 未选中图的正常渲染承担：
+        // iOS 18+/26 的底栏选中由系统着色标记，图标本身不必换实心变体。
         // 根 tab 的 automatic placement 解析成 .default（"可增可删"）——侧边栏 Edit
         // 因此允许拖动却落不下来（用户实测"拖完保存顺序不变"）。.movable = 可移不可删，
         // 正好是本 App 要的：四个 tab 是固定功能，只该排序。
@@ -200,6 +227,15 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     }
     tab.configureSidebar()
     tab.applyTheme(TiebaChromeTheme.current)
+    // 底栏滚动收纳交还系统（iOS 26+，门控在"使用习惯 → 底栏滚动收纳"）：
+    // 手指上滑收起、下滑还原，由 `tabBarMinimizeBehavior` 原生驱动——不再靠
+    // 递归找 _UIBottomTabBarGroupView 强藏（2026-10 审查 P0）。
+    // 方向语义（.onScrollDown = 手指上滑收起）见 TiebaMainTabBarController.configureSidebar；
+    // iPad 侧边栏形态由壳层自己写 .automatic / 系统托管，这里不覆盖。
+    if #available(iOS 26.0, *), tab.traitCollection.userInterfaceIdiom != .pad {
+      tab.tabBarMinimizeBehavior =
+        TiebaPreferences.bool("tabBarMinimizeEnabled", default: true) ? .onScrollDown : .never
+    }
 
     let shell = TiebaRootNavigationController(rootViewController: tab)
     shell.delegate = self
@@ -313,12 +349,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       // router.push('/(tabs)/notifications') 同样只是切 tab。
       selectTab(tabIdx)
       // 深链参数（notifications/2 → 初始分段）交给已原生的根屏；未实现的根屏
-      // 无接收方，参数照旧丢弃。与 selectTab 同款：调用点本就在主线程，
-      // assumeIsolated 把这条既有契约告诉编译器。
+      // 无接收方，参数照旧丢弃。本类已 @MainActor，navigate 的调用点都在主线程，
+      // 直接投递即可（不再需要 assumeIsolated 绕过标注）。
       if let initialTab = route.initialTab, let host = tabRootHosts[tabIdx] {
-        MainActor.assumeIsolated {
-          (host.children.first as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
-        }
+        (host.children.first as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
       }
       return true
     }
@@ -326,23 +360,9 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return true
   }
 
-  /// 当前所有页面跳转都走系统原生 push（Hero 只在"点卡片进帖"那一跳短暂开过，
-  /// 帖子页改为直接骨架屏后配对目标已不存在，见下方实现注释）。
-  ///
-  /// 回归说明：Hero 在没有配对视图时会回落成它自己的 push（整页位移 + 给整棵视图树
-  /// 拍快照），明显慢于系统原生（用户实测"进吧/进设置过渡很卡"）。若将来恢复
-  /// "已知主贴预览卡"，再把 fromCard 判据接回来。
-  private func armHero(for route: TiebaRoute, target: UINavigationController?) {
-    guard let nav = target else { return }
-    MainActor.assumeIsolated {
-      // 帖子页已改为"进帖直接骨架屏"（不再有 KnownPostCard 作为 Hero 配对目标）：
-      // Hero 无配对视图会回落成它自己的整页 push（整页位移 + 给整棵视图树拍快照，
-      // 明显慢于系统原生），因此这一跳也改走系统原生 push。
-      // Hero 转场本身未删，将来若恢复"已知主贴预览卡"再把配对逻辑接回来。
-      nav.hero.isEnabled = false
-    }
-  }
-
+  /// 当前所有页面跳转都走系统原生 push（Hero 已整批删除：原"点卡片进帖"的配对
+  /// 目标随帖子页改骨架屏一起消失，Hero 只剩"无配对时回落整页快照"的负收益，
+  /// 用户实测"进吧/进设置过渡很卡"，见 2026-10 审查 P0）。
   private func pushRoute(_ route: TiebaRoute) {
     guard let nav = currentNav else { return }
     // 连点去重：同一路由 450ms 内只认一次（原 RN 侧靠 Pressable 的按压态挡，
@@ -356,10 +376,9 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     let isPad = tabBar?.traitCollection.userInterfaceIdiom == .pad
     // 二级页压到哪条栈：iPad 压每 tab 独立栈（侧边栏布局，压栈只换内容区）；
     // 手机压根容器栈——整页盖住 tab 控制器，底栏玻璃 dock 从结构上不可能残留
-    //（iOS 26 的私有 dock 视图对一切视图级修补免疫，见 syncTabChrome 注释）。
+    //（iOS 26 的私有 dock 视图对一切视图级修补免疫）——现在整段交给系统：
+    // 手机压根容器栈，二级页整页盖住 tab 控制器，底栏从结构上就不可能残留。
     let targetNav: UINavigationController = isPad ? nav : (shellNav ?? nav)
-
-    armHero(for: route, target: targetNav)
 
     let host = makeHost(route: route, eager: true)
     let entry = TiebaRouteTable.entry(named: route.name)
@@ -368,7 +387,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     case .push:
       // 降级：iOS 17 没有 setTabBarHidden(_:animated:)（18 起）。那一档用经典的
       // hidesBottomBarWhenPushed：压栈页自带"藏底栏"标记，UIKit 负责布局与安全区，
-      // 返回时自动还原（18+ 仍由 syncTabChrome 的三写统一管，见那里的注释）。
+      // 返回时自动还原（18+ 另由 syncTabChrome 的 setTabBarHidden 统一管，见那里的注释）。
       if #unavailable(iOS 18.0) {
         host.hidesBottomBarWhenPushed = true
       }
@@ -448,10 +467,8 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     if tabBar.traitCollection.userInterfaceIdiom != .pad, let shellNav,
       shellNav.viewControllers.count > 1
     {
-      MainActor.assumeIsolated {
-        _ = shellNav.popToRootViewController(animated: false)
-        self.pruneHosts()
-      }
+      _ = shellNav.popToRootViewController(animated: false)
+      pruneHosts()
     }
     // 18 写 selectedTab、17 写 selectedIndex；都按**标识**定位，不按屏幕位置。
     tabBar.selectRoute(index)
@@ -488,15 +505,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   private func makeHost(route: TiebaRoute, eager: Bool) -> TiebaRouteHostViewController {
     hostCounter += 1
     let hostId = hostCounter
-    // TiebaRouteHostViewController 继承 UIViewController（@MainActor），而本类
-    // 不是 @MainActor（@unchecked Sendable：状态只允许主线程碰，全部入口收在
-    // onMain / AppDelegate 主线程）。assumeIsolated 把"makeHost 只在主线程调用"
-    // 这条既有契约显式告诉编译器。
-    let host: TiebaRouteHostViewController = MainActor.assumeIsolated {
-      // 类型化路由的每个 case 都有页面（make 非可选）：这里没有"未登记就换页"的兜底。
-      let native = TiebaNativeRouteTable.make(route)
-      return TiebaRouteHostViewController(route: route, hostId: hostId, nativeChild: native)
-    }
+    // 本类已 @MainActor，宿主构造（TiebaNativeRouteTable.make 也是 @MainActor）直接调。
+    // 类型化路由的每个 case 都有页面（make 非可选）：这里没有"未登记就换页"的兜底。
+    let native = TiebaNativeRouteTable.make(route)
+    let host = TiebaRouteHostViewController(route: route, hostId: hostId, nativeChild: native)
     hostsById.setObject(host, forKey: NSNumber(value: hostId))
     if eager {
       // 压栈的屏：先让内容视图建好再起转场，否则转场期间是一张空白页。
@@ -698,11 +710,9 @@ extension TiebaNavigator: UINavigationControllerDelegate {
     // 2026-09-13 改为走这个公开回调）：push/pop 动画期间 RunLoop 处于 tracking
     // 模式，动画结束后新 bar 已建成但还没被处理（"进帖子页无效果"的 timing 缺口）。
     _ = TiebaChrome.forceNavBarLiquidGlass()
-    // 转场一结束就关 Hero：这样"进入"用魔改，**返回与后续跳转全走系统原生**
-    //（Hero 只在 push 那一刻被读，pop 时已关 ⇒ 系统 push/pop 动画）。
-    // 这里是 UINavigationControllerDelegate 的回调（协议方法本身就在主 actor），
-    // 直接写即可 —— 原来的 MainActor.assumeIsolated 是多余的。
-    if navigationController.hero.isEnabled { navigationController.hero.isEnabled = false }
+    // 转场落定后按 hostId 回收已出栈的宿主条目：push/pop 都走这里的公开回调，
+    // 不会漏；弱值表本身不持有 VC，这里只防止键随压栈无限增长。
+    pruneHosts()
   }
 
   /// 该屏是否无栏（tab 根屏 / webview / thread/[id]/more）。
@@ -721,20 +731,15 @@ extension TiebaNavigator: UINavigationControllerDelegate {
   /// 压进吧页、帖子页、搜索页等二级页后整套收起，宽度全给内容，返回走栏内返回箭头；
   /// 回到根屏再还原（iPad 还原的是用户当时的折叠状态，不是强制展开）。
   ///
-  /// 底栏三写（缺一不可，均每次转场重写）：
-  /// 1. `setTabBarHidden`（iOS 18 起）：布局与安全区（内容让位、返回时还原）；
-  /// 2. `isHidden`：把 UITabBar 视图整个拿掉；
-  /// 3. `removeAllAnimations()`：**真正的元凶**——系统会在底栏 layer 上挂透明度动画
-  ///    （下滑收纳的淡出、转场透明度都算），有动画在，layer 的渲染就不理会
-  ///    hidden/alpha=0 的模型值，玻璃以半透明残留在屏底：整条栏状态剩一条与底栏
-  ///    等宽等高的模糊带、收纳状态剩一个圆（lldb 视图树实证：
-  ///    `UITabBar … alpha=0; hidden=YES; animations={opacity=CABasicAnimation}`）。
-  /// iOS 17 没有 setTabBarHidden：那一档退回 push 时的 hidesBottomBarWhenPushed
-  ///（经典底栏上行为正确，见 pushRoute）。
-  private func isAtRoot(of navigationController: UINavigationController) -> Bool {
-    navigationController.viewControllers.count <= 1
-  }
-
+  /// 底栏可见性**交还系统**（2026-10 审查 P0）：只写 `setTabBarHidden(_:animated:)`
+  /// 这一个公开 API（iOS 18 起，同时管布局与安全区）。此前为了补系统行为的缝，
+  /// 这里还写过 `tabBar.isHidden = true`、`layer.removeAllAnimations()`，并递归
+  /// 查找 iOS 26 私有类 `_UIBottomTabBarGroupView` 强藏悬浮 dock，再用
+  /// `asyncAfter 0.15/0.5/1.2s` 三连重申——全是跟系统抢渲染管线的 hack：
+  /// 每屏转场固定 4 次以上全树递归遍历 + 3 个延迟任务，dock 一改版就残留。
+  /// 现在用系统 API：UIKit 自己会在转场与收纳动画里正确收起/还原整条栏。
+  /// iOS 17 没有 setTabBarHidden：由 push 时的 `hidesBottomBarWhenPushed`
+  /// 承担（经典底栏行为正确，见 pushRoute），这里不写任何视图状态。
   private func syncTabChrome(for navigationController: UINavigationController) {
     guard let tabBar else { return }
     let atRoot = navigationController.viewControllers.count <= 1
@@ -752,62 +757,25 @@ extension TiebaNavigator: UINavigationControllerDelegate {
         }
       }
     }
-    // 底栏可见性**每次转场都重写**：转场期间可能有别的东西动过它（Hero 收尾、
-    // 系统收纳动画），只写一次就会漏。
-    // 降级：setTabBarHidden(_:animated:) 是 iOS 18 起的 API（同时管布局与安全区）；
-    // 17 上跳过这一写，由下面的 isHidden + removeAllAnimations 两写接管，压栈页
-    // 另有 hidesBottomBarWhenPushed（见 pushRoute）补上安全区那一半。
+    // 底栏可见性：唯一一写（见上注释）。每次转场重写是幂等的——系统 API 自带
+    // 状态比对，重复调用不会产生动画或布局抖动。
     if #available(iOS 18.0, *) {
       tabBar.setTabBarHidden(!atRoot, animated: false)
     }
-    // isHidden 写在 UITabBar 视图上：把整条栏（含液态玻璃背景、收纳态的圆）从屏上拿掉。
-    tabBar.tabBar.isHidden = !atRoot
-    // 挂在 layer 上的透明度动画不清掉，前两写的模型值就不生效（见上注释）。
-    tabBar.tabBar.layer.removeAllAnimations()
-    // iOS 26 的悬浮底栏玻璃 dock 是独立私有视图（_UIBottomTabBarGroupView，
-    // lldb 视图树实证：与 UITabBar 平级、整棵子树含 4 个 tab 按钮），上面三写
-    // 全部作用在 UITabBar 上管不到它——必须找到它一起藏，残留才会消失。
-    hideFloatingTabDock(in: tabBar.view, hidden: !atRoot)
-    if let window = tabBar.view.window {
-      hideFloatingTabDock(in: window, hidden: !atRoot)
-    }
-    // 转场收尾/悬浮容器重排会在我们写完之后把 dock 重新亮出来（实证）：落定后
-    // 再补几次重申，确保压栈期间它一直是收起的。
-    for delay in [0.15, 0.5, 1.2] {
-      DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-        guard let self, let tabBar = self.tabBar, !self.isAtRoot(of: navigationController) else { return }
-        tabBar.tabBar.isHidden = true
-        self.hideFloatingTabDock(in: tabBar.view, hidden: true)
-        if let window = tabBar.view.window {
-          self.hideFloatingTabDock(in: window, hidden: true)
-        }
-      }
-    }
   }
 
-  /// 在 tab 控制器的视图树里找玻璃 dock 并设置可见性。
-  /// ⚠️ 只能按类名匹配：UIKit 没有公开 API 能拿到 iOS 26 的悬浮底栏玻璃 dock
-  /// （_UIBottomTabBarGroupView 与 UITabBar 平级）。这个字符串依赖是**已知且刻意**的取舍，
-  /// 不是疏漏：它随 iOS 版本失效时表现为"压栈期间底部残留一条玻璃"，不影响功能。
-  /// （原实现在命中时还写一个 accessibilityIdentifier 作调试标记，全仓无人读取 → 已删。）
-  private func hideFloatingTabDock(in view: UIView, hidden: Bool) {
-    for subview in view.subviews {
-      if NSStringFromClass(type(of: subview)).contains("_UIBottomTabBarGroupView") {
-        subview.isHidden = hidden
-      }
-      hideFloatingTabDock(in: subview, hidden: hidden)
-    }
-  }
-
-  /// 立即落定栏的可见性（**含返回，不许延到转场结束**），并把 alpha 一起归零/还原。
+  /// 立即落定栏的可见性（**含返回，不许延到转场结束**）。
   ///
   /// ⚠️ 为什么不能延后隐：栏的可见性会进入目标页的安全区。返回过程里目标页若按"有栏"
   /// 布局，它顶部的 picker 就被顶下去，转场结束栏一隐再弹回原位（用户 2026-09-19 报的
   /// "picker 被顶下来然后瞬间位移"）。立即隐 ⇒ 目标页从第一帧就是正确布局。
-  /// ⚠️ 为什么还要动 alpha：交互式转场里 UIKit 会把隐栏推迟落地、只留一个栏背景在屏上
-  ///（用户报的"返回按钮没了、只剩顶栏背景"）。归零 alpha 消掉这个中间态。
+  ///
+  /// 2026-10 审查 P0：不再写 `navigationBar.alpha = 0`。直接把系统栏的透明度归零
+  /// 是绕过 UIKit 转场管理的 hack——栏的 alpha 由系统在交互式返回里驱动，手写会
+  /// 让栏在中间态"只剩背景、返回按钮没了"（当初加 alpha 就是为了补这个，属于
+  /// 用另一个 hack 补前一个 hack）。现在只走 `setNavigationBarHidden`：隐/显由
+  /// 系统在动画容器里统一处理，交互取消时也会自己还原。
   private func applyBarVisibility(_ hidden: Bool, to navigationController: UINavigationController) {
-    navigationController.navigationBar.alpha = hidden ? 0 : 1
     if navigationController.isNavigationBarHidden != hidden {
       navigationController.setNavigationBarHidden(hidden, animated: false)
     }

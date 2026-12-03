@@ -177,6 +177,9 @@ enum TiebaForumFeedAPI {
     classifyId: String?
   ) async throws -> Data {
     let encodedKw = urlEncoded(forumName)
+    // 业务语义合并键：首屏/翻页/SWR 回源/预热拉同一吧同一页时合并在途，
+    // 不受 commonRequest 毫秒时间戳影响（否则 body 哈希必不同、合并率 0）。
+    let coalescingKey = "forumpage|\(encodedKw)|\(page)|\(sortType)|\(isGood ? "good" : "all")|\(classifyId ?? "")"
     return try await TiebaForumAPI.protoPost(
       path: "/c/f/frs/page",
       cmd: "301001&format=protobuf",
@@ -184,7 +187,8 @@ enum TiebaForumFeedAPI {
       // ⚠️ 必须用旧版本号：声明 ≥ 20.0 时服务端对部分吧（deepseek/steam 等）返回的
       // 响应**不含 thread_list**，列表整屏空白（2026-09-18 逐版本实探，见
       // TiebaForumAPI.forumListClientVersion 的注释）。
-      clientVersion: TiebaForumAPI.forumListClientVersion
+      clientVersion: TiebaForumAPI.forumListClientVersion,
+      coalescingKey: coalescingKey
     ) { common in
       var request = Tieba_FrsPage_FrsPageRequestData()
       request.common = common
@@ -226,17 +230,13 @@ enum TiebaForumFeedAPI {
   ) async throws -> TiebaForumFeedPage {
     let started = DispatchTime.now().uptimeNanoseconds
     let box = try await Task.detached(priority: .userInitiated) { () throws -> PageCacheBox in
-      let decoded = try TiebaSwiftProto.decode(
-        messagePath: "tieba.frsPage.FrsPageResponse",
-        bytes: data
+      // 热路径：生成类型直解（不再 jsonUTF8Bytes → JSONSerialization → 反射归一化 → Mapper）。
+      // 行协议不变，仍是 [String: Any] 交给 ListKit；返回结构对齐旧 mapResponse。
+      let mapped = try TiebaForumAPI.decodeFrsPageList(
+        data: data,
+        page: page,
+        forumName: forumName
       )
-      try TiebaViewModelMapper.assertProtoSuccess(decoded)
-      // 空 data 与 JS `if (!data) throw` 同语义（mapResponse 返回 nil）。
-      guard let mapped = TiebaViewModelMapper.mapResponse(
-        mapper: "frsPage",
-        decoded: decoded,
-        options: ["page": Double(page), "forumName": forumName]
-      ) as? [String: Any] else { throw TiebaForumAPIError.invalidResponse }
 
       var result = TiebaForumFeedPage()
       result.threads = mapped["threads"] as? [[String: Any]] ?? []

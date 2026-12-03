@@ -132,7 +132,10 @@ enum TiebaSwiftProto {
   ]
 
   private static func normalize(_ value: Any, messagePath: String) throws -> Any {
-    let message = try TiebaProtoRegistry.shared.message(path: messagePath)
+    // 热路径：先走非抛出查表，未命中再构造错误（schema 漂移才发生）。
+    guard let message = TiebaProtoRegistry.shared.messageIfPresent(path: messagePath) else {
+      throw TiebaProtoError.messageNotFound(messagePath)
+    }
     return normalizeObject(value, message: message)
   }
 
@@ -141,10 +144,10 @@ enum TiebaSwiftProto {
     var out: [String: Any] = [:]
     for (key, value) in dict {
       // SwiftProtobuf JSON 键 = ToJsonName 规则（"_client_type" → "ClientType"、
-      // "_abstract" → "Abstract"），可能与 protos.json name 不一致：先按 name
-      // 查、再按 protoName 反查、最后按 JSON 键反查（2026-08-30 补：前导下划线
-      // 字段/ snake_case protoName 的 JSON 键两头都不沾，此前透传致 JS 摘要落空）。
-      let field = message.fieldByName[key] ?? message.fieldByProtoName[key] ?? message.fieldByJSONName[key]
+      // "_abstract" → "Abstract"），可能与 protos.json name 不一致。注册表已把
+      // name / protoName / JSON 键按旧优先级预合并成一张表（fieldByAnyName），
+      // 这里一次查找即可（旧实现三次可选链是每条消息逐字段的热点开销）。
+      let field = message.fieldByAnyName[key]
       guard let field else {
         // 描述符外字段（生成的 JSON 不会产生，防御性透传）
         out[key] = value

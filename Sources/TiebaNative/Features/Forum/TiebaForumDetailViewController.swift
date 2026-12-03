@@ -97,17 +97,38 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       }
       do {
         let result = try await TiebaForumAPI.detail(forumId: forumId)
+        // 幂等发布：下拉刷新拿到与当前完全一致的内容时不动表格（不重建 cell、不丢滚动
+        // 位置）；只有内容真的变化才重建 sections 并一次性 reloadData，取代「每次刷新
+        // 都整表重载」。
+        let unchanged = detail.map { Self.sameForumDetail($0, result) } ?? false
         detail = result
-        sections = buildSections(result)
+        if !unchanged {
+          sections = buildSections(result)
+          table.reloadData()
+        }
         stateView.isHidden = true
         table.isHidden = false
-        table.reloadData()
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
         if detail == nil { showError(error.localizedDescription) }
       }
       isUserRefresh = false
     }
+  }
+
+  /// 两次拉取的详情内容是否一致（模型未标 Equatable 且不在本文件，就地逐字段比较）。
+  private static func sameForumDetail(_ lhs: TiebaForumDetail, _ rhs: TiebaForumDetail) -> Bool {
+    lhs.forumId == rhs.forumId
+      && lhs.name == rhs.name
+      && lhs.avatar == rhs.avatar
+      && lhs.slogan == rhs.slogan
+      && lhs.intro == rhs.intro
+      && lhs.memberCount == rhs.memberCount
+      && lhs.threadCount == rhs.threadCount
+      && lhs.postCount == rhs.postCount
+      && lhs.isLike == rhs.isLike
+      && lhs.hotText == rhs.hotText
+      && lhs.recomReason == rhs.recomReason
   }
 
   private func buildSections(_ detail: TiebaForumDetail) -> [Section] {

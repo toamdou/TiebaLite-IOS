@@ -1,11 +1,87 @@
 // TiebaHabitSettingsViewController —— 使用习惯（原 src/app/settings/habit.tsx）
 //
+// [2026-10 审查 P1] 31 行平铺 → 「首页与列表 / 阅读与贴子 / 媒体与隐私」三个二级入口。
+// 理由（style.txt 183-192 设置与表单）：31 个开关挤在一页，用户找不到目标项，
+// 而且每次进入都要构建 31 个 cell；拆成三页后每页 6–11 行，顶层只留入口行。
+// 数据面（键名、默认档、白名单清洗、写盘/回推约定）一字未改：内容整体搬到
+// TiebaHabitSettingsDetailViewController，旧页的每条注释与判定都随行迁移。
+//
 // 全部行直接经 TiebaPreferences 读写；每个开关/选择器先 fire('toggle') 再落库
 //（与旧页一致）。枚举选择器的当前值必须过白名单（脏值不得直通消费侧）；布尔行
 // id 与偏好键逐字同名。
 import UIKit
 
+// MARK: - 顶层（三个入口）
+
 final class TiebaHabitSettingsViewController: TiebaFormPageController {
+  override func makeSections(dark: Bool) -> [TiebaFormSection] {
+    [
+      TiebaFormSection(
+        title: "使用习惯",
+        footer: "每页只放一类偏好：首页与列表管入口页面、起始页与收藏列表；阅读与贴子管浏览行为、贴内展示与排序；媒体与隐私管图片布局、渐显与屏蔽过滤。",
+        rows: [
+          TiebaFormRow(
+            id: "habit.homeAndList",
+            kind: .link,
+            title: "首页与列表",
+            subtitle: "历史吧、关注吧列表、启动默认页、默认排序与收藏",
+            icon: "house.fill"
+          ),
+          TiebaFormRow(
+            id: "habit.reading",
+            kind: .link,
+            title: "阅读与贴子",
+            subtitle: "无痕浏览、内置浏览器、贴内展示项与排序规则",
+            icon: "text.book.closed.fill"
+          ),
+          TiebaFormRow(
+            id: "habit.mediaPrivacy",
+            kind: .link,
+            title: "媒体与隐私",
+            subtitle: "图片布局与渐显、搜索卡样式、屏蔽与过滤规则",
+            icon: "photo.on.rectangle.angled"
+          ),
+        ]
+      )
+    ]
+  }
+
+  override func handle(_ event: TiebaFormEvent) {
+    guard case .press(let id) = event else { return }
+    let page: TiebaHabitSettingsDetailViewController.Page
+    switch id {
+    case "habit.homeAndList": page = .homeAndList
+    case "habit.reading": page = .reading
+    case "habit.mediaPrivacy": page = .mediaPrivacy
+    default: return
+    }
+    TiebaSceneHaptics.fire("press")
+    let detail = TiebaHabitSettingsDetailViewController(page: page)
+    if let nav = navigationController {
+      nav.pushViewController(detail, animated: true)
+    } else {
+      present(UINavigationController(rootViewController: detail), animated: true)
+    }
+  }
+}
+
+// MARK: - 二级（原 31 行内容，按页切分）
+
+final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
+  enum Page {
+    case homeAndList
+    case reading
+    case mediaPrivacy
+
+    var title: String {
+      switch self {
+      case .homeAndList: return "首页与列表"
+      case .reading: return "阅读与贴子"
+      case .mediaPrivacy: return "媒体与隐私"
+      }
+    }
+  }
+
   private static let startTabs: [(value: String, label: String)] = [
     ("index", "关注"), ("explore", "动态"), ("notifications", "消息"), ("profile", "我的"),
   ]
@@ -27,7 +103,8 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     ("relative", "相对时间（刚刚、x分钟前）"), ("absolute", "绝对时间（年-月-日 时:分）"),
   ]
 
-  /// 本页展示的全部偏好键（行 id 与键逐字同名；在屏时被别处改写要即时回推）。
+  /// 三页合计展示的全部偏好键（行 id 与键逐字同名；在屏时被别处改写要即时回推）。
+  /// 跨页共用一份：详情页各自只渲染自己那页的行，setValue 对不在屏的行无害。
   private static let preferenceKeys = [
     "homePageShowHistoryForum", "forumListSingle", "startTab", "incognitoMode",
     "useBuiltInBrowser",
@@ -42,6 +119,8 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     "collectSeeLz", "collectDescSort",
   ]
 
+  private let page: Page
+
   /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
   private nonisolated(unsafe) var prefToken: NSObjectProtocol?
 
@@ -49,8 +128,19 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
   }
 
+  init(page: Page) {
+    self.page = page
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
+    title = page.title
+    navigationItem.largeTitleDisplayMode = .never
     // 在屏时被别处改写就就地回推行值（枚举仍过白名单，脏值不进选择器）。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
@@ -134,36 +224,69 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     return row
   }
 
+  private func picker(
+    _ id: String, _ title: String, table: [(value: String, label: String)], value: String,
+    subtitle: String? = nil
+  ) -> TiebaFormRow {
+    var row = TiebaFormRow(
+      id: id,
+      kind: .picker,
+      title: title,
+      value: value,
+      options: options(table)
+    )
+    row.subtitle = subtitle
+    return row
+  }
+
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
+    switch page {
+    case .homeAndList:
+      return homeAndListSections()
+    case .reading:
+      return readingSections()
+    case .mediaPrivacy:
+      return mediaPrivacySections()
+    }
+  }
+
+  private func homeAndListSections() -> [TiebaFormSection] {
     let startTab = TiebaPreferences.string(
       "startTab", allowed: Self.startTabs.map(\.value), default: "index")
-    let timestamp = TiebaPreferences.string(
-      "timestampStyle", allowed: Self.timestampStyles.map(\.value), default: "relative")
-    // 这两个枚举也走白名单（TiebaForumViewController 直接消费，脏值不能直通）。
+    // 吧默认排序也走白名单（TiebaForumViewController 直接消费，脏值不能直通）。
     let sortType = TiebaPreferences.string(
       "defaultSortType", allowed: Self.sortTypes.map(\.value), default: "0")
-    let postSort = TiebaPreferences.string(
-      "defaultPostSort", allowed: Self.postSortTypes.map(\.value), default: "2")
-    let fabFunction = TiebaPreferences.string(
-      "forumFabFunction", allowed: Self.fabFunctions.map(\.value), default: "refresh")
-
     return [
       TiebaFormSection(
         title: "首页",
         rows: [
           toggle("homePageShowHistoryForum", "显示历史吧", "clock.fill", default: true),
           toggle("forumListSingle", "关注吧列表单列", "list.bullet", default: true),
-          TiebaFormRow(
-            id: "startTab",
-            kind: .picker,
-            title: "启动默认页",
-            value: startTab,
-            options: options(Self.startTabs)
-          ),
+          picker("startTab", "启动默认页", table: Self.startTabs, value: startTab),
         ]
       ),
       TiebaFormSection(
-        title: "浏览",
+        title: "列表与收藏",
+        rows: [
+          picker("defaultSortType", "吧默认排序方式", table: Self.sortTypes, value: sortType),
+          toggle("collectSeeLz", "收藏贴子只看楼主", "person.fill", default: true),
+          toggle("collectDescSort", "收藏贴子倒序查看", "arrow.up.arrow.down", default: false),
+        ]
+      ),
+    ]
+  }
+
+  private func readingSections() -> [TiebaFormSection] {
+    // 帖子页回复默认排序白名单（issue #10）。
+    let postSort = TiebaPreferences.string(
+      "defaultPostSort", allowed: Self.postSortTypes.map(\.value), default: "2")
+    let fabFunction = TiebaPreferences.string(
+      "forumFabFunction", allowed: Self.fabFunctions.map(\.value), default: "refresh")
+    let timestamp = TiebaPreferences.string(
+      "timestampStyle", allowed: Self.timestampStyles.map(\.value), default: "relative")
+    return [
+      TiebaFormSection(
+        title: "阅读",
         rows: [
           toggle("incognitoMode", "无痕模式", "theatermasks.fill", default: false),
           toggle("useBuiltInBrowser", "使用内置浏览器", "safari.fill", default: true),
@@ -171,17 +294,6 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
           toggle(
             "tabBarMinimizeEnabled", "底栏滚动收纳", "menubar.rectangle", default: true,
             subtitle: "上滑收起底部栏、下滑恢复；关闭后底栏常驻"),
-          TiebaFormRow(
-            id: "defaultSortType",
-            kind: .picker,
-            title: "吧默认排序方式",
-            value: sortType,
-            options: options(Self.sortTypes)
-          ),
-          toggle("hideMedia", "隐藏媒体内容", "photo.on.rectangle.angled", default: false),
-          toggle(
-            "imageGridLayout", "多图网格", "square.grid.3x2", default: false,
-            subtitle: "两张并排、三到四张四宫格、五张以上六宫格；超过 6 张时第 6 格显示 +N"),
         ]
       ),
       TiebaFormSection(
@@ -189,30 +301,12 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
         rows: [
           toggle("showBothUsername", "显示两个用户名", "person.2.fill", default: false),
           toggle("showShortcutInThread", "贴内显示快捷按钮", "bolt.fill", default: true),
-          TiebaFormRow(
-            id: "defaultPostSort",
-            kind: .picker,
-            title: "帖子排序规则",
-            value: postSort,
-            options: options(Self.postSortTypes)
-          ),
+          picker("defaultPostSort", "帖子排序规则", table: Self.postSortTypes, value: postSort),
           toggle(
             "threadShowForumName", "帖子页显示吧名", "textformat", default: true,
             subtitle: "帖子页右上角吧头像旁显示当前吧名（如「iphone吧」）；关闭后只显示头像"),
-          TiebaFormRow(
-            id: "forumFabFunction",
-            kind: .picker,
-            title: "悬浮按钮功能",
-            value: fabFunction,
-            options: options(Self.fabFunctions)
-          ),
-          TiebaFormRow(
-            id: "timestampStyle",
-            kind: .picker,
-            title: "时间显示格式",
-            value: timestamp,
-            options: options(Self.timestampStyles)
-          ),
+          picker("forumFabFunction", "悬浮按钮功能", table: Self.fabFunctions, value: fabFunction),
+          picker("timestampStyle", "时间显示格式", table: Self.timestampStyles, value: timestamp),
           toggle("showIpLocation", "显示 IP 属地", "location.fill", default: true),
           toggle("showLevelBadge", "显示等级徽标", "shield.fill", default: true),
           toggle(
@@ -220,8 +314,39 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
             subtitle: "如「Lv.5 F2.8」；头衔取该吧自定义等级名（服务端随作者下发）"),
         ]
       ),
+    ]
+  }
+
+  private func mediaPrivacySections() -> [TiebaFormSection] {
+    let searchRatio = TiebaPreferences.string(
+      "searchImageRatio",
+      allowed: Self.searchImageRatios.map(\.value),
+      default: TiebaPreferences.bool("searchImagePortrait916", default: false)
+        ? "portrait" : "original")
+    return [
       TiebaFormSection(
-        title: "内容",
+        title: "媒体",
+        rows: [
+          toggle("hideMedia", "隐藏媒体内容", "photo.on.rectangle.angled", default: false),
+          toggle(
+            "imageGridLayout", "多图网格", "square.grid.3x2", default: false,
+            subtitle: "两张并排、三到四张四宫格、五张以上六宫格；超过 6 张时第 6 格显示 +N"),
+          toggle(
+            "imageFadeIn", "图片渐显动画", "sparkles", default: true,
+            subtitle: "图片加载完成时淡入；关闭后直接就绪上屏，进帖看图更跟手"),
+          picker(
+            "searchImageRatio", "搜索页图片比例", table: Self.searchImageRatios,
+            value: searchRatio),
+          toggle(
+            "searchCardTwoLine", "搜索页两行作者信息", "person.text.rectangle", default: true,
+            subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进"),
+          toggle(
+            "cardContentFlush", "卡片正文与头像左对齐", "text.alignleft", default: true,
+            subtitle: "动态流、吧页、搜索等所有帖子卡的标题/摘要/图片与头像左边缘对齐，正文不再缩进到名字列"),
+        ]
+      ),
+      TiebaFormSection(
+        title: "隐私与过滤",
         rows: [
           toggle("hideBlockedContent", "隐藏屏蔽内容", "nosign", default: false),
           toggle("blockVideo", "不显示视频贴", "video.slash.fill", default: false),
@@ -234,33 +359,6 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
           toggle(
             "filterReplyFeedCards", "过滤回复类推荐卡", "text.bubble", default: true,
             subtitle: "动态流里「回复：…」开头的推荐卡点进去常只剩「帖子已被删除」，默认隐藏；关闭后原样显示"),
-          toggle(
-            "imageFadeIn", "图片渐显动画", "sparkles", default: true,
-            subtitle: "图片加载完成时淡入；关闭后直接就绪上屏，进帖看图更跟手"),
-          TiebaFormRow(
-            id: "searchImageRatio",
-            kind: .picker,
-            title: "搜索页图片比例",
-            value: TiebaPreferences.string(
-              "searchImageRatio",
-              allowed: Self.searchImageRatios.map(\.value),
-              default: TiebaPreferences.bool("searchImagePortrait916", default: false)
-                ? "portrait" : "original"),
-            options: options(Self.searchImageRatios)
-          ),
-          toggle(
-            "searchCardTwoLine", "搜索页两行作者信息", "person.text.rectangle", default: true,
-            subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进"),
-          toggle(
-            "cardContentFlush", "卡片正文与头像左对齐", "text.alignleft", default: true,
-            subtitle: "动态流、吧页、搜索等所有帖子卡的标题/摘要/图片与头像左边缘对齐，正文不再缩进到名字列"),
-        ]
-      ),
-      TiebaFormSection(
-        title: "收藏",
-        rows: [
-          toggle("collectSeeLz", "收藏贴子只看楼主", "person.fill", default: true),
-          toggle("collectDescSort", "收藏贴子倒序查看", "arrow.up.arrow.down", default: false),
         ]
       ),
     ]

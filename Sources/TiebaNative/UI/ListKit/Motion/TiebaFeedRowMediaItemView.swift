@@ -14,8 +14,6 @@ final class TiebaFeedRowMediaItemView: UIView {
   // 真正播放在进帖/查看器里发生；所以这个 player 只有在别处调用 play 时才会启表。
   private let imageView = TiebaGIFImageView()
 
-  /// 进帖转场的图片配对用（同模块内部）：媒体项不持有 threadId，由行视图下发 id。
-  var heroImageView: UIView { imageView }
   /// 当前已解好的位图（列表→详情快照把它带给占位卡，避免进帖先显示灰底）。
   var loadedImage: UIImage? { imageView.image }
   private let longBadge = TiebaFeedRowBadgeView(text: "长图", systemImage: "arrow.down")
@@ -26,6 +24,8 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 视频播放入口：单张 play.circle.fill（此前是手拼的 44pt 圆底 + 独立 play 图标，
   /// 图标字号与容器不齐）。
   private let playBadge = UIImageView()
+  /// 播放徽章的深色底衬（style.txt：white 图标直接压亮图不可读，黑色 0.48 圆底）。
+  private let playBackdrop = UIView()
 
   /// 行下发的主题色板（占位底色）。
   var palette: TiebaFeedRowPalette = .default {
@@ -48,25 +48,32 @@ final class TiebaFeedRowMediaItemView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    // 不再 clipsToBounds：静态图的圆角由管线烘焙进位图（displayProcessor/
-    // fitDisplayProcessor，位图与显示框逐像素等价），裁切挂在每帧离屏合成上
-    // （仓内 TiebaPostRowView 同结论）。GIF 档例外：tiebaLoadGifImage 里临时
-    // 开回 clipsToBounds（帧不烘焙圆角）。cornerRadius 仍保留——它裁的是本层
-    // 占位底色（纯色随圆角自动剪裁，不需要 masksToBounds）。
-    clipsToBounds = false
+    // 圆角裁切改由本层硬件完成（style/perf：不再把圆角烘焙进位图）：
+    // clipsToBounds + 叶子 imageView 的 layer.cornerRadius，静态图与 GIF 帧吃同一刀；
+    // 因此图片加载参数统一传 cornerRadius 0（见 loadDisplay/loadFitDisplay）。
+    clipsToBounds = true
+    layer.cornerCurve = .continuous
     backgroundColor = palette.placeholder
     imageView.contentMode = .scaleAspectFill
+    imageView.layer.masksToBounds = true
+    imageView.layer.cornerCurve = .continuous
     addSubview(imageView)
     addSubview(longBadge)
     addSubview(gifBadge)
 
     moreOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.5)
     moreOverlay.isHidden = true
+    moreOverlay.layer.masksToBounds = true
     moreLabel.font = .systemFont(ofSize: 24, weight: .bold)
     moreLabel.textColor = .white
     moreLabel.textAlignment = .center
     moreOverlay.addSubview(moreLabel)
     addSubview(moreOverlay)
+
+    playBackdrop.backgroundColor = UIColor.black.withAlphaComponent(0.48)
+    playBackdrop.layer.cornerRadius = 22
+    playBackdrop.isHidden = true
+    addSubview(playBackdrop)
 
     playBadge.image = UIImage(
       systemName: "play.circle.fill",
@@ -76,6 +83,12 @@ final class TiebaFeedRowMediaItemView: UIView {
     playBadge.contentMode = .scaleAspectFit
     playBadge.isHidden = true
     addSubview(playBadge)
+
+    // 长按菜单交互只在 init 挂一次：复用/换内容不再 remove/add（反复挂摘会重建
+    // 手势识别器链）。开关只看 contextMenuEnabled，delegate 首行 guard 会短路。
+    let interaction = UIContextMenuInteraction(delegate: self)
+    addInteraction(interaction)
+    contextMenuInteraction = interaction
   }
 
   required init?(coder: NSCoder) {
@@ -83,7 +96,6 @@ final class TiebaFeedRowMediaItemView: UIView {
   }
 
   func prepareForReuse() {
-    TiebaHeroTransition.clear(imageView)
     cancelRequest(for: imageView)
     // 复用必须走 prepareForGIFReuse()：它 = recycle()（停表 + **真释放帧缓存** + 释放 CGImageSource）。
     // 老的 Gifu 只提供 stopAnimatingGIF()，那只暂停 animator、帧缓冲一个都不放，
@@ -94,6 +106,7 @@ final class TiebaFeedRowMediaItemView: UIView {
     gifBadge.isHidden = true
     moreOverlay.isHidden = true
     playBadge.isHidden = true
+    playBackdrop.isHidden = true
     moreLabel.text = nil
     contextMenuEnabled = false
     syncContextMenuInteraction()
@@ -106,19 +119,9 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 转场源图 = 自身 imageView 里那张已加载的图（无图返回 nil）。
   var transitionSourceImage: UIImage? { imageView.image }
 
-  /// 长按菜单开关：只在启用时挂 UIContextMenuInteraction（关闭态零手势开销）。
-  private func syncContextMenuInteraction() {
-    if contextMenuEnabled {
-      if contextMenuInteraction == nil {
-        let interaction = UIContextMenuInteraction(delegate: self)
-        addInteraction(interaction)
-        contextMenuInteraction = interaction
-      }
-    } else if let interaction = contextMenuInteraction {
-      removeInteraction(interaction)
-      contextMenuInteraction = nil
-    }
-  }
+  /// 长按菜单交互已在 init 挂好（复用期不再 remove/add）：这里只留空实现，
+  /// 禁用态由 delegate 首行 guard 短路，零手势开销的目标不变。
+  private func syncContextMenuInteraction() {}
 
   func configure(
     media: TiebaFeedRowMedia?,
@@ -133,6 +136,10 @@ final class TiebaFeedRowMediaItemView: UIView {
   ) {
     layer.cornerRadius = cornerRadius
     layer.cornerCurve = .continuous
+    layer.masksToBounds = true
+    // 圆角统一落在叶子层（图片与 "+N" 遮罩同步；加载参数传 0 不再烘焙）。
+    imageView.layer.cornerRadius = cornerRadius
+    moreOverlay.layer.cornerRadius = cornerRadius
     imageView.contentMode = contentMode
     backgroundColor = palette.placeholder
 
@@ -167,6 +174,7 @@ final class TiebaFeedRowMediaItemView: UIView {
     }
 
     playBadge.isHidden = !isVideoPoster
+    playBackdrop.isHidden = !isVideoPoster
   }
 
   /// GIF 探测代次：复用换内容后旧探测结果不再回贴角标。
@@ -195,24 +203,26 @@ final class TiebaFeedRowMediaItemView: UIView {
     tiebaLoadRowImage(url: url, maxPixel: maxPixel, into: imageView)
   }
 
-  /// 显示档取图：位图按视图尺寸裁切（cover）+ 圆角烘焙，尺寸与清晰度都对齐显示框。
+  /// 显示档取图：位图按视图尺寸裁切（cover），圆角交给叶子 layer 硬件裁切
+  ///（参数传 0：不再每帧把圆角烘进离屏合成，见 style/perf 的圆角处理器条目）。
   func loadDisplay(url: URL?, targetSize: CGSize, cornerRadius: CGFloat, scale: CGFloat) {
+    imageView.layer.cornerRadius = cornerRadius
     tiebaPostLoadDisplayImage(
       url,
       targetSize: targetSize,
-      cornerRadius: cornerRadius,
+      cornerRadius: 0,
       scale: scale,
       into: imageView
     )
   }
 
-  /// 单图 fit 显示档：fit 缩放 + 圆角烘焙（见 TiebaNuke.fitDisplayProcessor），
-  /// 配合容器 clipsToBounds = false 去掉每帧离屏合成。
+  /// 单图 fit 显示档：fit 缩放；圆角同样交给叶子 layer（参数传 0）。
   func loadFitDisplay(url: URL?, targetSize: CGSize, cornerRadius: CGFloat, scale: CGFloat) {
+    imageView.layer.cornerRadius = cornerRadius
     tiebaLoadFitDisplayImage(
       url,
       targetSize: targetSize,
-      cornerRadius: cornerRadius,
+      cornerRadius: 0,
       scale: scale,
       into: imageView
     )
@@ -223,11 +233,18 @@ final class TiebaFeedRowMediaItemView: UIView {
     imageView.frame = bounds
     moreOverlay.frame = bounds
     moreLabel.frame = moreOverlay.bounds
-    playBadge.frame = CGRect(
+    // 播放入口：44pt 黑色底衬垫在白色 play 图标下面（亮图上纯白图标不可读）。
+    playBackdrop.frame = CGRect(
       x: bounds.midX - 22,
       y: bounds.midY - 22,
       width: 44,
       height: 44
+    )
+    playBadge.frame = CGRect(
+      x: bounds.midX - 20,
+      y: bounds.midY - 20,
+      width: 40,
+      height: 40
     )
     // 长图/GIF 角标：右下角，两个同时存在时水平排开（RN 版固定同位会重叠）。
     var right = bounds.maxX - 8
@@ -272,10 +289,11 @@ extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
     guard contextMenuEnabled, imageView.image != nil || fullURL != nil, bounds.width > 0 else {
       return nil
     }
-    // 预览首帧 = 屏上已渲染缩略图（零下载），原图后台加载淡入（预览控制器内完成）。
-    let snapshot = UIGraphicsImageRenderer(bounds: bounds).image { _ in
-      drawHierarchy(in: bounds, afterScreenUpdates: false)
-    }
+    // 预览首帧 = 屏上已解好的缩略图本身（零下载），原图后台加载淡入（预览控制器内完成）。
+    // [性能] 不再 `UIGraphicsImageRenderer(...).image { drawHierarchy(...) }`：那是弹出菜单前
+    // 在主线程做一次整格离屏合成，而 imageView.image 与截图像素同源（view 是等比铺满的叶子
+    // imageView），直接借用省掉这次渲染；无图时回落 nil，由预览控制器自行按 URL 下载。
+    let snapshot = imageView.image
     let previewProvider: UIContextMenuContentPreviewProvider = { [weak self] in
       guard let self else { return nil }
       return TiebaPhotoPreviewViewController(

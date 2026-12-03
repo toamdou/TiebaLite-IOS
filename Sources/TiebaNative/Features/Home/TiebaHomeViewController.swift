@@ -1,15 +1,18 @@
-// 动效接线：签到完成 → UI/Nodes/TiebaConfettiView 彩带（见 handleSignStateChange）；
+// 动效接线：签到成功只给顶栏签到按钮柔光（C3 起该按钮在系统栏里，柔光落在
+// 已离屏的旧按钮实例上、实际只剩触觉）+ 触觉（D2-6 已删 3 秒彩带/头像飞行体）；
 // 加载/空/错态一律走 TiebaStateContentView，转圈是系统 UIActivityIndicatorView；
 // 2026-10-05（报告 32 §1.1）：状态不再用「藏列表 + 显示 stateView」两套视图轮流占位，
 //   改成列表里的一个 item（TiebaHomeStateCell 承载），列表始终可见 ⇒ 空/错态下也能下拉刷新。
 //
-// 「关注」tab 根屏（原 src/app/(tabs)/index.tsx）：顶栏（头像/搜索胶囊/一键签到/
-// 排序切换）+ 最近访问药丸行 + 关注吧列表（单列/双列、长按取关、下拉刷新）。
+// 「关注」tab 根屏（原 src/app/(tabs)/index.tsx）：C3 恢复**系统原生可见导航栏**，
+// 顶栏 = 左头像（bar item 的 customView）+ 居中标题「关注」+ 右侧「一键签到 / 排序」
+// 两个系统 item + 原生 UISearchController（搜索框随滚动收起）；关注吧列表全屏穿透，
+// 内容从栏下滚过，顶部让位只由安全区一个口径决定。
 // 数据：TiebaFollowedForums（forumGuide）+ 统一 SQLite 的 visit_history；
 // 签到走 TiebaSignService（原生批量 msign）。
 import UIKit
 
-final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
+final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   enum SortMode: String {
     case level
     case name
@@ -19,26 +22,57 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
   /// index.tsx 已删，本键只剩本页消费）；page-private 键落盘，重启保持。
   static let sortKey = "@tiebalite:native_home_sort_mode_v1"
 
+  // MARK: - 原生导航栏（C3）
+
+  /// 根屏恢复系统可见导航栏后，标题 / 左头像 / 右「一键签到 · 排序」/ 搜索全部
+  /// 交给宿主 navigationItem（子 VC 的 navigationItem 会被导航控制器忽略，必须由
+  /// 宿主落地，见 TiebaRouteHostViewController.syncNativeScreenChrome）：
+  /// 左头像复用 avatarControl 作 customView，右两项是系统 UIBarButtonItem（模板图），
+  /// 搜索是原生 UISearchController。自绘浮动玻璃行不再安装（见 buildTopBar 注释）。
+  private lazy var avatarBarItem: UIBarButtonItem = {
+    configureAvatarControl()
+    return UIBarButtonItem(customView: avatarControl)
+  }()
+  private lazy var signBarItem = UIBarButtonItem(
+    image: UIImage(systemName: "checkmark.seal"),
+    style: .plain,
+    target: self,
+    action: #selector(handleSignTap)
+  )
+  private lazy var sortBarItem = UIBarButtonItem(
+    image: UIImage(systemName: "arrow.up.arrow.down"),
+    style: .plain,
+    target: self,
+    action: #selector(handleSortTap)
+  )
+  /// 原生搜索：宿主把它落到 navigationItem.searchController（页面自持一份便于复用）。
+  private lazy var searchController: UISearchController = {
+    let controller = UISearchController(searchResultsController: nil)
+    controller.searchBar.placeholder = "搜吧、搜贴、搜人"
+    controller.searchBar.delegate = self
+    // 本页搜索是「提交后压搜索页」：不就地展示结果，因此不要背景遮罩。
+    controller.obscuresBackgroundDuringPresentation = false
+    return controller
+  }()
+  private var didConfigureAvatarControl = false
+
+  // TiebaNativeScreen：标题 / 左头像 / 右签到·排序 / 原生搜索。
+  var screenTitle: String? { "关注" }
+  var screenLeftBarItems: [UIBarButtonItem]? { [avatarBarItem] }
+  var screenRightBarItems: [UIBarButtonItem]? { [signBarItem, sortBarItem] }
+  var screenSearchController: UISearchController? { searchController }
+
   // 顶栏
   private let avatarControl = UIControl()
   private let avatarView = TiebaForumAvatarView(size: 38)
   private let signedOutAvatarGlyph = UIImageView()
-  /// 搜索入口 = 玻璃按钮（放大镜 + 占位文字）：与签到/排序同一形态，不再是
-  /// 「平底输入框 + 外层 control」的三层 hack。
-  private let searchButton = UIButton(type: .system)
+  /// 签到 / 排序的玻璃按钮实例：**已不加入视图树**（交互面换成系统 bar item），
+  /// 仅保留作签到柔光的落点与回退参照。
   private let signButton = UIButton(type: .system)
   private let sortButton = UIButton(type: .system)
-  /// C3（报告 37）：顶栏三块玻璃的 iPad 指针高亮 —— 实例必须强引用（UIPointerInteraction.delegate 是 weak）。
-  private var topBarPointers: [TiebaPointerInteraction] = []
   private var topBarTraitRegistration: UITraitChangeRegistration?
-  // 最近访问
-  private let historyHeader = UIView()
-  private let historyTitle = UILabel()
-  private let historyToggle = UIButton(type: .system)
-  private let historyScroll = UIScrollView()
-  private let historyStack = UIStackView()
-  private var historyHeight: NSLayoutConstraint?
-  private var historyHeaderHeight: NSLayoutConstraint?
+  // 最近访问：收编为列表第一个 section header（不再固定钉在顶栏下方）
+  private weak var historyHeaderView: TiebaHomeHistoryHeaderView?
   // 列表
   let layout = UICollectionViewFlowLayout()
   private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
@@ -68,8 +102,6 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
   /// 首个布局趟的清标志已排程（入场批次边界，见 willDisplay）。
   var entranceClearScheduled = false
   var dataSource: UICollectionViewDiffableDataSource<String, String>?
-  /// 签到成功的彩带（UI/Nodes/TiebaConfettiView）：播完自己 removeFromSuperview。
-  private var signConfetti: TiebaConfettiView?
   /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍撒彩带。
   private var wasSigning = false
   /// 本次签到是否已经庆祝过（取消/重试的重复回调在这里去重）。
@@ -88,19 +120,19 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
   /// 载体 = 本仓既有的 TiebaApparentHeight（视觉高度/布局高度解耦，与 TiebaFeedRowView 的
   /// 折叠同一条约定）：布局高度恒等于最近访问区的内容高度，视觉高度由 0..1 的分数派生；
   /// 动画期间药丸行**按完整高度摆好**、超出部分由滚动视图裁掉（内容不重排）。
-  private var historyContentHeight: CGFloat {
-    let labelLine = ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight)
-    return max(44, labelLine + 8)
-  }
-  private var historyApparentHeight = TiebaApparentHeight(layoutHeight: 44)
-  private var historyStackHeightConstraint: NSLayoutConstraint?
-  private var historyFraction: CGFloat = 0
-  private var historyAnimator: TiebaDisplayLinkAnimator?
   private var lastAppliedLoginState: Bool?
-  /// 首个同步**不播动画**（首屏数据落地时的高度与改前逐值相同，只是此后不再是硬切）。
-  private var historyFractionSynced = false
+  /// 「最近访问」section header 高度（内部可跨文件读，flow layout 代理在 +Part 里）。
+  /// 展开 = 28pt 标题行 + 30pt 药丸行 + 4 间隙；收起只剩 28pt 标题行；
+  /// 未登录 / 偏好关闭 / 没有最近访问 ⇒ 0（header 整个不出现）。
+  var historyHeaderHeight: CGFloat {
+    guard isLoggedIn,
+      TiebaPreferenceSnapshot.bool("homePageShowHistoryForum", default: true),
+      recentForums.isEmpty == false
+    else { return 0 }
+    return historyExpanded ? 62 : 28
+  }
 
-  private struct RecentForum {
+  struct RecentForum {
     var forumName = ""
     var forumId = ""
     var avatar = ""
@@ -125,8 +157,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     view.backgroundColor = .systemBackground
     sortMode = loadSortMode()
     isSingleColumn = TiebaPreferenceSnapshot.bool("forumListSingle", default: true)
-    let topBar = buildTopBar()
-    buildHistoryRow(below: topBar)
+    buildTopBar()
     buildList()
     TiebaSignService.shared.onStateChange = { [weak self] in
       guard let self else { return }
@@ -220,20 +251,24 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
 
   // MARK: - 顶栏
 
-  /// 玻璃按钮的极轻着色：透明材质在纯白底上仍能看出边界与层次。
-  private static let glassSurfaceTint = UIColor { trait in
-    if trait.accessibilityContrast == .high {
-      return trait.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.14)
-        : UIColor.black.withAlphaComponent(0.08)
-    }
-    return trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.07)
-      : UIColor.black.withAlphaComponent(0.035)
+  /// 顶栏装配（C3）：根屏恢复系统原生可见导航栏后，顶栏全部由宿主 `navigationItem`
+  /// 承载 —— 左头像（bar item customView 复用 avatarControl）、右「一键签到 / 排序」
+  /// 两个系统 item、搜索走原生 UISearchController（见上方「原生导航栏」段）。
+  /// 自绘浮动玻璃行（搜索胶囊 + 两颗圆钮 + UIStackView 安装与约束块）整体删除：
+  /// 它只能贴一条「假顶栏」，并且会盖住刚恢复出来的原生栏。
+  private func buildTopBar() {
+    configureAvatarControl()
   }
 
-  @discardableResult
-  private func buildTopBar() -> UIStackView {
+  /// 头像 control 装配（幂等）。宿主在页面 viewDidLoad **之前**就会读
+  /// screenLeftBarItems（TiebaRouteHostViewController.init → syncNativeScreenChrome），
+  /// 所以这一步必须能脱离视图树独立执行 —— avatarBarItem 懒建时会补一次。
+  private func configureAvatarControl() {
+    guard !didConfigureAvatarControl else { return }
+    didConfigureAvatarControl = true
+    // 作为 bar item 的 customView：交给自动布局按下面两条 44x44 约束定尺寸
+    //（customView 若无 intrinsicContentSize 又保留 autoresizing，栏会按 0 尺寸摆）。
+    avatarControl.translatesAutoresizingMaskIntoConstraints = false
     avatarView.translatesAutoresizingMaskIntoConstraints = false
     avatarView.isUserInteractionEnabled = false
     avatarControl.addSubview(avatarView)
@@ -261,106 +296,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
       avatarControl.widthAnchor.constraint(equalToConstant: 44),
       avatarControl.heightAnchor.constraint(equalToConstant: 44),
     ])
-
-    // 搜索入口：玻璃胶囊按钮，放大镜 + 占位文字左对齐铺满剩余宽度。
-    // iOS 26 玻璃；17 退回经典 gray（其余属性逐项不变）。
-    var search: UIButton.Configuration = if #available(iOS 26.0, *) { .glass() } else { .gray() }
-    search.image = UIImage(
-      systemName: "magnifyingglass",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-    )
-    search.title = "搜吧、搜贴、搜人"
-    search.baseForegroundColor = TiebaHomeAccessibleColor.secondaryText
-    search.cornerStyle = .capsule
-    search.background.backgroundColor = Self.glassSurfaceTint
-    search.imagePadding = 8
-    search.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 12)
-    search.titleLineBreakMode = .byTruncatingTail
-    search.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 14, weight: .regular)
-      return outgoing
-    }
-    searchButton.configuration = search
-    searchButton.contentHorizontalAlignment = .leading
-    searchButton.accessibilityLabel = "搜索贴吧、帖子或用户"
-    searchButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    searchButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    searchButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-    searchButton.addAction(UIAction { _ in
-      TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.search())
-    }, for: .touchUpInside)
-
-    for button in [signButton, sortButton] {
-      // 原 JS = clear 玻璃圆钮：iOS 26 玻璃；17 退回经典 gray（圆钮/尺寸不变）。
-      var config: UIButton.Configuration = if #available(iOS 26.0, *) { .glass() } else { .gray() }
-      config.cornerStyle = .capsule
-      config.background.backgroundColor = Self.glassSurfaceTint
-      button.configuration = config
-      button.translatesAutoresizingMaskIntoConstraints = false
-      NSLayoutConstraint.activate([
-        button.widthAnchor.constraint(equalToConstant: 44),
-        button.heightAnchor.constraint(equalToConstant: 44),
-      ])
-    }
-    signButton.addAction(UIAction { [weak self] _ in self?.handleSignTap() }, for: .touchUpInside)
-    sortButton.addAction(UIAction { [weak self] _ in self?.handleSortTap() }, for: .touchUpInside)
-    // 玻璃件的高光边与极轻投影：纯白底上仍能看见材质边界，但不加灰色描边。
-    for button in [searchButton, signButton, sortButton] {
-      button.layer.cornerRadius = 22
-      button.layer.cornerCurve = .continuous
-      button.layer.borderWidth = 0.5
-      button.layer.borderColor = UIColor.white.withAlphaComponent(0.34).cgColor
-      button.layer.shadowColor = UIColor.black.cgColor
-      button.layer.shadowOpacity = 0.055
-      button.layer.shadowRadius = 10
-      button.layer.shadowOffset = CGSize(width: 0, height: 4)
-    }
-    for control in [avatarControl, searchButton, signButton, sortButton] as [UIControl] {
-      installPressFeedback(on: control)
-    }
-    applySignButton()
-
-    // C3（报告 37）：iPad + 触控板/妙控鼠标悬停时给这三块玻璃一圈高亮（与吧页 FAB、查看器圆钮
-    // 同一档）。搜索胶囊是宽的 ⇒ 用 .default 的「命中区外扩」档；两颗圆钮取长边 ⇒ .circle(nil)。
-    // 报告 40 的第 4 个落点（列表段头按钮 TiebaListSectionHeaderNode）已随零调用方清理删除，
-    // 这里换成**每次进 App 必达**的顶栏重建。
-    topBarPointers = [
-      TiebaPointerInteraction(view: searchButton),
-      TiebaPointerInteraction(view: signButton, style: .circle(nil)),
-      TiebaPointerInteraction(view: sortButton, style: .circle(nil)),
-    ]
-
-    updateTopBarTypography()
-    let row = UIStackView(arrangedSubviews: [avatarControl, searchButton, signButton, sortButton])
-    row.axis = .horizontal
-    row.alignment = .center
-    row.spacing = 10
-    row.translatesAutoresizingMaskIntoConstraints = false
-
-    // A1（报告 37 第一优先）：这一行里有**三块各自独立**的玻璃（搜索胶囊 + 签到圆钮 + 排序圆钮，
-    // 间距 8pt），改前各挂各的 ⇒ 永远是几块分开的矩形，靠近也不互相牵引。
-    // 改后放进同一个 UIGlassContainerEffect 容器：容器自己没有材质、不参与渲染，
-    // spacing 取上游默认 7.0 < 8pt 间距 ⇒ **稳态观感一字不变**，只有它们靠近到 7pt 以内
-    //（动画中、布局挤压时）才开始"液态融合"。整行几何与改前完全一致（同一组约束值）。
-    let glassHost = TiebaGlassContainerView()
-    glassHost.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(glassHost)
-    glassHost.contentView.addSubview(row)
-    NSLayoutConstraint.activate([
-      glassHost.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-      glassHost.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-      glassHost.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-      glassHost.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      // 行**钉在容器上**（不是 contentView）：contentView 的 frame 由 UIVisualEffectView 自己管，
-      // 引用它的 anchor 会把行宽绑到 UIKit 的内部布局上；钉容器则与改前的几何逐值相同。
-      row.leadingAnchor.constraint(equalTo: glassHost.leadingAnchor),
-      row.trailingAnchor.constraint(equalTo: glassHost.trailingAnchor),
-      row.topAnchor.constraint(equalTo: glassHost.topAnchor),
-      row.bottomAnchor.constraint(equalTo: glassHost.bottomAnchor),
-    ])
-    return row
+    installPressFeedback(on: avatarControl)
   }
 
   private func applySignButton() {
@@ -382,6 +318,15 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     sortButton.configuration = sort
     sortButton.isEnabled = isLoggedIn
     sortButton.accessibilityLabel = sortMode == .level ? "按等级排序" : "按名称排序"
+    // C3：真正渲染在系统栏里的是这两个 item —— 与上面（已停用的浮动按钮）同一状态。
+    signBarItem.image = sign.image
+    signBarItem.tintColor =
+      signing ? TiebaChromeTheme.current.tint : TiebaHomeAccessibleColor.secondaryText
+    signBarItem.accessibilityLabel = "一键签到"
+    sortBarItem.image = sort.image
+    sortBarItem.isEnabled = isLoggedIn
+    sortBarItem.tintColor = TiebaHomeAccessibleColor.secondaryText
+    sortBarItem.accessibilityLabel = sortMode == .level ? "按等级排序" : "按名称排序"
   }
 
   private func installPressFeedback(on control: UIControl) {
@@ -412,224 +357,31 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     )
   }
 
-  /// 顶栏文字/命中区随 AX 字号切换：标准字号保留完整搜索占位，AX 用短标签避免固定高度裁切。
-  /// 所有按钮的实际命中高度 ≥44；搜索按钮与玻璃容器由 intrinsic height 自然增高。
+  /// 搜索占位随 AX 字号切换：标准字号完整占位，AX 用短标签（原生 searchBar 宽度有限）。
+  /// C3：搜索已交给原生 UISearchController，不再有自绘搜索胶囊需要重排。
   private func updateTopBarTypography() {
     let accessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-    let fallbackConfiguration: UIButton.Configuration =
-      if #available(iOS 26.0, *) { .glass() } else { .gray() }
-    var search = searchButton.configuration ?? fallbackConfiguration
-    search.title = accessibility ? "搜索" : "搜吧、搜贴、搜人"
-    search.image = accessibility
-      ? nil
-      : UIImage(
-          systemName: "magnifyingglass",
-          withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
-        )
-    search.titleLineBreakMode = .byTruncatingTail
-    search.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 14, weight: .regular)
-      return outgoing
-    }
-    searchButton.configuration = search
-    searchButton.invalidateIntrinsicContentSize()
+    searchController.searchBar.placeholder = accessibility ? "搜索" : "搜吧、搜贴、搜人"
     applySignButton()
-    view.setNeedsLayout()
   }
 
   private func updateHistoryMetricsForContentSize() {
-    historyTitle.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-    historyHeaderHeight?.constant = historyHeader.isHidden ? 0 : historyHeaderTargetHeight
-    var toggle = historyToggle.configuration ?? .plain()
-    toggle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-      return outgoing
-    }
-    historyToggle.configuration = toggle
-    let newHeight = historyContentHeight
-    historyStackHeightConstraint?.constant = newHeight
-    historyApparentHeight.setLayoutHeight(newHeight)
-    applyHistoryFraction(historyFraction)
-    view.setNeedsLayout()
+    // header 内部字体均带 adjustsFontForContentSizeCategory，重排交给 flow layout。
+    collectionView.collectionViewLayout.invalidateLayout()
   }
 
-  // MARK: - 最近访问
-
-  private func buildHistoryRow(below topBar: UIStackView) {
-    historyTitle.text = "最近访问"
-    historyTitle.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-    historyTitle.adjustsFontForContentSizeCategory = true
-    historyTitle.numberOfLines = 1
-    var toggle = UIButton.Configuration.plain()
-    toggle.image = UIImage(systemName: "chevron.up")
-    toggle.imagePadding = 4
-    toggle.baseForegroundColor = TiebaHomeAccessibleColor.brandForeground
-    toggle.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 8)
-    toggle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-      return outgoing
-    }
-    historyToggle.configuration = toggle
-    historyToggle.addAction(UIAction { [weak self] _ in self?.toggleHistory() }, for: .touchUpInside)
-    let headerStack = UIStackView(arrangedSubviews: [historyTitle, UIView(), historyToggle])
-    headerStack.axis = .horizontal
-    headerStack.alignment = .center
-    headerStack.translatesAutoresizingMaskIntoConstraints = false
-    historyHeader.addSubview(headerStack)
-    historyHeader.translatesAutoresizingMaskIntoConstraints = false
-
-    historyScroll.translatesAutoresizingMaskIntoConstraints = false
-    historyScroll.showsHorizontalScrollIndicator = false
-    historyScroll.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-    historyStack.axis = .horizontal
-    historyStack.spacing = 8
-    historyStack.alignment = .center
-    historyStack.translatesAutoresizingMaskIntoConstraints = false
-    historyScroll.addSubview(historyStack)
-
-    view.addSubview(historyHeader)
-    view.addSubview(historyScroll)
-    let height = historyScroll.heightAnchor.constraint(equalToConstant: 0)
-    historyHeight = height
-    let headerHeight = historyHeader.heightAnchor.constraint(equalToConstant: 0)
-    historyHeaderHeight = headerHeight
-    let stackHeight = historyStack.heightAnchor.constraint(equalToConstant: historyContentHeight)
-    historyStackHeightConstraint = stackHeight
-    NSLayoutConstraint.activate([
-      historyHeader.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-      historyHeader.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-      historyHeader.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 4),
-      headerHeight,
-      headerStack.leadingAnchor.constraint(equalTo: historyHeader.leadingAnchor),
-      headerStack.trailingAnchor.constraint(equalTo: historyHeader.trailingAnchor),
-      headerStack.topAnchor.constraint(equalTo: historyHeader.topAnchor),
-      headerStack.bottomAnchor.constraint(equalTo: historyHeader.bottomAnchor),
-      historyScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      historyScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      historyScroll.topAnchor.constraint(equalTo: historyHeader.bottomAnchor),
-      height,
-      historyStack.leadingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.leadingAnchor),
-      historyStack.trailingAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.trailingAnchor),
-      historyStack.topAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.topAnchor),
-      historyStack.bottomAnchor.constraint(equalTo: historyScroll.contentLayoutGuide.bottomAnchor),
-      // C4：内容按**完整高度**摆好（不跟动画中的容器高度走）⇒ 动画期间药丸行不重排、不被压扁。
-      stackHeight,
-      historyToggle.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-    ])
-    historyHeader.isHidden = true
-    historyScroll.isHidden = true
-  }
+  // MARK: - 最近访问（列表 section header）
 
   private func toggleHistory() {
     historyExpanded.toggle()
     TiebaSceneHaptics.fire("toggle")
-    updateHistoryVisibility()
+    refreshHistoryHeader()
   }
 
-  private var historyHeaderTargetHeight: CGFloat {
-    max(44, ceil(historyTitle.font.lineHeight) + 24)
-  }
-
-  private func updateHistoryVisibility() {
-    let show = TiebaPreferenceSnapshot.bool("homePageShowHistoryForum", default: true)
-      && recentForums.isEmpty == false
-    historyHeader.isHidden = show == false
-    historyHeaderHeight?.constant = show ? historyHeaderTargetHeight : 0
-    // C4：容器高度由**一个分数**派生（show && historyExpanded → 1/0），不再写死 34/0 两态。
-    animateHistoryFraction(to: (show && historyExpanded) ? 1 : 0)
-    updateHistoryToggle()
-  }
-
-  private func updateHistoryToggle() {
-    let apply = {
-      var toggle = self.historyToggle.configuration ?? .plain()
-      toggle.image = UIImage(systemName: self.historyExpanded ? "chevron.up" : "chevron.down")
-      toggle.title = self.historyExpanded ? "收起" : "展开"
-      self.historyToggle.configuration = toggle
-    }
-    guard view.window != nil, UIAccessibility.isReduceMotionEnabled == false else {
-      apply()
-      return
-    }
-    UIView.transition(
-      with: historyToggle,
-      duration: TiebaAnimationDuration.stateChange,
-      options: [.transitionCrossDissolve, .allowUserInteraction],
-      animations: apply
-    )
-  }
-
-  /// C4：把 0..1 的分数动画到目标值（逐帧回调走本仓唯一的 CADisplayLink 驱动）。
-  /// 分数是**唯一**输入：容器高度、内容可见性都由它派生 —— 与上游导航栏
-  /// `secondaryContentNodeDisplayFraction` 的四项测量同构。
-  private func animateHistoryFraction(to target: CGFloat) {
-    historyAnimator?.invalidate()
-    historyAnimator = nil
-    let target = min(max(target, 0), 1)
-    guard historyFractionSynced else {
-      historyFractionSynced = true
-      applyHistoryFraction(target)
-      return
-    }
-    guard target != historyFraction else {
-      applyHistoryFraction(target)
-      return
-    }
-    guard UIAccessibility.isReduceMotionEnabled == false else {
-      applyHistoryFraction(target)
-      return
-    }
-    let start = historyFraction
-    historyApparentHeight.beginTransition(to: historyContentHeight)
-    // DisplayLink 只给 0..1 时间进度；这里再映射到仓库既有 close 弹簧阻尼曲线。
-    historyAnimator = TiebaDisplayLinkAnimator(
-      duration: TiebaAnimationDuration.springMass,
-      from: 0,
-      to: 1,
-      update: { [weak self] progress in
-        guard let self else { return }
-        let eased = Self.historyDampedProgress(progress)
-        self.applyHistoryFraction(start + (target - start) * eased)
-      },
-      completion: { [weak self] in
-        guard let self else { return }
-        self.historyAnimator = nil
-        self.applyHistoryFraction(target)
-        self.historyApparentHeight.finishTransition()
-      }
-    )
-  }
-
-  /// 分数 → 额外高度；内容同步做交叉淡入与 3pt 上移，展开/收起都不硬切。
-  private func applyHistoryFraction(_ fraction: CGFloat) {
-    let clamped = min(max(fraction, 0), 1)
-    historyFraction = clamped
-    historyApparentHeight.setLayoutHeight(historyContentHeight)
-    historyApparentHeight.setApparentHeight(historyContentHeight * clamped)
-    historyHeight?.constant = historyApparentHeight.apparentHeight
-    let fade = min(max(clamped / 0.72, 0), 1)
-    let smooth = fade * fade * (3 - 2 * fade)
-    let hidden = clamped <= 0.001
-    historyScroll.isHidden = hidden
-    historyScroll.alpha = hidden ? 0 : smooth
-    historyScroll.transform = CGAffineTransform(translationX: 0, y: hidden ? 3 : (1 - smooth) * 3)
-    view.setNeedsLayout()
-  }
-
-  private static func historyDampedProgress(_ progress: CGFloat) -> CGFloat {
-    let mass = Double(TiebaMotionSpec.Spring.closeMass)
-    let stiffness = Double(TiebaMotionSpec.Spring.closeStiffness)
-    let damping = Double(TiebaMotionSpec.Spring.closeDamping)
-    let zeta = damping / (2 * sqrt(stiffness * mass))
-    let omega0 = sqrt(stiffness / mass)
-    let omegaD = omega0 * sqrt(1 - zeta * zeta)
-    let t = Double(min(max(progress, 0), 1)) * TiebaAnimationDuration.springMass
-    let oscillation = cos(omegaD * t) + (zeta * omega0 / omegaD) * sin(omegaD * t)
-    let value = 1 - exp(-zeta * omega0 * t) * oscillation
-    return CGFloat(min(max(value, 0), 1))
+  /// 最近访问数据/折叠态变化 → 重新配置当前可见 header 并失效布局（高度变了要重排）。
+  private func refreshHistoryHeader() {
+    historyHeaderView?.configure(recentForums: recentForums, expanded: historyExpanded)
+    collectionView.collectionViewLayout.invalidateLayout()
   }
 
   private func loadRecentForums() {
@@ -638,26 +390,11 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
       TiebaPreferenceSnapshot.bool("homePageShowHistoryForum", default: true)
     else {
       recentForums = []
-      updateHistoryVisibility()
+      refreshHistoryHeader()
       return
     }
     recentForums = Self.readRecentForums()
-    rebuildHistoryPills()
-    updateHistoryVisibility()
-  }
-
-  private func rebuildHistoryPills() {
-    historyStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    for forum in recentForums {
-      let control = TiebaHistoryPill()
-      control.configure(name: forum.forumName, avatar: forum.avatar)
-      control.addAction(UIAction { [weak self] _ in
-        TiebaSceneHaptics.fire("press")
-        self?.openForum(forum.forumName)
-      }, for: .touchUpInside)
-      control.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-      historyStack.addArrangedSubview(control)
-    }
+    refreshHistoryHeader()
   }
 
   /// 最近访问只读缓存：写入方每加一行都带新时间戳，(MAX(timestamp), COUNT(*))
@@ -729,7 +466,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     // 外边距 / 行距都是外观档的函数：卡片档 = 16 + 8（卡片浮在分组灰底上），
     // 扁平档 = 0 + 0（**通栏**，行紧贴、由行底发际线分隔）。
     layout.minimumLineSpacing = listLineSpacing
-    layout.minimumInteritemSpacing = 4
+    layout.minimumInteritemSpacing = listColumnSpacing
     layout.sectionInset = UIEdgeInsets(
       top: TiebaListAppearance.isFlat ? 0 : 8,
       left: listHorizontalInset,
@@ -739,11 +476,18 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     collectionView.backgroundColor = .clear
     collectionView.alwaysBounceVertical = true
-    collectionView.contentInsetAdjustmentBehavior = .never
+    // C3：根屏导航栏可见 ⇒ 列表首行让位交给系统安全区（导航栏 + 原生搜索框高度
+    // 会折进 adjustedContentInset），不再手算 safeArea.top + 52 叠两遍。
+    collectionView.contentInsetAdjustmentBehavior = .automatic
     collectionView.decelerationRate = TiebaMotionSpec.Scroll.systemDecelerationRate
     collectionView.delegate = self
     collectionView.register(TiebaHomeForumCell.self, forCellWithReuseIdentifier: TiebaHomeForumCell.reuseID)
     collectionView.register(TiebaHomeStateCell.self, forCellWithReuseIdentifier: TiebaHomeStateCell.reuseID)
+    collectionView.register(
+      TiebaHomeHistoryHeaderView.self,
+      forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
+      withReuseIdentifier: TiebaHomeHistoryHeaderView.reuseID
+    )
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     collectionView.refreshControl = refreshControl
     refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
@@ -770,7 +514,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     NSLayoutConstraint.activate([
       collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      collectionView.topAnchor.constraint(equalTo: historyScroll.bottomAnchor),
+      // 全屏穿透：列表铺到屏幕顶，内容从悬浮顶栏（玻璃件）下滚过。
+      collectionView.topAnchor.constraint(equalTo: view.topAnchor),
       collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     dataSource = UICollectionViewDiffableDataSource<String, String>(
@@ -801,6 +546,23 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
       return cell
     }
     collectionView.dataSource = dataSource
+    // 最近访问 = 第一个可滚 section header（原固定区域 92pt 全部让给内容）。
+    dataSource?.supplementaryViewProvider = { [weak self] collectionView, kind, indexPath in
+      guard kind == UICollectionView.elementKindSectionHeader, let self else { return nil }
+      guard let header = collectionView.dequeueReusableSupplementaryView(
+        ofKind: kind,
+        withReuseIdentifier: TiebaHomeHistoryHeaderView.reuseID,
+        for: indexPath
+      ) as? TiebaHomeHistoryHeaderView else { return nil }
+      header.onToggle = { [weak self] in self?.toggleHistory() }
+      header.onOpenForum = { [weak self] name in
+        TiebaSceneHaptics.fire("press")
+        self?.openForum(name)
+      }
+      header.configure(recentForums: self.recentForums, expanded: self.historyExpanded)
+      self.historyHeaderView = header
+      return header
+    }
     updateLayoutMetrics()
   }
 
@@ -812,7 +574,11 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
       applyListShift(CGPoint(x: origin.x - last.x, y: origin.y - last.y), isExternal: true)
     }
     lastListWindowOrigin = origin
-    let desiredInset = UIEdgeInsets(top: 8, left: 0, bottom: view.safeAreaInsets.bottom + 20, right: 0)
+    // C3：系统栏可见后，顶部让位只有**一个口径** —— 系统安全区。导航栏与原生搜索框
+    // 的高度由 contentInsetAdjustmentBehavior = .automatic 自动折进
+    // adjustedContentInset；这里再手算 safeArea.top + 52 就是叠两遍（首行被推空）。
+    // 只补底部 20pt 呼吸（底部安全区同样由系统自动加）。
+    let desiredInset = UIEdgeInsets(top: 0, left: 0, bottom: 20, right: 0)
     if collectionView.contentInset != desiredInset {
       collectionView.contentInset = desiredInset
     }
@@ -832,9 +598,12 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     layout.invalidateLayout()
   }
 
-  /// 列表左右外边距：卡片档 16（卡片浮在分组灰底上），扁平档 0（通栏）。
-  private var listHorizontalInset: CGFloat { TiebaListAppearance.isFlat ? 0 : 16 }
-  /// 行间距：卡片档 8（卡与卡之间留缝），扁平档 0（行紧贴，由行底发际线分隔）。
+  /// 列表左右外边距：原生 insetGrouped 观感 —— 单列 16（单块大白组 + 发际线 60pt 缩进），
+  /// 双列 12（把省下的 8pt 还给两列吧名）。
+  private var listHorizontalInset: CGFloat { usesSingleColumnLayout ? 16 : 12 }
+  /// 双列列距：8pt（改前 4pt 挤在一起、且按 .fill 半像素算宽会溢出错位）。
+  var listColumnSpacing: CGFloat { usesSingleColumnLayout ? 0 : 8 }
+  /// 行间距：扁平高密度列表行紧贴，由行底发际线分隔。
   private var listLineSpacing: CGFloat { TiebaListAppearance.isFlat ? 0 : 8 }
 
   /// AX 大字号强制单列：两列时名字/关注数没有足够宽度，会互相挤压。
@@ -849,9 +618,12 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     let nameLines: CGFloat = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
     let textHeight = nameLine * nameLines + 2 + metaLine
     if usesSingleColumnLayout {
-      return CGSize(width: available, height: max(62, textHeight + 24))
+      // 单列 52pt 高密度行（34pt 吧徽 + 15pt semibold 吧名 + 12pt 副文），首屏 11–12 个吧。
+      return CGSize(width: available.rounded(.down), height: max(52, textHeight + 16))
     }
-    return CGSize(width: max((available - 4) / 2, 0), height: max(58, textHeight + 20))
+    // 双列：宽度按容器整数拆分（floor 半像素 = 改前 .fill 溢出错位的根因）。
+    let column = max(((available - listColumnSpacing) / 2).rounded(.down), 0)
+    return CGSize(width: column, height: max(52, textHeight + 16))
   }
 
   private func sortedForums() -> [TiebaForumInfo] {
@@ -927,6 +699,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
   private func applyAppearance() {
     view.backgroundColor = .systemBackground
     layout.minimumLineSpacing = listLineSpacing
+    layout.minimumInteritemSpacing = listColumnSpacing
     layout.sectionInset = UIEdgeInsets(
       top: TiebaListAppearance.isFlat ? 0 : 8,
       left: listHorizontalInset,
@@ -1096,7 +869,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     TiebaUserAPI.navigateToOwnProfile()
   }
 
-  private func handleSortTap() {
+  @objc private func handleSortTap() {
     guard isLoggedIn else { return }
     TiebaSceneHaptics.fire("toggle")
     sortMode = sortMode == .level ? .name : .level
@@ -1121,14 +894,12 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     for flight in flights { flight.cancel() }
   }
 
-  /// 签到「进行中 → 结束」这一拍：成功就撒一次彩带（失败/取消/无事可做都不撒）。
+  /// 签到「进行中 → 结束」这一拍：成功给顶栏签到胶囊一次柔光（失败/取消/无事可做都不给）。
   private func handleSignStateChange() {
     let service = TiebaSignService.shared
     let signing = service.isSigning
-    // 逐吧飞行体：签成功一个就飞一个（不等到整轮结束——"动作落地"的兑现感就在这一拍）。
-    if signing {
-      flySignedForums(service)
-    } else if wasSigning {
+    // D2-6：不再放头像飞行体；只保留签到状态机自身（结束一拍给顶栏胶囊微光）。
+    if !signing, wasSigning {
       flownSignForumIds.removeAll()
     }
     defer {
@@ -1141,16 +912,21 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     guard view.window != nil else { return }
     didCelebrateSign = true
     TiebaSceneHaptics.fire("action-success")
-    signConfetti?.removeFromSuperview()
-    let confetti = TiebaConfettiView(frame: view.bounds)
-    confetti.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-    // D3：涟漪从**刚点的那个签到按钮**起波（同一坐标系 = 本页 view）。
-    confetti.rippleOrigin = signButton.convert(
-      CGPoint(x: signButton.bounds.midX, y: signButton.bounds.midY),
-      to: view
-    )
-    view.addSubview(confetti)
-    signConfetti = confetti
+    // D2-6：砍掉 3 秒全屏彩带 / 头像乱飞，签到成功只留顶栏签到胶囊的柔和微光。
+    let glow = UIView(frame: signButton.bounds)
+    glow.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.18)
+    glow.layer.cornerRadius = signButton.bounds.height / 2
+    glow.isUserInteractionEnabled = false
+    signButton.addSubview(glow)
+    UIView.animate(
+      withDuration: 0.9,
+      delay: 0,
+      options: [.allowUserInteraction]
+    ) {
+      glow.alpha = 0
+    } completion: { _ in
+      glow.removeFromSuperview()
+    }
   }
 
   // MARK: - B5 签到飞行体（报告 37 B3/B4/B5/B6）
@@ -1204,7 +980,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
     }
   }
 
-  private func handleSignTap() {
+  @objc private func handleSignTap() {
     guard isLoggedIn else {
       let alert = UIAlertController(title: "提示", message: "签到需要先登录百度账号", preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "去登录", style: .default) { _ in
@@ -1262,5 +1038,20 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable {
       return SortMode(rawValue: raw) ?? .level
     }
     return SortMode(rawValue: TiebaPreferenceSnapshot.string("forumSortMode") ?? "level") ?? .level
+  }
+}
+
+// MARK: - 原生搜索提交（C3）
+
+extension TiebaHomeViewController: UISearchBarDelegate {
+  func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+    let keyword = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    // 先收起搜索态再压页：否则回到本页时键盘 / 取消按钮还挂在栏上。
+    searchController.isActive = false
+    TiebaNavigator.shared.navigate(keyword.isEmpty ? .search() : .search(keyword: keyword))
+  }
+
+  func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+    searchController.isActive = false
   }
 }

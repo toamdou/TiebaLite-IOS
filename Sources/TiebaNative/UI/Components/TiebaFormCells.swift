@@ -44,6 +44,13 @@ final class TiebaFormRowCell: UITableViewCell {
     contentView.backgroundColor = .clear
 
     toggle.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
+    // 菜单展开触觉只在这里注册**一次**：apply() 会在 cell 复用时反复调用，历史上
+    // 每次再 addAction 一遍 ⇒ 一个 cell 被复用 N 次后开一次菜单响 N 声（用户实证的
+    // "复用时反复叠加触觉" bug）。这条与行内容无关，绑在 cell 生命周期上最稳。
+    pickerMenuButton.addAction(
+      UIAction { _ in TiebaSceneHaptics.fire("sheet-present") },
+      for: .menuActionTriggered
+    )
     colorWell.supportsAlpha = false
     colorWell.addTarget(self, action: #selector(colorWellChanged), for: .valueChanged)
 
@@ -94,12 +101,6 @@ final class TiebaFormRowCell: UITableViewCell {
     pickerMenuButton.configuration = pickerConfig
     pickerMenuButton.contentHorizontalAlignment = .trailing
     pickerMenuButton.showsMenuAsPrimaryAction = true
-    // 浮层展开触觉（iOS 14+ 的 menuActionTriggered：只在菜单真的弹出时发）。
-    pickerMenuButton.addAction(
-      UIAction { _ in TiebaSceneHaptics.fire("sheet-present") },
-      for: .menuActionTriggered
-    )
-
     pickerMenuButton.isHidden = true
     pickerMenuButton.isEnabled = true
     colorWell.isHidden = true
@@ -113,7 +114,9 @@ final class TiebaFormRowCell: UITableViewCell {
     var config: UIListContentConfiguration
     switch row.kind {
     case .picker:
-      config = .valueCell()     // 标题 + 尾部当前值（右对齐、基线与标题对齐）
+      // 有副标题时必须走 .subtitleCell()：.valueCell() 没有次行，subtitle 会被静默丢弃
+      //（旧实现就是如此，设置页 picker 的说明行凭空消失）。
+      config = (row.subtitle?.isEmpty == false) ? .subtitleCell() : .valueCell()
     case .link, .toggle, .menu:
       config = .subtitleCell()  // 标题 + 次行说明
     default:
@@ -123,8 +126,9 @@ final class TiebaFormRowCell: UITableViewCell {
     if let icon = row.icon, row.kind != .hero {
       if let iconTint = row.iconTint {
         config.image = Self.squareIconImage(symbol: icon, color: row.disabled ? .systemGray3 : iconTint)
-        config.imageProperties.maximumSize = CGSize(width: 30, height: 30)
-        config.imageProperties.reservedLayoutSize = CGSize(width: 30, height: 30)
+        // 图标槽统一 29×29（与系统设置一致；旧 30×30 是"看着差不多"的调参残留）。
+        config.imageProperties.maximumSize = CGSize(width: 29, height: 29)
+        config.imageProperties.reservedLayoutSize = CGSize(width: 29, height: 29)
       } else {
         // 裸符号（Toggle/Picker/Button 的 systemImage）：随主色染色。
         config.image = UIImage(
@@ -132,9 +136,10 @@ final class TiebaFormRowCell: UITableViewCell {
           withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
         )
         config.imageProperties.tintColor = row.disabled ? disabledColor : emphasized
-        config.imageProperties.maximumSize = CGSize(width: 24, height: 24)
-        // 图槽宽度固定 24：文字起点可算（分隔线对齐），不靠翻视图树量实际 label。
-        config.imageProperties.reservedLayoutSize = CGSize(width: 24, height: 24)
+        config.imageProperties.maximumSize = CGSize(width: 29, height: 29)
+        // 图槽宽度固定 29：与色块行同宽 ⇒ 同组内文字左边缘对齐（不再锯齿状），
+        // 分隔线对齐也可直接算，不靠翻视图树量实际 label。
+        config.imageProperties.reservedLayoutSize = CGSize(width: 29, height: 29)
       }
       hasImage = true
     }
@@ -156,14 +161,12 @@ final class TiebaFormRowCell: UITableViewCell {
 
     // 副标题：ListItem 的 supportingText / Toggle 的子 Text / Button 的说明。
     if row.kind == .link || row.kind == .toggle || row.kind == .button || row.kind == .confirm
-      || row.kind == .menu {
-      config.secondaryText = row.subtitle
-      // ⚠️ 字号必须显式对齐：系统 .subtitleCell 的次行是 subheadline(15)，
-      // 而迁移前 ListItem 的 supportingText 是 SwiftUI 行内默认 body(17)；
-      // Button 的子 Text 在 SwiftUI 里也是行内默认字号（这里跟 body）。
-      config.secondaryTextProperties.font = TiebaSimpleText.uiFont(style: .body)
+      || row.kind == .menu || row.kind == .picker {
+      // 副标题 = footnote(13) + secondaryLabel，**最多 2 行**（iOS 27 高密度目标规范）：
+      // 旧实现是 .body(17) —— 与主标题同号，设置页被撑成一面灰黑文字墙，行高也失控。
+      config.secondaryTextProperties.font = TiebaSimpleText.uiFont(style: .footnote)
       config.secondaryTextProperties.color = row.disabled ? disabledColor : .secondaryLabel
-      config.secondaryTextProperties.numberOfLines = 0
+      config.secondaryTextProperties.numberOfLines = 2
     }
     if row.kind == .text {
       // 颜色规则与 SwiftUI 的 foregroundStyle 一致：JS 给了就用 JS 的，
@@ -187,6 +190,9 @@ final class TiebaFormRowCell: UITableViewCell {
     // ── 附件 / 行形态 ──
     switch row.kind {
     case .link:
+      // 恢复披露箭头：.link 是"还能点进去"的行，没有箭头用户看不出可点（旧实现
+      // accessoryType = .none，设置页的二级入口看起来是死行）。
+      accessoryType = row.disabled ? .none : .disclosureIndicator
       selectionStyle = row.disabled ? .none : .default
 
     case .toggle:
@@ -262,11 +268,17 @@ final class TiebaFormRowCell: UITableViewCell {
   private static func squareIconImage(symbol: String, color: UIColor) -> UIImage? {
     let key = symbol + "|" + TiebaFormListView.hexString(from: color)
     if let cached = iconCache[key] { return cached }
-    let size = CGSize(width: 30, height: 30)
+    // 29×29 + 连续曲率 7pt squircle（iOS 27 设置页图标口径）。UIBezierPath 只有
+    // 圆弧圆角，画不出 continuous；用一层带 cornerCurve 的 CALayer 渲染底片。
+    let size = CGSize(width: 29, height: 29)
+    let tile = UIView(frame: CGRect(origin: .zero, size: size))
+    tile.backgroundColor = color
+    tile.layer.cornerRadius = 7
+    tile.layer.cornerCurve = .continuous
+    tile.layer.masksToBounds = true
     let renderer = UIGraphicsImageRenderer(size: size)
-    let image = renderer.image { _ in
-      color.setFill()
-      UIBezierPath(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 8).fill()
+    let image = renderer.image { context in
+      tile.layer.render(in: context.cgContext)
       guard let glyph = UIImage(
         systemName: symbol,
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)

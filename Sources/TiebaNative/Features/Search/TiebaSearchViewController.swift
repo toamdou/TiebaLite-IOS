@@ -1,5 +1,10 @@
-// 搜索页（原 src/app/search/index.tsx）：系统 UISearchBar + 贴/吧/人分段 +
-// 排序菜单 + 历史/建议 + 结果列表（贴 = 信息流行，吧/人 = 通用行）。
+// 搜索页（原 src/app/search/index.tsx）：原生 UISearchController（搜索栏进
+// navigationItem.searchController，不再用 36pt titleView 自绘框）+「贴/吧/人」放
+// searchBar.scopeButtonTitles + 排序收进导航栏右上角原生 UIMenu。
+// 2026-12 批（style.txt「搜索页」病灶）：旧实现把 TiebaSearchFieldBox 强塞
+// titleView、分段与排序条另占一整行（首屏 186pt、右侧 80% 空白、缺主题刷新）；
+// 现在搜索栏/分段/排序全部由系统导航栏承担，释放 76pt 死带，首屏 ~110pt。
+// 结果列表：贴 = 信息流行，吧/人 = 通用行；历史/建议 + 空态沿用既有视图。
 import UIKit
 
 final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
@@ -20,30 +25,25 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 不要标题：搜索词在搜索框里，顶栏只留返回键 + 搜索栏（用户反馈）。
   /// 空串（而非 nil）= 显式清掉路由表的默认标题。
   var screenTitle: String? { "" }
+  /// 搜索栏由宿主 navigationItem 承载（见 installSearchBar）；同时声明给壳，
+  /// 这样主题切换等路径触发 syncNativeScreenChrome 时会重新落回，不会丢栏。
+  var screenSearchController: UISearchController? { searchController }
+  var screenHidesSearchBarWhenScrolling: Bool { false }
 
-  /// 裸 UISearchBar 挂宿主 navigationItem.titleView（占满返回键与尾随项之间的
-  /// 整条；外观/键盘/清空钮由系统承担），外套 TiebaSearchFieldBox 对齐返回键。
-  /// ⚠️ 不用 UISearchController：iOS 26 的 .integrated 把搜索栏摆到**尾随边**
-  ///（SDK 原文 "on the trailing edge"），顶栏中间空一大片（真机实证）。
-  private let searchBarBox = TiebaSearchFieldBox()
-  private var searchBar: UISearchBar { searchBarBox.searchBar }
-  private let segmented = UISegmentedControl(items: Tab.allCases.map(\.title))
-  private let sortButton = UIButton(type: .system)
-  private let sortRow = UIView()
-  /// 顶栏两行的链式约束（在 viewDidLoad 里建、在 updateChrome 里折叠）。
-  /// 折叠 = 高度与间距一起归零，见 viewDidLoad 的说明。
-  private lazy var segmentTop = segmented.topAnchor.constraint(
-    equalTo: view.safeAreaLayoutGuide.topAnchor,
-    constant: 2
+  /// 原生搜索控制器：搜索栏挂在宿主 navigationItem.searchController 上，
+  /// 「贴 / 吧 / 人」进 searchBar.scopeButtonTitles（系统自带分段 + 动画），
+  /// 排序在导航栏右上角 UIMenu。不再自绘 36pt 搜索框/分段行/排序行。
+  private let searchController = UISearchController(searchResultsController: nil)
+  private var searchBar: UISearchBar { searchController.searchBar }
+  /// 排序按钮（导航栏右上角，原生 UIMenu；仅贴 tab 且已出结果时显示）。
+  private lazy var sortItem = UIBarButtonItem(
+    image: UIImage(systemName: "arrow.up.arrow.down"),
+    style: .plain,
+    target: nil,
+    action: nil
   )
-  /// 收起时给分段控件钉一个 0 高度（required 压得过内在高度 750）；展开时停用，
-  /// 回到系统内在高度。不给展开态写死常量，免得跟着系统尺寸变。
-  private lazy var segmentCollapsed = segmented.heightAnchor.constraint(equalToConstant: 0)
-  private lazy var sortTop = sortRow.topAnchor.constraint(
-    equalTo: segmented.bottomAnchor,
-    constant: 2
-  )
-  private lazy var sortHeight = sortRow.heightAnchor.constraint(equalToConstant: 34)
+  /// 本屏所在宿主（导航壳）：搜索栏与排序按钮都落在它的 navigationItem 上。
+  private weak var host: TiebaRouteHostViewController?
   private let historyView = TiebaSearchHistoryView()
   private let list = TiebaKindListContentView()
   private let stateView = TiebaStateContentView()
@@ -109,40 +109,23 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     // 缺页自愈：页记录/度量被别的屏的整页 LRU 挤掉时用同一页键重推（结果仍在
     // threadHits/forumHits/… 里）。不重推的后果是行取不到内容 → 列表静默留白。
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }
-    segmented.selectedSegmentIndex = Tab.thread.rawValue
-    segmented.addTarget(self, action: #selector(handleTabChange), for: .valueChanged)
-
-    // ⚠️ 顶栏两行的折叠必须靠「高度 + 前后间距一起归零」，不能用竖向栈：裸 isHidden
-    // 不撤销约束会白占约 70pt，而栈在「三个内容区同时隐藏」的那一帧（切 tab 时
-    // stateView 先藏、列表还没 reveal）会把剩余高度全分给分段行，UISegmentedControl
-    // 被拉成整屏椭圆、内容区被挤成 0 高（真机截图实证）。扁平绝对约束没有这个歧义。
-    sortRow.addSubview(sortButton)
-    for subview in [segmented, sortRow, historyView, list, stateView, pill] as [UIView] {
+    for subview in [historyView, list, stateView, pill] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
-    sortButton.translatesAutoresizingMaskIntoConstraints = false
+    // 内容区顶边 = 安全区顶（原生搜索栏已占导航栏，不再有分段/排序两行 76pt 死带）。
     NSLayoutConstraint.activate([
-      segmented.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      segmented.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
-      segmentTop,
-      sortRow.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      sortRow.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      sortTop,
-      sortHeight,
-      sortButton.leadingAnchor.constraint(equalTo: sortRow.leadingAnchor, constant: 16),
-      sortButton.centerYAnchor.constraint(equalTo: sortRow.centerYAnchor),
       historyView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       historyView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      historyView.topAnchor.constraint(equalTo: sortRow.bottomAnchor),
+      historyView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       historyView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      list.topAnchor.constraint(equalTo: sortRow.bottomAnchor),
+      list.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: sortRow.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
@@ -166,12 +149,24 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       pendingWidth = 0
       driver.updateWidth(width)
     }
+    // 排序按钮只在贴 tab 出结果后出现：数据/主题变化后向宿主同步一次顶栏。
+    syncBarItems()
     // 深链带关键词（tiebalite://search?q=…）：出现后直接出结果，不再抢焦点。
     if !initialKeyword.isEmpty, !hasSearched {
       let keyword = initialKeyword
       initialKeyword = ""
       commit(keyword)
     }
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    installSearchBar()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    uninstallSearchBar()
   }
 
   override func viewDidLayoutSubviews() {
@@ -192,27 +187,48 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   // MARK: - 顶部控件
 
-  /// 搜索栏挂宿主 navigationItem.titleView（本屏 chrome = .standard，宿主即栈里那屏）。
+  /// 搜索栏挂宿主 navigationItem.searchController：系统负责键盘/清空钮/取消钮/
+  /// 分段栏（scopeButtonTitles）与导航栏联动，低版本 iOS 17 同样可用。
   private func setupSearchBar() {
-    searchBar.delegate = self
-    searchBar.placeholder = "搜吧、搜贴、搜人"
-    searchBar.returnKeyType = .search
-    searchBar.autocorrectionType = .no
-    searchBar.autocapitalizationType = .none
     guard let host = parent as? TiebaRouteHostViewController else {
       preconditionFailure("搜索页必须挂在 TiebaRouteHostViewController 下")
     }
-    host.navigationItem.titleView = searchBarBox
+    self.host = host
+    searchController.searchBar.delegate = self
+    searchController.searchBar.placeholder = "搜吧、搜贴、搜人"
+    searchController.searchBar.returnKeyType = .search
+    searchController.searchBar.autocorrectionType = .no
+    searchController.searchBar.autocapitalizationType = .none
+    // 「贴 / 吧 / 人」= 系统分段（scope bar），替代旧页自绘 UISegmentedControl。
+    searchController.searchBar.scopeButtonTitles = Tab.allCases.map(\.title)
+    searchController.searchBar.selectedScopeButtonIndex = Tab.thread.rawValue
+    // 结果由本页自己画（searchResultsController = nil），不要系统盖一层遮罩。
+    searchController.obscuresBackgroundDuringPresentation = false
+    // 保留导航栏（返回键）在搜索激活时仍可见，不整条顶栏消失。
+    searchController.hidesNavigationBarDuringPresentation = false
+  }
+
+  /// 搜索栏挂在宿主上：离开本屏（push/切屏/弹面板）时摘掉，回来再挂，避免
+  /// 搜索栏泄漏到别的屏；同时固定 .stacked 放置（iOS 26 默认可能走 integrated），
+  /// 保证搜索栏始终是标题下方整行，而不是被塞进尾随边。
+  private func installSearchBar() {
+    guard let host else { return }
+    host.navigationItem.searchController = searchController
+    host.navigationItem.hidesSearchBarWhenScrolling = false
+    if #available(iOS 16.0, *) {
+      host.navigationItem.preferredSearchBarPlacement = .stacked
+    }
+  }
+
+  private func uninstallSearchBar() {
+    guard let host else { return }
+    if searchController.isActive { searchController.isActive = false }
+    if host.navigationItem.searchController === searchController {
+      host.navigationItem.searchController = nil
+    }
   }
 
   private func setupSortButton() {
-    var config = UIButton.Configuration.plain()
-    config.image = UIImage(systemName: "chevron.down")
-    config.imagePlacement = .trailing
-    config.imagePadding = 4
-    config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
-    sortButton.configuration = config
-    sortButton.showsMenuAsPrimaryAction = true
     rebuildSortMenu()
   }
 
@@ -229,10 +245,31 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
         if !keyword.isEmpty { runSearch(reset: true) }
       }
     }
-    sortButton.menu = UIMenu(children: actions)
-    var config = sortButton.configuration
-    config?.title = options.first { $0.value == order }?.title ?? "按时间"
-    sortButton.configuration = config
+    sortItem.menu = UIMenu(title: "排序", children: actions)
+    sortItem.accessibilityLabel = options.first { $0.value == order }?.title ?? "排序"
+  }
+
+  /// 右上角排序按钮的显示条件（原生 UIMenu 收入导航栏；不占内容区高度）。
+  private var showsSortItem: Bool { hasSearched && activeTab == .thread }
+
+  var screenRightBarItems: [UIBarButtonItem]? {
+    showsSortItem ? [sortItem] : nil
+  }
+
+  /// 数据/选中态变化后向宿主重同步顶栏（搜索栏 + 排序按钮都挂在宿主上）。
+  private func syncBarItems() {
+    host?.syncNativeScreenChrome()
+  }
+
+  /// 主题变化：背景、空态、行色（行字典里的主题色是发布时注入的）一起重刷。
+  func screenThemeDidChange() {
+    view.backgroundColor = TiebaChromeTheme.current.background
+    stateView.isDark = TiebaChromeTheme.current.dark
+    refreshSuggestionDisplay()
+    if hasSearched, !list.isHidden {
+      publish(fresh: true)
+    }
+    syncBarItems()
   }
 
   private var historyViewExpanded = false
@@ -242,15 +279,6 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     // 收起键盘（commit / 滚动列表）立刻回到结果列表。
     let editing = searchBar.isFirstResponder
     let showHistory = !hasSearched || editing
-    let showSegment = hasSearched
-    let showSort = hasSearched && activeTab == .thread
-    segmented.isHidden = !showSegment
-    sortRow.isHidden = !showSort
-    // 高度与间距一起归零才算真收起（内容区是绝对约束，跟着 sortRow 底边走）。
-    segmentTop.constant = showSegment ? 2 : 0
-    segmentCollapsed.isActive = !showSegment
-    sortTop.constant = showSort ? 2 : 0
-    sortHeight.constant = showSort ? 34 : 0
     historyView.isHidden = !showHistory
     if showHistory {
       list.isHidden = true
@@ -262,6 +290,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     } else {
       showList()
     }
+    syncBarItems()
   }
 
   // MARK: - 历史
@@ -337,15 +366,14 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   // MARK: - 搜索
 
-  @objc private func handleTabChange() {
-    guard let next = Tab(rawValue: segmented.selectedSegmentIndex), next != activeTab else { return }
+  /// 切 tab（系统 scope bar 选中项变化）：已搜过的 tab 直接显示自己的桶（零请求），
+  /// 未搜的才发起——与旧页 JS selectTab 同语义。
+  private func handleScopeChange(_ index: Int) {
+    guard let next = Tab(rawValue: index), next != activeTab else { return }
     TiebaSceneHaptics.fire("segment")
     activeTab = next
     updateChrome()
     guard hasSearched, !keyword.isEmpty else { return }
-    // JS selectTab：已搜过的 tab 直接显示自己的桶（零请求），未搜的才发起。
-    // 旧实现按 currentCount 传 silent 重搜 → 列表页仍挂在上一 tab，切过去
-    // 看不到加载态、只看到旧 tab 结果（用户反馈）。
     if searchedTabs.contains(next) {
       showCurrentTabContent()
     } else {
@@ -377,7 +405,10 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     Task { @MainActor in
       history = await TiebaSearchHistory.append(keyword: trimmed, forumId: nil, limit: 20)
     }
-    if trimmed == keyword, hasSearched { return }
+    if trimmed == keyword, hasSearched {
+      updateChrome()
+      return
+    }
     keyword = trimmed
     hasSearched = true
     // 新关键词：三桶全清 + 已搜集合只剩当前 tab（JS commitKeyword 同）。
@@ -445,9 +476,9 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
           let result = try await TiebaSearchAPI.threads(keyword: keyword, page: requestPage, order: order)
           guard seq == requestSeq else { return }
           if reset {
-            threadHits = result.hits
+            threadHits = dedupedThreads(result.hits, excluding: [])
           } else {
-            threadHits.append(contentsOf: result.hits)
+            threadHits.append(contentsOf: dedupedThreads(result.hits, excluding: Set(threadHits.map(\.id))))
           }
           page = requestPage
           hasMore = result.hasMore
@@ -457,11 +488,11 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
         case .forum:
           let hits = try await TiebaSearchAPI.forums(keyword: keyword)
           guard seq == requestSeq else { return }
-          forumHits = hits
+          forumHits = dedupedForums(hits)
         case .user:
           let hits = try await TiebaSearchAPI.users(keyword: keyword)
           guard seq == requestSeq else { return }
-          userHits = hits
+          userHits = dedupedUsers(hits)
         }
         searchedTabs.insert(target)
         // 只有目标 tab 还是当前 tab 才动 UI：切到已缓存 tab 期间到达的响应
@@ -488,6 +519,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       }
       isUserRefresh = false
       list.endRefreshing()
+      syncBarItems()
     }
   }
 
@@ -570,6 +602,27 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
         hits: result.hits, hasMore: result.hasMore
       )
     }
+  }
+
+  /// 结果去重（服务端跨页重复/抖动）：贴按 id、吧按名、人按 uid；空 id 原样保留。
+  private func dedupedThreads(
+    _ hits: [TiebaSearchAPI.ThreadHit], excluding existing: Set<String>
+  ) -> [TiebaSearchAPI.ThreadHit] {
+    var seen = existing
+    return hits.filter { hit in
+      guard !hit.id.isEmpty else { return true }
+      return seen.insert(hit.id).inserted
+    }
+  }
+
+  private func dedupedForums(_ hits: [TiebaSearchAPI.ForumHit]) -> [TiebaSearchAPI.ForumHit] {
+    var seen = Set<String>()
+    return hits.filter { $0.name.isEmpty || seen.insert($0.name).inserted }
+  }
+
+  private func dedupedUsers(_ hits: [TiebaSearchAPI.UserHit]) -> [TiebaSearchAPI.UserHit] {
+    var seen = Set<String>()
+    return hits.filter { $0.uid.isEmpty || seen.insert($0.uid).inserted }
   }
 
   // MARK: - 发布行
@@ -848,15 +901,11 @@ extension TiebaSearchViewController: UISearchBarDelegate {
   }
 
   func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
-    // 裸 UISearchBar 默认不显示取消按钮（只有 UISearchController 才自带）：不打开的话
-    // 下面 searchBarCancelButtonClicked 的「空文本点取消=返回」整段永远不可达。
-    searchBar.showsCancelButton = true
     updateChrome()
     refreshSuggestionDisplay()
   }
 
   func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
-    searchBar.showsCancelButton = false
     updateChrome()
   }
 
@@ -865,8 +914,14 @@ extension TiebaSearchViewController: UISearchBarDelegate {
     commit(searchBar.text ?? "")
   }
 
+  /// 「贴 / 吧 / 人」= 系统 scope bar 的选中项（替代旧页自绘分段行）。
+  func searchBar(_ searchBar: UISearchBar, selectedScopeButtonIndexDidChange selectedScope: Int) {
+    handleScopeChange(selectedScope)
+  }
+
   func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-    searchBar.resignFirstResponder()
+    // 系统搜索控制器的取消既清文本又收起搜索态（scope bar 一并消失）；
+    // 空文本点取消 = 返回上一屏（旧页交互保留）。
     if (searchBar.text ?? "").isEmpty {
       TiebaNavigator.shared.goBack()
       return
@@ -875,5 +930,6 @@ extension TiebaSearchViewController: UISearchBarDelegate {
     suggestTask?.cancel()
     remoteSuggestions = []
     refreshHistory()
+    updateChrome()
   }
 }

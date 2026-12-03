@@ -116,38 +116,73 @@ nonisolated enum TiebaFeedRowLayout {
   // 设计风格统一从这里出：扁平档 = 内容通栏 + 行底 hairline；卡片档 = 白卡浮在
   // 中性页面底上。禁止在行视图里另写一套边距（测量/绘制必须同源）。
   static var cardMarginH: CGFloat { TiebaListAppearance.isFlat ? 0 : 16 }
-  static var cardMarginV: CGFloat { TiebaListAppearance.isFlat ? 0 : 4 }
+  /// 帖间距：扁平档上下各 6pt ⇒ 相邻两帖之间 12pt 呼吸 + 1px 发际线（style.txt §信息流）。
+  static var cardMarginV: CGFloat { TiebaListAppearance.isFlat ? 6 : 4 }
   static var cardPaddingX: CGFloat { TiebaListAppearance.isFlat ? 16 : 12 }
-  static var cardPaddingTop: CGFloat { TiebaListAppearance.isFlat ? 16 : 12 }
-  static var cardPaddingBottom: CGFloat { TiebaListAppearance.isFlat ? 12 : 8 }
+  static var cardPaddingTop: CGFloat { TiebaListAppearance.isFlat ? 12 : 12 }
+  static var cardPaddingBottom: CGFloat { TiebaListAppearance.isFlat ? 10 : 8 }
   /// 行卡面圆角：扁平档没有卡面，自然为 0。
   static var cardRadius: CGFloat { TiebaListAppearance.isFlat ? 0 : 20 }
   /// 扁平档在行底画 1 物理像素 hairline；卡片档靠间距分隔，不画。
   static var drawsRowHairline: Bool { TiebaListAppearance.isFlat }
-  static let avatarSize: CGFloat = 44
-  static let avatarGap: CGFloat = 10
-  static let contentIndent: CGFloat = avatarSize + avatarGap // 54
-  static let contentColumnGap: CGFloat = 6
-  static let contentColumnTopOffset: CGFloat = -6
+  /// 发际线左右缩进：扁平档 1px 分隔线从卡片内边距（16pt）起画，不顶到屏幕边。
+  static let rowHairlineInset: CGFloat = 16
+
+  // ── 媒体圆角（style.txt：图片/视频 10pt 圆角；卡片档必须与卡面同心）──
+  /// 媒体统一圆角常量（A 队列表预取/下采样也引用这一处，避免两套数字）。
+  static let mediaCornerRadius: CGFloat = 10
+  /// 卡片档内图圆角：外圆角 − 卡内边距（同心圆）；扁平档没有外卡面，直接 10。
+  static var cardMediaCornerRadius: CGFloat {
+    TiebaListAppearance.isFlat
+      ? mediaCornerRadius
+      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPaddingX)
+  }
+
+  // ── 头部（紧凑单行：24pt 头像 + 13.5pt 昵称 + 12pt 等宽元信息）──
+  static let avatarSize: CGFloat = 24
+  static let avatarCornerRadius: CGFloat = 12
+  static let avatarGap: CGFloat = 8
+  static let contentIndent: CGFloat = avatarSize + avatarGap // 32
+  /// 帖内块间距（style.txt：帖内 4–6pt）。
+  static let contentColumnGap: CGFloat = 5
+  /// 缩进档正文列从头部之下的起排偏移（flush 档改用 flushContentTopGap）。
+  static let contentColumnTopOffset: CGFloat = 0
+  /// 通栏（flush）卡片的正文列上间距：头部（12 + 24）之下再留 8pt。
+  static let flushContentTopGap: CGFloat = 8
   /// 折叠前先显示的行数（标题最多 2 行 + 摘要其余行 = 2 + 3）。
   /// 上调过一轮（6 → 10 → 5）：原值是 6（摘要 4 行），但用户报「显示字数太少」的真实原因是
   /// 段落截断档把正文塌成一行（见 makeAttributed）；修好之后按用户口径「摘要顶多两三行」定在
   /// 5 = 标题 2 + **摘要 3**，折叠态仍是紧凑一张卡，点「加载更多」原地展开全文。
   static let collapseLines = 5
+  /// 标题 / 摘要默认行数上限（style.txt：标题最多 2 行、摘要 2–3 行）。
+  static let titleMaxLines = 2
+  static let abstractMaxLines = 3
   /// 折叠候选的字数阈值（weightedTextLength：CJK 记 1、其余记 0.5）= 上游 TweetCard 原值，
   /// 不再跟着行数上下调：它的唯一作用是「这么长的正文才值得折」，而 5 行 ≈ 95 字 < 120
   /// ⇒ 超过 5 行的帖子必然同时过阈值，按钮不会白长；比 5 行短的帖子本来就整段显示。
   static let longTextWeightedChars: CGFloat = 120
   static let topTitleMax = 28
-  static let actionRowMinHeight: CGFloat = 32
-  static let actionIconSize: CGFloat = 17
-  static let actionIconGap: CGFloat = 6
+  // ── 底栏（视觉 28pt，热区仍 ≥44pt；左对齐紧凑数字组，分享收右侧）──
+  static let actionRowMinHeight: CGFloat = 28
+  static let actionIconSize: CGFloat = 15
+  static let actionIconGap: CGFloat = 4
+  /// 评论 / 点赞两个数字组之间的间距（style.txt：间距 24pt）。
+  static let actionGroupGap: CGFloat = 24
+  /// 操作栏顶部间距（对齐 TweetCard 的 actionRow.marginTop = 2）。
+  static let actionRowTopGap: CGFloat = 2
   static let quotePadding: CGFloat = 10
   static let quoteGap: CGFloat = 3
   static let chipPadding: CGFloat = 4
   static let chipAvatarSize: CGFloat = 20
   static let chipGap: CGFloat = 8
   static let headerTextGap: CGFloat = 4
+  /// 昵称与元信息之间的统一分隔（style.txt：`· 5小时前 · 广东`）。
+  static let metaSeparator = " · "
+  /// 精 / 置顶微徽章（位图内绘：4pt 微圆角实底，随字号档取行高）。
+  static let microBadgeCornerRadius: CGFloat = 4
+  static let microBadgePaddingH: CGFloat = 5
+  static let microBadgeTextGap: CGFloat = 3
+  static let microBadgeImageScale: CGFloat = 3
   /// 右上角菜单钮（TweetCard styles.closeButton width/height 26）。
   static let menuButtonSize: CGFloat = 26
   static let bannerPaddingH: CGFloat = 16
@@ -182,18 +217,21 @@ nonisolated enum TiebaFeedRowLayout {
     let badge: UIFont
 
     init(fontScale: CGFloat) {
-      displayName = Self.scaled(size: 17, weight: .semibold, style: .headline, scale: fontScale)
-      handle = Self.scaled(size: 13, weight: .regular, style: .footnote, scale: fontScale)
-      time = Self.scaled(size: 13, weight: .regular, style: .footnote, scale: fontScale)
-      ip = Self.scaled(size: 13, weight: .regular, style: .footnote, scale: fontScale)
-      title = Self.scaled(size: 17, weight: .semibold, style: .headline, scale: fontScale)
-      abstract = Self.scaled(size: 15, weight: .regular, style: .subheadline, scale: fontScale)
-      showMore = Self.scaled(size: 15, weight: .semibold, style: .subheadline, scale: fontScale)
-      quoteForum = Self.scaled(size: 13, weight: .semibold, style: .footnote, scale: fontScale)
-      quoteTitle = Self.scaled(size: 15, weight: .semibold, style: .subheadline, scale: fontScale)
-      quoteContent = Self.scaled(size: 15, weight: .regular, style: .subheadline, scale: fontScale)
+      // 字阶（style.txt 信息流）：昵称 13.5 medium、标题 16 semibold/22、摘要 14.5/20、
+      // 作者 13.5、元信息 12 等宽数字。原 17/15 的排版在通栏密度下太松。
+      displayName = Self.scaled(size: 13.5, weight: .medium, style: .subheadline, scale: fontScale)
+      handle = Self.scaled(size: 12, weight: .regular, style: .footnote, scale: fontScale)
+      // 时间 / 吧名 / IP / 计数：等宽数字，滚动时数字宽度恒定不抖。
+      time = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
+      ip = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
+      title = Self.scaled(size: 16, weight: .semibold, style: .headline, scale: fontScale)
+      abstract = Self.scaled(size: 14.5, weight: .regular, style: .subheadline, scale: fontScale)
+      showMore = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
+      quoteForum = Self.scaled(size: 12, weight: .semibold, style: .footnote, scale: fontScale)
+      quoteTitle = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
+      quoteContent = Self.scaled(size: 14, weight: .regular, style: .subheadline, scale: fontScale)
       chipText = Self.scaled(size: 13, weight: .regular, style: .footnote, scale: fontScale)
-      actionText = Self.scaled(size: 13, weight: .medium, style: .footnote, scale: fontScale)
+      actionText = Self.scaledMonospacedDigit(size: 12.5, weight: .medium, style: .footnote, scale: fontScale)
       bannerText = Self.scaled(size: 13, weight: .medium, style: .footnote, scale: fontScale)
       badge = Self.scaled(size: 11, weight: .semibold, style: .caption2, scale: fontScale)
     }
@@ -205,6 +243,18 @@ nonisolated enum TiebaFeedRowLayout {
       scale: CGFloat
     ) -> UIFont {
       let base = UIFont.systemFont(ofSize: size * max(scale, 0.1), weight: weight)
+      return UIFontMetrics(forTextStyle: style).scaledFont(for: base)
+    }
+
+    /// 等宽数字档（时间/吧名/IP/计数）。C 队尚未提供 `TiebaFont.monospacedDigit`
+    /// 便捷入口，这里按同一套 UIFontMetrics 口径局部实现（报告已列为跨域建议）。
+    private static func scaledMonospacedDigit(
+      size: CGFloat,
+      weight: UIFont.Weight,
+      style: UIFont.TextStyle,
+      scale: CGFloat
+    ) -> UIFont {
+      let base = UIFont.monospacedDigitSystemFont(ofSize: size * max(scale, 0.1), weight: weight)
       return UIFontMetrics(forTextStyle: style).scaledFont(for: base)
     }
   }
@@ -222,14 +272,14 @@ nonisolated enum TiebaFeedRowLayout {
     let bannerText: CGFloat
 
     init(fontScale: CGFloat) {
-      subhead = Self.scaled(22, style: .subheadline, scale: fontScale)
-      title = Self.scaled(23, style: .headline, scale: fontScale)
-      abstract = Self.scaled(22, style: .subheadline, scale: fontScale)
-      quoteForum = Self.scaled(18, style: .footnote, scale: fontScale)
-      quoteTitle = Self.scaled(21, style: .subheadline, scale: fontScale)
-      quoteContent = Self.scaled(21, style: .subheadline, scale: fontScale)
+      subhead = Self.scaled(18, style: .subheadline, scale: fontScale)
+      title = Self.scaled(22, style: .headline, scale: fontScale)
+      abstract = Self.scaled(20, style: .subheadline, scale: fontScale)
+      quoteForum = Self.scaled(17, style: .footnote, scale: fontScale)
+      quoteTitle = Self.scaled(20, style: .subheadline, scale: fontScale)
+      quoteContent = Self.scaled(20, style: .subheadline, scale: fontScale)
       chipText = Self.scaled(18, style: .footnote, scale: fontScale)
-      actionText = Self.scaled(18, style: .footnote, scale: fontScale)
+      actionText = Self.scaled(17, style: .footnote, scale: fontScale)
       bannerText = Self.scaled(18, style: .footnote, scale: fontScale)
     }
 
@@ -401,6 +451,85 @@ nonisolated enum TiebaFeedRowLayout {
         .paragraphStyle: paragraph,
       ]
     )
+  }
+
+  // MARK: - 微徽章（精 / 置顶：位图内绘 4pt 微圆角实底）
+
+  /// 徽章位图缓存（键 = 文案 + 解析后颜色 + 字号/行高）。测量在后台、绘制在主线程，
+  /// 因此用锁保护；位图与属性串都不可变，取用安全。
+  private static let microBadgeLock = NSLock()
+  nonisolated(unsafe) private static var microBadgeCache: [String: NSAttributedString] = [:]
+
+  /// 「精品」等文字徽章：先烘成 4pt 微圆角实底位图，再作为 NSTextAttachment 塞进
+  /// 属性串——画布（TiebaFeedGraphics 的 `attributed.draw`）按普通字形绘制，不新增
+  /// 视图、不触发离屏阴影，TiebaFeedBitmapBaker 零改动（style.txt 第 8 条）。
+  ///
+  /// 宽高只由文案/字号/行高决定、与颜色无关：测量期用占位色定宽，绘制期按当前色板
+  /// 取同尺寸徽章 ⇒ 换主题不改变排版（只是重取一张位图）。
+  static func microBadge(
+    text: String,
+    color: UIColor,
+    font: UIFont,
+    lineHeight: CGFloat
+  ) -> NSAttributedString {
+    let resolved = color.resolvedColor(with: UITraitCollection.current)
+    var red: CGFloat = 0
+    var green: CGFloat = 0
+    var blue: CGFloat = 0
+    var alpha: CGFloat = 0
+    _ = resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+    // 徽章高 = 行高 − 6（贴住文字行盒、不撑破行高）；文字 11pt semibold 白色。
+    let badgeHeight = max(lineHeight - 6, 12)
+    let badgeFont = UIFont.systemFont(ofSize: min(max(badgeHeight - 5, 9), 11), weight: .semibold)
+    let textWidth = ceil(TiebaRowText.singleLineWidth(text, font: badgeFont))
+    let badgeWidth = ceil(textWidth + microBadgePaddingH * 2)
+    let key = "\(text)|\(badgeWidth)x\(badgeHeight)|\(UInt32(red * 255))-\(UInt32(green * 255))-\(UInt32(blue * 255))-\(UInt32(alpha * 255))"
+
+    return microBadgeLock.withLock {
+      if let cached = microBadgeCache[key] { return cached }
+      let format = UIGraphicsImageRendererFormat()
+      format.opaque = false
+      format.scale = microBadgeImageScale
+      let renderer = UIGraphicsImageRenderer(
+        size: CGSize(width: badgeWidth, height: badgeHeight),
+        format: format
+      )
+      let image = renderer.image { context in
+        let rect = CGRect(x: 0, y: 0, width: badgeWidth, height: badgeHeight)
+        let path = UIBezierPath(roundedRect: rect, cornerRadius: microBadgeCornerRadius)
+        resolved.setFill()
+        context.cgContext.addPath(path.cgPath)
+        context.cgContext.fillPath()
+        let attributed = NSAttributedString(
+          string: text,
+          attributes: [
+            .font: badgeFont,
+            .foregroundColor: UIColor.white,
+          ]
+        )
+        let textSize = attributed.size()
+        attributed.draw(
+          at: CGPoint(
+            x: (badgeWidth - textSize.width) / 2,
+            y: (badgeHeight - textSize.height) / 2
+          )
+        )
+      }
+      let attachment = NSTextAttachment()
+      attachment.image = image
+      // 以行盒基线为基准微调：capHeight 居中口径（徽章放低一点，与 16pt 标题
+      // 的 x-height 居中，而不是贴着行盒顶）。
+      attachment.bounds = CGRect(
+        x: 0,
+        y: (font.capHeight - badgeHeight) / 2,
+        width: badgeWidth,
+        height: badgeHeight
+      )
+      let attributed = NSAttributedString(attachment: attachment)
+      microBadgeCache[key] = attributed
+      if microBadgeCache.count > 64 { microBadgeCache.removeAll() }
+      return attributed
+    }
   }
 
   /// 帧计划（纯算术）。测量期用它算总高，绘制期用它摆子视图 —— 同一函数，
@@ -577,7 +706,7 @@ nonisolated enum TiebaFeedRowLayout {
     // 单行头部的 -6pt 上提（那是给"缩进到名字列"的正文用的视觉对齐，flush 之后
     // 标题会顶到头像底边上，issue #16 反馈"标题完全贴着头像下边缘"）。flush 行
     // 统一按「头部实际高度与头像底边取大 + 12pt」起排。
-    let flushContentTopGap: CGFloat = 11
+    let flushContentTopGap = TiebaFeedRowLayout.flushContentTopGap
     var cursor: CGFloat
     if blocks.flushContent {
       let headerBottom = headerTop + max(headerHeight, TiebaFeedRowLayout.avatarSize, stackedContentHeight)
@@ -732,36 +861,44 @@ nonisolated enum TiebaFeedRowLayout {
     var actionIconFrames: [CGRect] = []
     var actionLabelFrames: [CGRect] = []
     if let actionHeight = blocks.actionHeight {
-      // 视觉仍用测量出的 actionHeight；命中/UIControl 框抬到 44pt。
+      // 视觉 28pt（style.txt：底栏从 ~40pt 压到 28pt 视觉高），热区仍抬到 44pt：
+      // 热区上下各外扩，压进帖底留白（行高按视觉高结算，44pt 触摸区不撑高行）。
       let hitHeight = max(actionHeight, 44)
-      let y = nextChildY() + 2 // actionRow.marginTop: 2（叠加 contentCol gap）
-      actionRowFrame = CGRect(x: contentX, y: y, width: contentW, height: hitHeight)
-      let buttonWidth = contentW / 3
+      let visualTop = nextChildY() + actionRowTopGap
+      let hitTop = visualTop - (hitHeight - actionHeight) / 2
+      actionRowFrame = CGRect(x: contentX, y: hitTop, width: contentW, height: hitHeight)
       let textWidths = [blocks.replyWidth, blocks.shareWidth, blocks.likeWidth]
+      func pairWidth(_ index: Int) -> CGFloat {
+        actionIconSize + actionIconGap + textWidths[index]
+      }
+      // 帧数组顺序保持 [回复, 分享, 点赞]（列表侧按序号分发命中，不能重排）；
+      // 视觉位置按 style.txt：评论/点赞靠左成组（组间 24pt），分享收到右端。
+      let replyX = contentX
+      let likeX = replyX + pairWidth(0) + actionGroupGap
+      let shareX = max(contentX + contentW - pairWidth(1), likeX + pairWidth(2) + actionGroupGap)
+      let xs = [replyX, shareX, likeX]
       for i in 0..<3 {
-        let button = CGRect(
-          x: contentX + buttonWidth * CGFloat(i),
-          y: y,
-          width: buttonWidth,
+        let iconX = xs[i]
+        actionButtonFrames.append(CGRect(
+          x: iconX,
+          y: hitTop,
+          width: max(pairWidth(i), 1),
           height: hitHeight
-        )
-        actionButtonFrames.append(button)
-        let pairWidth = actionIconSize + actionIconGap + textWidths[i]
-        let startX = button.minX + (button.width - pairWidth) / 2
+        ))
         actionIconFrames.append(CGRect(
-          x: startX,
-          y: button.midY - actionIconSize / 2,
+          x: iconX,
+          y: visualTop + (actionHeight - actionIconSize) / 2,
           width: actionIconSize,
           height: actionIconSize
         ))
         actionLabelFrames.append(CGRect(
-          x: startX + actionIconSize + actionIconGap,
-          y: button.midY - actionHeight / 2,
+          x: iconX + actionIconSize + actionIconGap,
+          y: visualTop,
           width: textWidths[i],
           height: actionHeight
         ))
       }
-      cursor += hitHeight + 2
+      cursor += actionHeight + actionRowTopGap
     }
 
     let cardHeight = cursor + cardPaddingBottom - cardY

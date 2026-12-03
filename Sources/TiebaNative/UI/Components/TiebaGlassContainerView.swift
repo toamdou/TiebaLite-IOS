@@ -122,15 +122,24 @@ extension TiebaGlassContainerView {
     // 旧观感，同 TiebaUpdateDialogViewController/TiebaSignService 的 17 配方）；
     // 旧系统的 effect 没有 tintColor 入口，tint 改落在 contentView 底色上——
     // 调用点拿到的仍是"带色的一层材质"，子视图挂载点（contentView）也不变。
+    // 降低透明度开启时不再走玻璃：系统会替我们降级，但叠了 tint 的玻璃降级后
+    // 仍可能半透（文字对比度不够）。直接给一层实心底色才是 W3C/Apple HIG 的正确回退。
+    if UIAccessibility.isReduceTransparencyEnabled {
+      let view = UIVisualEffectView(effect: nil)
+      view.contentView.backgroundColor = tint ?? .secondarySystemBackground
+      return view
+    }
     if #available(iOS 26.0, *) {
+      // 原生液态玻璃：材质(.regular/.clear) + tintColor 染色就够了。
+      // 旧实现另叠 0.5pt 白描边 + 乳白 tint 两层「手绘高光」——和系统玻璃自带的
+      // 边缘折射/内阴影三重叠加，观感变成「磨砂塑料卡片」，正是报告里被点名的
+      // "双层叠加"。现在只保留系统这一层；阴影由调用方按需 applySoftShadow 给一层。
       let effect = UIGlassEffect(style: clear ? .clear : .regular)
       if let tint { effect.tintColor = tint }
-      let view = UIVisualEffectView(effect: effect)
-      // 极细的白色反光边：不是内容分隔线，而是玻璃与背景之间的一层高光。
-      // 深色/浅色都用低透明度白色，避免把玻璃重新画成实心卡片。
-      view.layer.borderWidth = 0.5
-      view.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
-      return view
+      // 系统交互反馈：触摸时玻璃自身会做光学响应（与手指位置相关），
+      // 不再需要 TiebaGlassTouchEffect 那套 20pt 橡胶拉伸模拟。
+      effect.isInteractive = true
+      return UIVisualEffectView(effect: effect)
     }
     let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
     if let tint { view.contentView.backgroundColor = tint }
@@ -145,24 +154,16 @@ extension TiebaGlassContainerView {
 /// 叠在内容之上，靠阴影和边缘高光分层。这里把这条观感收敛成两个工具函数，
 /// 全仓需要"浮起来的按钮/胶囊/背板"都走这里，不要再各写一遍 material + shadow。
 extension TiebaGlassContainerView {
-  /// 白底玻璃的 tint：亮色是偏白的雾面，暗色是低透明白（纯白在暗色下会像实心块）。
-  static let lightGlassTint = UIColor { trait in
-    if trait.accessibilityContrast == .high {
-      return trait.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.16)
-        : UIColor.white.withAlphaComponent(0.88)
-    }
-    return trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.10)
-      : UIColor.white.withAlphaComponent(0.72)
-  }
-
   /// 白底玻璃面（圆角 + 连续曲率 + 裁剪）。放进带阴影的宿主视图里使用。
+  ///
+  /// 不再自带「乳白 tint」：`UIColor.white.withAlphaComponent(0.72)` 这种硬编码白会把
+  /// UIGlassEffect 自身的折射/反射洗掉（玻璃叠白漆 = 磨砂塑料板）。系统 `.regular`
+  /// 材质本身就有浅色底，需要染色时由调用方显式传 tint。
   static func makeLightGlassSurface(
     cornerRadius: CGFloat,
     tint: UIColor? = nil
   ) -> UIVisualEffectView {
-    let view = makeEffect(tint: tint ?? lightGlassTint, clear: true)
+    let view = makeEffect(tint: tint, clear: true)
     view.isUserInteractionEnabled = false
     view.layer.cornerRadius = cornerRadius
     view.layer.cornerCurve = .continuous

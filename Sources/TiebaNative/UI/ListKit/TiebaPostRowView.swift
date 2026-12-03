@@ -114,8 +114,17 @@ final class TiebaPostRowView: UIView {
   private let subPostsMoreLabel = UILabel()
   private let toolbarView = UIView()
   private let toolbarReplyLabel = UILabel()
-  private let seeLzButton = TiebaPostPillButton(type: .system)
-  private let sortButton = TiebaPostPillButton(type: .system)
+  /// 只看楼主 / 排序 = 仅主贴 masthead 使用的两只玻璃胶囊（E7）：回复行不建、不挂，
+  /// 首次进入 hero 行时才装配 —— 每屏几十个回复 Cell 不再各预建两只玻璃按钮。
+  private lazy var seeLzButton = TiebaPostPillButton(type: .system)
+  private lazy var sortButton = TiebaPostPillButton(type: .system)
+  private var toolbarPillsInstalled = false
+  /// 回复行底部发丝线（E2：1px，`contentX … 屏宽-16`；父楼用色阶带分层，不画）。
+  private let hairlineView = UIView()
+  /// 父楼「展开全文」：父楼默认 5 行，放不下时出现；点击原地重建父楼模型（不 push 新页）。
+  private let contextExpandButton = UIButton(type: .system)
+  /// 父楼展开回调：Subposts 页接管，用 `expandedContext()` 重建父楼并重贴。
+  var onExpandContext: (() -> Void)?
 
   private var model: TiebaPostRowModel?
   private var palette: TiebaFeedRowPalette = .default
@@ -131,12 +140,21 @@ final class TiebaPostRowView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    isOpaque = false
-    backgroundColor = .clear
+    // [Alpha 混合] 扁平档楼层面铺满不透明系统底（省掉整层 alpha 混合）；卡片档
+    // 楼层面保持透明，页底（grouped 灰）要透出来。改档时行实例会被重配复用，
+    // 由列表容器统一重刷 + prepareForReuse 兜底（见 applyFlatSurface）。
+    applyFlatSurface()
     clipsToBounds = true
     buildSubviews()
+    // E7：正文链接的 VoiceOver 树只在旁白开启时构建；开关切换时补建/清空一次。
+    // 通知改由列表容器统一监听后分发到在屏行（此前每个楼层各挂一条 observer，
+    // 预取/复用的行也各自占一次主队列回调）。
     // 正文 layout 已是不可变快照；绘制移到后台，主线程只贴 layer.contents。
     textNode.layer.drawsAsynchronously = true
+    // 楼中楼预览同样吃测量期 layout（E1/P0-4）：绘制也丢到后台，滚动时不再阻塞主线程。
+    for node in subPostTextNodes {
+      node.layer.drawsAsynchronously = true
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -170,14 +188,27 @@ final class TiebaPostRowView: UIView {
       applyPalette(model.palette)
     }
     let plan = model.plan
-    // hero 的柔和 elevation 需要越过行边界一点点；回复仍严格裁切，避免线程串层。
+    // 主贴卡（hero 角色）的柔和 elevation 需要越过行边界一点点；回复仍严格裁切，避免线程串层。
     clipsToBounds = plan.role != .hero
 
-    // 进帖转场的目标端配对（只有主贴卡带 id）：首包落地后这张卡接替占位卡，
-    // 没有它的话"返回上一级"的缩回动画就找不到目标（见 TiebaHeroTransition）。
-    TiebaHeroTransition.mark(cardView, threadId: model.heroThreadId ?? "")
     cardView.frame = plan.cardFrame
     applyPostRowSurface()
+    // E2 楼层发丝线：几何由 plan 给（reply 行才有），颜色走系统 separator 的极淡描边。
+    hairlineView.isHidden = plan.hairlineFrame == nil
+    if let hairlineFrame = plan.hairlineFrame {
+      hairlineView.frame = hairlineFrame
+      hairlineView.backgroundColor = .separator
+    }
+    // E6 父楼「展开全文」：5 行放不下时才出现，右侧对齐。
+    // 没有接 onExpandContext 的宿主（例如帖子页/未接线的父楼）不显示按钮，避免出现点了没反应的死按钮。
+    contextExpandButton.isHidden = plan.contextExpandFrame == nil || onExpandContext == nil
+    if let expandFrame = plan.contextExpandFrame {
+      contextExpandButton.frame = expandFrame
+      contextExpandButton.setTitleColor(model.palette.primary, for: .normal)
+      contextExpandButton.titleLabel?.font = TiebaPostRowLayout.actionFont
+      contextExpandButton.accessibilityLabel = "展开全文"
+      contextExpandButton.accessibilityHint = "展开被截断的父楼正文"
+    }
     let isHotReply = plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20
     avatarControl.frame = plan.avatarFrame
     titleLabel.isHidden = plan.titleFrame == nil
@@ -252,26 +283,28 @@ final class TiebaPostRowView: UIView {
       // 它本身就是信息（一眼分辨老吧友/新号），不能跟着主题走。
       let levelTint = model.levelColor ?? model.palette.text
       levelLabel.textColor = levelTint
-      levelLabel.backgroundColor = levelTint.withAlphaComponent(0.25)
+      levelLabel.backgroundColor = levelTint.withAlphaComponent(0.12)
     }
     lzLabel.isHidden = plan.lzFrame == nil
     if let frame = plan.lzFrame {
       lzLabel.frame = frame
       lzLabel.textColor = model.palette.primary
-      lzLabel.backgroundColor = model.palette.primary.withAlphaComponent(0.10)
+      lzLabel.backgroundColor = model.palette.primary.withAlphaComponent(0.12)
     }
     floorLabel.isHidden = plan.floorFrame == nil
     if let frame = plan.floorFrame {
       floorLabel.frame = frame
-      floorLabel.text = "\(model.post.floor)楼"
-      floorLabel.textColor = model.palette.text
-      floorLabel.backgroundColor = .tertiarySystemFill
+      // E4：楼层号去灰底胶囊，改成纯文本「#3」+ 等宽数字 12pt；颜色 tertiaryLabel。
+      floorLabel.text = "#\(model.post.floor)"
+      floorLabel.textColor = .tertiaryLabel
+      floorLabel.backgroundColor = .clear
+      floorLabel.font = TiebaPostRowLayout.floorFont
       floorLabel.accessibilityLabel = "第\(model.post.floor)楼"
     }
     hotLabel.isHidden = plan.hotFrame == nil
     if let frame = plan.hotFrame {
       hotLabel.frame = frame
-      hotLabel.textColor = model.palette.text
+      hotLabel.textColor = .secondaryLabel
       hotLabel.backgroundColor = .tertiarySystemFill
       hotLabel.accessibilityLabel = "高赞回复"
     }
@@ -318,20 +351,28 @@ final class TiebaPostRowView: UIView {
     textNode.isHidden = plan.textFrame == nil
     if let frame = plan.textFrame {
       textNode.frame = frame
-      assignedText = model.contentText
+      let currentText = model.contentText
+      assignedText = currentText
       textNode.lineSpacing = plan.contentLineSpacing
       textNode.maximumNumberOfLines = plan.contentMaxLines
-      textNode.attributedText = model.contentText
+      textNode.attributedText = currentText
       // 测量期已有一份完整 CoreText layout：宽度/文本一致就只贴结果，滚动中不再重排。
+      // E7：文本是否仍是同一份先比**指针**（未升级的富文本与 plan 里存的是同一个对象），
+      // 指针不同才退化成 isEqual 深比较 —— 长贴正文上每行跑一次全串比较是可测的主线程开销。
       if let layout = model.plan.contentLayout,
         abs(layout.constrainedSize.width - frame.width) < 0.5,
-        let text = model.contentText,
-        layout.attributedString?.isEqual(to: text) == true
+        let text = currentText
       {
-        textNode.apply(cachedLayout: layout)
+        let cachedMatchesText = layout.attributedString === text
+          || layout.attributedString?.isEqual(to: text) == true
+        if cachedMatchesText {
+          textNode.apply(cachedLayout: layout)
+        } else {
+          // 兜底：宽度变化或表情升级后文本变了，才重新排版。
+          // 约束高度不参与行数判定：行数只看 maximumNumberOfLines（0 = 不限行），与 measureBody 同口径。
+          _ = textNode.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
+        }
       } else {
-        // 兜底：宽度变化或表情升级后文本变了，才重新排版。
-        // 约束高度不参与行数判定：行数只看 maximumNumberOfLines（0 = 不限行），与 measureBody 同口径。
         _ = textNode.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
       }
       installTextAccessibility()
@@ -384,9 +425,9 @@ final class TiebaPostRowView: UIView {
     subPostsBox.backgroundColor = TiebaAccessibleColors.nestedSurface
     subPostsBox.layer.borderWidth = 0
     subPostsBox.layer.borderColor = UIColor.clear.cgColor
-    floorLabel.textColor = palette.text
-    floorLabel.backgroundColor = .tertiarySystemFill
-    hotLabel.textColor = palette.text
+    floorLabel.textColor = .tertiaryLabel
+    floorLabel.backgroundColor = .clear
+    hotLabel.textColor = .secondaryLabel
     hotLabel.backgroundColor = .tertiarySystemFill
     applyPostRowSurface()
     // 楼中楼正文颜色同样烘在 attributed 里（palette.text），与主贴正文一致。
@@ -396,8 +437,10 @@ final class TiebaPostRowView: UIView {
     toolbarView.layer.borderWidth = 0
     toolbarView.layer.borderColor = UIColor.clear.cgColor
     toolbarReplyLabel.textColor = palette.text
-    seeLzButton.tintColor = palette.primary
-    sortButton.tintColor = palette.primary
+    if toolbarPillsInstalled {
+      seeLzButton.tintColor = palette.primary
+      sortButton.tintColor = palette.primary
+    }
     updateToolbarPills(observeState: false)
     videoView?.applyPalette(palette)
     audioView?.applyPalette(palette)
@@ -405,6 +448,27 @@ final class TiebaPostRowView: UIView {
 
   /// 帖子内部固定扁平：主贴、父楼摘要、楼层回复共用同一条纯内容表面。
   /// 首次配置和换主题都走这里，避免两份 role switch 漂移。
+  /// [Alpha 混合] 楼主行（固定扁平）按当前外观档设楼层底色与不透明声明。
+  /// 卡面 cardView 恒为 clear（applyPostRowSurface），因此只声明行自身不透明，
+  /// 不碰 cardView.isOpaque（透明底 + opaque 是无效声明）。
+  private func applyFlatSurface() {
+    let flat = TiebaListAppearance.isFlat
+    isOpaque = flat
+    backgroundColor = flat ? .systemBackground : .clear
+  }
+
+  /// 外观档（卡片 ↔ 扁平）切换后由列表容器对在屏行调用（行实例重配复用，
+  /// isOpaque / 行底色不会自动回退）。
+  func refreshFlatSurface() {
+    applyFlatSurface()
+  }
+
+  /// VoiceOver 开关后按新开关状态补建/清空正文链接树（此前由每行自己的
+  /// 通知触发，现由列表容器统一分发）。
+  func refreshForVoiceOverStatusChange() {
+    voiceOverStatusDidChange()
+  }
+
   private func applyPostRowSurface() {
     cardView.backgroundColor = .clear
     cardView.layer.cornerRadius = 0
@@ -415,6 +479,8 @@ final class TiebaPostRowView: UIView {
   }
 
   func prepareForReuse() {
+    // 复用楼层可能跨越了外观档切换：先按当前档刷不透明声明。
+    applyFlatSurface()
     // 复用复位契约（TiebaEntrance 文件头）：只清自持状态、不清 layer 上的在途入场动画，
     // 首屏入场未播完就滚动时，from 值（opacity 0 / y+12）会压住复用后的新楼层。
     TiebaEntrance.cancel(on: self)
@@ -424,7 +490,8 @@ final class TiebaPostRowView: UIView {
     observedLikeText = ""
     observedToolbarSeeLz = nil
     observedToolbarSort = nil
-    let pressControls: [UIControl] = [menuButton, likeControl, subPostsControl, seeLzButton, sortButton]
+    var pressControls: [UIControl] = [menuButton, likeControl, subPostsControl]
+    if toolbarPillsInstalled { pressControls += [seeLzButton, sortButton] }
     for control in pressControls {
       TiebaInteractiveMotion.reset(control)
     }
@@ -467,7 +534,8 @@ final class TiebaPostRowView: UIView {
     videoView = nil
     audioView = nil
     imageBadge.isHidden = true
-    self.hideGifBadges()
+    // E7：清空 GIF 角标字典（旧版只 isHidden，复用 N 张图后字典里堆满已换行的角标 label）。
+    removeGifBadges()
   }
 
   /// 首屏入场：hero 与 conversation 回复用同一套 timing/key，但 hero 位移更大、
@@ -529,7 +597,8 @@ final class TiebaPostRowView: UIView {
     addSubview(metaLabel)
     for label in [levelLabel, lzLabel, floorLabel, hotLabel] {
       label.textAlignment = .center
-      label.layer.cornerRadius = 4
+      // E4：徽标从 4pt 生硬小方框改 micro 6pt 圆角（C 队 Radius.micro 落地前的本地口径）。
+      label.layer.cornerRadius = TiebaPostRowLayout.badgeRadius
       label.layer.cornerCurve = .continuous
       label.clipsToBounds = true
       addSubview(label)
@@ -537,7 +606,9 @@ final class TiebaPostRowView: UIView {
     levelLabel.font = TiebaPostRowLayout.badgeFont
     lzLabel.font = TiebaPostRowLayout.lzFont
     lzLabel.text = "楼主"
-    floorLabel.font = TiebaPostRowLayout.lzFont
+    // 楼层号已改成纯文本（等宽数字、无底色），圆角与底色都不再需要。
+    floorLabel.font = TiebaPostRowLayout.floorFont
+    floorLabel.layer.cornerRadius = 0
     floorLabel.isHidden = true
     hotLabel.font = TiebaPostRowLayout.lzFont
     hotLabel.text = "高赞"
@@ -663,6 +734,22 @@ final class TiebaPostRowView: UIView {
     subPostsBox.layer.cornerRadius = TiebaPostRowLayout.subPostBoxRadius
     subPostsBox.layer.cornerCurve = .continuous
     addSubview(subPostsBox)
+    // 行底发丝线：挂在行视图最上层，几何由 plan 给（reply 才有）。
+    hairlineView.isUserInteractionEnabled = false
+    hairlineView.backgroundColor = .separator
+    hairlineView.isHidden = true
+    addSubview(hairlineView)
+    // 父楼「展开全文」：贴右对齐的小按钮（只在父楼 5 行放不下时出现）。
+    contextExpandButton.setTitle("展开全文", for: .normal)
+    contextExpandButton.titleLabel?.font = TiebaPostRowLayout.actionFont
+    contextExpandButton.contentHorizontalAlignment = .right
+    contextExpandButton.isHidden = true
+    contextExpandButton.addTarget(
+      self,
+      action: #selector(handleContextExpand),
+      for: .touchUpInside
+    )
+    addSubview(contextExpandButton)
     addSubview(subPostsControl)
     for _ in 0..<3 {
       let text = TiebaImmediateTextNode()
@@ -687,21 +774,14 @@ final class TiebaPostRowView: UIView {
     // toolbarSortFrame 都是行坐标，挂进 toolbarView 会再叠一次 toolbarFrame 的
     // 偏移（整条只剩空底，用户实证"只看楼主那一行显示不出来"）。
     addSubview(toolbarReplyLabel)
-    seeLzButton.titleLabel?.font = TiebaPostRowLayout.pillFont
-    seeLzButton.layer.cornerCurve = .continuous
-    seeLzButton.addTarget(self, action: #selector(handleToggleSeeLz), for: .touchUpInside)
-    sortButton.titleLabel?.font = TiebaPostRowLayout.pillFont
-    sortButton.layer.cornerCurve = .continuous
-    // 排序药丸 = 菜单按钮：点一下弹三档直接选，不再"点好几次"循环（菜单在
-    // updateToolbarPills 里按当前档位重建）。
-    sortButton.showsMenuAsPrimaryAction = true
-    addSubview(seeLzButton)
-    addSubview(sortButton)
     installPressFeedback()
     installPointerInteractions()
   }
 
+  /// E7 指针门前置：UIPointerInteraction 只对 iPad 有语义；iPhone 上不建交互对象，
+  /// 免得每行（含六七个控件）都挂一份永不生效的 delegate。
   private func installPointerInteractions() {
+    guard UIDevice.current.userInterfaceIdiom == .pad else { return }
     pointerInteractions.append(TiebaPointerInteraction(
       view: likeControl,
       customInteractionView: likeIcon,
@@ -712,16 +792,41 @@ final class TiebaPostRowView: UIView {
       customInteractionView: subPostsBox,
       style: .default
     ))
-    let hoverControls: [UIView] = [menuButton, seeLzButton, sortButton]
-    for control in hoverControls {
+    installHoverPointerInteractions(for: [menuButton])
+  }
+
+  private func installHoverPointerInteractions(for controls: [UIView]) {
+    guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+    for control in controls {
       pointerInteractions.append(TiebaPointerInteraction(view: control, style: .default))
     }
+  }
+
+  /// E7：两只仅主贴用的玻璃胶囊延后到真正出现 toolbar 的行再装配（回复行完全不建）。
+  private func installToolbarPillsIfNeeded() {
+    guard !toolbarPillsInstalled else { return }
+    toolbarPillsInstalled = true
+    seeLzButton.titleLabel?.font = TiebaPostRowLayout.pillFont
+    seeLzButton.layer.cornerCurve = .continuous
+    seeLzButton.addTarget(self, action: #selector(handleToggleSeeLz), for: .touchUpInside)
+    sortButton.titleLabel?.font = TiebaPostRowLayout.pillFont
+    sortButton.layer.cornerCurve = .continuous
+    // 排序药丸 = 菜单按钮：点一下弹三档直接选，不再"点好几次"循环（菜单在
+    // updateToolbarPills 里按当前档位重建）。
+    sortButton.showsMenuAsPrimaryAction = true
+    addSubview(seeLzButton)
+    addSubview(sortButton)
+    attachPressFeedback(to: [seeLzButton, sortButton])
+    installHoverPointerInteractions(for: [seeLzButton, sortButton])
   }
 
   /// 行内可点击件统一“按下 0.94、松手弹簧收口”。只挂 UIControl 触摸事件，
   /// 不参与滚动路径，也不在 apply/layout 里创建动画。
   private func installPressFeedback() {
-    let controls: [UIControl] = [likeControl, subPostsControl, menuButton, seeLzButton, sortButton]
+    attachPressFeedback(to: [likeControl, subPostsControl, menuButton])
+  }
+
+  private func attachPressFeedback(to controls: [UIControl]) {
     for control in controls {
       control.addTarget(self, action: #selector(handlePressDown(_:)), for: [.touchDown, .touchDragEnter])
       control.addTarget(
@@ -740,11 +845,14 @@ final class TiebaPostRowView: UIView {
       let view = TiebaForumAvatarView(size: frame.width)
       insertSubview(view, belowSubview: avatarControl)
       avatarView = view
-      avatarPointerInteraction = TiebaPointerInteraction(
-        view: avatarControl,
-        customInteractionView: view,
-        style: .circle(nil)
-      )
+      // 指针悬停只对 iPad 有语义；iPhone 上不建交互对象（E7 门控）。
+      avatarPointerInteraction = UIDevice.current.userInterfaceIdiom == .pad
+        ? TiebaPointerInteraction(
+          view: avatarControl,
+          customInteractionView: view,
+          style: .circle(nil)
+        )
+        : nil
     }
     avatarView?.backgroundColor = model.palette.avatarFallback
     avatarView?.frame = frame
@@ -804,7 +912,6 @@ final class TiebaPostRowView: UIView {
         // prepareForGIFReuse() = 停表 + 真释放帧缓存 + 清 image：比老的 stopAnimatingGIF()
         // 多做"释放"这一步，而这里的语义正需要释放（视图要隐藏并换图）。
         view.prepareForGIFReuse()
-        TiebaHeroTransition.clear(view)
         continue
       }
       view.isHidden = false
@@ -812,13 +919,6 @@ final class TiebaPostRowView: UIView {
         ? CGRect(origin: .zero, size: frame.size)
         : (plan.imageItemFrames.indices.contains(index) ? plan.imageItemFrames[index] : .zero)
       view.tag = index
-      // 进帖转场：主贴卡的第 1 张图与列表源图配对（其余不配，避免撞 id）。
-      // 返回时它也是缩回目标——列表那边配对 id 由行模型驱动，两侧一致。
-      if index == 0, let heroThreadId = model.heroThreadId {
-        TiebaHeroTransition.markImage(view, threadId: heroThreadId)
-      } else {
-        TiebaHeroTransition.clear(view)
-      }
       let image = model.images[index]
       view.backgroundColor = model.palette.placeholder
       if model.preferences.imageLoadType == "all_no" {
@@ -891,11 +991,15 @@ final class TiebaPostRowView: UIView {
     let generation = (gifProbeGenerations[probeKey] ?? 0) + 1
     gifProbeGenerations[probeKey] = generation
     Task { [weak self, weak view] in
+      // E8：探测延后一拍（120ms）。每张图一次 HEAD 太贵：快速滚动中被复用掉的行
+      // 在延时后代次/模型都对不上，直接丢；只有停稳在屏幕上的图才真正发探测。
+      try? await Task.sleep(for: .milliseconds(120))
+      guard let self, self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
       guard let playURL = await TiebaNuke.firstGIFURL(among: candidates) else { return }
       // 身份判定用视图**强持有**的 model，不用 appliedModel（weak）：页缓存淘汰/整页重发
       // 会让 weak 引用变 nil，于是"nil !== model"被误判成"这行已经换内容"，
       // 探测结果被丢弃 → 角标不亮、动画不起播，且没有任何日志（本轮查到的静默路径之一）。
-      guard let self, self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
+      guard self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
       guard let view else { return }
       self.revealGifBadge(for: view)
       guard self.model?.preferences.imageLoadType != "all_no" else { return }
@@ -939,8 +1043,21 @@ final class TiebaPostRowView: UIView {
     }
   }
 
+  /// E7：复用复位时清空角标字典（隐藏 ≠ 释放；字典按 ObjectIdentifier 存，视图换行后
+  /// 旧 key 永远命中不到，label 会一直挂在旧图上累积）。
+  private func removeGifBadges() {
+    for badge in self.gifBadges.values {
+      badge.removeFromSuperview()
+    }
+    self.gifBadges.removeAll(keepingCapacity: true)
+  }
+
   /// GIF 角标挂到**该图自己**的右下角（[修复④a]：一图一标，挂在图上而不是行容器的坐标系里 ——
   /// 这样复用/换行/多图都不会互相覆盖，也不需要再 bringSubviewToFront）。
+  ///
+  /// [E5 避让] 末图同时超限时右下角还压着「+N」角标（imageBadge 挂在 imageScrollView，
+  /// 与本角标坐标系不同），两者默认都钉右下 ⇒ 直接叠成一团。命中相交时把 GIF 角标
+  /// 挪到该图左上角：两个角标各占一角，信息都还在。
   private func revealGifBadge(for view: TiebaGIFImageView) {
     guard view.bounds.width > 1 else { return }
     let key = ObjectIdentifier(view)
@@ -953,12 +1070,19 @@ final class TiebaPostRowView: UIView {
       view.addSubview(badge)
     }
     badge.sizeToFit()
-    badge.frame = CGRect(
+    var origin = CGPoint(
       x: view.bounds.width - 8 - badge.bounds.width,
-      y: view.bounds.height - 8 - badge.bounds.height,
-      width: badge.bounds.width,
-      height: badge.bounds.height
+      y: view.bounds.height - 8 - badge.bounds.height
     )
+    if !imageBadge.isHidden, let plusSuperview = imageBadge.superview {
+      let badgeRect = CGRect(origin: origin, size: badge.bounds.size)
+      let badgeRectInRow = view.convert(badgeRect, to: self)
+      let plusRectInRow = plusSuperview.convert(imageBadge.frame, to: self)
+      if plusRectInRow.intersects(badgeRectInRow) {
+        origin = CGPoint(x: 8, y: 8)
+      }
+    }
+    badge.frame = CGRect(origin: origin, size: badge.bounds.size)
     badge.isHidden = false
   }
 
@@ -1029,9 +1153,24 @@ final class TiebaPostRowView: UIView {
         let frame = plan.subPostTextFrames[index]
         text.frame = frame
         text.lineSpacing = plan.subPostLineSpacing
-        text.attributedText = model.subPostTexts.indices.contains(index) ? model.subPostTexts[index] : nil
-        // 两行截断：行数只看 maximumNumberOfLines = 2（与 measureBody 同口径）。
-        _ = text.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
+        let attributed = model.subPostTexts.indices.contains(index)
+          ? model.subPostTexts[index]
+          : nil
+        text.attributedText = attributed
+        // E1/P0-4：测量期已把每条的 TextNode layout 排好放进 plan，展示期宽度/文本一致
+        // 就直接贴结果；只有表情升级（富文本换对象）或宽度变化才同步重排兜底。
+        if let layout = plan.subPostLayouts.indices.contains(index)
+          ? plan.subPostLayouts[index] : nil,
+          let attributed,
+          abs(layout.constrainedSize.width - frame.width) < 0.5,
+          layout.attributedString === attributed
+            || layout.attributedString?.isEqual(to: attributed) == true
+        {
+          text.apply(cachedLayout: layout)
+        } else {
+          // 两行截断：行数只看 maximumNumberOfLines = 2（与测量同口径）。
+          _ = text.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
+        }
       }
     }
     subPostsMoreLabel.font = TiebaPostRowLayout.moreFont
@@ -1050,12 +1189,15 @@ final class TiebaPostRowView: UIView {
       // 回收成回复行后，它们会留在上一次主贴行时的位置上。
       toolbarView.isHidden = true
       toolbarReplyLabel.isHidden = true
-      seeLzButton.isHidden = true
-      sortButton.isHidden = true
+      if toolbarPillsInstalled {
+        seeLzButton.isHidden = true
+        sortButton.isHidden = true
+      }
       return
     }
     toolbarView.isHidden = false
     toolbarReplyLabel.isHidden = false
+    installToolbarPillsIfNeeded()
     seeLzButton.isHidden = false
     sortButton.isHidden = false
     toolbarReplyLabel.font = TiebaPostRowLayout.replyCountFont
@@ -1097,6 +1239,7 @@ final class TiebaPostRowView: UIView {
     observeState: Bool = true
   ) {
     guard let toolbar = model?.toolbar else { return }
+    installToolbarPillsIfNeeded()
     let previousSeeLz = observeState ? observedToolbarSeeLz : nil
     let previousSort = observeState ? observedToolbarSort : nil
     if observeState {
@@ -1211,6 +1354,12 @@ final class TiebaPostRowView: UIView {
   @objc private func handleSubPosts() {
     TiebaSceneHaptics.fire("press")
     onEvent?(.subPosts)
+  }
+
+  /// 父楼「展开全文」：不改行内文本，交给 Subposts 页用 expandedContext() 重建父楼。
+  @objc private func handleContextExpand() {
+    TiebaSceneHaptics.fire("press")
+    onExpandContext?()
   }
 
   @objc private func handleToggleSeeLz() {
@@ -1557,8 +1706,22 @@ extension TiebaPostRowView {
     textNode.isAccessibilityElement = true
     textNode.accessibilityLabel = textNode.attributedText?.string
     textNode.accessibilityTraits = .staticText
+    // E7：链接树要给每个链接算 rangeRects（主线程 CoreText 几何），只有旁白在跑时
+    // VoiceOver 才会读它；旁白关闭时跳过，滚动路径不再为每楼白算一遍。
+    guard UIAccessibility.isVoiceOverRunning else {
+      textAccessibilityOverlay.accessibilityElements = nil
+      return
+    }
     TiebaTextAccessibility.install(on: textAccessibilityOverlay, layout: layout) { [weak self] url, displayText in
       self?.openLink(url: url, displayText: displayText)
+    }
+  }
+
+  @objc private func voiceOverStatusDidChange() {
+    if UIAccessibility.isVoiceOverRunning {
+      installTextAccessibility()
+    } else {
+      textAccessibilityOverlay.accessibilityElements = nil
     }
   }
 }
@@ -1625,14 +1788,11 @@ extension TiebaPostRowView: UIContextMenuInteractionDelegate {
     let raw = image.originSrc.isEmpty ? image.src : image.originSrc
     let previewUrl = image.src.isEmpty ? image.originSrc : image.src
     guard !raw.isEmpty, !previewUrl.isEmpty else { return nil }
-    // 首帧 = 被长按那格屏上已渲染的位图；无图/空 bounds 就传 nil，由预览控制器
+    // 首帧 = 被长按那格屏上已解好的位图；无图/空 bounds 就传 nil，由预览控制器
     // 自行按压缩档下载（别拿占位底色当首帧造图）。
-    var snapshot: UIImage?
-    if view.image != nil, view.bounds.width > 0, view.bounds.height > 0 {
-      snapshot = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
-        view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
-      }
-    }
+    // [性能] 不再 `UIGraphicsImageRenderer(...).image { drawHierarchy(...) }`：长按弹菜单前
+    // 在主线程整格离屏截图是卡顿来源，而 imageView.image 就是同一张像素（无图即 nil）。
+    let snapshot = view.image
     let previewProvider: UIContextMenuContentPreviewProvider = {
       TiebaPhotoPreviewViewController(
         initialImage: snapshot,

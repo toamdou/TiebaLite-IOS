@@ -56,11 +56,13 @@ public enum TiebaRouteTable {
   /// 这条不变量成立——将来若真的要运行时注册路由，这里必须换成带锁的容器，
   /// 而不是继续往这个数组里 append。
   nonisolated(unsafe) public static let entries: [TiebaRouteEntry] = [
-    // ── tab 根屏 ──（标题由各屏自绘，chrome = .hidden）
-    entry("index", title: "", chrome: .hidden, tabIndex: 0),
-    entry("explore", title: "", chrome: .hidden, tabIndex: 1),
-    entry("notifications", title: "", chrome: .hidden, tabIndex: 2),
-    entry("profile", title: "", chrome: .hidden, tabIndex: 3),
+    // ── tab 根屏 ──（C3：恢复系统原生可见导航栏 —— 原生 UISearchController /
+    // titleView 分段 / Liquid Glass 栏渲染都以可见栏为前提；标题回到路由表，
+    // 屏内自绘顶栏已停用）
+    entry("index", title: "关注", tabIndex: 0),
+    entry("explore", title: "动态", tabIndex: 1),
+    entry("notifications", title: "消息", tabIndex: 2),
+    entry("profile", title: "我的", tabIndex: 3),
 
     // ── 压栈页 ──
     entry("forum/[name]", title: ""),

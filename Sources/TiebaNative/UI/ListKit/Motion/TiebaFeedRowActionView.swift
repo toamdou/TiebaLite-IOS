@@ -39,7 +39,12 @@ final class TiebaFeedRowActionView: UIControl {
   }
 
   func configure(systemImage: String, text: String, tint: UIColor, font: UIFont) {
-    iconView.image = TiebaSymbols.image(systemImage, pointSize: 17, weight: .regular)
+    // 图标尺寸与行布局常量同源（15pt，style.txt 底栏 28pt 视觉高）。
+    iconView.image = TiebaSymbols.image(
+      systemImage,
+      pointSize: TiebaFeedRowLayout.actionIconSize,
+      weight: .regular
+    )
     iconView.tintColor = tint
     label.text = text
     label.font = font
@@ -52,7 +57,7 @@ final class TiebaFeedRowActionView: UIControl {
     let iconWidth = min(max(iconFrame.width, 0), bounds.width)
     let iconX = min(max(iconFrame.minX, 2), max(bounds.width - iconWidth - 2, 2))
     iconView.frame = CGRect(x: iconX, y: iconFrame.minY, width: iconWidth, height: iconFrame.height)
-    let labelX = min(max(labelFrame.minX, iconX + iconWidth + 4), bounds.width)
+    let labelX = min(max(labelFrame.minX, iconX + iconWidth + TiebaFeedRowLayout.actionIconGap), bounds.width)
     label.frame = CGRect(
       x: labelX,
       y: labelFrame.minY,
