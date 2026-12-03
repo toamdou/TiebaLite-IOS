@@ -394,7 +394,11 @@ struct TiebaPostRowPlan {
     metaMaxLines = maxMetaLines
     let metaStartY = max(nameFrame.maxY + TiebaPostRowLayout.nameRowGap + 2, badgeBottom + 4)
     var metaX = nameX
-    var metaWidth = stackedActions ? fullNameMaxWidth : inlineNameMaxWidth
+    // meta 独占作者行**下方**一行，操作组（菜单/点赞）只压在作者行右侧，不会伸到这一行，
+    // 所以这里能用整列宽度。上一版按 inlineNameMaxWidth 让位 actionsWidth：时间一旦从
+    // 「3天前」退化成年月日（或用户选绝对时间），「 · IP属地：xx」就被挤到单行末尾截断，
+    // 用户看到的是 IP 属地整块消失（有人反馈「时间变年月日会把 IP 的 UI 挤掉」）。
+    var metaWidth = fullNameMaxWidth
     var floorHeight: CGFloat = 0
     if isReply, inputs.post.floor > 0, isAX == false {
       let floorFont = TiebaPostRowLayout.lzFont
@@ -409,11 +413,16 @@ struct TiebaPostRowPlan {
     }
     var metaHeight: CGFloat = 0
     if metaString.isEmpty == false, metaWidth > 0 {
+      // meta 允许换行（非 AX 上限 2 行）：makeAttributed(truncating: true) 的段落样式
+      // 是 byTruncatingTail，TextKit 在这种情况下**只排一行**（实测 maxLines=2 也返回
+      // 1 行高），而 UILabel 拿纯文本 + numberOfLines=2 会换成两行 ⇒ 量出来 1 行、
+      // 画出来 2 行，第二行（IP 属地）落到行高之外被裁掉。这里必须按「换行」量高，
+      // 与 UILabel 的实际换行口径一致，量多少画多少。
       let attributed = TiebaSimpleText.makeAttributed(
         text: metaString,
         font: metaFont,
         lineHeight: metaLineHeight,
-        truncating: metaMaxLines > 0
+        truncating: false
       )
       metaHeight = TiebaSimpleText.measureHeight(
         attributed,
