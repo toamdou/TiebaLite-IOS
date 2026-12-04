@@ -457,7 +457,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     dismiss(animated: true) {
       TiebaUserCardBridge.stashProfileContext(
         uid: uid,
-        context: TiebaForumLevelContext(forumId: forumId, forumName: forumName)
+        context: TiebaForumLevelContext(forumId: self.forumId, forumName: self.forumName)
       )
       TiebaNavigator.shared.navigate(.user(uid: uid))
     }

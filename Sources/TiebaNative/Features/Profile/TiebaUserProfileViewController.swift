@@ -414,7 +414,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   private func loadForumCardIfNeeded() {
     guard let forumContext, !forumCardRequested, let detail else { return }
     guard !detail.portrait.isEmpty else {
-      forumContext = nil
+      self.forumContext = nil
       return
     }
     forumCardRequested = true

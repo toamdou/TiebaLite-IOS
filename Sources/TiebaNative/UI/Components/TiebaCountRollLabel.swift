@@ -307,7 +307,7 @@ public final class TiebaCountRollLabel: UIView {
 
 /// CAAnimationDelegate 是 nonisolated 的，回调发生在 CA 的提交线程；
 /// 这里用 assumeIsolated 跳回主 actor（CA 的 completion 实际在主线程投递，模式与仓库既有写法一致）。
-private final class TiebaCountRollDelegate: NSObject, CAAnimationDelegate {
+private final class TiebaCountRollDelegate: NSObject, CAAnimationDelegate, @unchecked Sendable {
     private let onStop: @MainActor () -> Void
 
     init(onStop: @escaping @MainActor () -> Void) {

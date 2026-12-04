@@ -311,8 +311,8 @@ final class TiebaSearchPill: UIControl {
 
 /// 只替换「长按触发删除」这一环：系统负责高亮/触觉/浮层，菜单只有「删除」一项。
 /// onLongPress 为 nil（搜索建议药丸）时不提供菜单，长按无行为，与接线前一致。
-extension TiebaSearchPill: UIContextMenuInteractionDelegate {
-  func contextMenuInteraction(
+extension TiebaSearchPill {
+  override func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction,
     configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {

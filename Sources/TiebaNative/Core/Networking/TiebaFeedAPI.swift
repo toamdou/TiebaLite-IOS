@@ -6,6 +6,11 @@ import SwiftProtobuf
 import UIKit
 
 enum TiebaFeedAPI {
+  /// 单条 ThreadInfo → 行字典（供吧页通用 tab 等外部复用；实现在文件尾部解码器里）。
+  static func threadRow(_ thread: Tieba_ThreadInfo) -> [String: Any] {
+    TiebaFeedDirectDecoder.threadRow(thread)
+  }
+
   struct FeedPage {
     var items: [[String: Any]] = []
     var hasMore = false

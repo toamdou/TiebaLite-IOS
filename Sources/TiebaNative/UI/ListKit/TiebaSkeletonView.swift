@@ -791,6 +791,7 @@ final class TiebaSkeletonList: UIView {
 
   private func updatePulse() {
     let shouldRun = !UIAccessibility.isReduceMotionEnabled
+      && TiebaDecorationAnimationGate.shouldPlayDecorative
       && !isSuspended
       && !isHidden
       && UIApplication.shared.applicationState == .active

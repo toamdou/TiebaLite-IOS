@@ -15,7 +15,7 @@ import UIKit
 /// 列表渲染、行测量、分页页键全部复用 `TiebaKindListContentView`，本文件不允许
 /// 出现任何行构造/布局逻辑（避免与吧页主列表出现两份实现）。
 @MainActor
-final class TiebaForumBoardListView: NSObject, JXPagingViewListViewDelegate {
+final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 板块下标（与 `TiebaForumViewController.currentTab` 同一口径）。
   let boardIndex: Int
 
@@ -40,7 +40,7 @@ final class TiebaForumBoardListView: NSObject, JXPagingViewListViewDelegate {
   init(boardIndex: Int) {
     self.boardIndex = boardIndex
     self.content = TiebaKindListContentView()
-    super.init()
+    super.init(frame: .zero)
     content.translatesAutoresizingMaskIntoConstraints = false
     addSubview(content)
     NSLayoutConstraint.activate([
@@ -64,6 +64,11 @@ final class TiebaForumBoardListView: NSObject, JXPagingViewListViewDelegate {
         self.onOverscrollTop?(self.boardIndex, scrollView)
       }
     }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
   }
 
   // MARK: - 列表外壳接口

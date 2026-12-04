@@ -4,6 +4,7 @@
 // （TiebaForumHeaderView），FAB、分类 sheet、顶栏更多菜单全在原生。
 //
 // 分页器仍按用户 2026-09-11 的决定去掉：只有当前分段，无横滑（单列表换数据）。
+import JXPagingView
 import UIKit
 
 final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
@@ -186,7 +187,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     for driver in drivers.values { driver.updateWidth(columnWidth) }
     if pagingBuilt, columnWidth > 0 {
       let height = pagingHeaderHeight(forWidth: columnWidth)
-      if abs(lastPagingHeaderHeight - height) > 0.5 {
+      if lastPagingHeaderHeight != height {
         lastPagingHeaderHeight = height
         pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
       }
@@ -352,7 +353,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 会把新语义请求静默挡掉（旧回包又会被新一次 load 的 loadSeq 自增作废 ⇒ 列表空转）。
   /// 这里先把该 tab 的在途键摘掉，让新请求照发；旧回包是否落地仍只由 loadSeq 判断。
   private func invalidateInFlight(tab: Int) {
-    inFlightLoads.removeAll { $0.tab == tab }
+    inFlightLoads = inFlightLoads.filter { $0.tab != tab }
   }
 
   private func load(tab: Int, page: Int) {
@@ -366,7 +367,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     //（不再像旧实现那样被去重守卫静默丢弃、让旧语义结果占着列表）；切排序/分类/切 tab 的
     // 入口还会先 invalidateInFlight(tab:) 摘掉旧语义键，快速来回切时也不会被旧键挡住。
     guard boards.indices.contains(tab) else { return }
-    let semantics = semantics(tab)
+    let semantics = self.semantics(tab)
     let classify = boards[tab].supportsClassify ? classifyId : nil
     let loadKey = LoadKey(tab: tab, page: page, sort: semantics.sort, classifyId: classify)
     guard !inFlightLoads.contains(loadKey) else {
@@ -461,6 +462,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 与 load() 共用同一条代际：翻页在途时若发生下拉刷新/换排序（loadSeq 自增），
     // 旧页响应必须整份作废 —— 否则会 append 进已重置的新列表，还会用旧值回写 pages/hasMores。
     let seq = loadSeq
+    let pageSemantics = self.semantics(tab)
     Task { @MainActor in
       // [用户口径 2026-10-06] 正常态（.more）不显示「加载更多」药丸 —— 触底即自动加载就够了。
       // 只有**这次翻页失败**才把页脚置成 .retry（那颗药丸现在只在失败态出现），
@@ -482,7 +484,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
           page: next
         )
         guard tab == self.currentTab, seq == self.loadSeq else { return }
-        self.apply(result, tab: tab, page: next, timeType: semantics.timeType)
+        self.apply(result, tab: tab, page: next, timeType: pageSemantics.timeType)
       } catch {
         didFail = true
         self.pill.showResult(success: false, text: "加载失败")
@@ -750,7 +752,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 旧的写死三档切换入口（页头 .segment）。动态板块模式下页头分段行已隐藏，
   /// 这里只作为回退路径保留：直接转成板块切换。
   private func switchTab(_ tab: Int) {
-    switchBoard(to: tab)
+    switchBoard(to: tab, animated: true)
   }
 
   private func handleRowTap(index: Int, region: String, actionIndex: Int?) {

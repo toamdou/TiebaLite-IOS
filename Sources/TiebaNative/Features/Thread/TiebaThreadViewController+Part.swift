@@ -323,6 +323,7 @@ final class TiebaThreadFloatingBar: UIView {
     collectHighlight.isHidden = isCollected == false
     copyButton.tintColor = palette.text
     moreButton.tintColor = palette.text
+    agreeCount.font = TiebaFont.tabular(agreeCount.font)
     agreeCount.text = zanNum > 0 ? TiebaForumFormat.count(zanNum) : ""
     agreeCount.textColor = TiebaAccessibleColors.metadata
     // 四颗主操作键此前都没有名字：读屏只能念出无名「按钮」，点赞态又画在非交互的图标/计数上。

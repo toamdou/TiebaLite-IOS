@@ -9,6 +9,7 @@ import UIKit
 
 /// 广场子页的主题刷新协议：Explore 的 screenThemeDidChange 只会打到容器，
 /// 由容器转发给两个子页；子页各自重刷背景与已发布行色。
+@MainActor
 protocol TiebaSquareThemeable: AnyObject {
   func squareThemeDidChange()
 }
@@ -113,6 +114,7 @@ final class TiebaSquareViewController: UIViewController {
 
 /// 子页首次出现时才发请求（Explore 只有在用户切换到「广场」分段时才会 attach 容器，
 /// 因此这里就是「进入广场」的时机；两个子页共用一条协议，各自判 loaded）。
+@MainActor
 protocol TiebaSquareReloadable: AnyObject {
   func squareReloadIfNeeded()
 }
