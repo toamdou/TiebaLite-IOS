@@ -467,7 +467,9 @@ final class TiebaFormHeroCell: UITableViewCell {
     titleLabel.font = row.font
     titleLabel.textColor = .label
     subtitleLabel.text = row.subtitle
-    subtitleLabel.font = TiebaSimpleText.uiFont(style: .subheadline)
+    // 等宽数字：关于页副标题是「v1.2.3 (456)」这类版本号/构建号，数字列宽固定后
+    // 版本切换不左右跳；只换数字宽度，字族/字号/界面字号缩放链保持原样。
+    subtitleLabel.font = TiebaFont.tabular(TiebaSimpleText.uiFont(style: .subheadline))
     subtitleLabel.textColor = .secondaryLabel
   }
 }

@@ -83,17 +83,24 @@ public final class TiebaAppBootstrap {
     installMemoryWarningObserver()
 
     DispatchQueue.main.async {
-      // Keychain IPC：冷启动把持久化会话读进内存快照（原生后台签到/通知/
-      // 各页 isLoggedIn 都读它，而 TiebaSession 目前只在登录路径 load）。
-      TiebaBackgroundSnapshot.shared.load()
-      // 主题/偏好：SQLite 点查（首读顺带开库）。必须早于深链压栈。
-      self.applyBootPreferences()
-      #if DEBUG
-      self.applyLaunchRouteIfNeeded()
-      #endif
-      // 其余启动项（僵尸会话清理 / 157KB 描述符解析 / 磁盘清扫 / 后台任务重排）
-      // 全部离开主线程：@MainActor 类里的 Task{} 会继承主 actor，必须显式 detached。
-      Task.detached(priority: .utility) { await TiebaAppBootstrap.runDeferredWork() }
+      // [P3 冷启 I/O] 首次开库不在主线程同步等：先把 TiebaKvStore 的 open（建库 +
+      // 建表 + WAL + 等旧 MMKV 导入）挪到后台预热，随后主线程的会话快照/偏好读
+      // 直接命中已打开的连接。原行为对照：旧实现下面第一句就会在主线程同步触发
+      // openLocked，把建库与导入等待全付在首帧后的这一跳里。
+      Task { @MainActor in
+        await TiebaKvStore.prewarm()
+        // Keychain IPC：冷启动把持久化会话读进内存快照（原生后台签到/通知/
+        // 各页 isLoggedIn 都读它，而 TiebaSession 目前只在登录路径 load）。
+        TiebaBackgroundSnapshot.shared.load()
+        // 主题/偏好：SQLite 点查（此时库已预热，不再触发开库）。必须早于深链压栈。
+        self.applyBootPreferences()
+        #if DEBUG
+        self.applyLaunchRouteIfNeeded()
+        #endif
+        // 其余启动项（僵尸会话清理 / 157KB 描述符解析 / 磁盘清扫 / 后台任务重排）
+        // 全部离开主线程：@MainActor 类里的 Task{} 会继承主 actor，必须显式 detached。
+        Task.detached(priority: .utility) { await TiebaAppBootstrap.runDeferredWork() }
+      }
     }
   }
 
@@ -249,6 +256,11 @@ public final class TiebaAppBootstrap {
       // 前者整表 64 项、后者大字号行高表，都是纯可重建数据。
       TiebaPageCache.shared.clearMemoryCache()
       TiebaFont.clearCache()
+      // 三处无界私有缓存在告警时也要松手：拉黑词表、SF Symbol 颜色图、骨架屏
+      // 占位位图，都是纯可重建数据（此前只有各自的零散入口能清）。
+      TiebaBlockStore.clearMemoryCache()
+      TiebaSymbols.clearMemoryCache()
+      TiebaSkeletonView.clearMemoryCache()
       // GIF 帧缓存也要放：一屏十几张动图时，帧位图（查看器单帧 603KB × 8 帧窗）是那一刻
       // 最大的一块可回收内存。在屏的播放器只清帧（下一拍按需在后台重解，观感是"跳一帧"），
       // 离屏的直接整份回收（连 CGImageSource 里那 MB 级压缩字节一起还掉）——

@@ -22,6 +22,11 @@
 // 本类**不碰任何私有子视图层级**，只使用公开 API。
 import UIKit
 
+/// iOS 26+ 一律用**原生 `UISegmentedControl`**：系统已能给出正确的分段观感（液态玻璃、
+/// 选中块、按压反馈）与动画，新代码不要再用本类。本类只作为既有调用方在 **iOS 17–25**
+/// 上的回退壳：不自绘任何选中块/指示器/标题，只把颜色与可缩放字体映射到系统 API。
+/// 外部 API（`select(_:animated:)` / `switchPosition` / `slideDuration` / `indicatorColor`
+/// 等）保持不变，调用方无需按系统版本分支。
 final class TiebaTabSelector: UISegmentedControl {
   /// 连续位置：i = 第 i 项完全选中，i+0.5 = i 与 i+1 各半。
   /// 原生控件只能展示离散选中项，这里只在跨越中点时同步 `selectedSegmentIndex`；

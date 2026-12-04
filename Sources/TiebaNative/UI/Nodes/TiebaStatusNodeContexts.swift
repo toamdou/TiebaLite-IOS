@@ -22,6 +22,62 @@ private func tiebaStatusAlpha(_ color: UIColor, _ fraction: CGFloat) -> UIColor 
     color.withAlphaComponent(color.cgColor.alpha * fraction)
 }
 
+// MARK: - 进度环几何
+
+/// 进度环的几何常量（50pt 基准等比缩放）。
+///
+/// 抽出来的原因：`draw(_:)` 自绘与 CAShapeLayer 图层化渲染（见 TiebaStatusNode 的 ringLayer）
+/// 必须用**同一套**线宽/半径/×尺寸，否则两条渲染路径会各改各的、慢慢漂移；
+/// 以后改常量只改这里。视觉常量与原来逐字一致，只是从 draw 里搬出来。
+struct TiebaStatusRingGeometry {
+    let diameter: CGFloat
+    let lineWidth: CGFloat
+    let radius: CGFloat
+    let crossLineWidth: CGFloat
+    let crossSize: CGFloat
+
+    init(size: CGSize, appearance: TiebaStatusState.ProgressAppearance?) {
+        // 原行为对照：原 draw 以 size.width 为直径基准（不是 min(width, height)），
+        // 指针/圆心都在 width 系里量——这里保持同一取法，换尺寸观感不变。
+        let diameter = size.width
+        let factor = diameter / 50
+        let lineWidth = appearance?.lineWidth ?? max(1.6, 2.25 * factor)
+        let pathDiameter =
+            appearance.map { diameter - $0.lineWidth - $0.inset * 2 } ?? (diameter - lineWidth - 2.5 * 2)
+        self.diameter = diameter
+        self.lineWidth = lineWidth
+        self.radius = pathDiameter / 2
+        self.crossLineWidth = max(1.3, 2 * factor)
+        self.crossSize = 14 * factor
+    }
+
+    var center: CGPoint { CGPoint(x: diameter / 2, y: diameter / 2) }
+
+    /// 12 点钟起笔的整圆路径。
+    /// clockwise = true 时顺时针铺满（原 `UIBezierPath(..., clockwise: animateRotation)` 同向）；
+    /// false 时逆时针整圈——strokeStart/strokeEnd 的 0…1 参数因此是从 12 点钟沿绘制方向量。
+    func ringPath(clockwise: Bool) -> CGPath {
+        let path = UIBezierPath(
+            arcCenter: center,
+            radius: radius,
+            startAngle: -.pi / 2,
+            endAngle: clockwise ? 3 * .pi / 2 : -5 * .pi / 2,
+            clockwise: clockwise)
+        return path.cgPath
+    }
+
+    /// 取消 ×（两条对角线，与 draw 里的 crossSize 几何逐字同义）。
+    func crossPath() -> CGPath {
+        let path = UIBezierPath()
+        let half = crossSize / 2
+        path.move(to: CGPoint(x: center.x - half, y: center.y - half))
+        path.addLine(to: CGPoint(x: center.x + half, y: center.y + half))
+        path.move(to: CGPoint(x: center.x + half, y: center.y - half))
+        path.addLine(to: CGPoint(x: center.x - half, y: center.y + half))
+        return path.cgPath
+    }
+}
+
 // MARK: - 进度环
 
 /// 进度插值：0.2 秒内从 initialValue 线性走到目标值（上游同款时长与线性插值）。
@@ -48,12 +104,17 @@ struct TiebaStatusProgressDrawing: TiebaStatusDrawing {
     let animateRotation: Bool
     let timestamp: CFTimeInterval
 
+    /// 原行为对照：进度环已改由节点上的 CAShapeLayer 渲染（见 TiebaStatusNode.ringLayer），
+    /// 这份快照不再走 draw(_:)；本方法保留原样供手工验收/调试对照，视觉常量与图层路径同源。
+    var isLayerBacked: Bool { true }
+
     func draw(in context: CGContext, size: CGSize, foregroundColor: UIColor) {
-        let diameter = size.width
         // 上游所有尺寸都按 50pt 基准等比缩放，本移植照抄这个基准，换尺寸不换观感。
         // 所有尺寸都折算到 50pt 基准（上游的 factor 约定）：这样同一套几何常量在 16pt 和 44pt 上
         // 观感一致，不需要为每个尺寸调参。**改尺寸时不要改这些常量，改 factor 的基准。**
-        let factor = diameter / 50
+        // 原行为对照：常量从该文件内联搬进 TiebaStatusRingGeometry，取值逐字不变（图层路径同用）。
+        let geometry = TiebaStatusRingGeometry(size: size, appearance: appearance)
+        let diameter = geometry.diameter
         context.saveGState()
         let color = tiebaStatusAlpha(foregroundColor, transitionFraction)
         context.setStrokeColor(color.cgColor)
@@ -79,8 +140,8 @@ struct TiebaStatusProgressDrawing: TiebaStatusDrawing {
             swap(&startAngle, &endAngle)
         }
 
-        let lineWidth = appearance?.lineWidth ?? max(1.6, 2.25 * factor)
-        let pathDiameter = appearance.map { diameter - $0.lineWidth - $0.inset * 2 } ?? (diameter - lineWidth - 2.5 * 2)
+        let lineWidth = geometry.lineWidth
+        let pathDiameter = geometry.radius * 2
 
         if animateRotation {
             // 确定进度也带自转：上游把时间折算成角度再整体旋转画布
@@ -110,9 +171,9 @@ struct TiebaStatusProgressDrawing: TiebaStatusDrawing {
         context.translateBy(x: size.width / 2, y: size.height / 2)
         context.scaleBy(x: max(0.01, transitionFraction), y: max(0.01, transitionFraction))
         context.translateBy(x: -size.width / 2, y: -size.height / 2)
-        context.setLineWidth(max(1.3, 2 * factor))
+        context.setLineWidth(geometry.crossLineWidth)
         context.setLineCap(.round)
-        let crossSize = 14 * factor
+        let crossSize = geometry.crossSize
         context.move(to: CGPoint(x: diameter / 2 - crossSize / 2, y: diameter / 2 - crossSize / 2))
         context.addLine(to: CGPoint(x: diameter / 2 + crossSize / 2, y: diameter / 2 + crossSize / 2))
         context.strokePath()
@@ -173,6 +234,60 @@ final class TiebaStatusProgressContext: TiebaStatusContext {
             appearance: appearance,
             animateRotation: animateRotation,
             timestamp: timestamp)
+    }
+
+    /// 图层化渲染的出口：**目标值**（不插值）。
+    ///
+    /// 快照语义不变——drawingState 仍是「这一帧画什么」；图层这条线把 0.2s 插值交给 CA
+    /// （strokeEnd 的 CABasicAnimation），所以只需要终点值，不再按帧算中间值。
+    var ringModel: TiebaStatusRingModel {
+        TiebaStatusRingModel(
+            value: value,
+            displayCancel: displayCancel,
+            appearance: appearance,
+            animateRotation: animateRotation)
+    }
+}
+
+/// 进度环的**图层模型**：CAShapeLayer 消费的不可变值（语义与 TiebaStatusProgressDrawing 一致）。
+struct TiebaStatusRingModel {
+    /// nil = 不确定进度（自己转圈）。
+    var value: CGFloat?
+    var displayCancel: Bool
+    var appearance: TiebaStatusState.ProgressAppearance?
+    var animateRotation: Bool
+}
+
+extension TiebaStatusProgressDrawing {
+    var ringModel: TiebaStatusRingModel {
+        TiebaStatusRingModel(
+            value: value,
+            displayCancel: displayCancel,
+            appearance: appearance,
+            animateRotation: animateRotation)
+    }
+
+    /// 把确定性进度值换算成整圆路径上的 (strokeStart, strokeEnd)。
+    ///
+    /// 原行为对照：draw(in:) 里「进度超过 100% 折返」的逻辑逐行同义——
+    /// 120% 画成从 12 点钟往后补 80% 的弧（不是 clamp 成 1.0，否则 120% 和 100% 看起来一样）；
+    /// 方向沿用原实现的 `clockwise: animateRotation`，折返段锚在 12 点钟上。
+    static func ringStroke(value: CGFloat, animateRotation: Bool) -> (strokeStart: CGFloat, strokeEnd: CGFloat) {
+        guard animateRotation else {
+            // 原实现 animateRotation=false 时画的是 `rawProgress = 1 - value` 的逆向弧：
+            // 它是「从 12 点钟逆时针铺 value 圈」的同一段（派生自 start/end 的环绕，长度 = value），
+            // 所以对逆时针整圆路径就是 [0, value]；value > 1 时原实现 rawProgress 为负、
+            // 画的是 |1 - value| 的弧，这里同样折成 value - 1。
+            let fraction = value <= 1 ? value : value - 1
+            return (0, min(1, max(0, fraction)))
+        }
+        var progress = value
+        if progress > 1 {
+            // 折返：原实现 swap(&startAngle, &endAngle) 后画 2 - progress 的弧（锚在 12 点钟）。
+            progress = 2 - progress
+            return (max(0, 1 - progress), 1)
+        }
+        return (0, min(1, max(0, progress)))
     }
 }
 // MARK: - 勾选

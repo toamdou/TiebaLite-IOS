@@ -214,10 +214,8 @@ final class TiebaSearchHistoryView: UIView {
       self?.onSelect?(text)
     }, for: .touchUpInside)
     if deletable {
-      // [接线 UI/Context] 长按不再用药丸自己的 UILongPressGestureRecognizer（固定 0.4s + 硬切），
-      // 改由 TiebaPillCloudView 包一层 TiebaContextControllerSourceView：那套手势把 0→1 的激活
-      // 进度透出来给药丸做「绕内容中点缩放」，走满 1 才回调这里。观感 = 按住时药丸连续缩小，
-      // 到点触发删除（同视图两套长按准入会互相抢手势，故旧识别器已删）。
+      // 长按删除走药丸自己的原生 UIContextMenuInteraction（见 TiebaSearchPill）：
+      // 系统负责长按高亮/触觉反馈/菜单浮层，菜单只有「删除」一项，点选后回调 onDelete。
       pill.onLongPress = { [weak self] in
         TiebaSceneHaptics.fire("long-press")
         self?.onDelete?(text)
@@ -234,8 +232,8 @@ final class TiebaSearchHistoryView: UIView {
 final class TiebaSearchPill: UIControl {
   /// 长按删除回调要拿回原文（占用 accessibilityValue 会污染朗读）。
   let keyword: String
-  /// 长按（由外层 TiebaContextControllerSourceView 的手势驱动，走满激活进度才回调）。
-  /// nil = 本药丸没有长按语义，外层容器会把手势关掉（建议药丸就是这一类）。
+  /// 长按（由药丸自己的原生 UIContextMenuInteraction 驱动，菜单点「删除」才回调）。
+  /// nil = 本药丸没有长按语义（建议药丸就是这一类），长按不弹菜单。
   var onLongPress: (() -> Void)?
 
   private let palette = TiebaSimpleRowPalette.default
@@ -279,6 +277,8 @@ final class TiebaSearchPill: UIControl {
       row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
       widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth),
     ])
+    // 长按删除：交互实例由视图自己持有（UIContextMenuInteraction.delegate 是弱引用 → 代理为 self）。
+    addInteraction(UIContextMenuInteraction(delegate: self))
   }
 
   @available(*, unavailable)
@@ -307,22 +307,39 @@ final class TiebaSearchPill: UIControl {
   }
 }
 
+// MARK: - 药丸长按菜单
+
+/// 只替换「长按触发删除」这一环：系统负责高亮/触觉/浮层，菜单只有「删除」一项。
+/// onLongPress 为 nil（搜索建议药丸）时不提供菜单，长按无行为，与接线前一致。
+extension TiebaSearchPill: UIContextMenuInteractionDelegate {
+  func contextMenuInteraction(
+    _ interaction: UIContextMenuInteraction,
+    configurationForMenuAtLocation location: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard let onLongPress else { return nil }
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+      UIMenu(children: [
+        UIAction(
+          title: "删除",
+          image: UIImage(systemName: "trash"),
+          attributes: .destructive
+        ) { _ in onLongPress() }
+      ])
+    }
+  }
+}
+
 // MARK: - 药丸云
 
 /// 自动换行的药丸云（原 tagWrap：row + wrap + gap）。
 /// 药丸压缩尺寸在 setPills 时量一次，布局期只做宽度夹取与按行摆放；高度经
 /// intrinsicContentSize 上报给外层竖向栈。
 ///
-/// [接线 UI/Context] 每颗药丸外面包一层 TiebaContextControllerSourceView：
-/// 长按准入、0.12s 起手、0→1 激活进度、**绕内容中点**缩放全在那一层里，
-/// 走满进度才回调 pill.onLongPress。没有长按语义的药丸（搜索建议）把手势直接关掉，
-/// 行为与接线前一致（点一下即选中）。药丸本身仍是 UIControl，tap 不受影响
-/// （手势 0.32s 才 .began，轻点在此之前就抬手了）。
+/// 药丸直接作为子视图摆放；长按删除是药丸自己的原生 UIContextMenuInteraction
+/// （没有长按语义的搜索建议药丸不弹菜单）。药丸本身是 UIControl，tap 选中不受影响。
 final class TiebaPillCloudView: UIView {
   private let gap: CGFloat
   private var pills: [TiebaSearchPill] = []
-  /// 与 pills 一一对应的长按宿主（见类型注释）。
-  private var holders: [TiebaContextControllerSourceView] = []
   private var sizes: [CGSize] = []
   private var measuredHeight: CGFloat = 0
   /// 上次测量时的内容尺寸档：档位变化后 sizes 必须重测（标签字体已随档重缩放）。
@@ -337,30 +354,11 @@ final class TiebaPillCloudView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func setPills(_ pills: [TiebaSearchPill]) {
-    for holder in holders { holder.removeFromSuperview() }
-    holders = []
+    for old in self.pills { old.removeFromSuperview() }
     self.pills = pills
     sizes = pills.map { $0.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize) }
     measuredCategory = traitCollection.preferredContentSizeCategory
-    for pill in pills {
-      let holder = TiebaContextControllerSourceView(frame: .zero)
-      holder.isGestureEnabled = pill.onLongPress != nil
-      // 内容 = 药丸自身（容器与药丸同尺寸）：缩放的「内容中点」就是药丸中点。
-      holder.targetViewForActivationProgress = pill
-      holder.activated = { [weak pill] gesture, _ in
-        guard let onLongPress = pill?.onLongPress else {
-          // 没有长按语义：自己取消，进度带着回弹收回去（与容器默认行为一致）。
-          gesture.cancel()
-          return
-        }
-        onLongPress()
-      }
-      pill.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      pill.frame = holder.bounds
-      holder.addSubview(pill)
-      holders.append(holder)
-      addSubview(holder)
-    }
+    for pill in pills { addSubview(pill) }
     measuredHeight = 0
     setNeedsLayout()
     invalidateIntrinsicContentSize()
@@ -391,8 +389,8 @@ final class TiebaPillCloudView: UIView {
         y += rowHeight + gap
         rowHeight = 0
       }
-      // 宿主与药丸同框：药丸靠 autoresizing 跟着宿主走（见 setPills）。
-      holders[index].frame = CGRect(x: x, y: y, width: w, height: size.height)
+      // 药丸与云同坐标系：按行摆放，宽度夹取到云宽。
+      pills[index].frame = CGRect(x: x, y: y, width: w, height: size.height)
       x += w + gap
       rowHeight = max(rowHeight, size.height)
     }

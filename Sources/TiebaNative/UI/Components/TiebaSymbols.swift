@@ -32,4 +32,10 @@ enum TiebaSymbols {
     cache[key] = image
     return image
   }
+
+  /// 内存告警清理：符号图按（名字, 尺寸, 粗细）缓存，数量有限但都持有位图；
+  /// 进后台/收到内存告警时释放，下次绘制按需重渲染（主线程，@MainActor 保证）。
+  static func clearMemoryCache() {
+    cache.removeAll(keepingCapacity: false)
+  }
 }

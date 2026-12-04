@@ -270,6 +270,18 @@ final class TiebaGlassTouchEffect {
         guard let view = self.view else {
             return
         }
+        // iOS 26+：形变全部交还系统玻璃（`UIGlassEffect.isInteractive`）。这里**早退**，
+        // 不再走下面的弹簧分支 —— 否则 `currentTransform` 虽然返回 identity，仍会每次
+        // 触摸都新建一条 identity→identity 的 CASpringAnimation 挂到 sublayerTransform
+        //（白建动画，还会盖掉系统玻璃自己的触摸响应）。同时清掉 iOS 17 时代可能残留的
+        // 弹簧动画与白色径向光斑，保证升级后无"手绘玻璃"叠加。
+        if #available(iOS 26.0, *) {
+            view.layer.removeAnimation(forKey: "sublayerTransform")
+            view.layer.sublayerTransform = CATransform3DIdentity
+            self.radialHighlightLayer.opacity = 0
+            self.appliedState = self.state
+            return
+        }
         let targetTransform = self.currentTransform(for: self.state, view: view)
 
         if !animated {

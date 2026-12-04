@@ -600,23 +600,28 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
         let digits = path.split(separator: "/").first.map(String.init) ?? ""
         return navigateDeepLink(digits.isEmpty ? "notifications" : "notifications?initialTab=\(digits)")
       case "thread":
-        guard let tid = path.split(separator: "/").first.map(String.init), !tid.isEmpty, tid.allSatisfy({ $0.isNumber }) else {
-          break
-        }
+        // 安全审计 S8：tid 与百度系深链共用同一份校验（纯数字 + 长度上限）。
+        guard let rawTid = path.split(separator: "/").first.map(String.init),
+          let tid = Self.normalizedThreadId(rawTid)
+        else { break }
         return navigateDeepLink("thread/\(tid)")
       case "forum":
         // 吧名可含斜杠转义与百分号编码：切段在 percentEncodedPath 上做（%2F 不会被当成
         // 分隔符），再对**每段各解码一次**——整串解码会把字面量 %252F 二次解码。
         let raw = encodedPath.hasPrefix("/") ? String(encodedPath.dropFirst()) : encodedPath
         guard !raw.isEmpty else { break }
-        let name = raw.split(separator: "/", omittingEmptySubsequences: false)
+        let decodedName = raw.split(separator: "/", omittingEmptySubsequences: false)
           .map { $0.removingPercentEncoding ?? String($0) }
           .joined(separator: "/")
+        // 安全审计 S8：吧名长度上限（与 extractForumName 共用校验）。
+        guard let name = Self.normalizedForumName(decodedName) else { break }
         return navigateDeepLink("forum/\(name)")
       case "search":
         // 搜索：q 非空则直接出结果（快捷指令/调试直达），空 q 只开搜索页。
-        let q = query("q") ?? ""
-        return navigateDeepLink(q.isEmpty ? "search/index" : "search/index?q=\(TiebaRoutePath.segment(q))")
+        // 安全审计 S8：外部深链的 q 同样加长度上限；超长/非法 q 退化为只开搜索页。
+        let q = Self.normalizedSearchQuery(query("q"))
+        return navigateDeepLink(
+          q.map { "search/index?q=\(TiebaRoutePath.segment($0))" } ?? "search/index")
       case "history":
         // 浏览记录：tab=forum 时直接开吧历史分段。
         return navigateDeepLink(query("tab") == "forum" ? "history?tab=forum" : "history")
@@ -646,32 +651,60 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
 
   /// src/utils/index.ts 的 extractThreadId 原生版（H17：入参是 URLComponents 已解好的结构化字段，
   /// 不再拿 absoluteString 做未锚定子串匹配——理由见 open(url:) 的 H17 注释）。
+  /// 安全审计 S8：tid 只可能是数字，原实现把 query/path 段原样拼进路由；统一过
+  /// normalizedThreadId（纯数字 + 长度上限），非法值按"解析不出"处理。
   static func extractThreadId(scheme: String, host: String, path: String, query: (String) -> String?) -> String? {
     if scheme == "com.baidu.tieba", host == "unidispatch" || path.contains("/unidispatch") {
-      if let tid = query("tid") { return tid }
+      if let tid = Self.normalizedThreadId(query("tid")) { return tid }
     }
     if Self.isTiebaDomain(host) {
       if path.hasPrefix("/p/") {
-        return String(path.dropFirst(3)).split(separator: "/").first.map(String.init)
+        let segment = String(path.dropFirst(3)).split(separator: "/").first.map(String.init)
+        if let tid = Self.normalizedThreadId(segment) { return tid }
       }
       if path == "/f" || path == "/mo/q/m" {
-        if let kz = query("kz") { return kz }
+        if let kz = Self.normalizedThreadId(query("kz")) { return kz }
       }
     }
     return nil
   }
 
+  /// 帖子 id 校验（安全审计 S8）：纯数字、1...20 位（贴吧 tid 远小于 20 位）。
+  /// 深链来自网页/快捷指令/其它 App，入参不可信，不能直接拼进路由字符串。
+  private static func normalizedThreadId(_ value: String?) -> String? {
+    guard let value, (1...20).contains(value.count), value.allSatisfy({ $0.isNumber }) else {
+      return nil
+    }
+    return value
+  }
+
   /// 吧名提取（同样是结构化判定）。吧名可含斜杠转义与百分号编码，由调用方按 path 解出。
+  /// 安全审计 S8：吧名参数来自外部深链，统一过 normalizedForumName（非空 + 长度上限），
+  /// 原实现把 query 原样拼进路由。
   static func extractForumName(scheme: String, host: String, path: String, query: (String) -> String?) -> String? {
     if scheme == "com.baidu.tieba", (host == "unidispatch" || path.contains("/unidispatch")), path.hasSuffix("/frs") {
-      return query("kw")
+      return Self.normalizedForumName(query("kw"))
     }
     if Self.isTiebaDomain(host) {
       if path == "/f" || path == "/mo/q/m" {
-        return query("kw") ?? query("word")
+        return Self.normalizedForumName(query("kw") ?? query("word"))
       }
     }
     return nil
+  }
+
+  /// 吧名校验（安全审计 S8）：非空、≤64 字符。贴吧吧名实际最长 20 个汉字左右，
+  /// 64 足够宽松；不设限时任意长字符串都能被拼进路由路径。
+  private static func normalizedForumName(_ value: String?) -> String? {
+    guard let value, !value.isEmpty, value.count <= 64 else { return nil }
+    return value
+  }
+
+  /// 搜索词校验（安全审计 S8）：非空、≤64 字符；不合法返回 nil（调用方退化为只开
+  /// 搜索页）。外部深链不应能塞任意长字符串进路由。
+  private static func normalizedSearchQuery(_ value: String?) -> String? {
+    guard let value, !value.isEmpty, value.count <= 64 else { return nil }
+    return value
   }
 
   private static func isTiebaDomain(_ host: String) -> Bool {

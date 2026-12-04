@@ -117,7 +117,20 @@ final class TiebaGlassContainerView: UIView {
 /// 收敛前 7 处各写一遍「effect + tint + UIVisualEffectView」的装配，材质规则散在各页；
 /// 现在统一从这里出，观感规则（.regular + 可选 tint）只此一份。
 extension TiebaGlassContainerView {
-  static func makeEffect(tint: UIColor? = nil, clear: Bool = false) -> UIVisualEffectView {
+  /// 装配一块系统玻璃。
+  /// - Parameters:
+  ///   - tint: 染色（`.regular` 材质上的淡染）。
+  ///   - clear: true = `.clear` 材质（白底玻璃/浮层按钮），false = `.regular`。
+  ///   - interactive: **只有"可点击的玻璃面"才传 true**（分段控件背景、药丸按钮的玻璃面、
+  ///     导航浮层等）：iOS 26 会给它挂系统级的触摸光学响应（与手指位置相关）。
+  ///     列表行、纯背景背板、遮罩、toast 一律保持 false —— 它们本身不接收触摸，
+  ///     开 interactive 只会平白多一层系统手势/渲染开销。iOS 17–25 无此 API，
+  ///     形变仍由 `TiebaGlassTouchEffect` 负责（系统玻璃不存在，不冲突）。
+  static func makeEffect(
+    tint: UIColor? = nil,
+    clear: Bool = false,
+    interactive: Bool = false
+  ) -> UIVisualEffectView {
     // 降级：UIGlassEffect 是 iOS 26 起。17/18 上用经典超薄材质模糊顶上（最接近的
     // 旧观感，同 TiebaUpdateDialogViewController/TiebaSignService 的 17 配方）；
     // 旧系统的 effect 没有 tintColor 入口，tint 改落在 contentView 底色上——
@@ -136,9 +149,10 @@ extension TiebaGlassContainerView {
       // "双层叠加"。现在只保留系统这一层；阴影由调用方按需 applySoftShadow 给一层。
       let effect = UIGlassEffect(style: clear ? .clear : .regular)
       if let tint { effect.tintColor = tint }
-      // 系统交互反馈：触摸时玻璃自身会做光学响应（与手指位置相关），
-      // 不再需要 TiebaGlassTouchEffect 那套 20pt 橡胶拉伸模拟。
-      effect.isInteractive = true
+      // 系统交互反馈：只有可点击的玻璃面才打开（见 interactive 参数文档）。
+      // 打开后系统会随触摸做与手指位置相关的光学响应，不再需要
+      // TiebaGlassTouchEffect 那套 20pt 橡胶拉伸模拟（iOS 26+ 已整体下线）。
+      effect.isInteractive = interactive
       return UIVisualEffectView(effect: effect)
     }
     let view = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))

@@ -129,4 +129,15 @@ nonisolated enum TiebaListAppearance {
   static func surfaceRadius(_ card: CGFloat = TiebaDesignSystem.Radius.card) -> CGFloat {
     isFlat ? 0 : card
   }
+
+  /// 卡内媒体（图片 / GIF 封面 / 视频封面）圆角，两档口径的**唯一真源**：
+  /// 扁平档没有外卡面 ⇒ 直接 `Radius.media`（10）；卡片档与外卡面**同心** ⇒
+  /// `concentric(Radius.card, inset: 媒体到卡面边缘的距离)`。
+  /// - Parameter cardPadding: 媒体到卡面边缘的距离（行布局给，不是页面边距；
+  ///   `TiebaFeedRowLayout.cardPaddingX` 扁平 16 / 卡片 12 ⇒ 卡片档 16−12=4）。
+  static func mediaRadius(inset cardPadding: CGFloat) -> CGFloat {
+    isFlat
+      ? TiebaDesignSystem.Radius.media
+      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPadding)
+  }
 }

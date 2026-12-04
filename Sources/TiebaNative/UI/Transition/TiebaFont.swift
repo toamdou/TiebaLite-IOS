@@ -283,8 +283,33 @@ public extension TiebaFont {
     
     /// 等宽数字字体（Tabular Figures）：楼层号 / 回复数 / 点赞数 / 时间 / 等级等
     /// 数字列纵向对齐，数字变动不左右抖动（iOS 27 高密度目标规范 §3）。
-    public static func monospacedDigit(size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
-        UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+    ///
+    /// `textStyle` 非 nil 时再走 `UIFontMetrics.scaledFont(for:)`（与 `scaled(size:)`
+    /// 同一语义：随系统 Dynamic Type 缩放）；缺省 nil = 精确字号，与既有调用点逐点一致。
+    public static func monospacedDigit(
+        size: CGFloat,
+        weight: UIFont.Weight = .regular,
+        textStyle: UIFont.TextStyle? = nil
+    ) -> UIFont {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+        guard let textStyle else { return font }
+        return UIFontMetrics(forTextStyle: textStyle).scaledFont(for: font)
+    }
+
+    /// 把**任意既有字体**转成等宽数字版：保留字族/字号/字重，只把数字换成 Tabular Figures
+    ///（`kNumberSpacingType + kMonospacedNumbersSelector`）。
+    ///
+    /// 与 `monospacedDigit(size:)` 的分工：那个从系统字体造字，给"还没定字体"的入口（如角标）；
+    /// 本方法给**已经在用 TiebaSimpleText 可缩放字体**的调用点"只换数字宽度"（表单版本号/
+    /// 计数、导航栏时间），不重建字号链，也不重复乘一次 Dynamic Type。
+    public static func tabular(_ font: UIFont) -> UIFont {
+        let descriptor = font.fontDescriptor.addingAttributes([
+            UIFontDescriptor.AttributeName.featureSettings: [
+                [UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+                 UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector]
+            ]
+        ])
+        return UIFont(descriptor: descriptor, size: font.pointSize)
     }
 
     /// 清空字体描述符缓存（内存告警回调调用；UIFont 不可变，丢缓存后按需重建即可）。

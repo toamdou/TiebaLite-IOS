@@ -21,7 +21,7 @@
 //
 // 相对上游的改动（逐条）：
 //   1. ASDisplayNode + 异步图层 + Display/SwiftSignalKit/RLottieBinding/GZip 依赖全部去掉：
-//      换成 UIView + CADisplayLink + draw(_:)。上游把快照算在 drawParameters(forAsyncLayer:) 里、
+//      换成 UIView + 共享 display link + draw(_:)。上游把快照算在 drawParameters(forAsyncLayer:) 里、
 //      在后台线程画；本移植在主线程算好快照再画（快照纪律不变，只是不再有后台绘制线程）。
 //   2. PresentationTheme / 背景图 / cutout（挖洞）/ 前景覆盖层不搬——那是上游聊天列表项的外观体系，
 //      本件只留「一个圆心 + 一个前景色」，底色直接用 UIView.backgroundColor。
@@ -31,6 +31,11 @@
 //      本移植的图标来自 SF Symbols，没有路径可插值。
 //   5. 禁用 Swift 6 绕过：本件是 @MainActor 的 UIView 子类，Context 全部 @MainActor；
 //      没有 nonisolated(unsafe) / @unchecked Sendable / assumeIsolated。
+//   6. 进度环从「display link 每帧重算快照 + draw(_:) 自绘」改为 **CAShapeLayer 渲染**：
+//      确定进度用 strokeEnd（0.2s linear CABasicAnimation，等价原时间轴插值），
+//      不确定进度用 2 秒一循环的 strokeStart/strokeEnd 关键帧（相位与原来
+//      `1 + timestamp mod 2` 的锯齿一致），自转用 transform.rotation.z（4 rad/s，原实现同速）。
+//      勾选/图标仍是自绘快照；三态、0.18s 过渡、线宽/圆角/颜色都不变。
 import UIKit
 
 /// 状态：**只描述画什么**。等值可比，好让调用方幂等设置。
@@ -73,12 +78,22 @@ public enum TiebaStatusIcon: Equatable {
 /// 快照：Context 算完的、**不可变**的「这一帧画什么」。draw 只认它。
 protocol TiebaStatusDrawing {
     func draw(in context: CGContext, size: CGSize, foregroundColor: UIColor)
+
+    /// 该快照是否「由 CALayer 呈现、不该再走 draw(_:)」。
+    ///
+    /// 原行为对照：改前所有快照都在 draw(_:) 里画（进度环每帧自绘）；
+    /// 改成图层后进度环由 CAShapeLayer 渲染，节点 draw 跳过它，避免同一帧画两遍。
+    var isLayerBacked: Bool { get }
+}
+
+extension TiebaStatusDrawing {
+    var isLayerBacked: Bool { false }
 }
 
 /// 演算器：把「状态 + 时间」算成快照。实现在 TiebaStatusNodeContexts.swift。
 @MainActor
 protocol TiebaStatusContext: AnyObject {
-    /// 是否需要继续按帧重算（转圈、0→1 描边时为 true）。
+    /// 是否需要继续按帧重算（0→1 描边时为 true）。
     var isAnimating: Bool { get }
     /// transitionFraction：本状态淡入的进度（0…1），过渡期由节点传入。
     func drawingState(transitionFraction: CGFloat) -> TiebaStatusDrawing
@@ -100,6 +115,8 @@ public final class TiebaStatusNode: UIView {
             guard foregroundColor != oldValue else { return }
             refreshSnapshot()
             setNeedsDisplay()
+            // 环/× 的 CGColor 不跟随动态色：换色后重解析一次（原实现是每帧 draw 时取 cgColor）。
+            syncProgressLayers()
         }
     }
 
@@ -117,14 +134,39 @@ public final class TiebaStatusNode: UIView {
     /// 共享显示链路的句柄（03-13 全仓清扫：不再自建 CADisplayLink）。
     private var displayLink: TiebaSharedDisplayLinkDriver.Link?
 
+    /// 外观档变化登记（registerForTraitChanges 的返回值需持有）。
+    private var styleRegistration: UITraitChangeRegistration?
+
+    // MARK: 进度环图层（CAShapeLayer）
+
+    /// 当前进度环。
+    private let ringLayer = CAShapeLayer()
+    /// 当前进度环中间的取消 ×。
+    private let cancelLayer = CAShapeLayer()
+    /// 过渡中「旧进度环」：只负责 0.18s 淡出（原实现是每帧重画 previousSnapshot）。
+    private let outgoingRingLayer = CAShapeLayer()
+    private let outgoingCancelLayer = CAShapeLayer()
+
+    /// 上一次写入环图层的是不是「同一个 Context 的进度值」，用来判断要不要补 0.2s 插值动画。
+    private var ringTrackedContext: ObjectIdentifier?
+    private var ringTrackedValue: CGFloat?
+
     private struct Transition {
         let start: CFTimeInterval
         let duration: CFTimeInterval
         let previous: TiebaStatusContext
+        /// 过渡开始时旧进度环的冻结快照（旧状态不是进度时为 nil）：
+        /// 原实现每帧重算它并自绘，图层化后由 outgoing 两个图层呈现。
+        let previousProgress: TiebaStatusProgressDrawing?
     }
 
     /// 过渡时长与上游一致（0.18s）。
     private static let transitionDuration: CFTimeInterval = 0.18
+    /// 进度值插值时长：与原 `TiebaStatusProgressTransition` 的 0.2s 一致。
+    private static let progressValueDuration: CFTimeInterval = 0.2
+    private static let spinAnimationKey = "tieba.status.ring.spin"
+    private static let valueAnimationKey = "tieba.status.ring.value"
+    private static let indeterminateKey = "tieba.status.ring.indeterminate"
 
     public init(foregroundColor: UIColor = .white) {
         self.foregroundColor = foregroundColor
@@ -134,7 +176,14 @@ public final class TiebaStatusNode: UIView {
         super.init(frame: .zero)
         self.backgroundColor = .clear
         self.isOpaque = false
-        self.contentMode = .redraw   // 帧率由 display link 控制，交给系统按需重绘
+        self.contentMode = .redraw   // 勾/图标仍按需重绘；进度环由 CAShapeLayer 自己动
+
+        configureProgressLayers()
+        // 动态色转 CGColor 后不随外观走：首帧解析 + trait 真变时重解析（同仓 Skeleton/FeedRow 写法）。
+        styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+            (node: TiebaStatusNode, _: UITraitCollection) in
+            node.syncProgressLayers()
+        }
     }
 
     @available(*, unavailable)
@@ -149,10 +198,20 @@ public final class TiebaStatusNode: UIView {
             return
         }
         let previous = stateContext
+        // 过渡开始前先冻结旧进度环：之后旧 Context 的时间轴不再用于绘制。
+        var previousProgress: TiebaStatusProgressDrawing?
+        if let previousProgressContext = previous as? TiebaStatusProgressContext {
+            previousProgress = previousProgressContext.drawingState(transitionFraction: 1)
+                as? TiebaStatusProgressDrawing
+        }
         state = newState
         stateContext = newState.makeContext(current: previous)
         if animated && previous !== stateContext {
-            transition = Transition(start: CACurrentMediaTime(), duration: Self.transitionDuration, previous: previous)
+            transition = Transition(
+                start: CACurrentMediaTime(),
+                duration: Self.transitionDuration,
+                previous: previous,
+                previousProgress: previousProgress)
             pendingCompletion = completion
         } else {
             transition = nil
@@ -169,14 +228,19 @@ public final class TiebaStatusNode: UIView {
     /// 为什么要停：CADisplayLink 不停就是每秒 60 次回调 + 每秒 60 次 setNeedsDisplay，
     /// 一个静止的勾选图标不该让 CPU/GPU 一直转。上游的 Context.isAnimating 恒为 true（它另有节奏控制），
     /// 本移植让 Context 如实回答，这里就能真的停下来。
+    ///
+    /// 原行为对照：改前进度环的不确定/推进都靠这条链路按帧重算快照；改成 CAShapeLayer 后
+    /// 进度环的动画跑在渲染服务器上，只有「0.18s 过渡淡入淡出」与「勾选 0→1 描边」还需要按帧。
     private func updateAnimations() {
-        let animating = transition != nil || stateContext.isAnimating
+        let layerBackedProgress = stateContext is TiebaStatusProgressContext
+        let animating = transition != nil || (!layerBackedProgress && stateContext.isAnimating)
         if animating {
             startDisplayLink()
         } else {
             stopDisplayLink()
         }
         refreshSnapshot()
+        syncProgressLayers()
         setNeedsDisplay()
     }
 
@@ -243,11 +307,263 @@ public final class TiebaStatusNode: UIView {
         // 离屏不烧 CPU；回到屏幕再按需要恢复。
         // 不做这件事的后果：一个已经滚出屏幕的进度环会一直在跑 display link，
         // 而它每一帧都在触发 setNeedsDisplay —— 滚动列表时这是实打实的掉帧来源。
+        //
+        // 原行为对照：图层化后离屏还要把环上的 CA 动画摘掉，否则滚出屏幕的转圈仍在
+        // 渲染服务器上跑（这是本次改造新增的「离屏停帧」覆盖点，语义与原来的停 display link 一致）。
         if window == nil {
             stopDisplayLink()
+            for ring in [outgoingRingLayer, ringLayer] {
+                ring.removeAllAnimations()
+            }
         } else {
             updateAnimations()
         }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        // 尺寸变化要重算环半径/线宽（原实现靠 draw(_:) 每次现算，图层化后要显式同步）。
+        syncProgressLayers()
+    }
+
+    // MARK: - 进度环图层同步
+
+    /// 把「当前模型 + 过渡中旧模型」写进两对 CAShapeLayer。
+    ///
+    /// 时间轴语义与原 draw(_:) 一致：当前环按 transitionFraction 淡入，旧环按 1 - transitionFraction
+    /// 淡出；过渡期每帧由 display link 调用（透明度按帧写，与原自绘的 alpha 曲线逐点一致）。
+    private func syncProgressLayers() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let currentModel = (stateContext as? TiebaStatusProgressContext)?.ringModel
+        let outgoingModel = transition?.previousProgress?.ringModel
+        guard currentModel != nil || outgoingModel != nil else {
+            hideProgressLayers()
+            return
+        }
+        let geometry = TiebaStatusRingGeometry(
+            size: bounds.size,
+            appearance: (currentModel ?? outgoingModel)?.appearance)
+        let strokeColor = foregroundColor.resolvedColor(with: traitCollection).cgColor
+        var frontAlpha: CGFloat = 1
+        var backAlpha: CGFloat = 0
+        if let transition {
+            var t = CGFloat((CACurrentMediaTime() - transition.start) / transition.duration)
+            t = min(1, max(0, t))
+            frontAlpha = t
+            backAlpha = 1 - t
+        }
+
+        CATransaction.begin()
+        // 透明度/几何按帧直接写，不要再让 CA 叠一层 0.25s 隐式动画（原实现也没有）。
+        CATransaction.setDisableActions(true)
+        if let model = currentModel {
+            apply(
+                model: model,
+                toRing: ringLayer,
+                cross: cancelLayer,
+                geometry: geometry,
+                color: strokeColor,
+                alpha: frontAlpha,
+                isOutgoing: false)
+        } else {
+            hideRing(ringLayer, cross: cancelLayer)
+        }
+        if let model = outgoingModel, backAlpha > 0 {
+            apply(
+                model: model,
+                toRing: outgoingRingLayer,
+                cross: outgoingCancelLayer,
+                geometry: geometry,
+                color: strokeColor,
+                alpha: backAlpha,
+                isOutgoing: true)
+        } else {
+            hideRing(outgoingRingLayer, cross: outgoingCancelLayer)
+        }
+        CATransaction.commit()
+
+        // 记录「环上现在显示的是哪个 Context 的哪个值」：下一次同步才知道要不要补 0.2s 插值。
+        if let model = currentModel {
+            ringTrackedContext = ObjectIdentifier(stateContext as AnyObject)
+            ringTrackedValue = model.value
+        }
+    }
+
+    /// 把一份模型写进「环 + ×」图层对。
+    private func apply(
+        model: TiebaStatusRingModel,
+        toRing ring: CAShapeLayer,
+        cross: CAShapeLayer,
+        geometry: TiebaStatusRingGeometry,
+        color: CGColor,
+        alpha: CGFloat,
+        isOutgoing: Bool
+    ) {
+        ring.isHidden = false
+        ring.frame = bounds
+        ring.path = geometry.ringPath(clockwise: model.animateRotation)
+        ring.lineWidth = geometry.lineWidth
+        ring.strokeColor = color
+        // 原实现是 foregroundColor.alpha * transitionFraction；图层这边种在 opacity 上，合成结果等价。
+        ring.opacity = Float(min(1, max(0, alpha)))
+
+        if let value = model.value {
+            clearIndeterminate(on: ring)
+            let stroke = TiebaStatusProgressDrawing.ringStroke(value: value, animateRotation: model.animateRotation)
+            // 同 Context 的值推进补 0.2s 线性动画（原 TiebaStatusProgressTransition 同时长、同线性）；
+            // 换 Context（含淡入旧环）直接落值。
+            let animate = !isOutgoing && shouldAnimateRingValue(to: value)
+            applyStroke(to: ring, start: stroke.strokeStart, end: stroke.strokeEnd, animate: animate)
+        } else {
+            applyIndeterminate(on: ring, clockwise: model.animateRotation)
+        }
+        if !isOutgoing {
+            // 原实现把「自转」画在确定/不确定两条分支之前，对画布整体旋转；图层化即整层 transform。
+            updateSpin(on: ring, animate: model.animateRotation)
+        }
+        applyCross(model: model, cross: cross, geometry: geometry, color: color, alpha: alpha)
+    }
+
+    /// 当前环是否该从「旧值」滑到新值：只有同一个 Context 上、原先已是确定值、且值真变了才算。
+    private func shouldAnimateRingValue(to newValue: CGFloat) -> Bool {
+        guard ringTrackedContext == ObjectIdentifier(stateContext),
+            let oldValue = ringTrackedValue
+        else { return false }
+        return oldValue != newValue
+    }
+
+    private func applyStroke(to layer: CAShapeLayer, start: CGFloat, end: CGFloat, animate: Bool) {
+        // 动画被打断时从「屏幕上正在显示的值」续上（对应原 updateValue 里把插值起点挪到当前算出的值）。
+        let fromStart = layer.presentation()?.strokeStart ?? layer.strokeStart
+        let fromEnd = layer.presentation()?.strokeEnd ?? layer.strokeEnd
+        // 目标值没变且上一段 0.2s 插值还在跑时，这次同步多半只是尺寸/trait 重算——不能把动画摘掉。
+        let hadValueAnimation = layer.animation(forKey: Self.valueAnimationKey) != nil
+        let unchanged = layer.strokeStart == start && layer.strokeEnd == end
+        layer.strokeStart = start
+        layer.strokeEnd = end
+        guard animate else {
+            if !(hadValueAnimation && unchanged) {
+                layer.removeAnimation(forKey: Self.valueAnimationKey)
+            }
+            return
+        }
+        let group = CAAnimationGroup()
+        group.duration = Self.progressValueDuration
+        group.timingFunction = CAMediaTimingFunction(name: .linear)
+        let startAnimation = CABasicAnimation(keyPath: "strokeStart")
+        startAnimation.fromValue = fromStart
+        startAnimation.toValue = start
+        let endAnimation = CABasicAnimation(keyPath: "strokeEnd")
+        endAnimation.fromValue = fromEnd
+        endAnimation.toValue = end
+        group.animations = [startAnimation, endAnimation]
+        layer.add(group, forKey: Self.valueAnimationKey)
+    }
+
+    /// 不确定进度：1 秒一循环的相位动画（替代原来每帧按 `timestamp mod 2` 重算的自绘）。
+    ///
+    /// 原行为对照：原实现 rawProgress = 1 + (timestamp mod 2)，经「超过 100% 折返 + 交换起止角」后，
+    /// 实际可见弧是「从 0 时刻的整圈开始，起点沿顺时针匀速扫、终点固定在 12 点钟、长度 1→0」，
+    /// 每 1 秒在整圈处跳回——两个 1 秒相位完全相同。这里用 strokeStart 0→1 的 1 秒线性循环
+    /// （strokeEnd 恒 1）逐点复刻同一视觉；逆时针路径（animateRotation=false，本仓暂无调用方）
+    /// 用同一视觉镜像成 strokeEnd 1→0。
+    private func applyIndeterminate(on layer: CAShapeLayer, clockwise: Bool) {
+        layer.strokeStart = 0
+        layer.strokeEnd = 1
+        guard layer.animation(forKey: Self.indeterminateKey) == nil else { return }
+        layer.removeAnimation(forKey: Self.valueAnimationKey)
+        let phase = CABasicAnimation(keyPath: clockwise ? "strokeStart" : "strokeEnd")
+        phase.fromValue = clockwise ? 0 : 1
+        phase.toValue = clockwise ? 1 : 0
+        phase.duration = 1
+        phase.repeatCount = .infinity
+        phase.timingFunction = CAMediaTimingFunction(name: .linear)
+        layer.add(phase, forKey: Self.indeterminateKey)
+    }
+
+    private func clearIndeterminate(on layer: CAShapeLayer) {
+        guard layer.animation(forKey: Self.indeterminateKey) != nil else { return }
+        layer.removeAnimation(forKey: Self.indeterminateKey)
+    }
+
+    /// 确定进度的自转：原实现 angle = (timestamp mod 2π) * 4（4 rad/s，视觉上连续），
+    /// 图层化用 2π / 4 rad/s = π/2 秒一圈的无限旋转等价。
+    private func updateSpin(on layer: CAShapeLayer, animate: Bool) {
+        guard animate else {
+            layer.removeAnimation(forKey: Self.spinAnimationKey)
+            return
+        }
+        guard layer.animation(forKey: Self.spinAnimationKey) == nil else { return }
+        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+        spin.fromValue = 0
+        spin.toValue = 2 * CGFloat.pi
+        spin.duration = Double.pi / 2
+        spin.repeatCount = .infinity
+        spin.timingFunction = CAMediaTimingFunction(name: .linear)
+        layer.add(spin, forKey: Self.spinAnimationKey)
+    }
+
+    /// 取消 ×：原实现按 transitionFraction 缩放 + 淡出（下称 alpha），几何与 draw 里的 crossPath 同源。
+    private func applyCross(
+        model: TiebaStatusRingModel,
+        cross: CAShapeLayer,
+        geometry: TiebaStatusRingGeometry,
+        color: CGColor,
+        alpha: CGFloat
+    ) {
+        guard model.displayCancel else {
+            cross.isHidden = true
+            cross.removeAllAnimations()
+            return
+        }
+        cross.isHidden = false
+        cross.frame = bounds
+        cross.path = geometry.crossPath()
+        cross.lineWidth = geometry.crossLineWidth
+        cross.lineCap = .round
+        cross.lineJoin = .round
+        cross.strokeColor = color
+        cross.opacity = Float(min(1, max(0, alpha)))
+        let scale = max(0.01, alpha)
+        cross.setAffineTransform(CGAffineTransform(scaleX: scale, y: scale))
+    }
+
+    private func hideRing(_ ring: CAShapeLayer, cross: CAShapeLayer) {
+        if !ring.isHidden {
+            ring.isHidden = true
+            ring.removeAllAnimations()
+        }
+        cross.isHidden = true
+        cross.removeAllAnimations()
+    }
+
+    private func hideProgressLayers() {
+        hideRing(ringLayer, cross: cancelLayer)
+        hideRing(outgoingRingLayer, cross: outgoingCancelLayer)
+        ringTrackedContext = nil
+        ringTrackedValue = nil
+    }
+
+    private func configureProgressLayers() {
+        for ring in [outgoingRingLayer, ringLayer] {
+            ring.fillColor = nil
+            ring.lineCap = .round
+            ring.lineJoin = .round
+            ring.strokeStart = 0
+            ring.strokeEnd = 0
+            ring.isHidden = true
+        }
+        for cross in [outgoingCancelLayer, cancelLayer] {
+            cross.fillColor = nil
+            cross.lineCap = .round
+            cross.lineJoin = .round
+            cross.isHidden = true
+        }
+        // 原 draw 顺序是「先旧后新」：旧状态在下、新状态叠在上面，子层顺序照抄。
+        layer.addSublayer(outgoingRingLayer)
+        layer.addSublayer(outgoingCancelLayer)
+        layer.addSublayer(ringLayer)
+        layer.addSublayer(cancelLayer)
     }
 
     // MARK: - 绘制（纯消费快照）
@@ -258,8 +574,14 @@ public final class TiebaStatusNode: UIView {
             context.setFillColor(background.cgColor)
             context.fillEllipse(in: bounds)
         }
-        // 先旧后新：与上游一致（旧状态淡出、新状态叠在上面的位置）
-        previousSnapshot?.draw(in: context, size: bounds.size, foregroundColor: foregroundColor)
-        snapshot.draw(in: context, size: bounds.size, foregroundColor: foregroundColor)
+        // 先旧后新：与上游一致（旧状态淡出、新状态叠在上面的位置）。
+        // 原行为对照：改前两条快照都在这里自绘；进度环改成图层后由 isLayerBacked 标记跳过，
+        // 勾选/图标仍走这里，图层的 z 顺序与「先旧后新」一致。
+        if let previousSnapshot = previousSnapshot, !previousSnapshot.isLayerBacked {
+            previousSnapshot.draw(in: context, size: bounds.size, foregroundColor: foregroundColor)
+        }
+        if !snapshot.isLayerBacked {
+            snapshot.draw(in: context, size: bounds.size, foregroundColor: foregroundColor)
+        }
     }
 }

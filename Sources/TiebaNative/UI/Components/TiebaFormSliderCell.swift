@@ -154,7 +154,8 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
   private func applyTypography() {
     let scale = TiebaTypography.uiScale()
     titleLabel.font = TiebaSimpleText.scaledFont(size: 17, weight: .regular, scale: scale)
-    valueLabel.font = TiebaSimpleText.scaledFont(size: 15, weight: .medium, scale: scale)
+    valueLabel.font = TiebaFont.tabular(
+      TiebaSimpleText.scaledFont(size: 15, weight: .medium, scale: scale))
     resetButton.titleLabel?.font = TiebaSimpleText.scaledFont(size: 15, weight: .regular, scale: scale)
   }
 
