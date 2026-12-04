@@ -2,6 +2,7 @@
 // 不感兴趣上报，以及首页 SWR 快照（与 JS 共用的 KV 键，只读）。
 // 行字典一律经 TiebaViewModelMapper（与帖子页/话题页同一份信息流映射）。
 import Foundation
+import SwiftProtobuf
 import UIKit
 
 enum TiebaFeedAPI {
@@ -47,8 +48,16 @@ enum TiebaFeedAPI {
   /// 关注流增量时间戳（对齐 JS feed.ts 的模块级 lastSuccessRequestUnix）。
   /// **按天作用域**：进程挂夜后第二天第一次刷新仍带着昨天的游标，会让服务端只回
   /// "昨天之后"的增量；跨天就当没有游标、从头拉一次（与签到态同一条纪律）。
-  nonisolated(unsafe) private static var lastUserLikeUnix = 0
-  nonisolated(unsafe) private static var lastUserLikeDay = ""
+  ///
+  /// B4：原来两个 `nonisolated(unsafe)` 静态变量跨线程无锁读写（userLike 的 async
+  /// 调用可与另一路读取交错），现收进 TiebaMutex —— 读改写同锁，跨天归零与
+  /// "成功后推进"仍是一个原子步骤，对外游标语义不变。
+  private struct UserLikeCursor {
+    var unix = 0
+    var day = ""
+  }
+
+  private static let userLikeCursor = TiebaMutex(UserLikeCursor())
 
   private static let cursorDayFormatter: DateFormatter = TiebaDateFormats.fixed("yyyy-MM-dd", timeZone: TimeZone(identifier: "Asia/Shanghai") ?? .current)
 
@@ -57,12 +66,24 @@ enum TiebaFeedAPI {
   /// 当前应当使用的游标：跨天 → 0（重新拉，不走增量）。
   private static func currentUserLikeUnix() -> Int {
     let today = cursorDay()
-    guard lastUserLikeDay == today else {
-      lastUserLikeUnix = 0
-      lastUserLikeDay = today
-      return 0
+    return userLikeCursor.withLock { cursor in
+      guard cursor.day == today else {
+        cursor.unix = 0
+        cursor.day = today
+        return 0
+      }
+      return cursor.unix
     }
-    return lastUserLikeUnix
+  }
+
+  /// 成功响应带回的服务端游标：只前进不后退（并发/乱序响应下单调，语义仍是
+  /// "记住最近一次成功请求的 requestUnix"），并刷新按天作用域的日期。
+  private static func advanceUserLikeUnix(_ next: Int) {
+    let today = cursorDay()
+    userLikeCursor.withLock { cursor in
+      if next > cursor.unix { cursor.unix = next }
+      cursor.day = today
+    }
   }
 
   // MARK: - 推荐 / 关注
@@ -86,18 +107,14 @@ enum TiebaFeedAPI {
       request.data = body
       return request
     }
-    let decodedObject = try await TiebaSwiftProto.decodeOffMainThread(
-      messagePath: "tieba.personalized.PersonalizedResponse",
-      bytes: data
-    )
-    let decoded = decodedObject.value
-    try TiebaViewModelMapper.assertProtoSuccess(decoded)
-    let items = TiebaViewModelMapper.mapResponse(
-      mapper: "feedThreadList",
-      decoded: decoded,
-      options: [:]
-    ) as? [[String: Any]] ?? []
-    return FeedPage(items: items, hasMore: items.count >= personalizedPageSize)
+    // 上游列表直解：整条「wire → 生成类型 → 行字典」链路在后台线程完成，
+    // 不再经过 jsonUTF8Bytes / JSONSerialization / TiebaProtoRegistry 归一化的中转。
+    let box = try await Task.detached(priority: .userInitiated) { () throws -> TiebaFeedItemsBox in
+      let response = try Tieba_PersonalizedResponse(serializedBytes: data)
+      try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
+      return TiebaFeedItemsBox(items: TiebaFeedDirectDecoder.feedItems(response))
+    }.value
+    return FeedPage(items: box.items, hasMore: box.items.count >= personalizedPageSize)
   }
 
   static func userLike(pageTag: String, loadType: Int) async throws -> UserLikePage {
@@ -113,26 +130,15 @@ enum TiebaFeedAPI {
       request.data = body
       return request
     }
-    let decodedObject = try await TiebaSwiftProto.decodeOffMainThread(
-      messagePath: "tieba.userLike.UserLikeResponse",
-      bytes: data
-    )
-    let decoded = decodedObject.value
-    try TiebaViewModelMapper.assertProtoSuccess(decoded)
-    let mapped = TiebaViewModelMapper.mapResponse(
-      mapper: "userLike",
-      decoded: decoded,
-      options: [:]
-    ) as? [String: Any] ?? [:]
-    if let next = TiebaSimpleRowParser.double(mapped["requestUnix"]), next > 0 {
-      lastUserLikeUnix = Int(next)
-      lastUserLikeDay = cursorDay()
+    let box = try await Task.detached(priority: .userInitiated) { () throws -> TiebaFeedUserLikeBox in
+      let response = try Tieba_UserLike_UserLikeResponse(serializedBytes: data)
+      try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
+      return TiebaFeedDirectDecoder.userLikePage(response)
+    }.value
+    if box.requestUnix.doubleValue > 0 {
+      advanceUserLikeUnix(Int(box.requestUnix.doubleValue))
     }
-    return UserLikePage(
-      items: mapped["items"] as? [[String: Any]] ?? [],
-      pageTag: mapped["pageTag"] as? String ?? "",
-      hasMore: mapped["hasMore"] as? Bool ?? false
-    )
+    return UserLikePage(items: box.items, pageTag: box.pageTag, hasMore: box.hasMore)
   }
 
   // MARK: - 热榜
@@ -147,48 +153,17 @@ enum TiebaFeedAPI {
       request.data = body
       return request
     }
-    let decodedObject = try await TiebaSwiftProto.decodeOffMainThread(
-      messagePath: "tieba.hotThreadList.HotThreadListResponse",
-      bytes: data
+    let box = try await Task.detached(priority: .userInitiated) { () throws -> TiebaFeedHotBox in
+      let response = try Tieba_HotThreadList_HotThreadListResponse(serializedBytes: data)
+      try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
+      return TiebaFeedDirectDecoder.hotList(response)
+    }.value
+    return Hot(
+      topics: box.topics,
+      tabs: box.tabs,
+      threads: box.threads,
+      hasMoreTopics: box.hasMoreTopics
     )
-    let decoded = decodedObject.value
-    try TiebaViewModelMapper.assertProtoSuccess(decoded)
-    guard let root = decoded["data"] as? [String: Any] else { return Hot() }
-
-    var hot = Hot()
-    for raw in (root["topicList"] as? [Any]) ?? [] {
-      guard let item = raw as? [String: Any] else { continue }
-      var topic = Hot.Topic()
-      topic.id = TiebaSimpleRowParser.string(item["topicId"] ?? item["topic_id"]) ?? ""
-      topic.name = TiebaSimpleRowParser.string(item["topicName"] ?? item["topic_name"]) ?? ""
-      if !topic.id.isEmpty, !topic.name.isEmpty { hot.topics.append(topic) }
-    }
-    for raw in (root["hotThreadTabInfo"] as? [Any]) ?? [] {
-      guard let item = raw as? [String: Any] else { continue }
-      var tab = Hot.Tab()
-      tab.code = TiebaSimpleRowParser.string(item["tabCode"] ?? item["tab_code"]) ?? ""
-      tab.name = TiebaSimpleRowParser.string(item["tabName"] ?? item["tab_name"]) ?? ""
-      if !tab.code.isEmpty, !tab.name.isEmpty { hot.tabs.append(tab) }
-    }
-    for raw in (root["threadInfo"] as? [Any]) ?? [] {
-      guard let item = raw as? [String: Any] else { continue }
-      var row = TiebaViewModelMapper.mapProtoThread(item)
-      guard !row.isEmpty else { continue }
-      // 吧名/吧头像兜底（同 TiebaFeedRowBuilder.make：热榜行同样缺 avatar）。
-      let forum = TiebaFeedRowFallback.resolve(row)
-      if !forum.name.isEmpty { row["forumName"] = forum.name }
-      if !forum.avatar.isEmpty { row["forumAvatar"] = forum.avatar }
-      var thread = Hot.Thread(row: row)
-      thread.hotNum = TiebaSimpleRowParser.double(item["hotNum"] ?? item["hot_num"]) ?? 0
-      let agree = item["agree"] as? [String: Any]
-      thread.agreeNum = TiebaSimpleRowParser.double(
-        item["agreeNum"] ?? item["agree_num"] ?? agree?["agreeNum"] ?? agree?["agree_num"]
-      ) ?? 0
-      hot.threads.append(thread)
-    }
-    // 话题只展示前 8 个（与旧页 slice(0, 8) 同）。
-    hot.hasMoreTopics = hot.topics.count > 8
-    return hot
   }
 
   // MARK: - 不感兴趣
@@ -450,5 +425,283 @@ enum TiebaFeedFilter {
       }
       return true
     }
+  }
+}
+
+// MARK: - 上游列表直解（list feed / hot thread list）
+//
+// 旧链路（perf 审计「上游列表 6 段式解码」）：Wire → SwiftProtobuf → jsonUTF8Bytes()
+// → JSONSerialization → TiebaProtoRegistry.normalize（递归加锁）→ TiebaViewModelMapper。
+// 列表页只需要「行字典」这一个产物，上面每一层都在把已经强类型的数据反复装箱拆箱。
+// 这里对三条列表路径（推荐 / 关注 / 热榜）直接读生成类型，并在 Task.detached 内完成
+// 全部映射，主线程不再解码。
+//
+// 行字典字段与 TiebaViewModelMapper.mapProtoThread 逐字段对齐（见该函数旁注释）：
+// 数字一律 NSNumber、布尔一律 Swift Bool、id 一律 String、媒体/引用列表一律
+// [[String: Any]]；「键缺席 → 调用方默认值」的语义保持不变（空串/0 不会被写成 "0"）。
+//
+// 跨并发边界：[[String: Any]] 不是 Sendable，用创建后只读的 @unchecked Sendable
+// 盒子搬运（与 TiebaForumFeedAPI.PageCacheBox 同法）。
+
+private struct TiebaFeedItemsBox: @unchecked Sendable {
+  let items: [[String: Any]]
+}
+
+private struct TiebaFeedUserLikeBox: @unchecked Sendable {
+  let items: [[String: Any]]
+  let pageTag: String
+  let hasMore: Bool
+  let requestUnix: NSNumber
+}
+
+private struct TiebaFeedHotBox: @unchecked Sendable {
+  let topics: [TiebaFeedAPI.Hot.Topic]
+  let tabs: [TiebaFeedAPI.Hot.Tab]
+  let threads: [TiebaFeedAPI.Hot.Thread]
+  let hasMoreTopics: Bool
+}
+
+private enum TiebaFeedDirectDecoder {
+
+  // MARK: 响应错误（对齐 TiebaViewModelMapper.assertProtoSuccess 的 proto error 段）
+
+  static func assertSuccess(error: Tieba_Error, hasError: Bool) throws {
+    guard hasError, error.errorCode != 0 else { return }
+    let message = error.errorMsg.isEmpty
+      ? "API error: \(error.errorCode)"
+      : error.errorMsg
+    throw TiebaViewModelError(code: Double(error.errorCode), message: message)
+  }
+
+  // MARK: 推荐（PersonalizedResponseData.threadList → feedThreadList 的 FeedItem[]）
+
+  static func feedItems(_ response: Tieba_PersonalizedResponse) -> [[String: Any]] {
+    guard response.hasData else { return [] }
+    return response.data.threadList.map { thread in
+      ["type": "thread", "threadInfo": threadRow(thread)] as [String: Any]
+    }
+  }
+
+  // MARK: 关注（UserLikeResponseData → {items,pageTag,hasMore,requestUnix}）
+
+  static func userLikePage(_ response: Tieba_UserLike_UserLikeResponse) -> TiebaFeedUserLikeBox {
+    guard response.hasData else {
+      return TiebaFeedUserLikeBox(
+        items: [],
+        pageTag: "",
+        hasMore: false,
+        requestUnix: NSNumber(value: 0)
+      )
+    }
+    let data = response.data
+    var items: [[String: Any]] = []
+    for container in data.threadInfo {
+      // mapUserLikeData：threadList 优先；容器本身没有 id/title（ConcernData 只有
+      // postData/recommendUserList），缺 threadList 的分支在旧 mapper 里必然被
+      // 「tid 与 title 双空」跳过 —— 这里同判，不产出空卡。
+      guard container.hasThreadList else { continue }
+      let thread = container.threadList
+      guard thread.id != 0 || thread.threadID != 0 || !thread.title.isEmpty else { continue }
+      // author 覆盖对齐 coalesce(tr.author, cd.author)：ConcernData 无 author 字段，
+      // 取到的就是 thread 自带的 author，因此行字典无需二次覆盖。
+      let row = threadRow(thread)
+      let type = (row["isVideo"] as? Bool) == true ? "video_thread" : "thread"
+      items.append(["type": type, "threadInfo": row])
+    }
+    return TiebaFeedUserLikeBox(
+      items: items,
+      pageTag: data.pageTag,
+      hasMore: data.hasMore_p == 1,
+      requestUnix: NSNumber(value: Double(data.requestUnix))
+    )
+  }
+
+  // MARK: 热榜（HotThreadListResponseData → 话题 / 分类 tab / 帖子）
+
+  static func hotList(_ response: Tieba_HotThreadList_HotThreadListResponse) -> TiebaFeedHotBox {
+    guard response.hasData else {
+      return TiebaFeedHotBox(topics: [], tabs: [], threads: [], hasMoreTopics: false)
+    }
+    let root = response.data
+
+    var topics: [TiebaFeedAPI.Hot.Topic] = []
+    for item in root.topicList {
+      // 旧链路：topicId 缺省（0）时 String 得 ""，再被 !id.isEmpty 过滤 —— 同判。
+      guard item.topicID != 0, !item.topicName.isEmpty else { continue }
+      topics.append(TiebaFeedAPI.Hot.Topic(id: String(item.topicID), name: item.topicName))
+    }
+
+    var tabs: [TiebaFeedAPI.Hot.Tab] = []
+    for item in root.hotThreadTabInfo {
+      guard !item.tabCode.isEmpty, !item.tabName.isEmpty else { continue }
+      tabs.append(TiebaFeedAPI.Hot.Tab(code: item.tabCode, name: item.tabName))
+    }
+
+    var threads: [TiebaFeedAPI.Hot.Thread] = []
+    for item in root.threadInfo {
+      var row = threadRow(item)
+      guard !row.isEmpty else { continue }
+      // 吧名/吧头像兜底（同 TiebaFeedRowBuilder.make：热榜行同样缺 avatar）。
+      let forum = TiebaFeedRowFallback.resolve(row)
+      if !forum.name.isEmpty { row["forumName"] = forum.name }
+      if !forum.avatar.isEmpty { row["forumAvatar"] = forum.avatar }
+      var thread = TiebaFeedAPI.Hot.Thread(row: row)
+      thread.hotNum = Double(item.hotNum)
+      thread.agreeNum = zanValue(item)
+      threads.append(thread)
+    }
+    // 话题只展示前 8 个（与旧页 slice(0, 8) 同）。
+    return TiebaFeedHotBox(
+      topics: topics,
+      tabs: tabs,
+      threads: threads,
+      hasMoreTopics: topics.count > 8
+    )
+  }
+
+  // MARK: - ThreadInfo → 行字典（逐字段对齐 mapProtoThread）
+
+  static func threadRow(_ thread: Tieba_ThreadInfo) -> [String: Any] {
+    var out: [String: Any] = [:]
+    let hasAuthor = thread.hasAuthor
+    let author = thread.author
+    out["id"] = thread.id != 0 ? String(thread.id) : idString(thread.threadID)
+    out["isAd"] = thread.hasAlaInfo
+    // 不能拿 id 兜 threadId（推荐里的回复卡 id 是回复 pid，见 mapper 注释）。
+    out["threadId"] = idString(thread.threadID)
+    out["firstPostId"] = idString(thread.firstPostID)
+    out["postId"] = idString(thread.postID)
+    out["isDeleted"] = thread.isDeleted != 0
+    out["title"] = thread.title
+    out["forumId"] = forumId(thread)
+    out["forumName"] = forumName(thread)
+    out["forumAvatar"] = thread.hasForumInfo ? thread.forumInfo.avatar : ""
+    out["authorId"] = thread.authorID != 0
+      ? String(thread.authorID)
+      : (hasAuthor ? idString(author.id) : "")
+    out["authorName"] = hasAuthor ? author.name : ""
+    out["authorNameShow"] = hasAuthor ? (author.nameShow.isEmpty ? author.name : author.nameShow) : ""
+    out["authorPortrait"] = hasAuthor ? author.portrait : ""
+    out["authorLevelId"] = NSNumber(value: Double(hasAuthor ? author.levelID : 0))
+    // ThreadInfo 无 ipLocation 字段，旧 mapper 的顶层兜底恒空，唯一来源是 author.ip。
+    out["authorIP"] = hasAuthor ? author.ip : ""
+    out["replyNum"] = NSNumber(value: Double(thread.replyNum))
+    out["viewNum"] = NSNumber(value: Double(thread.viewNum))
+    out["lastTime"] = NSNumber(value: lastTimeMillis(thread))
+    out["createTime"] = NSNumber(value: TiebaViewModelMapper.toMillis(Double(thread.createTime)))
+    out["isTop"] = thread.isTop == 1
+    out["isGood"] = thread.isGood == 1
+    // 旧 mapper 还看 mediaList 里 type == "video"；生成类型的 Media.type 是数字图片
+    // 类型、无 vsrc 字段，mapMediaList 对同一份 JSON 也判不出视频 —— 视频只由
+    // videoInfo 消息表达，两边等价。
+    out["isVideo"] = thread.hasVideoInfo
+    out["mediaList"] = mediaRows(thread.media)
+    out["abstract"] = thread.abstract.map(\.text).joined()
+    out["zanNum"] = NSNumber(value: zanValue(thread))
+    out["shareNum"] = NSNumber(value: Double(thread.shareNum))
+    out["hasAgree"] = thread.hasAgree && thread.agree.hasAgree_p == 1
+    out["isShareThread"] = thread.isShareThread == 1
+    if thread.hasOriginThreadInfo {
+      out["originThreadInfo"] = originRow(thread.originThreadInfo)
+    }
+    return out
+  }
+
+  /// 旧 mapper 的原帖引用卡字典：content 空时退化成 ""（coalesce(..., "") 的字面语义），
+  /// 非空时原样透传 PbContent 数组（数字 type 与旧 JSON 中转一致，不改写类型）。
+  private static func originRow(_ origin: Tieba_OriginThreadInfo) -> [String: Any] {
+    var row: [String: Any] = [:]
+    row["title"] = origin.title
+    if origin.content.isEmpty {
+      row["content"] = ""
+    } else {
+      row["content"] = origin.content.map(contentRow)
+    }
+    row["forumName"] = origin.fname
+    row["threadId"] = origin.tid
+    row["isDeleted"] = origin.isDeleted != 0
+    row["media"] = mediaRows(origin.media)
+    return row
+  }
+
+  private static func contentRow(_ segment: Tieba_PbContent) -> [String: Any] {
+    var row: [String: Any] = [:]
+    // 旧链路是 proto JSON 原样透传：默认值字段缺键。保持同一形状（缺键=默认）。
+    if segment.type != 0 { row["type"] = NSNumber(value: segment.type) }
+    if !segment.text.isEmpty { row["text"] = segment.text }
+    if !segment.c.isEmpty { row["c"] = segment.c }
+    return row
+  }
+
+  // MARK: - 媒体（mapMediaList 的 proto 字段子集）
+
+  static func mediaRows(_ medias: [Tieba_Media]) -> [[String: Any]] {
+    var rows: [[String: Any]] = []
+    for media in medias {
+      // src 的 coalesce 顺序：bigPic → srcPic → originPic（proto 无 bigSrc/src 字段）。
+      let src = httpsURL(firstNonEmpty(media.bigPic, media.srcPic, media.originPic))
+      guard !src.isEmpty else { continue }
+      var row: [String: Any] = [:]
+      row["type"] = "image"
+      row["src"] = src
+      let originSrc = httpsURL(firstNonEmpty(media.originPic, media.bigPic))
+      if !originSrc.isEmpty { row["originSrc"] = originSrc }
+      if !media.srcPic.isEmpty, media.srcPic != media.bigPic {
+        let small = httpsURL(media.srcPic)
+        if !small.isEmpty { row["smallSrc"] = small }
+      }
+      // mapMediaList：0/NaN → 300（占位宽高，避免布局按 0 塌陷）。
+      row["width"] = NSNumber(value: media.width == 0 ? 300 : Double(media.width))
+      row["height"] = NSNumber(value: media.height == 0 ? 300 : Double(media.height))
+      row["isLongPic"] = media.isLongPic == 1
+      row["showOriginalBtn"] = media.showOriginalBtn == 1
+      rows.append(row)
+    }
+    return rows
+  }
+
+  // MARK: - 字段小工具
+
+  /// Int64 id → 字符串；0 视为缺省（旧 JSON 缺键 → coalesce 退到下一源/"")。
+  private static func idString(_ value: Int64) -> String {
+    value == 0 ? "" : String(value)
+  }
+
+  private static func forumId(_ thread: Tieba_ThreadInfo) -> String {
+    if thread.forumID != 0 { return String(thread.forumID) }
+    if thread.hasForumInfo, thread.forumInfo.id != 0 { return String(thread.forumInfo.id) }
+    return ""
+  }
+
+  private static func forumName(_ thread: Tieba_ThreadInfo) -> String {
+    if !thread.forumName.isEmpty { return thread.forumName }
+    if thread.hasForumInfo, !thread.forumInfo.name.isEmpty { return thread.forumInfo.name }
+    return ""
+  }
+
+  /// lastTimeInt 秒/毫秒混用：非 0 优先，否则回退 lastTime 字符串（与旧 mapper 同）。
+  private static func lastTimeMillis(_ thread: Tieba_ThreadInfo) -> Double {
+    if thread.lastTimeInt != 0 {
+      return TiebaViewModelMapper.toMillis(Double(thread.lastTimeInt))
+    }
+    return TiebaViewModelMapper.toMillis(Double(thread.lastTime) ?? 0)
+  }
+
+  /// zanNum/热榜 agreeNum 共同口径：agreeNum 优先，缺省回退 agree.agreeNum。
+  private static func zanValue(_ thread: Tieba_ThreadInfo) -> Double {
+    if thread.agreeNum != 0 { return Double(thread.agreeNum) }
+    if thread.hasAgree { return Double(thread.agree.agreeNum) }
+    return 0
+  }
+
+  private static func firstNonEmpty(_ values: String...) -> String {
+    for value in values where !value.isEmpty { return value }
+    return ""
+  }
+
+  private static func httpsURL(_ raw: String) -> String {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    return TiebaViewModelMapper.toHttpsImgUrl(trimmed)
   }
 }

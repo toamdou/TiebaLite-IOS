@@ -2,6 +2,7 @@
 // 三个 /mo/q/search/* 端点（贴/吧/人）与吧内搜索（混合接口 + fname 限定）。
 // 行字典直接产出列表行（kind=feed / kind=simple），搜索历史走统一 SQLite。
 import Foundation
+import SQLite3
 
 enum TiebaSearchAPI {
   struct ThreadHit {
@@ -581,39 +582,119 @@ enum TiebaSearchHistory {
     return items
   }
 
+  /// 写事务失败（只为把 SQLite 错误文本抛出来触发回滚；调用方 catch 后走兜底读）。
+  private struct SearchHistoryWriteError: LocalizedError, Sendable {
+    var detail: String
+    var errorDescription: String? { detail }
+  }
+
   /// 落一条：同 scope 下去重 → 插入 → 只保留最近 limit 条（与 JS 三语句同序）。
-  /// 写盘 + 重读整段进后台（三写一读同步跑会卡住 commit 的调用线程）。
+  ///
+  /// 原行为对照：旧实现是「begin → DELETE 去重 → INSERT → DELETE 截断 → commit，
+  /// 失败 rollback」+ 提交后再 load()——三条事务语句各自抢一次连接锁，别的线程的
+  /// SQL 会挤进事务中间（回滚时被一起带走）。现在三写一读都在同一个 `writeAsync`
+  /// 事务里：同一把锁内「读-改-写」，去重键（forum_id + lower(keyword)）、毫秒
+  /// 时间戳、只留最近 limit 条的口径全部不变；返回值仍是提交后的最新列表。
   @discardableResult
   static func append(keyword: String, forumId: String?, limit: Int) async -> [Item] {
-    await Task.detached(priority: .userInitiated) {
-      let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-      guard !trimmed.isEmpty else { return load(forumId: forumId, limit: limit) }
-      let scope = forumId ?? ""
-      do {
-        try TiebaSQLite.shared.begin(database: database)
-        _ = try TiebaSQLite.shared.run(
-          database: database,
-          sql: "DELETE FROM search_history WHERE forum_id = ? AND lower(keyword) = lower(?)",
-          params: [["v": scope], ["v": trimmed]]
-        )
-        _ = try TiebaSQLite.shared.run(
-          database: database,
-          sql: "INSERT INTO search_history (forum_id, keyword, timestamp) VALUES (?, ?, ?)",
-          params: [["v": scope], ["v": trimmed], ["v": Int(Date().timeIntervalSince1970 * 1000)]]
-        )
-        _ = try TiebaSQLite.shared.run(
-          database: database,
-          sql: "DELETE FROM search_history WHERE forum_id = ? AND id NOT IN ("
+    let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return await loadAsync(forumId: forumId, limit: limit) }
+    let scope = forumId ?? ""
+    let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+    do {
+      return try await TiebaSQLite.shared.writeAsync(database: database) { db in
+        if let detail = TiebaSQLiteCore.execute(
+          db,
+          "DELETE FROM search_history WHERE forum_id = ? AND lower(keyword) = lower(?)",
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, scope)
+            TiebaSQLiteCore.bind(statement, 2, trimmed)
+          }
+        ) {
+          throw SearchHistoryWriteError(detail: detail)
+        }
+        if let detail = TiebaSQLiteCore.execute(
+          db,
+          "INSERT INTO search_history (forum_id, keyword, timestamp) VALUES (?, ?, ?)",
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, scope)
+            TiebaSQLiteCore.bind(statement, 2, trimmed)
+            sqlite3_bind_int64(statement, 3, Int64(timestamp))
+          }
+        ) {
+          throw SearchHistoryWriteError(detail: detail)
+        }
+        if let detail = TiebaSQLiteCore.execute(
+          db,
+          "DELETE FROM search_history WHERE forum_id = ? AND id NOT IN ("
             + " SELECT id FROM search_history WHERE forum_id = ?"
             + " ORDER BY timestamp DESC, id DESC LIMIT ?)",
-          params: [["v": scope], ["v": scope], ["v": limit]]
-        )
-        try TiebaSQLite.shared.commit(database: database)
-      } catch {
-        try? TiebaSQLite.shared.rollback(database: database)
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, scope)
+            TiebaSQLiteCore.bind(statement, 2, scope)
+            TiebaSQLiteCore.bind(statement, 3, limit)
+          }
+        ) {
+          throw SearchHistoryWriteError(detail: detail)
+        }
+        // 同一事务内读回：与旧的「提交后再 load」看到同一份最新数据，且不用再排队。
+        return historyItems(db, scope: scope, limit: limit)
       }
-      return load(forumId: forumId, limit: limit)
-    }.value
+    } catch {
+      // 表/索引尚未建（JS 迁移未跑过）：旧实现回滚后由 load() 补建 schema 返回 []；
+      // 这里同样补建一次 schema 再读，语义等价且不在调用线程上同步等库。
+      await ensureSchema()
+      return await loadAsync(forumId: forumId, limit: limit)
+    }
+  }
+
+  /// 异步读（后台任务里要读列表时用；避免在主线程同步 query）。
+  ///
+  /// 原行为对照：语义与上面的 `load(forumId:limit:)` 完全相同（同 SQL、同去重、
+  /// 同 limit），只是把语句放到 TiebaSQLite 的串行 IO 队列上执行。
+  private static func loadAsync(forumId: String?, limit: Int) async -> [Item] {
+    let scope = forumId ?? ""
+    do {
+      return try await TiebaSQLite.shared.readAsync(database: database) { db in
+        historyItems(db, scope: scope, limit: limit)
+      }
+    } catch {
+      await ensureSchema()
+      return (try? await TiebaSQLite.shared.readAsync(database: database) { db in
+        historyItems(db, scope: scope, limit: limit)
+      }) ?? []
+    }
+  }
+
+  /// 补建表/索引（原 load 里 `try? exec(schema)` 的等价物，换成 IO 队列上的短事务）。
+  private static func ensureSchema() async {
+    _ = try? await TiebaSQLite.shared.writeAsync(database: database) { db in
+      _ = TiebaSQLiteCore.executeScript(db, schema)
+    }
+  }
+
+  /// 事务内/队列上的读：`SELECT keyword, timestamp` + 小写关键词去重 + limit。
+  /// 与 `load(forumId:limit:)` 的过滤/去重/截断逐条等价，只是直接用句柄执行。
+  private static func historyItems(_ db: OpaquePointer, scope: String, limit: Int) -> [Item] {
+    guard let statement = TiebaSQLiteCore.prepare(
+      db,
+      "SELECT keyword, timestamp FROM search_history WHERE forum_id = ?"
+        + " ORDER BY timestamp DESC, id DESC"
+    ) else { return [] }
+    defer { sqlite3_finalize(statement) }
+    TiebaSQLiteCore.bind(statement, 1, scope)
+    var seen = Set<String>()
+    var items: [Item] = []
+    while sqlite3_step(statement) == SQLITE_ROW {
+      let keyword = TiebaSQLiteCore.columnString(statement, 0) ?? ""
+      guard !keyword.isEmpty, seen.insert(keyword.lowercased()).inserted else { continue }
+      items.append(Item(
+        keyword: keyword,
+        timestamp: sqlite3_column_double(statement, 1)
+      ))
+      if items.count >= limit { break }
+    }
+    return items
   }
 
   static func remove(keyword: String, forumId: String?, limit: Int) -> [Item] {

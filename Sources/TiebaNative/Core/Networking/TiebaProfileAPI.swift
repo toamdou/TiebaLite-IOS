@@ -539,7 +539,9 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
   private static let persistInterval: TimeInterval = 1
 
   private let lock = NSLock()
-  private let loadGroup = DispatchGroup()
+  /// B5：加载期间到达的等待方（挂起点）。旧实现是 DispatchGroup + 同步 wait()，
+  /// 会在协作线程池上堵线程；现在只挂起 continuation，加载完成统一唤醒。
+  private var loadWaiters: [CheckedContinuation<Void, Never>] = []
   private var memory: [String: String] = [:]
   private var inflight: Set<String> = []
   private var loading = false
@@ -572,9 +574,9 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       return true
     }
     guard shouldSchedule else { return }
-    DispatchQueue.global(qos: .utility).async { [weak self] in
+    Task.detached(priority: .utility) { [weak self] in
       guard let self else { return }
-      self.loadStoreIfNeeded()
+      await self.loadStoreIfNeeded()
       self.lock.withLock { self.warmupScheduled = false }
     }
   }
@@ -615,7 +617,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
   func ensure(entries: [(key: String, name: String)], onUpdate: @escaping @MainActor () -> Void) {
     Task.detached(priority: .utility) { [weak self] in
       guard let self else { return }
-      self.loadStoreIfNeeded()
+      await self.loadStoreIfNeeded()
       let pending: [(key: String, name: String)] = self.lock.withLock {
         var result: [(key: String, name: String)] = []
         for entry in entries where entry.name.isEmpty == false {
@@ -668,21 +670,52 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
 
   // MARK: - 后台加载 / 旧数据迁移
 
-  private func loadStoreIfNeeded() {
-    lock.lock()
-    if loaded {
-      lock.unlock()
-      return
-    }
-    if loading {
-      lock.unlock()
-      loadGroup.wait()
-      return
-    }
-    loading = true
-    loadGroup.enter()
-    lock.unlock()
+  /// 冷启动加载角色：第一个调用方真正加载，后来者挂起等待同一次加载。
+  private enum LoadRole {
+    case alreadyLoaded
+    case loader
+    case waiter
+  }
 
+  /// 首次全量加载（旧 KV → 新表迁移 + 最近 500 条读进内存）。
+  ///
+  /// B5：旧实现在 `Task.detached` 里同步 `loadGroup.wait()`，把 Swift 并发协作
+  /// 线程池的线程堵死在别人的 DB 加载上（多路 ensure 同时到达时池子被占满，
+  /// 无关的 awaited 任务一起挨饿）。现在只有 loader 在专用后台队列上跑同步 IO，
+  /// 其余调用方挂起在 continuation 上、加载完成统一唤醒——协作线程只 await。
+  private func loadStoreIfNeeded() async {
+    let role: LoadRole = lock.withLock {
+      if loaded { return .alreadyLoaded }
+      if loading { return .waiter }
+      loading = true
+      return .loader
+    }
+    switch role {
+    case .alreadyLoaded:
+      return
+    case .loader:
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        // 同步 IO 放专用后台队列；调用方只挂起等待，不占协作线程。
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+          self?.performLoadAndFinish()
+          continuation.resume()
+        }
+      }
+    case .waiter:
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        // 先复查再挂队（loader 可能刚好收尾），避免丢唤醒。
+        let finished = lock.withLock { () -> Bool in
+          if loaded { return true }
+          loadWaiters.append(continuation)
+          return false
+        }
+        if finished { continuation.resume() }
+      }
+    }
+  }
+
+  /// 加载主体：只在 loadStoreIfNeeded 的 loader 分支、专用后台队列上执行一次。
+  private func performLoadAndFinish() {
     let legacy = Self.readLegacyKV()
     var tableMap = Self.readAllAvatarRows()
     var needsMirror = legacy != tableMap
@@ -710,12 +743,15 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       tableMap = Self.readAllAvatarRows()
     }
 
-    lock.lock()
-    memory = tableMap
-    loaded = true
-    loading = false
-    lock.unlock()
-    loadGroup.leave()
+    let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
+      memory = tableMap
+      loaded = true
+      loading = false
+      let pending = loadWaiters
+      loadWaiters = []
+      return pending
+    }
+    for waiter in waiters { waiter.resume() }
 
     if needsMirror {
       persistNow()

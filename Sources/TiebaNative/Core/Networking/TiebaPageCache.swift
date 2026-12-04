@@ -107,6 +107,36 @@ final class TiebaPageCache: @unchecked Sendable {
   static let revalidatedKindKey = "kind"
   static let revalidatedPageKeyKey = "pageKey"
 
+  /// 回源成功后的**统一广播口**：主线程投递（消费方可以直接改 UI），userInfo 带 kind/pageKey。
+  ///
+  /// 调用约定：只在「回源 payload 与旧缓存确有变化」时调（由回源方比较字节后决定，见
+  /// TiebaThreadAPI / TiebaForumFeedAPI 的 scheduleRevalidate）。消费方按
+  /// (kind, pageKey) + 自己的 generation 过滤，做**增量 diff**：原地更新已有 item 的数据
+  /// 或局部 reload，**不得**重建列表/重新显示骨架，否则用户会看到列表闪跳。
+  static func postDidRevalidate(scope: TiebaPageCacheScope) {
+    if Thread.isMainThread {
+      NotificationCenter.default.post(
+        name: didRevalidateNotification,
+        object: nil,
+        userInfo: [
+          revalidatedKindKey: scope.kind.rawValue,
+          revalidatedPageKeyKey: scope.pageKey,
+        ]
+      )
+    } else {
+      DispatchQueue.main.async {
+        NotificationCenter.default.post(
+          name: didRevalidateNotification,
+          object: nil,
+          userInfo: [
+            revalidatedKindKey: scope.kind.rawValue,
+            revalidatedPageKeyKey: scope.pageKey,
+          ]
+        )
+      }
+    }
+  }
+
   private init() {
     // 首次访问本单例时做一次后台预算检查，用于覆盖“上次退出前已超预算、
     // 这次还没发生新写入”的场景。

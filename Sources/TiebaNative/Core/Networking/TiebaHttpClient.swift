@@ -619,16 +619,18 @@ final class TiebaHttpClient: @unchecked Sendable {
       }
       append("--\(boundary)\(crlf)")
       if let fileUri = part.fileUri, !fileUri.isEmpty {
-        let fileName = part.fileName ?? "file"
+        let fileName = Self.multipartFileName(part.fileName ?? "file")
         // 调用方显式给了就用（显式优先），否则按文件名扩展名查 TiebaMimeTypes 全表。
         // 不让系统 UTType 单独决定：服务端/分享进来的冷门扩展名（sdc / kpr / pcf.Z …）
         // 它查不到，而 multipart 的 Content-Type 一旦错，接收侧就按错误类型处理。
         let mimeType = part.mimeType ?? Self.mimeType(forFileName: fileName)
-        append("Content-Disposition: form-data; name=\"\(part.name)\"; filename=\"\(fileName)\"\(crlf)")
+        // 安全审计 S7：name 同样过一遍头参数清洗（见 multipartHeaderParameter）。
+        let name = Self.multipartHeaderParameter(part.name)
+        append("Content-Disposition: form-data; name=\"\(name)\"; filename=\"\(fileName)\"\(crlf)")
         append("Content-Type: \(mimeType)\(crlf)\(crlf)")
         body.append(try readFileData(fileUri))
       } else {
-        append("Content-Disposition: form-data; name=\"\(part.name)\"\(crlf)\(crlf)")
+        append("Content-Disposition: form-data; name=\"\(Self.multipartHeaderParameter(part.name))\"\(crlf)\(crlf)")
         append(part.value ?? "")
       }
       append(crlf)
@@ -646,6 +648,30 @@ final class TiebaHttpClient: @unchecked Sendable {
       return "application/octet-stream"
     }
     return mime
+  }
+
+  /// 安全审计 S7：multipart 头里的 name/filename 不能原样插值。
+  /// - `\r`/`\n`/NUL 会把一个参数拆成额外的头（头注入），一律剥掉；
+  /// - `"` 会提前闭合 quoted-string（可在 filename 后伪造 `; name=...`），
+  ///   按 RFC 2616 quoted-string 规则转义成 `\"`；反斜杠本身也要先转义，
+  ///   否则输入里的 `\"` 会变成合法转义而漏掉真正的引号。
+  /// 空串原样返回（name 缺失由调用方前面的 isEmpty 校验拦住）。
+  private static func multipartHeaderParameter(_ raw: String) -> String {
+    let stripped = raw
+      .replacingOccurrences(of: "\r", with: "")
+      .replacingOccurrences(of: "\n", with: "")
+      .replacingOccurrences(of: "\u{0}", with: "")
+    return stripped
+      .replacingOccurrences(of: "\\", with: "\\\\")
+      .replacingOccurrences(of: "\"", with: "\\\"")
+  }
+
+  /// 文件名只保留 basename 再过头参数清洗：filename 是服务端可能直接当路径用的
+  /// 字段，不接受调用方（分享 URI/系统名）带进来的 `../` 目录成分。
+  private static func multipartFileName(_ raw: String) -> String {
+    let base = URL(fileURLWithPath: raw.replacingOccurrences(of: "\\", with: "/")).lastPathComponent
+    let cleaned = multipartHeaderParameter(base)
+    return cleaned.isEmpty ? "file" : cleaned
   }
 
   /// 只支持本地文件（file:// 或绝对路径）——当前 multipart 调用点是头像上传。
@@ -668,12 +694,37 @@ final class TiebaHttpClient: @unchecked Sendable {
     } else {
       throw TiebaHttpError.unsupportedFileUri(uriString)
     }
+    // 安全审计 S7：文件部件只允许读 App 沙盒内 tmp / Caches / Documents 里的
+    // 真实文件。正常调用方（头像上传副本落在 Caches）不受影响；而 file:///etc/passwd、
+    // `../../` 抽到沙盒外的路径会被挡住——否则 multipart 等于一个任意本地文件读取器。
+    // 先 standardize 消掉 `..`，再解析符号链接（链接本身在缓存目录、目标在沙盒外
+    // 的情况要按真实路径判）。不存在的路径也会走到下面 Data(contentsOf:) 报错。
+    let resolved = url.standardizedFileURL.resolvingSymlinksInPath()
+    guard Self.isAllowedUploadRoot(resolved) else {
+      throw TiebaHttpError.unsupportedFileUri(uriString)
+    }
     do {
-      return try Data(contentsOf: url)
+      return try Data(contentsOf: resolved)
     } catch {
       throw TiebaHttpError.invalidFormPart(
-        "cannot read file \(url.lastPathComponent): \(error.localizedDescription)"
+        "cannot read file \(resolved.lastPathComponent): \(error.localizedDescription)"
       )
+    }
+  }
+
+  /// 上传文件部件的允许根目录（标准文件 URL 前缀比较）。
+  /// 用「根 + "/"」比较而不是裸 hasPrefix：否则 `/tmp/abc` 会被 `/tmp/a` 误命中。
+  private static func isAllowedUploadRoot(_ url: URL) -> Bool {
+    let candidate = url.standardizedFileURL.resolvingSymlinksInPath().path
+    let roots = [
+      FileManager.default.temporaryDirectory,
+      TiebaFileSystem.cacheDirectory,
+      FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0],
+    ]
+    return roots.contains { root in
+      let rootPath = root.standardizedFileURL.resolvingSymlinksInPath().path
+      let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
+      return candidate == rootPath || candidate.hasPrefix(prefix)
     }
   }
 }

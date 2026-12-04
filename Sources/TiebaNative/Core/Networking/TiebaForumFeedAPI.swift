@@ -151,8 +151,15 @@ enum TiebaForumFeedAPI {
     guard TiebaPageCache.shared.beginRevalidation(scope: scope) else { return }
     Task.detached(priority: .utility) {
       defer { TiebaPageCache.shared.endRevalidation(scope: scope) }
-      guard TiebaPageCache.isScopeCurrent(scope),
-            let data = try? await fetchRawPageData(
+      guard TiebaPageCache.isScopeCurrent(scope) else { return }
+      // SWR 二次发布：先记住旧 payload（touch:false 不扰动 LRU），回源成功后比较字节。
+      // 只有内容真的变了才广播 —— 否则在屏吧页会被计数抖动反复刷新（闪跳）。
+      let previousPayload = await TiebaPageCache.shared.load(
+        scope: scope,
+        maxStale: TiebaPageCacheKind.forum.maxStale,
+        touch: false
+      )?.payload
+      guard let data = try? await fetchRawPageData(
         forumName: forumName,
         page: page,
         sortType: sortType,
@@ -166,6 +173,11 @@ enum TiebaForumFeedAPI {
         payload: data,
         ttl: TiebaPageCacheKind.forum.freshTTL
       )
+      // 过期旧值已经先返回给调用方；内容确有变化才广播（消费方在同 generation 内
+      // 局部更新，不重建列表、不重出骨架；不订阅也不影响旧值可用）。
+      if let previousPayload, previousPayload != data {
+        TiebaPageCache.postDidRevalidate(scope: scope)
+      }
     }
   }
 

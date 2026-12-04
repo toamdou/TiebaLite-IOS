@@ -618,15 +618,20 @@ enum TiebaForumAPI {
   nonisolated(unsafe) private static var cachedCuid: String?
   /// client_id 同样内存缓存：它在每个 proto 请求的 common 里，原来是每请求一次
   /// KV 点查（与 cachedCuid 同一动机）。
+  ///
+  /// B6：只缓存非空值。旧实现在 cold launch 早期 KV 与启动快照都还没有
+  /// client_id 时把 `""` 缓存下来，之后即使快照补上、整个进程仍一直发空
+  /// client_id（服务端按匿名/异常设备处理，表现为某些接口持续失败）。空值
+  /// 不落缓存，下次调用重新读 KV/快照，补齐后立即固化。
   nonisolated(unsafe) private static var cachedClientId: String?
 
   static func clientIdValue() -> String {
     identityLock.lock()
     defer { identityLock.unlock() }
-    if let cached = cachedClientId { return cached }
+    if let cached = cachedClientId, cached.isEmpty == false { return cached }
     var value = TiebaKvStore.shared.get(key: "@tiebalite:client_id") ?? ""
     if value.isEmpty { value = TiebaBackgroundSnapshot.shared.clientId }
-    cachedClientId = value
+    cachedClientId = value.isEmpty ? nil : value
     return value
   }
 
