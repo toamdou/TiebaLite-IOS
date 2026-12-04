@@ -316,10 +316,11 @@ final class TiebaPageCache: @unchecked Sendable {
           last_access_at = excluded.last_access_at,
           byte_count = excluded.byte_count;
         """
-      guard let statement = TiebaSQLiteCore.prepare(db, sql) else {
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
-      defer { sqlite3_finalize(statement) }
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       TiebaSQLiteCore.bind(statement, 1, scope.storageKey)
       TiebaSQLiteCore.bind(statement, 2, scope.kind.rawValue)
       TiebaSQLiteCore.bind(statement, 3, scope.accountKey)
@@ -349,10 +350,11 @@ final class TiebaPageCache: @unchecked Sendable {
     let now = Self.nowMilliseconds()
     TiebaSQLite.pageCache.enqueue { db in
       let sql = "UPDATE \(TiebaDatabaseSchema.pageCacheTable) SET last_access_at = ?1 WHERE cache_key = ?2;"
-      guard let statement = TiebaSQLiteCore.prepare(db, sql) else {
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
-      defer { sqlite3_finalize(statement) }
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       sqlite3_bind_int64(statement, 1, now)
       TiebaSQLiteCore.bind(statement, 2, scope.storageKey)
       guard sqlite3_step(statement) == SQLITE_DONE else {
@@ -374,10 +376,11 @@ final class TiebaPageCache: @unchecked Sendable {
     removeMemory(scope: scope)
     TiebaSQLite.pageCache.enqueue { db in
       let sql = "DELETE FROM \(TiebaDatabaseSchema.pageCacheTable) WHERE cache_key = ?1;"
-      guard let statement = TiebaSQLiteCore.prepare(db, sql) else {
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
-      defer { sqlite3_finalize(statement) }
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       TiebaSQLiteCore.bind(statement, 1, scope.storageKey)
       guard sqlite3_step(statement) == SQLITE_DONE else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
@@ -403,10 +406,11 @@ final class TiebaPageCache: @unchecked Sendable {
     clearMemoryCache()
     TiebaSQLite.pageCache.enqueue { db in
       let sql = "DELETE FROM \(TiebaDatabaseSchema.pageCacheTable);"
-      guard let statement = TiebaSQLiteCore.prepare(db, sql) else {
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
-      defer { sqlite3_finalize(statement) }
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       guard sqlite3_step(statement) == SQLITE_DONE else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
@@ -534,8 +538,9 @@ final class TiebaPageCache: @unchecked Sendable {
       WHERE cache_key = ?1
       LIMIT 1;
       """
-    guard let statement = TiebaSQLiteCore.prepare(db, sql) else { return nil }
-    defer { sqlite3_finalize(statement) }
+    guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return nil }
+    defer { prepared.recycle() }
+    let statement = prepared.statement
     TiebaSQLiteCore.bind(statement, 1, scope.storageKey)
     guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
     guard sqlite3_column_type(statement, 0) == SQLITE_BLOB,
@@ -614,10 +619,11 @@ final class TiebaPageCache: @unchecked Sendable {
           SELECT cache_key FROM oldest WHERE cumulative_bytes - byte_count < ?1
         );
         """
-      guard let statement = TiebaSQLiteCore.prepare(db, pruneSQL) else {
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, pruneSQL) else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
-      defer { sqlite3_finalize(statement) }
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       sqlite3_bind_int64(statement, 1, bytesToRemove)
       guard sqlite3_step(statement) == SQLITE_DONE else {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
@@ -640,8 +646,9 @@ final class TiebaPageCache: @unchecked Sendable {
 
   /// 单值整数查询（调用方已持有连接锁；失败返回 nil）。
   private static func scalarInt64Locked(_ db: OpaquePointer, _ sql: String) -> Int64? {
-    guard let statement = TiebaSQLiteCore.prepare(db, sql) else { return nil }
-    defer { sqlite3_finalize(statement) }
+    guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return nil }
+    defer { prepared.recycle() }
+    let statement = prepared.statement
     guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
     return sqlite3_column_int64(statement, 0)
   }

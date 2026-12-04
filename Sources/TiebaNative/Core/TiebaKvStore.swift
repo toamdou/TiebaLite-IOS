@@ -29,8 +29,12 @@
 //   校验，校验不过按 MMKV::checkDataValid 的顺序退回 lastConfirmed 快照。
 //   导入只在标记键 @tiebalite:mmkv_import_v1 不存在时跑一次，逐条按文件顺序 apply
 //   （后写覆盖先写，与 MMKV 内存字典的语义一致），数据与标记同事务提交。
-//   ⚠️ 旧文件一个字节都不删（回滚快照，与 kv 表当年被留作回滚快照同理）；标记
-//   还负责防「清空复活」——kvClear 全清时强制保留它（见 clear）。
+//   ⚠️ 导入成功后旧文件**删除**（本轮存储收尾 item 5，见 discardLegacyMmkvFilesLocked）：
+//   MMKV 读代码已删、旧版本安装包也不会再有读路径，留盘只剩两个坏处——Documents
+//   里的旧凭据/历史副本会跟着 iCloud/iTunes 备份离开设备，且 SQLite 库一旦被
+//   open valve 删库重建（标记随库消失），下次启动会把旧数据重新灌回来（「清空
+//   复活」）。失败/解码失败时保留原样重试，并给目录打「不参与备份」兜底。
+//   标记还负责防「清空复活」——kvClear 全清时强制保留它（见 clear）。
 //   ⚠️ 解析失败（文件损坏/格式不符）**不写标记**：宁可下次启动再试，也不把
 //   「没导成功」记成「已导入」，否则用户的账号/偏好就永久丢了。
 //
@@ -160,38 +164,14 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 退避上限（秒）：8s 后不再翻倍，仍持续重试（只降频、不放弃）。
   private static let openRetryBackoffCap: TimeInterval = 8
 
-  /// 单键读写的三条语句缓存（11-06）。
-  ///
-  /// 为什么要缓存：`get`/`set`/`remove` 是最热的一条路径（读遍布启动链路：
-  /// clientId / uid / 账号列表 / 偏好），原来每次调用都是
-  /// `prepare → step → finalize`，让 SQLite 对同一句常量 SQL 反复做词法/语法
-  /// 分析与查询计划编译。这三条语句的文本与参数个数都是固定的，天然可复用。
-  ///
-  /// 为什么必须和连接同生共死：`sqlite3_stmt` 内嵌指向连接对象，连接一关
-  /// 语句就是野指针（use-after-free），而 `sqlite3_close_v2` 在有未 finalize
-  /// 的语句时会"假成功"——把关闭推迟，句柄其实还活着。所以缓存只在连接
-  /// 建立成功后填充，且**任何**关闭连接的路径都必须先 `invalidate()`；
-  /// 关闭入口已收敛到 `closeConnectionLocked(_:)` 一处。
-  private struct StatementCache {
-    var select: OpaquePointer?
-    var upsert: OpaquePointer?
-    var delete: OpaquePointer?
-
-    /// 逐条 finalize 并清空。幂等。
-    mutating func invalidate() {
-      if let select { sqlite3_finalize(select) }
-      if let upsert { sqlite3_finalize(upsert) }
-      if let delete { sqlite3_finalize(delete) }
-      select = nil
-      upsert = nil
-      delete = nil
-    }
-  }
-
-  /// 缓存语句所属的连接。与 `statementCache` 配对：句柄一变（重开/重建/作废）
-  /// 就必须整批 finalize 重建，否则缓存里挂的是上一条连接的语句。
-  private var statementCacheOwner: OpaquePointer?
-  private var statementCache = StatementCache()
+  /// 连接级语句缓存（11-06 的三条语句 → 现在的 LRU，见 TiebaStatementCache）：
+  /// `get`/`set`/`remove`/`scan`/`keys`/`clear` 这些热路径不再每次
+  /// `prepare → step → finalize`，而是从缓存借还。与连接同生共死：开库成功后
+  /// 登记到 `TiebaStatementCaches`，关闭入口（closeConnectionLocked）先 uninstall
+  /// 再 close —— 语句内嵌指向连接，连接先关就是 use-after-free，而 close_v2
+  /// 遇到未 finalize 的语句只会把关闭推迟、不报错。容量 12：本类用到的常量 SQL
+  /// 共 7 条左右（clear/scan 的文本随参数个数变化），留一倍余量。
+  private let statementCache = TiebaStatementCache(capacity: 12, label: "kv")
 
   /// 旧 MMKV 导入状态（见文件头）。idle → running → done / failed 单向流转；
   /// failed 本进程不重试（下次启动再来），但 lookup 会如实报 unavailable。
@@ -308,11 +288,11 @@ final class TiebaKvStore: @unchecked Sendable {
   func scan(prefix: String) -> [(key: String, value: String)] {
     lock.withLock {
       guard let db = openLocked() else { return [] }
-      guard let statement = TiebaSQLiteCore.prepare(
+      guard let statement = cachedStatementLocked(
         db,
-        "SELECT key, value FROM kv WHERE key GLOB ?1 ORDER BY key;"
+        sql: "SELECT key, value FROM kv WHERE key GLOB ?1 ORDER BY key;"
       ) else { return [] }
-      defer { sqlite3_finalize(statement) }
+      defer { Self.recycle(statement) }
       TiebaSQLiteCore.bind(statement, 1, prefix + "*")
       var result: [(key: String, value: String)] = []
       while sqlite3_step(statement) == SQLITE_ROW {
@@ -368,10 +348,10 @@ final class TiebaKvStore: @unchecked Sendable {
     if prefix != nil {
       sql += " AND substr(key, 1, ?\(preservedKeys.count + 1)) = ?\(preservedKeys.count + 2)"
     }
-    guard let statement = TiebaSQLiteCore.prepare(db, sql) else {
+    guard let statement = cachedStatementLocked(db, sql: sql) else {
       throw TiebaKvError.statementFailed(TiebaSQLiteCore.errorMessage(db))
     }
-    defer { sqlite3_finalize(statement) }
+    defer { Self.recycle(statement) }
     for (offset, key) in preservedKeys.enumerated() {
       TiebaSQLiteCore.bind(statement, Int32(offset + 1), key)
     }
@@ -422,6 +402,59 @@ final class TiebaKvStore: @unchecked Sendable {
     documentsURL
       .appendingPathComponent(Self.legacyMmkvDirectory, isDirectory: true)
       .appendingPathComponent(Self.legacyMmkvID)
+  }
+
+  /// 旧文件删除队列（item 5）：成功路径的后台清理不占 KV 锁、不挡 @JS 同步调用方。
+  private static let legacyCleanupQueue = DispatchQueue(
+    label: "com.tiebalite.kv.legacy-cleanup",
+    qos: .utility
+  )
+
+  /// 旧 MMKV 导入成功后的文件清理（存储收尾 item 5）。
+  ///
+  /// 导入成功后旧文件只剩「人工取证」一个用途：MMKV 读代码已经删除，降级回旧版
+  /// 安装包也不会再读它，而它留在 Documents 里会跟着 iCloud/iTunes 备份离开设备
+  ///（SQLite 目录在 S4 里已排除备份，这个目录之前被漏掉了），所以成功路径上
+  /// 删掉主文件 + `.crc`，目录空了顺手删目录。失败/解码失败时保留原样（下次启动
+  /// 重试），并给目录打「不参与备份」兜底——见 markLegacyMmkvDirectoryExcludedFromBackup。
+  /// 删除在后台做：文件 IO 不该占着 KV 锁。调用方须已持 lock。
+  private func discardLegacyMmkvFilesLocked(reason: String) {
+    let mainFile = legacyMmkvURL
+    guard FileManager.default.fileExists(atPath: mainFile.path) else { return }
+    Self.log.notice("discarding legacy mmkv files (\(reason, privacy: .public))")
+    Self.legacyCleanupQueue.async {
+      let fileManager = FileManager.default
+      let metaFile = URL(fileURLWithPath: mainFile.path + ".crc")
+      for file in [mainFile, metaFile] {
+        do {
+          try fileManager.removeItem(at: file)
+        } catch {
+          // 已经不在了（并发清理/上次启动删过）不算错；其它失败留日志，下次再试。
+          let nsError = error as NSError
+          if nsError.code != NSFileNoSuchFileError {
+            Self.log.error(
+              "legacy mmkv cleanup failed for \(file.lastPathComponent, privacy: .public): \(nsError.localizedDescription, privacy: .public)"
+            )
+          }
+        }
+      }
+      let directory = mainFile.deletingLastPathComponent()
+      if let leftovers = try? fileManager.contentsOfDirectory(atPath: directory.path),
+        leftovers.isEmpty
+      {
+        try? fileManager.removeItem(at: directory)
+      }
+    }
+  }
+
+  /// 兜底备份排除（item 5）：导入失败/解码失败时旧文件会保留到下次启动（重试语义），
+  /// 这期间也不能让它跟着备份离开设备。目录级标记覆盖目录下所有文件；失败不致命。
+  private func markLegacyMmkvDirectoryExcludedFromBackup() {
+    var directory = legacyMmkvURL.deletingLastPathComponent()
+    guard FileManager.default.fileExists(atPath: directory.path) else { return }
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? directory.setResourceValues(values)
   }
 
   /// 懒打开（首次调用发生在 JS 线程，@JS 同步成员）。返回 nil = 库不可用，
@@ -519,6 +552,9 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 返回 nil 表示建表失败（此时已关句柄、已记 openFailure）。
   private func finishOpenLocked(_ handle: OpaquePointer) -> OpaquePointer? {
     database = handle
+    // 语句缓存按句柄登记（与连接同生共死）：失败分支会走 closeConnectionLocked
+    // 先 uninstall 再关句柄；成功时缓存随连接一直用到关闭。
+    TiebaStatementCaches.install(statementCache, for: handle)
     // 表结构与 unifiedDb.ts 的 createSchemaAsync 逐字一致（同一张表，两边
     // 谁先建都得到同一形状；列/约束不同会在这里暴露成 SQL 错误而不是静默分歧）。
     if let failure = TiebaSQLiteCore.execute(handle, """
@@ -619,6 +655,8 @@ final class TiebaKvStore: @unchecked Sendable {
     // 稳态零成本：标记命中就结束（一次主键点查）。
     if queryStringLocked(db, key: Self.legacyImportFlagKey) != nil {
       legacyImportState = .done
+      // item 5：导入早已完成但旧文件可能因崩溃/旧版本留在盘上，补一次清理（幂等）。
+      discardLegacyMmkvFilesLocked(reason: "legacy import flag present")
       return
     }
     guard FileManager.default.fileExists(atPath: legacyMmkvURL.path) else {
@@ -628,6 +666,8 @@ final class TiebaKvStore: @unchecked Sendable {
       return
     }
     legacyImportState = .running
+    // 导入窗口内（或失败后）文件会留在盘上：先打备份排除，成功后再删。
+    markLegacyMmkvDirectoryExcludedFromBackup()
     let mainFile = legacyMmkvURL
     let metaFile = URL(fileURLWithPath: mainFile.path + ".crc")
     Task.detached(priority: .utility) { [weak self] in
@@ -658,6 +698,8 @@ final class TiebaKvStore: @unchecked Sendable {
       } else {
         Self.log.notice("imported \(entries.count, privacy: .public) legacy mmkv entries into kv table")
         legacyImportState = .done
+        // item 5：数据与标记同事务已落库，旧 MMKV 文件不再需要（后台删除，幂等）。
+        discardLegacyMmkvFilesLocked(reason: "imported \(entries.count) entries")
       }
     } else {
       // ⚠️ 解析失败不写标记：下次启动再试，绝不把「没导成功」记成「已导入」。
@@ -828,20 +870,11 @@ final class TiebaKvStore: @unchecked Sendable {
 
   /// 取一条缓存语句（首次用到才 prepare）。调用方须已持 lock，且 `db` 是当前连接。
   /// prepare 失败返回 nil（不缓存失败，下次重试）。
-  private func cachedStatementLocked(
-    _ db: OpaquePointer,
-    slot: WritableKeyPath<StatementCache, OpaquePointer?>,
-    sql: String
-  ) -> OpaquePointer? {
-    if statementCacheOwner != db {
-      // 换了连接（重开 / 删库重建 / 作废后重连）：旧语句全部指向已关闭的连接。
-      statementCache.invalidate()
-      statementCacheOwner = db
-    }
-    if let cached = statementCache[keyPath: slot] { return cached }
-    guard let statement = TiebaSQLiteCore.prepare(db, sql) else { return nil }
-    statementCache[keyPath: slot] = statement
-    return statement
+  ///
+  /// 连接换了（重开 / 删库重建 / 作废后重连）由缓存自身兜底：条目记着所属句柄，
+  /// 命中时句柄不匹配就整批作废重建，不会把上一条连接的语句交出去。
+  private func cachedStatementLocked(_ db: OpaquePointer, sql: String) -> OpaquePointer? {
+    statementCache.prepare(db, sql)
   }
 
   /// 复用语句的收尾：`reset` 复位到可再次 step，`clear_bindings` 清掉上一轮绑定的
@@ -862,7 +895,7 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 单键读取。区分「确证没有这一行」与「这一行读不出来」——压缩值（\u{01}gz: 前缀）
   /// 解不开时若报成前者，破坏性调用方会把坏行当空数据写回（丢的是用户数据）。
   private func readKeyLocked(_ db: OpaquePointer, key: String) -> KeyReadOutcome {
-    guard let statement = cachedStatementLocked(db, slot: \.select, sql: Self.selectKeySQL) else {
+    guard let statement = cachedStatementLocked(db, sql: Self.selectKeySQL) else {
       return .unreadable("prepare failed: \(TiebaSQLiteCore.errorMessage(db))")
     }
     defer { Self.recycle(statement) }
@@ -895,8 +928,8 @@ final class TiebaKvStore: @unchecked Sendable {
     sql: String,
     bind: (OpaquePointer) -> Void
   ) -> [String] {
-    guard let statement = TiebaSQLiteCore.prepare(db, sql) else { return [] }
-    defer { sqlite3_finalize(statement) }
+    guard let statement = cachedStatementLocked(db, sql: sql) else { return [] }
+    defer { Self.recycle(statement) }
     bind(statement)
     var keys: [String] = []
     while sqlite3_step(statement) == SQLITE_ROW {
@@ -906,7 +939,7 @@ final class TiebaKvStore: @unchecked Sendable {
   }
 
   private func upsertLocked(_ db: OpaquePointer, key: String, value: String) throws {
-    guard let statement = cachedStatementLocked(db, slot: \.upsert, sql: Self.upsertKeySQL) else {
+    guard let statement = cachedStatementLocked(db, sql: Self.upsertKeySQL) else {
       throw TiebaKvError.statementFailed(TiebaSQLiteCore.errorMessage(db))
     }
     defer { Self.recycle(statement) }
@@ -918,7 +951,7 @@ final class TiebaKvStore: @unchecked Sendable {
   }
 
   private func deleteLocked(_ db: OpaquePointer, key: String) throws {
-    guard let statement = cachedStatementLocked(db, slot: \.delete, sql: Self.deleteKeySQL) else {
+    guard let statement = cachedStatementLocked(db, sql: Self.deleteKeySQL) else {
       throw TiebaKvError.statementFailed(TiebaSQLiteCore.errorMessage(db))
     }
     defer { Self.recycle(statement) }
@@ -965,8 +998,8 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 而且 `sqlite3_close_v2` 遇到未 finalize 的语句不会报错，只是把关闭推迟，
   /// 句柄继续存活（漏关也看不出来）。所有关闭路径都必须走这里。
   private func closeConnectionLocked(_ db: OpaquePointer) {
-    statementCache.invalidate()
-    statementCacheOwner = nil
+    // uninstall 会 finalize 缓存里的全部语句并摘掉注册表映射；顺序不能反。
+    TiebaStatementCaches.uninstall(for: db)
     sqlite3_close_v2(db)
   }
 

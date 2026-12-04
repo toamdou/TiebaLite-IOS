@@ -212,14 +212,16 @@ enum TiebaSQLiteCore {
     /// 省掉每次 COMMIT 的 fsync。这与"JS 线程上等 fsync"的代价直接相关。
     case keyValueStore
     /// 关系表连接（search_history / visit_history）与迁移连接。历史记录是用户
-    /// 可见且删了就没了的数据，schema 变更更不能半途而废 —— 所以**不降档**，
-    /// 保持 SQLite 默认的 `synchronous=FULL`，宁可每次提交多一次 fsync。
-    /// 这两类写入都不在 JS 线程的同步热路径上（关系表走 AsyncFunction 队列，
-    /// 迁移在 utility 队列），多一次 fsync 不会卡 UI。
+    /// 可见且删了就没了的数据，schema 变更更不能半途而废 —— 所以和 KV 同档：
+    /// `WAL + synchronous=NORMAL`。NORMAL 的语义是「app 崩溃/进程被杀死仍保证
+    /// 已提交数据不丢」（WAL 的 fsync 落在 commit 之后的 checkpoint，事务已进
+    /// WAL），**唯一会丢的是「已 COMMIT 但系统掉电」的最后一笔提交**；历史记录
+    /// 丢最后一笔的代价可接受，换来的是每次 COMMIT 不再等一次 fsync。
+    /// 写入都走 AsyncFunction/IO 队列，不在 JS 线程同步热路径上。
     case relational
     /// 页面缓存独立库（Caches/page_cache.db）。缓存丢了能重建、写入量大（每次
     /// 进帖/翻页都写一页 protobuf），所以和 KV 同档：WAL + `synchronous=NORMAL`，
-    /// 不为每次 COMMIT 做 fsync。独立文件 = 不与主库的 FULL 事务抢同一把库锁
+    /// 不为每次 COMMIT 做 fsync。独立文件 = 不与主库的写事务抢同一个库文件
     ///（perf.txt: 页面缓存拖慢主线程 SQL）。
     case cache
   }
@@ -233,12 +235,14 @@ enum TiebaSQLiteCore {
   }
 
   /// 打开一条连接：建目录 + open_v2(FULLMUTEX) + busy_timeout(1s) + 该档位的
-  /// PRAGMA 组。失败时关闭半开句柄并抛错误（详情给调用方包成各自门面的错误类型）。
+  /// PRAGMA 组 + WAL。失败时关闭半开句柄并抛错误（详情给调用方包成各自门面的错误类型）。
   ///
-  /// 不含 `journal_mode = WAL`：它是库文件级属性、切换时要拿库文件锁，
-  /// 由各调用方在自己的初始化流程里设（TiebaKvStore.enableWALLocked /
-  /// TiebaSQLite.openLocked），时机跟着各自的建表/导入顺序走。这里不设，
-  /// 也不塞进任何事务——事务里切 journal_mode 会直接失败。
+  /// `journal_mode = WAL` 在开库时统一设置（库文件级属性，持久化在文件头，重复设置
+  /// 幂等）：两条连接读写同一个库文件时读不阻塞写；页面缓存库也因此从 DELETE 换成
+  /// WAL（每次进帖的 L2 写入不再让 COMMIT 等 journal fsync）。best-effort：
+  /// 已有写事务占着库文件时切换会失败，调用方（TiebaKvStore.enableWALLocked /
+  /// TiebaSQLite.openLocked）在自己的初始化流程里还会再设一次并记日志。
+  /// 必须排在调用方的建表/schema 写入之前——写事务里切 journal_mode 会直接失败。
   static func open(path: String, profile: Profile) throws -> OpaquePointer {
     let databaseDirectory = URL(fileURLWithPath: path).deletingLastPathComponent()
     try FileManager.default.createDirectory(
@@ -269,6 +273,9 @@ enum TiebaSQLiteCore {
     // 事务可能正占着 JS 线程，等太久等于把 UI 卡住。
     sqlite3_busy_timeout(handle, 1000)
     applyPragmas(handle, profile: profile)
+    // WAL 集中在这里设（理由见函数注释）：放在 applyPragmas 之后、任何 schema
+    // 写入之前。失败不阻断——回滚日志模式下靠 busy_timeout 也能跑，调用方还会重试。
+    _ = executeScript(handle, "PRAGMA journal_mode = WAL;")
     // schema 升级不在 open 热路径同步执行：新 IPA 覆盖安装后先让 UI/登录态 KV
     // 原样打开旧库，迁移由 TiebaDatabaseSchema.startBackgroundMigration() 在
     // utility 队列完成。缓存表在迁移完成前自动 miss，登录/关注列表不受阻塞。
@@ -304,9 +311,11 @@ enum TiebaSQLiteCore {
       // 每次 COMMIT 都 fsync 会直接变成掉帧。
       _ = executeScript(db, "PRAGMA synchronous = NORMAL;")
     case .relational:
-      // 刻意不写 synchronous：保持 SQLite 默认（FULL）。写一行 FULL 只是把
-      // 默认值抄一遍，反而会在未来默认值变化时造成"以为显式声明过"的误解。
-      break
+      // 从 FULL 降到 NORMAL（WAL 的标准搭配，理由见 Profile.relational）：
+      // 事务已写进 WAL、app 崩溃仍一致，只有系统掉电可能丢最后一笔已提交写入。
+      // 主库同时被 JS 的同步写与关系表写共用，每次 COMMIT 的 fsync 是写延迟的
+      // 主要来源之一；降到 NORMAL 后写延迟与 KV 档位一致。
+      _ = executeScript(db, "PRAGMA synchronous = NORMAL;")
     case .cache:
       // 可重建的页面缓存：WAL 的标准搭配，掉电最多丢最后一笔提交。
       _ = executeScript(db, "PRAGMA synchronous = NORMAL;")
@@ -346,13 +355,18 @@ enum TiebaSQLiteCore {
   }
 
   /// 单语句执行（prepare → bind → step(DONE)）；失败返回错误描述，成功 nil。
+  ///
+  /// 语句借用走连接语句缓存（`TiebaStatementCaches`）：BEGIN/COMMIT/ROLLBACK、
+  /// KV 的 upsert/delete 这类常量 SQL 不再每次重新编译。没有登记缓存的临时连接
+  /// （迁移/备份）自动退化为一次性 prepare。
   static func execute(
     _ db: OpaquePointer,
     _ sql: String,
     bind: (OpaquePointer) -> Void
   ) -> String? {
-    guard let statement = prepare(db, sql) else { return errorMessage(db) }
-    defer { sqlite3_finalize(statement) }
+    guard let prepared = TiebaStatementCaches.prepare(db, sql) else { return errorMessage(db) }
+    defer { prepared.recycle() }
+    let statement = prepared.statement
     bind(statement)
     guard sqlite3_step(statement) == SQLITE_DONE else { return errorMessage(db) }
     return nil
@@ -759,7 +773,7 @@ final class TiebaSQLite: Sendable {
   static let shared = TiebaSQLite()
 
   /// 页面缓存独立实例（Caches/page_cache.db）：自己的连接、自己的库文件。
-  /// 与主库物理隔离——主库那条连接在 JS 线程上跑 `synchronous=FULL` 事务，
+  /// 与主库物理隔离——主库那条连接在 JS 线程上跑同步写事务，
   /// 页面缓存的写入/查询不该和它抢同一把库锁，也不该把它的事务时长拖长。
   static let pageCache = TiebaSQLite(cacheDirectory: FileManager.default.urls(
     for: .cachesDirectory,
@@ -800,7 +814,7 @@ final class TiebaSQLite: Sendable {
 
   /// 库名 → 连接。
   private let connections = TiebaMutex<[String: TiebaSQLiteConnection]>([:])
-  /// 实例的库目录与连接档位（主库 Documents/SQLite + FULL；页面缓存 Caches + NORMAL）。
+  /// 实例的库目录与连接档位（主库 Documents/SQLite + WAL/NORMAL；页面缓存 Caches + WAL/NORMAL）。
   private let databaseDirectoryURL: URL
   private let profile: TiebaSQLiteCore.Profile
   /// 异步入口省略 `database:` 时的默认库（shared = 主库，pageCache = 页面缓存库）。
@@ -867,8 +881,9 @@ final class TiebaSQLite: Sendable {
         table[database] = created
         connection = created
       }
-      let statement = try prepareLocked(connection.handle, sql: sql)
-      defer { sqlite3_finalize(statement) }
+      let prepared = try prepareLocked(connection.handle, sql: sql)
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       bindLocked(statement, values: values)
       guard sqlite3_step(statement) == SQLITE_DONE else {
         throw TiebaSQLiteError.statementFailed(Self.errorMessage(connection.handle))
@@ -889,8 +904,9 @@ final class TiebaSQLite: Sendable {
         table[database] = created
         connection = created
       }
-      let statement = try prepareLocked(connection.handle, sql: sql)
-      defer { sqlite3_finalize(statement) }
+      let prepared = try prepareLocked(connection.handle, sql: sql)
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       bindLocked(statement, values: values)
       var rows: [[String: SQLiteColumnValue]] = []
       while true {
@@ -920,8 +936,9 @@ final class TiebaSQLite: Sendable {
         table[database] = created
         connection = created
       }
-      let statement = try prepareLocked(connection.handle, sql: sql)
-      defer { sqlite3_finalize(statement) }
+      let prepared = try prepareLocked(connection.handle, sql: sql)
+      defer { prepared.recycle() }
+      let statement = prepared.statement
       bindLocked(statement, values: values)
       let step = sqlite3_step(statement)
       if step == SQLITE_ROW {
@@ -949,11 +966,11 @@ final class TiebaSQLite: Sendable {
         connection = created
       }
       if connection.transactionDepth == 0 {
-        try execLocked(connection.handle, sql: "BEGIN IMMEDIATE;")
+        try executeTransactionControlLocked(connection.handle, sql: "BEGIN IMMEDIATE;")
       } else {
         // 嵌套：SQLite 没有嵌套事务，深度计数让内层退化成"参与外层事务"
         //（expo-sqlite 的 withTransactionAsync 也是这个语义）。
-        try execLocked(connection.handle, sql: "SAVEPOINT tieba_nested;")
+        try executeTransactionControlLocked(connection.handle, sql: "SAVEPOINT tieba_nested;")
       }
       connection.transactionDepth += 1
     }
@@ -964,9 +981,9 @@ final class TiebaSQLite: Sendable {
       guard let connection = table[database], connection.transactionDepth > 0 else { return }
       connection.transactionDepth -= 1
       if connection.transactionDepth == 0 {
-        try execLocked(connection.handle, sql: "COMMIT;")
+        try executeTransactionControlLocked(connection.handle, sql: "COMMIT;")
       } else {
-        try execLocked(connection.handle, sql: "RELEASE tieba_nested;")
+        try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
       }
     }
   }
@@ -976,7 +993,7 @@ final class TiebaSQLite: Sendable {
       guard let connection = table[database], connection.transactionDepth > 0 else { return }
       connection.transactionDepth = 0
       do {
-        try execLocked(connection.handle, sql: "ROLLBACK;")
+        try executeTransactionControlLocked(connection.handle, sql: "ROLLBACK;")
       } catch {
         // ROLLBACK 自己失败 ⇒ 这个事务状态已不可信。若把连接留在表里，下一次
         // `BEGIN IMMEDIATE` 会永久报 "cannot start a transaction within a transaction"，
@@ -984,7 +1001,7 @@ final class TiebaSQLite: Sendable {
         // 摘掉连接并关闭：sqlite3_close_v2 会替我们回滚未完成事务，下次访问重开一个
         // 干净连接。原始 ROLLBACK 错误照抛，不吞。
         table.removeValue(forKey: database)
-        sqlite3_close_v2(connection.handle)
+        Self.closeHandleLocked(connection.handle)
         throw error
       }
     }
@@ -994,7 +1011,7 @@ final class TiebaSQLite: Sendable {
   //
   // 为什么要有这一层：`TiebaHomeViewController.readRecentForums` 这类"页面渲染前
   // 顺手读一下本地库"的调用点，之前是在主线程上同步 `query`——主库那条连接同时被
-  // JS 的 `synchronous=FULL` 事务占用时，主线程最多要等 busy_timeout（1s），
+  // JS 线程的同步写事务占用时，主线程最多要等 busy_timeout（1s），
   // 一帧直接掉光。这里把"取连接 + 执行"整体挪到串行 IO 队列，主线程只 await。
   //
   // 并发语义（与既有同步 API 完全一致，不新增第二套锁）：
@@ -1113,7 +1130,7 @@ final class TiebaSQLite: Sendable {
       // 与 begin() 同款：最外层 BEGIN IMMEDIATE，嵌套退化成保存点。
       let startingDepth = connection.transactionDepth
       let isOutermost = startingDepth == 0
-      try execLocked(
+      try executeTransactionControlLocked(
         connection.handle,
         sql: isOutermost ? "BEGIN IMMEDIATE;" : "SAVEPOINT tieba_nested;"
       )
@@ -1122,9 +1139,9 @@ final class TiebaSQLite: Sendable {
         let result = try body(connection.handle)
         connection.transactionDepth = startingDepth
         if isOutermost {
-          try execLocked(connection.handle, sql: "COMMIT;")
+          try executeTransactionControlLocked(connection.handle, sql: "COMMIT;")
         } else {
-          try execLocked(connection.handle, sql: "RELEASE tieba_nested;")
+          try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
         }
         return result
       } catch {
@@ -1132,16 +1149,16 @@ final class TiebaSQLite: Sendable {
         connection.transactionDepth = startingDepth
         do {
           if isOutermost {
-            try execLocked(connection.handle, sql: "ROLLBACK;")
+            try executeTransactionControlLocked(connection.handle, sql: "ROLLBACK;")
           } else {
-            try execLocked(connection.handle, sql: "ROLLBACK TO tieba_nested;")
-            try execLocked(connection.handle, sql: "RELEASE tieba_nested;")
+            try executeTransactionControlLocked(connection.handle, sql: "ROLLBACK TO tieba_nested;")
+            try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
           }
         } catch {
           // 回滚自己失败 ⇒ 连接状态不可信：摘掉并关闭，下次访问重开干净连接。
           // 原始错误照抛（与 rollback() 同款，不吞）。
           table.removeValue(forKey: database)
-          sqlite3_close_v2(connection.handle)
+          Self.closeHandleLocked(connection.handle)
         }
         throw error
       }
@@ -1152,7 +1169,7 @@ final class TiebaSQLite: Sendable {
   func close(database: String) {
     connections.withLock { table in
       guard let connection = table.removeValue(forKey: database) else { return }
-      sqlite3_close_v2(connection.handle)
+      Self.closeHandleLocked(connection.handle)
     }
   }
 
@@ -1160,7 +1177,7 @@ final class TiebaSQLite: Sendable {
   func deleteDatabase(named name: String) throws {
     try connections.withLock { table in
       if let connection = table.removeValue(forKey: name) {
-        sqlite3_close_v2(connection.handle)
+        Self.closeHandleLocked(connection.handle)
       }
       let base = databaseURL(named: name)
       for suffix in ["", "-wal", "-shm"] {
@@ -1187,6 +1204,9 @@ final class TiebaSQLite: Sendable {
       throw TiebaSQLiteError.databaseUnavailable(error.detail)
     }
     let connection = TiebaSQLiteConnection(handle: handle)
+    // 语句缓存与连接同生共死：开库成功后按句柄登记，关库前必须 uninstall
+    //（见 closeHandleLocked）。登记放在 WAL/schema 之前，让建表之后的查询就能命中。
+    TiebaStatementCaches.install(TiebaStatementCache(capacity: 24, label: database), for: handle)
     // WAL：两条连接读写同库时读不阻塞写。必须排在下面的 schema 自愈之前——
     // journal_mode 是库文件级属性，已有写事务时再切换会失败，而建表就是写。
     // 失败不阻断（回滚日志模式下靠 busy_timeout 也能跑）——与 TiebaKvStore 同款。
@@ -1197,7 +1217,7 @@ final class TiebaSQLite: Sendable {
       do {
         try ensureRelationalSchemaLocked(handle)
       } catch {
-        sqlite3_close_v2(handle)
+        Self.closeHandleLocked(handle)
         throw error
       }
     } else if database == TiebaDatabaseSchema.pageCacheDatabaseName {
@@ -1207,7 +1227,7 @@ final class TiebaSQLite: Sendable {
         handle,
         TiebaDatabaseSchema.pageCacheSchema
       ) {
-        sqlite3_close_v2(handle)
+        Self.closeHandleLocked(handle)
         throw TiebaSQLiteError.databaseUnavailable(failure)
       }
     }
@@ -1232,8 +1252,9 @@ final class TiebaSQLite: Sendable {
 
   /// PRAGMA table_info 的列名（表名只来自本文件常量，无注入面）。
   private func columnNamesLocked(_ db: OpaquePointer, table: String) throws -> [String] {
-    let statement = try prepareLocked(db, sql: "PRAGMA table_info(\(table));")
-    defer { sqlite3_finalize(statement) }
+    let prepared = try prepareLocked(db, sql: "PRAGMA table_info(\(table));")
+    defer { prepared.recycle() }
+    let statement = prepared.statement
     var names: [String] = []
     while true {
       let step = sqlite3_step(statement)
@@ -1252,11 +1273,35 @@ final class TiebaSQLite: Sendable {
 
   // MARK: - SQLite 原语（调用方须已持有 lock）
 
-  private func prepareLocked(_ db: OpaquePointer, sql: String) throws -> OpaquePointer {
-    guard let statement = TiebaSQLiteCore.prepare(db, sql) else {
+  /// 借一条可复用语句（连接语句缓存）；调用方用完必须 `prepared.recycle()`，
+  /// **不要**再 `sqlite3_finalize`——语句属缓存，finalize 会留下野指针。
+  private func prepareLocked(_ db: OpaquePointer, sql: String) throws -> TiebaCachedStatement {
+    guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
       throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
     }
-    return statement
+    return prepared
+  }
+
+  /// 关闭连接的唯一入口（本实例内）：先摘掉语句缓存并 finalize 全部语句，
+  /// 再关句柄。顺序不能反——语句句柄内嵌指向连接对象，连接先关就是
+  /// use-after-free；而 `sqlite3_close_v2` 遇到未 finalize 的语句不会报错，
+  /// 只是把关闭推迟、句柄继续存活（漏关也看不出来）。所有关闭路径都走这里。
+  private static func closeHandleLocked(_ db: OpaquePointer) {
+    TiebaStatementCaches.uninstall(for: db)
+    sqlite3_close_v2(db)
+  }
+
+  /// 事务控制语句（BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE）走语句缓存：
+  /// 每个写事务都会执行，没必要每次重新做词法分析 + 编译；这些语句只返回
+  /// SQLITE_DONE、也不需要 bind，失败时把 sqlite3_errmsg 原样抛给调用方。
+  private func executeTransactionControlLocked(_ db: OpaquePointer, sql: String) throws {
+    guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
+      throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
+    }
+    defer { prepared.recycle() }
+    guard sqlite3_step(prepared.statement) == SQLITE_DONE else {
+      throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
+    }
   }
 
   /// 多语句串行执行（execAsync 语义：分号切分的整段脚本，丢弃结果行）。

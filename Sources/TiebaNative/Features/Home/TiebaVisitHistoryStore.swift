@@ -55,79 +55,88 @@ enum TiebaVisitHistoryStore {
 
   /// 记录列表（按时间倒序 + 去重；与旧页 getVisitHistory 同一查询）。
   /// 缺表/缺列（老设备遗留库）按"没有记录"返回：页面给空态而非整屏加载失败。
+  ///
+  /// 原行为对照：旧实现是 `Task.detached` 里同步 `TiebaSQLite.shared.query`（在
+  /// 协作线程池的宽线程上抢连接锁）；现在读直接走 `readAsync`——查询在 TiebaSQLite
+  /// 自己的串行 IO 队列上执行，语句走连接级缓存，不再额外占一条协作线程等锁。
   static func list(type: String) async throws -> [TiebaHistoryEntry] {
-    try await Task.detached(priority: .userInitiated) { () -> [TiebaHistoryEntry] in
-      // 原行为对照：旧实现同步并库；现在读旧库/合并各自换到 TiebaSQLite 的 IO 队列，
-      // 这一步仍发生在 list 的后台任务里（不占主线程），结果等价。
-      await migrateLegacyDatabaseIfNeeded()
-      let rows: [[String: Any]]
-      do {
-        // 按类过滤 + LIMIT：历史只增不减，全表 SELECT 会随使用无限变慢（117）。
-        if type == "all" {
-          rows = try TiebaSQLite.shared.query(
-            database: TiebaSQLite.mainDatabase,
-            sql: "SELECT \(columns) FROM visit_history ORDER BY timestamp DESC, id DESC LIMIT \(maxRows)",
-            params: []
-          )
-        } else {
-          rows = try TiebaSQLite.shared.query(
-            database: TiebaSQLite.mainDatabase,
-            sql: "SELECT \(columns) FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT \(maxRows)",
-            params: [["v": type]]
-          )
+    await migrateLegacyDatabaseIfNeeded()
+    let sql: String
+    if type == "all" {
+      sql = "SELECT \(columns) FROM visit_history ORDER BY timestamp DESC, id DESC LIMIT \(maxRows)"
+    } else {
+      // 按类过滤 + LIMIT：历史只增不减，全表 SELECT 会随使用无限变慢（117）。
+      sql = "SELECT \(columns) FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT \(maxRows)"
+    }
+    let rows: [TiebaHistoryEntry]
+    do {
+      rows = try await TiebaSQLite.shared.readAsync(database: TiebaSQLite.mainDatabase) { db in
+        guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return [] }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
+        if type != "all" {
+          TiebaSQLiteCore.bind(statement, 1, type)
         }
-      } catch {
-        guard isSchemaMismatch(error) else { throw error }
-        log.error("visit_history unreadable, showing empty: \(error.localizedDescription, privacy: .public)")
-        return []
-      }
-      if rows.count >= maxRows { evictOverflow() }
-      var seen = Set<String>()
-      var result: [TiebaHistoryEntry] = []
-      for row in rows {
-        let entry = makeEntry(row)
-        if type == "all" || entry.type == type {
-          guard seen.insert(entry.dedupeKey).inserted else { continue }
-          result.append(entry)
-        } else {
-          // 去重按全表口径（同一帖/吧的跨类型重复不该出现，这里保持一致）。
-          seen.insert(entry.dedupeKey)
+        var entries: [TiebaHistoryEntry] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+          entries.append(entry(from: statement))
         }
+        return entries
       }
-      return result
-    }.value
+    } catch {
+      guard isSchemaMismatch(error) else { throw error }
+      log.error("visit_history unreadable, showing empty: \(error.localizedDescription, privacy: .public)")
+      return []
+    }
+    if rows.count >= maxRows { await evictOverflow() }
+    var seen = Set<String>()
+    var result: [TiebaHistoryEntry] = []
+    for entry in rows {
+      if type == "all" || entry.type == type {
+        guard seen.insert(entry.dedupeKey).inserted else { continue }
+        result.append(entry)
+      } else {
+        // 去重按全表口径（同一帖/吧的跨类型重复不该出现，这里保持一致）。
+        seen.insert(entry.dedupeKey)
+      }
+    }
+    return result
   }
 
   /// 删除若干行（单条 IN 批量，与原 removeVisit 一次写库同法）。
+  /// 走 `writeAsync`：写语句在 IO 队列上的单锁事务里执行，不再从协作池线程同步等锁。
   static func remove(rowIds: [Int64]) async throws {
     guard !rowIds.isEmpty else { return }
     let placeholders = rowIds.map { _ in "?" }.joined(separator: ", ")
-    try await Task.detached(priority: .userInitiated) {
-      _ = try TiebaSQLite.shared.run(
-        database: TiebaSQLite.mainDatabase,
-        sql: "DELETE FROM visit_history WHERE id IN (\(placeholders))",
-        params: rowIds.map { ["v": $0] }
-      )
-    }.value
+    try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+      if let detail = TiebaSQLiteCore.execute(
+        db,
+        "DELETE FROM visit_history WHERE id IN (\(placeholders))",
+        bind: { statement in
+          for (offset, rowId) in rowIds.enumerated() {
+            sqlite3_bind_int64(statement, Int32(offset + 1), rowId)
+          }
+        }
+      ) {
+        throw TiebaSQLiteError.statementFailed(detail)
+      }
+    }
   }
 
-  /// 清空某一类（type 为空 = 全清）。
+  /// 清空某一类（type 为空 = 全清）。同样改走 `writeAsync` 单锁事务。
   static func clear(type: String) async throws {
-    try await Task.detached(priority: .userInitiated) {
-      if type.isEmpty {
-        _ = try TiebaSQLite.shared.run(
-          database: TiebaSQLite.mainDatabase,
-          sql: "DELETE FROM visit_history",
-          params: []
-        )
-      } else {
-        _ = try TiebaSQLite.shared.run(
-          database: TiebaSQLite.mainDatabase,
-          sql: "DELETE FROM visit_history WHERE type = ?",
-          params: [["v": type]]
-        )
+    try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+      let sql = type.isEmpty
+        ? "DELETE FROM visit_history"
+        : "DELETE FROM visit_history WHERE type = ?"
+      if let detail = TiebaSQLiteCore.execute(db, sql, bind: { statement in
+        if !type.isEmpty {
+          TiebaSQLiteCore.bind(statement, 1, type)
+        }
+      }) {
+        throw TiebaSQLiteError.statementFailed(detail)
       }
-    }.value
+    }
   }
 
   /// 回填老记录缺失的作者信息（只补空字段，与原 updateThreadAuthorInfo 同 SQL）。
@@ -138,21 +147,26 @@ enum TiebaVisitHistoryStore {
     forumName: String
   ) async {
     guard !threadId.isEmpty else { return }
-    await Task.detached(priority: .utility) {
-      _ = try? TiebaSQLite.shared.run(
-        database: TiebaSQLite.mainDatabase,
-        sql: """
+    _ = try? await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+      if let detail = TiebaSQLiteCore.execute(
+        db,
+        """
           UPDATE visit_history SET
             author_name = CASE WHEN author_name = '' THEN ? ELSE author_name END,
             author_portrait = CASE WHEN author_portrait = '' THEN ? ELSE author_portrait END,
             forum_name = CASE WHEN forum_name = '' THEN ? ELSE forum_name END
           WHERE type = 'thread' AND thread_id = ?
           """,
-        params: [
-          ["v": authorName], ["v": authorPortrait], ["v": forumName], ["v": threadId],
-        ]
-      )
-    }.value
+        bind: { statement in
+          TiebaSQLiteCore.bind(statement, 1, authorName)
+          TiebaSQLiteCore.bind(statement, 2, authorPortrait)
+          TiebaSQLiteCore.bind(statement, 3, forumName)
+          TiebaSQLiteCore.bind(statement, 4, threadId)
+        }
+      ) {
+        throw TiebaSQLiteError.statementFailed(detail)
+      }
+    }
   }
 
   // MARK: - 旧版独立库并库（一次性；原 JS migrateLegacySqliteTablesAsync）
@@ -194,11 +208,12 @@ enum TiebaVisitHistoryStore {
     do {
       let rows = try await TiebaSQLite.shared.readAsync(database: legacyDatabase) { db -> [LegacyVisitRow] in
         var rows: [LegacyVisitRow] = []
-        guard let statement = TiebaSQLiteCore.prepare(
+        guard let prepared = TiebaSQLiteCore.prepareCached(
           db,
           "SELECT * FROM visit_history ORDER BY timestamp DESC, id DESC"
         ) else { return rows }
-        defer { sqlite3_finalize(statement) }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
         let columnCount = sqlite3_column_count(statement)
         while sqlite3_step(statement) == SQLITE_ROW {
           // SELECT * 的列名在旧表上可能缺列：缺的键按空串/0 落库（与原 query 同口径）。
@@ -251,11 +266,12 @@ enum TiebaVisitHistoryStore {
     let keyColumn = row.type == "forum" ? "forum_name" : "thread_id"
     let keyValue = row.type == "forum" ? row.forumName : row.threadId
     if !keyValue.isEmpty {
-      if let statement = TiebaSQLiteCore.prepare(
+      if let prepared = TiebaSQLiteCore.prepareCached(
         db,
         "SELECT id FROM visit_history WHERE type = ? AND \(keyColumn) = ? LIMIT 1"
       ) {
-        defer { sqlite3_finalize(statement) }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
         TiebaSQLiteCore.bind(statement, 1, row.type)
         TiebaSQLiteCore.bind(statement, 2, keyValue)
         if sqlite3_step(statement) == SQLITE_ROW { return }
@@ -292,22 +308,47 @@ enum TiebaVisitHistoryStore {
 
   /// 淘汰超出上限的旧行（每类保留最新 maxRows 条，排序与 list 同口径）。
   /// 维护动作失败不影响本次读取（下次 list 再试），但必须留日志。
-  private static func evictOverflow() {
-    for type in ["thread", "forum"] {
-      do {
-        _ = try TiebaSQLite.shared.run(
-          database: TiebaSQLite.mainDatabase,
-          sql: """
-            DELETE FROM visit_history WHERE type = ? AND id NOT IN (
-              SELECT id FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT ?
-            )
-            """,
-          params: [["v": type], ["v": type], ["v": maxRows]]
-        )
-      } catch {
-        log.error("visit_history eviction failed: \(error.localizedDescription, privacy: .public)")
+  /// 两条 DELETE 在同一个 `writeAsync` 事务里执行（旧实现是两次独立的同步 run）。
+  private static func evictOverflow() async {
+    do {
+      try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+        for type in ["thread", "forum"] {
+          if let detail = TiebaSQLiteCore.execute(
+            db,
+            """
+              DELETE FROM visit_history WHERE type = ? AND id NOT IN (
+                SELECT id FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT ?
+              )
+              """,
+            bind: { statement in
+              TiebaSQLiteCore.bind(statement, 1, type)
+              TiebaSQLiteCore.bind(statement, 2, type)
+              TiebaSQLiteCore.bind(statement, 3, maxRows)
+            }
+          ) {
+            throw TiebaSQLiteError.statementFailed(detail)
+          }
+        }
       }
+    } catch {
+      log.error("visit_history eviction failed: \(error.localizedDescription, privacy: .public)")
     }
+  }
+
+  /// 按 `columns` 的固定列序把当前行解成历史条目（替代旧的 [String: Any] + makeEntry 路径）。
+  private static func entry(from statement: OpaquePointer) -> TiebaHistoryEntry {
+    var entry = TiebaHistoryEntry()
+    entry.rowId = sqlite3_column_int64(statement, 0)
+    entry.type = (TiebaSQLiteCore.columnString(statement, 1) ?? "") == "forum" ? "forum" : "thread"
+    entry.threadId = TiebaSQLiteCore.columnString(statement, 2) ?? ""
+    entry.forumId = TiebaSQLiteCore.columnString(statement, 3) ?? ""
+    entry.forumName = TiebaSQLiteCore.columnString(statement, 4) ?? ""
+    entry.avatar = TiebaSQLiteCore.columnString(statement, 5) ?? ""
+    entry.title = TiebaSQLiteCore.columnString(statement, 6) ?? ""
+    entry.authorName = TiebaSQLiteCore.columnString(statement, 7) ?? ""
+    entry.authorPortrait = TiebaSQLiteCore.columnString(statement, 8) ?? ""
+    entry.timestamp = sqlite3_column_double(statement, 9)
+    return entry
   }
 
   // MARK: - 收藏图片快照（KV 键与 JS favoriteImages.ts 同一份）
@@ -337,25 +378,4 @@ enum TiebaVisitHistoryStore {
     }
   }
 
-  // MARK: - 行解析
-
-  private static func makeEntry(_ row: [String: Any]) -> TiebaHistoryEntry {
-    var entry = TiebaHistoryEntry()
-    entry.rowId = Int64(TiebaJSON.doubleValue(row["id"]) ?? 0)
-    entry.type = text(row["type"]) == "forum" ? "forum" : "thread"
-    entry.threadId = text(row["thread_id"])
-    entry.forumId = text(row["forum_id"])
-    entry.forumName = text(row["forum_name"])
-    entry.avatar = text(row["avatar"])
-    entry.title = text(row["title"])
-    entry.authorName = text(row["author_name"])
-    entry.authorPortrait = text(row["author_portrait"])
-    entry.timestamp = TiebaJSON.doubleValue(row["timestamp"]) ?? 0
-    return entry
-  }
-
-  /// 列值 → 非空串（SQLite 列可能是 text/int/real，TiebaJSON 统一处理）。
-  private static func text(_ value: Any?) -> String {
-    TiebaJSON.stringValue(value) ?? ""
-  }
 }

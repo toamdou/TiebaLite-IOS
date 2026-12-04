@@ -97,22 +97,24 @@ enum TiebaRecentForumStore {
         var stamp: Double = 0
         var count = 0
         // 探针：只有 (MAX(timestamp), COUNT(*)) 变了才重新装箱（与旧实现同款判断）。
-        if let probe = TiebaSQLiteCore.prepare(
+        if let prepared = TiebaSQLiteCore.prepareCached(
           db,
           "SELECT MAX(timestamp) AS ts, COUNT(*) AS n FROM visit_history WHERE type = 'forum'"
         ) {
-          defer { sqlite3_finalize(probe) }
+          defer { prepared.recycle() }
+          let probe = prepared.statement
           if sqlite3_step(probe) == SQLITE_ROW {
             stamp = sqlite3_column_double(probe, 0)
             count = Int(sqlite3_column_int64(probe, 1))
           }
         }
-        guard let statement = TiebaSQLiteCore.prepare(
+        guard let prepared = TiebaSQLiteCore.prepareCached(
           db,
           // LIMIT 与旧实现一致；ORDER BY 保证取到最新几条。
           "SELECT forum_name, forum_id, avatar FROM visit_history WHERE type = 'forum' ORDER BY timestamp DESC, id DESC LIMIT 60"
         ) else { return (stamp, count, [TiebaRecentForum]()) }
-        defer { sqlite3_finalize(statement) }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
         var rows: [TiebaRecentForum] = []
         while sqlite3_step(statement) == SQLITE_ROW {
           rows.append(
