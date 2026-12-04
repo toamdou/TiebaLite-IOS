@@ -1,0 +1,216 @@
+// 账号同步（F-E）：黑名单 / 反感吧 的「以本地为准」合并引擎 + 上次同步时间。
+//
+// 为什么放在 Features/Square/：本批写域只给 Settings 下的两个既有文件与
+// Explore/Search/Square 目录，同步引擎是新增逻辑，集中在一个新文件里比把
+// 150 行+状态机塞进设置页文件更好维护（见报告「文件位置说明」）。
+//
+// 合并契约（FEATURES.md F-E）：
+// - **以本地为准**：只把本地新增推到云端，云端多出来的不落本地、更不删本地；
+// - 失败不影响本地：所有推送单条 try?，失败只体现在计数与 pill 文案；
+// - 去重、上限 500：TiebaBlockStore.add(user:) 本身按 uid 去重，这里再兜一层；
+// - 绝不自动删除本地数据；反感吧本地存储同样只增不删。
+import Foundation
+
+/// 反感吧的本地记录（Core/TiebaBlockStore 目前只有拉黑用户/屏蔽词，无反感情吧存储，
+/// 见报告跨域需求：后续应迁进 TiebaBlockStore 统一管理）。
+struct TiebaLocalDislikeForum: Codable, Equatable {
+  var forumId: String
+  var forumName: String
+}
+
+@MainActor
+enum TiebaAccountSyncService {
+  enum Kind {
+    case blacklist
+    case dislikeForums
+
+    var lastSyncKey: String {
+      switch self {
+      case .blacklist: return "accountSync.blacklist.lastAt"
+      case .dislikeForums: return "accountSync.dislikeForums.lastAt"
+      }
+    }
+
+    var title: String {
+      switch self {
+      case .blacklist: return "账号黑名单"
+      case .dislikeForums: return "反感吧"
+      }
+    }
+  }
+
+  struct Summary {
+    let kind: Kind
+    /// 本次推到云端的条数。
+    let pushed: Int
+    /// 本次从云端补进本地的条数（反感吧有；黑名单按「以本地为准」不落本地）。
+    let fetched: Int
+    /// 同步后本地总量。
+    let total: Int
+    let syncedAt: Date
+    /// 推送失败条数（失败不影响本地）。
+    let failed: Int
+  }
+
+  /// 本地保留上限（FEATURES.md 要求的上限保护）。
+  static let maxItems = 500
+  private static let dislikeKeyPrefix = "@tiebalite:dislike_forum:"
+
+  // MARK: - 本地状态
+
+  static var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
+
+  static func localBlacklistCount() -> Int {
+    min(TiebaBlockStore.users().count, maxItems)
+  }
+
+  static func localDislikeForums() -> [TiebaLocalDislikeForum] {
+    let store = TiebaKvStore.shared
+    let prefix = dislikeKeyPrefix
+    var out: [TiebaLocalDislikeForum] = []
+    var seen: Set<String> = []
+    for (key, value) in store.scan(prefix: prefix) {
+      let forumId = String(key.dropFirst(prefix.count))
+      guard !forumId.isEmpty, !seen.contains(forumId) else { continue }
+      seen.insert(forumId)
+      if let data = value.data(using: .utf8),
+         let forum = try? JSONDecoder().decode(TiebaLocalDislikeForum.self, from: data) {
+        out.append(forum)
+      } else {
+        out.append(TiebaLocalDislikeForum(forumId: forumId, forumName: forumId))
+      }
+    }
+    return out.sorted { $0.forumId < $1.forumId }
+  }
+
+  static func localDislikeCount() -> Int { min(localDislikeForums().count, maxItems) }
+
+  static func lastSyncDate(_ kind: Kind) -> Date? {
+    let value = TiebaPreferences.number(kind.lastSyncKey, default: 0)
+    guard value > 0 else { return nil }
+    return Date(timeIntervalSince1970: value)
+  }
+
+  /// 设置页 subtitle 用文案：「上次同步：08-15 21:03 · 本地 3 条」/「尚未同步」。
+  static func statusText(_ kind: Kind) -> String {
+    let count = kind == .blacklist ? localBlacklistCount() : localDislikeCount()
+    let local = "本地 \(count) 条"
+    guard let date = lastSyncDate(kind) else { return "尚未同步 · \(local)" }
+    return "上次同步：\(formatter.string(from: date)) · \(local)"
+  }
+
+  private static let formatter: DateFormatter = {
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "zh_CN")
+    formatter.timeZone = .current
+    formatter.dateFormat = "MM-dd HH:mm"
+    return formatter
+  }()
+
+  // MARK: - 同步
+
+  /// 黑名单：本地 → 云端（只新增）。云端多出来的条目**不**落本地（以本地为准）。
+  static func syncBlacklist() async throws -> Summary {
+    let localUsers = TiebaBlockStore.users().prefix(maxItems)
+    let remote = try await TiebaAccountSyncAPI.blacklist()
+    var remoteUids = Set(remote.map(\.uid))
+    var pushed = 0
+    var failed = 0
+    for user in localUsers {
+      let uid = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !uid.isEmpty, uid.allSatisfy(\.isNumber) else { continue }
+      if remoteUids.contains(uid) { continue }
+      do {
+        try await TiebaAccountSyncAPI.addBlacklist(uid: uid)
+        remoteUids.insert(uid)
+        pushed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    let syncedAt = Date()
+    _ = TiebaPreferences.set(
+      Kind.blacklist.lastSyncKey, number: syncedAt.timeIntervalSince1970
+    )
+    return Summary(
+      kind: .blacklist, pushed: pushed, fetched: 0,
+      total: localBlacklistCount(), syncedAt: syncedAt, failed: failed
+    )
+  }
+
+  /// 反感吧：双向但**只增不删**——云端已有的补进本地，本地已有的推去云端。
+  static func syncDislikeForums() async throws -> Summary {
+    let local = localDislikeForums()
+    var localIds = Set(local.map(\.forumId))
+    // 拉云端（分页，最多 5 页 = 上限 500 条）
+    var remote: [TiebaSocialAPI.DislikeForum] = []
+    var page = 1
+    while page <= 5 {
+      let result = try await TiebaAccountSyncAPI.dislikeForums(page: page, count: 100)
+      remote.append(contentsOf: result.items)
+      guard result.hasMore, !result.items.isEmpty else { break }
+      page += 1
+    }
+    var remoteFids = Set(remote.map(\.fid))
+    // 云端 → 本地（只新增）
+    var fetched = 0
+    for forum in remote where !localIds.contains(forum.fid) {
+      guard !forum.fid.isEmpty else { continue }
+      saveLocalDislikeForum(
+        TiebaLocalDislikeForum(forumId: forum.fid, forumName: forum.fname)
+      )
+      localIds.insert(forum.fid)
+      fetched += 1
+    }
+    // 本地 → 云端（只新增）
+    var pushed = 0
+    var failed = 0
+    for forum in local where !remoteFids.contains(forum.forumId) {
+      guard let forumId = Int64(forum.forumId), forumId > 0 else { continue }
+      do {
+        try await TiebaAccountSyncAPI.dislikeForum(forumId: forumId)
+        remoteFids.insert(forum.forumId)
+        pushed += 1
+      } catch {
+        failed += 1
+      }
+    }
+    let syncedAt = Date()
+    _ = TiebaPreferences.set(
+      Kind.dislikeForums.lastSyncKey, number: syncedAt.timeIntervalSince1970
+    )
+    return Summary(
+      kind: .dislikeForums, pushed: pushed, fetched: fetched,
+      total: localDislikeCount(), syncedAt: syncedAt, failed: failed
+    )
+  }
+
+  // MARK: - 供其它页面调用的推送入口（跨域）
+
+  /// 本地新增拉黑后异步推送云端（失败静默，不影响本地拉黑）。
+  /// 供帖子详情/我的/用户主页等页面在 `TiebaBlockStore.add(user:)` 成功后调用。
+  static func pushBlacklist(uid: String) async {
+    let uid = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !uid.isEmpty, uid.allSatisfy(\.isNumber), isLoggedIn else { return }
+    try? await TiebaAccountSyncAPI.addBlacklist(uid: uid)
+  }
+
+  /// 本地新增反感吧后异步推送云端（失败静默）。
+  static func pushDislikeForum(forumId: Int64, forumName: String) async {
+    guard isLoggedIn, forumId > 0 else { return }
+    saveLocalDislikeForum(TiebaLocalDislikeForum(forumId: "\(forumId)", forumName: forumName))
+    try? await TiebaAccountSyncAPI.dislikeForum(forumId: forumId)
+  }
+
+  // MARK: - 本地写
+
+  private static func saveLocalDislikeForum(_ forum: TiebaLocalDislikeForum) {
+    guard !forum.forumId.isEmpty else { return }
+    guard localDislikeForums().count < maxItems
+      || localDislikeForums().contains(where: { $0.forumId == forum.forumId })
+    else { return }
+    guard let data = try? JSONEncoder().encode(forum),
+          let text = String(data: data, encoding: .utf8) else { return }
+    try? TiebaKvStore.shared.set(key: dislikeKeyPrefix + forum.forumId, value: text)
+  }
+}

@@ -42,6 +42,9 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   private var pageTag = ""
   private var page = 1
   private var hasMore = false
+  /// 数据代际：reload 重拉首屏时自增。在飞的翻页回包若代际已变就整包丢弃，
+  /// 否则「触底翻页中下拉刷新」会把旧页 items 追加到新首屏之后（分页竞态）。
+  private var loadGeneration = 0
   private var isLoading = false
   private var isLoadingMore = false
   private var isUserRefresh = false
@@ -370,6 +373,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
       showState(.login(text: "请先登录", secondary: "登录后查看关注动态"), animated: true)
       return
     }
+    // 换代：此后回包的翻页都属于旧代，必须整包作废（见 loadMore 的代际守卫）。
+    loadGeneration += 1
     isLoading = true
     if items.isEmpty { showState(.loading) }
     Task { @MainActor in
@@ -414,16 +419,25 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     guard hasMore, !isLoading, !isLoadingMore, page > 1 else { return }
     isLoadingMore = true
     list.footerState = .loading
+    // 发起时的数据代际：回包落地前若 reload 已换代（下拉刷新/重按顶部重拉首屏），
+    // 这一页旧 items / 游标 / hasMore 全部作废，不得拼到新首屏之后。
+    let generation = loadGeneration
     Task { @MainActor in
       // [用户口径 2026-10-06] 正常态（.more）不显示「加载更多」药丸（触底即自动加载，
       // 见 TiebaKindFooterState）；只有这次翻页失败才留一颗可点的「重试」。
       var didFail = false
       defer {
         isLoadingMore = false
-        list.footerState = didFail ? .retry : (hasMore ? .more : .none)
+        if generation == loadGeneration {
+          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
+        } else {
+          // 换代后本页留下的 loading 页脚不能滞留：按新代现状归位（reload 成功会再覆写）。
+          list.footerState = hasMore ? .more : .none
+        }
       }
       do {
         let result = try await fetch(page: page)
+        guard generation == loadGeneration else { return }
         page += 1
         // 游标必须跟着翻页走：userLike 是 pageTag 游标分页，fetch 按 page == 1 ? "" : pageTag
         // 组请求体——只回写首屏那一份游标，第 3 页起会永远重发第 2 页的游标（走查 D9-1）。
@@ -433,6 +447,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
         items.append(contentsOf: result.items)
         publishFresh()
       } catch {
+        guard generation == loadGeneration else { return }
         didFail = true
         pill.showResult(success: false, text: "加载失败")
       }

@@ -4,7 +4,8 @@ import UIKit
 
 enum TiebaExploreSurface {
   /// 动态卡片 / 热榜卡片 / 首页吧卡片统一使用的圆角与呼吸间距语义。
-  static let cardRadius: CGFloat = 20
+  /// 圆角跟随设计令牌（文档 16pt），避免各处再写死 20。
+  static var cardRadius: CGFloat { TiebaDesignSystem.Radius.card }
   static let cardGap: CGFloat = 8
   static let pageTopInset: CGFloat = 8
   static let pageBottomExtra: CGFloat = 20

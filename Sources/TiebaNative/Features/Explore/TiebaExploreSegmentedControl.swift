@@ -53,7 +53,8 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     self.buttons = titles.enumerated().map { index, title in
       Self.makeButton(title: title, index: index)
     }
-    self.glassBackdrop = TiebaGlassContainerView.makeEffect(tint: Self.glassTint, clear: true)
+    self.glassBackdrop = TiebaGlassContainerView.makeEffect(
+      tint: Self.glassTint, clear: true, interactive: true)
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
     isAccessibilityElement = false

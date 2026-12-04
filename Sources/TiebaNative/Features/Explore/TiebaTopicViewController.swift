@@ -184,7 +184,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       do {
         let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: 1)
         detail = result
-        threads = result.threads
+        threads = visibleThreads(result.threads)
         hasMore = result.hasMore
         page = 2
         isLoadingMore = false
@@ -221,7 +221,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: page)
         page += 1
         hasMore = result.hasMore
-        threads.append(contentsOf: result.threads)
+        threads.append(contentsOf: visibleThreads(result.threads))
         driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
       } catch {
         pill.showResult(success: false, text: "加载失败")
@@ -502,6 +502,27 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       showEmpty()
     } else {
       driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+    }
+  }
+
+  /// 拉黑/屏蔽词过滤（审计 B8）：话题列表落地前过 TiebaPostBlockFilter。
+  /// 屏蔽作者只删本地行不够——重新拉取/翻页时同一批内容会复活，必须在落地处过滤。
+  private func visibleThreads(_ threads: [[String: Any]]) -> [[String: Any]] {
+    let filter = TiebaPostBlockFilter.load()
+    guard !filter.isEmpty || !filter.users.isEmpty else { return threads }
+    return threads.filter { thread in
+      if !filter.isEmpty {
+        let title = value(thread, "title")
+        let abstract = value(thread, "abstract")
+        if filter.isContentBlocked("\(title) \(abstract)") { return false }
+      }
+      if !filter.users.isEmpty {
+        let name = value(thread, "authorNameShow").isEmpty
+          ? value(thread, "authorName")
+          : value(thread, "authorNameShow")
+        if filter.isUserBlocked(uid: value(thread, "authorId"), name: name) { return false }
+      }
+      return true
     }
   }
 

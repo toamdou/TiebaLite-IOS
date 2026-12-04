@@ -1,4 +1,4 @@
-// 发现 tab 根屏（C3）：原生导航栏 + 居中 UISegmentedControl（推荐 | 关注 | 热榜）+ 三个常驻子页。
+// 发现 tab 根屏（C3）：原生导航栏 + 居中 UISegmentedControl（推荐 | 关注 | 热榜 | 广场）+ 四个常驻子页。
 // C3：根屏恢复系统可见导航栏后，分段从页内自绘行收进 navigationItem.titleView ——
 // 省掉页内一整行「标题 + 分段」布局与 chromeTopInset 传导，也直接吃到 Liquid Glass 栏。
 // 分段指示器跟手、切页淡入 + 轻微位移/弹簧收势；切换只换视图，子页滚动位置与数据常驻。
@@ -7,12 +7,14 @@ import UIKit
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   /// 原生分段（iOS 26 起 UISegmentedControl 自带 Liquid Glass 折射滑块，不自绘玻璃容器）。
   /// 宿主把它落到 navigationItem.titleView（子 VC 的 navigationItem 会被忽略）。
-  private let segmented = UISegmentedControl(items: ["推荐", "关注", "热榜"])
+  private let segmented = UISegmentedControl(items: ["推荐", "关注", "热榜", "广场"])
   private let container = UIView()
   private let personalized = TiebaExploreFeedViewController(segment: .personalized)
   private let concern = TiebaExploreFeedViewController(segment: .concern)
   private let hot = TiebaHotListViewController()
-  private var segments: [UIViewController] { [personalized, concern, hot] }
+  /// F-D：贴吧广场（找吧 + 签到榜）作为第 4 个常驻分段，不新增路由。
+  private let square = TiebaSquareViewController()
+  private var segments: [UIViewController] { [personalized, concern, hot, square] }
   private var activeIndex = 0
   private var current: UIViewController?
 
@@ -23,6 +25,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
     segmented.selectedSegmentIndex = 0
+    // 无障碍：titleView 里的分段没有可见标题兜底，VoiceOver 需要一句「内容分区」。
+    segmented.accessibilityLabel = "内容分区"
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
     // titleView 由导航栏按 intrinsic content size 摆放：三段文字都要抢满宽度，不能被压缩。
     segmented.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -66,6 +70,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
+    // 广场页自带 chip 条与行色板，主题切换时把重刷转发给容器。
+    square.screenThemeDidChange()
   }
 
   @objc private func handleSegmentChange() {

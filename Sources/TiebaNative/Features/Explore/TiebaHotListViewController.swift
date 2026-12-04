@@ -294,7 +294,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
         guard seq == requestSeq, tab == activeTab else { return }
         topics = hot.topics
         tabs = hot.tabs
-        threads = hot.threads
+        threads = visibleThreads(hot.threads)
         // 内容已到：先复位重载态再刷新页头，spinner/半透明才不会永久停在页头。
         isReloading = false
         // 唯一一次整表发布：topics/tabs/threads 一次性上屏。
@@ -463,6 +463,29 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
     TiebaSceneHaptics.fire("action-success")
     threads.removeAll { TiebaSimpleRowParser.string($0.row["authorId"]) == uid }
     applyThreadRemoval()
+  }
+
+  /// 拉黑/屏蔽词过滤（审计 B8）：热帖列表落地前过 TiebaPostBlockFilter。
+  /// 屏蔽作者写 TiebaBlockStore 后，不只在本地删行——重新拉取/下拉刷新必须也拿到
+  /// 过滤后的列表，否则被屏蔽的作者与屏蔽词在刷新后原样复活。
+  private func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [TiebaFeedAPI.Hot.Thread] {
+    let filter = TiebaPostBlockFilter.load()
+    guard !filter.isEmpty || !filter.users.isEmpty else { return threads }
+    return threads.filter { thread in
+      let row = thread.row
+      if !filter.isEmpty {
+        let title = TiebaSimpleRowParser.string(row["title"]) ?? ""
+        let abstract = TiebaSimpleRowParser.string(row["abstract"]) ?? ""
+        if filter.isContentBlocked("\(title) \(abstract)") { return false }
+      }
+      if !filter.users.isEmpty {
+        let uid = TiebaSimpleRowParser.string(row["authorId"]) ?? ""
+        let name = TiebaSimpleRowParser.nonEmpty(row["authorNameShow"])
+          ?? TiebaSimpleRowParser.string(row["authorName"]) ?? ""
+        if filter.isUserBlocked(uid: uid, name: name) { return false }
+      }
+      return true
+    }
   }
 
   /// 删行后的收尾：还有内容刷新列表（名次随之重排），空了给空状态。
