@@ -52,6 +52,24 @@ final class TiebaShimmerMaskView: UIView {
     addSubview(contentView)
     contentView.alpha = baseAlpha
     layer.addSublayer(highlightLayer)
+    // M-B ①：甩动闸门变化时重新评估（进入高速滚动 → 停扫光；滚停 → 恢复）。
+    // 只在甩动状态真变化时收到一次，不是每帧回调，主线程零负担。
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleDecorationGateChange),
+      name: TiebaMotionWiring.decorationGateDidChange,
+      object: nil
+    )
+  }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
+
+  /// 甩动/滚停切换：updateAnimation 内部会按 TiebaDecorationAnimationGate.shouldPlayDecorative
+  /// 决定继续跑还是摘掉循环动画。
+  @objc private func handleDecorationGateChange() {
+    updateAnimation()
   }
 
   @available(*, unavailable)
@@ -79,10 +97,13 @@ final class TiebaShimmerMaskView: UIView {
     didSet { updateAnimation() }
   }
 
-  /// 可见 + 未挂起 + 未开"减弱动态效果"才扫（与骨架屏同一套治理口径，避免后台空转）。
+  /// 可见 + 未挂起 + 滚动不忙 + 未开"减弱动态效果"才扫（与骨架屏同一套治理口径，避免后台空转）。
+  /// M-B ①：滚动轴最多 120Hz，甩动期这条无限循环扫光是最不值得看的装饰 ⇒ 统一问闸门，
+  /// 不自己拼 UIAccessibility.isReduceMotionEnabled（shouldPlayDecorative 已含 RM）。
   private func updateAnimation() {
     let shouldRun = window != nil && !isHidden && !isSuspended
-      && !UIAccessibility.isReduceMotionEnabled && UIApplication.shared.applicationState == .active
+      && TiebaDecorationAnimationGate.shouldPlayDecorative
+      && UIApplication.shared.applicationState == .active
     guard shouldRun else {
       highlightLayer.removeAnimation(forKey: "shimmer")
       highlightLayer.isHidden = true

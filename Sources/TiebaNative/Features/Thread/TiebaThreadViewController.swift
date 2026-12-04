@@ -157,10 +157,48 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    // 首帧入场只播一次：hasAppeared 从 false → true 的这一趟才算"首次露出"，
+    // 之后从回复页返回 / 后台回来都不再重播（不然每次返回列表都在动，很廉价）。
+    let isFirstAppearance = !hasAppeared
     hasAppeared = true
     // Hero 返回/首次落位完成后，浮条再做 10pt 的短浮入；它只动 chrome，
     // 不抢主贴卡目标几何，也不会与导航转场同时抢第一帧。
     floatingBar.playEntranceIfNeeded()
+    if isFirstAppearance { playFirstScreenEntrance() }
+  }
+
+  /// M-B ④：帖子页首屏入场（仅首次 viewDidAppear）。
+  ///
+  /// 为什么只动 list/skeleton：系统导航栏是 push 转场在管，这里再位移会与转场打架；
+  /// 列表与骨架才是这个页面"自己"的首屏内容。12pt 上移 + 淡入走 `.fluid`
+  /// （iOS 26 系统弹簧，ζ=1 临界，收尾干净），用精确版 `animate(motion:fade:)`：
+  /// Reduce Motion 下位移立即落定、只剩 0.15s 淡入，绝不会出现"整屏上下滑"。
+  /// 不进滚动回调，不做布局/约束动画（只动合成层 transform/opacity）。
+  private func playFirstScreenEntrance() {
+    guard TiebaMotionWiring.allowsDecorativeMotion else { return }
+    let targets: [UIView] = [list, skeletonView].filter { $0.isHidden == false && $0.window != nil }
+    guard targets.isEmpty == false else { return }
+    for target in targets {
+      target.layer.removeAnimation(forKey: "tieba.motion.firstScreen")
+      target.transform = CGAffineTransform(translationX: 0, y: 12)
+      target.alpha = 0
+    }
+    TiebaMotionSpec.animate(
+      .fluid,
+      motion: {
+        for target in targets { target.transform = .identity }
+      },
+      fade: {
+        for target in targets { target.alpha = 1 }
+      },
+      completion: { _ in
+        // 动画被页面消失/回收打断时兜底落终态，避免下次露出是半透明/偏移的。
+        for target in targets {
+          target.transform = .identity
+          target.alpha = 1
+        }
+      }
+    )
   }
 
   override func viewWillDisappear(_ animated: Bool) {
@@ -258,13 +296,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           self.postId = nil
           self.isLoading = false
           self.reload()
-          self.pill.showResult(success: false, text: "该回复可能已被删除，已打开帖子")
+          TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
           return
         }
         if self.posts.isEmpty {
           self.showState(.error(error.localizedDescription))
         } else {
-          self.pill.showResult(success: false, text: "加载失败")
+          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
     }
@@ -301,7 +339,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         if generation == self.loadGeneration { self.pill.hide() }
       } catch {
         guard generation == self.loadGeneration else { return }
-        self.pill.showResult(success: false, text: "加载失败")
+        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
   }
@@ -332,7 +370,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         self.apply(page, replacing: false, generation: generation)
       } catch {
         guard generation == self.loadGeneration else { return }
-        self.pill.showResult(success: false, text: "加载失败")
+        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
   }
@@ -359,11 +397,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         if result.current == page {
           self.list.scrollToTop(animated: true)
         } else {
-          self.pill.showResult(success: false, text: "跳转失败")
+          TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
         }
       } catch {
         guard generation == self.loadGeneration else { return }
-        self.pill.showResult(success: false, text: "跳转失败")
+        TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
       }
     }
   }
@@ -711,13 +749,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       TiebaSceneHaptics.fire("press")
       TiebaClipboard.setString(post.plainText.isEmpty ? "[图片/视频/音频]" : post.plainText)
       TiebaSceneHaptics.fire("action-success")
-      pill.showResult(success: true, text: "已复制")
+      TiebaStatusPill.shared.show(message: "已复制", style: .success)
     case .copyTitle:
       let title = (thread?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard title.isEmpty == false else { return }
       TiebaClipboard.setString(title)
       TiebaSceneHaptics.fire("action-success")
-      pill.showResult(success: true, text: "已复制标题")
+      TiebaStatusPill.shared.show(message: "已复制标题", style: .success)
     case .share:
       share(post: post)
     case .copyLink:
@@ -811,7 +849,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     let wasCollected = isCollected
     let next = !wasCollected
     applyCollectedState(next)
-    pill.showResult(success: true, text: next ? "已收藏" : "已取消收藏")
+    TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
     Task { @MainActor in
       defer { finishOnce("collect") }
       do {
@@ -834,7 +872,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         // 退化成兜底的"收藏失败"，查不到真因（用户 2026-09-19 复报）。
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         let fallback = wasCollected ? "取消收藏失败" : "收藏失败"
-        pill.showResult(success: false, text: detail.isEmpty ? fallback : detail)
+        TiebaStatusPill.shared.show(message: detail.isEmpty ? fallback : detail, style: .error)
       }
     }
   }
@@ -881,7 +919,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           objType: 1
         )
         TiebaSceneHaptics.fire("action-success")
-        pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
         patchPost(post.id) {
           $0.isAgree = !next
@@ -889,7 +927,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         }
         republishRow(postId: post.id)
         TiebaSceneHaptics.fire("action-fail")
-        pill.showResult(success: false, text: "点赞失败，请稍后重试")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
       }
     }
   }
@@ -912,17 +950,17 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           objType: 3
         )
         TiebaSceneHaptics.fire("action-success")
-        pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
-          pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+          TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
         applyAgreeState(!next, toMainPostId: post.id)
         TiebaSceneHaptics.fire("action-fail")
-        pill.showResult(success: false, text: "点赞失败，请稍后重试")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
       }
     }
   }
@@ -1008,12 +1046,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           objType: 3
         )
         TiebaSceneHaptics.fire("action-success")
-        pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
-          pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+          TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
         var rollback = thread
@@ -1022,7 +1060,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         self.thread = rollback
         syncFloatingBar()
         TiebaSceneHaptics.fire("action-fail")
-        pill.showResult(success: false, text: "点赞失败，请稍后重试")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
       }
     }
   }
@@ -1061,7 +1099,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   private func copyLink(postId: String?) {
     TiebaClipboard.setString(buildThreadUrl(postId: postId))
     TiebaSceneHaptics.fire("action-success")
-    pill.showResult(success: true, text: "已复制")
+    TiebaStatusPill.shared.show(message: "已复制", style: .success)
   }
 
   private func buildThreadUrl(postId: String?) -> String {
@@ -1109,9 +1147,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       guard let page = Int(raw.trimmingCharacters(in: .whitespaces)), page >= 1,
             self.totalPages == 0 || page <= self.totalPages
       else {
-        self.pill.showResult(
-          success: false,
-          text: self.totalPages > 0 ? "请输入 1-\(self.totalPages) 之间的页码" : "请输入有效的页码"
+        TiebaStatusPill.shared.show(
+          message: self.totalPages > 0
+            ? "请输入 1-\(self.totalPages) 之间的页码"
+            : "请输入有效的页码",
+          style: .info
         )
         return
       }
@@ -1141,7 +1181,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
   private func votePoll(postId: String, optionIndex: Int) {
     guard let snapshot = sourcePost(id: postId), let poll = snapshot.poll else { return }
     guard poll.isClosed == false else {
-      pill.showResult(success: false, text: "投票已结束")
+      TiebaStatusPill.shared.show(message: "投票已结束", style: .info)
       return
     }
     guard requireLogin(), runOnce("poll:\(postId)") else { return }
@@ -1163,7 +1203,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
     }
     guard nextPolled.isEmpty == false else {
       // 单选再点已选项 = 想撤票：本地不重置，只提示（与网页/安卓一致）。
-      pill.showResult(success: false, text: "投票后不能撤销")
+      TiebaStatusPill.shared.show(message: "投票后不能撤销", style: .info)
       finishOnce("poll:\(postId)")
       return
     }
@@ -1182,12 +1222,12 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           optionIndexes: nextPolled
         )
         TiebaSceneHaptics.fire("action-success")
-        self.pill.showResult(success: true, text: "投票成功")
+        TiebaStatusPill.shared.show(message: "投票成功", style: .success)
       } catch {
         self.patchPost(postId) { $0.poll = poll }
         self.republishRow(postId: postId)
         TiebaSceneHaptics.fire("action-fail")
-        self.pill.showResult(success: false, text: "投票失败，请稍后重试")
+        TiebaStatusPill.shared.show(message: "投票失败，请稍后重试", style: .error)
       }
     }
   }
@@ -1231,7 +1271,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           objType: objType
         )
         TiebaSceneHaptics.fire("action-success")
-        self.pill.showResult(success: true, text: next ? "已点踩" : "已取消点踩")
+        TiebaStatusPill.shared.show(message: next ? "已点踩" : "已取消点踩", style: .success)
       } catch {
         self.patchPost(postId) { post in
           post.isDisagree = snapshot.isDisagree
@@ -1245,7 +1285,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
         }
         self.republishRow(postId: postId)
         TiebaSceneHaptics.fire("action-fail")
-        self.pill.showResult(success: false, text: "点踩失败，请稍后重试")
+        TiebaStatusPill.shared.show(message: "点踩失败，请稍后重试", style: .error)
       }
     }
   }

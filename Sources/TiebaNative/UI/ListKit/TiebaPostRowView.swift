@@ -262,7 +262,8 @@ final class TiebaPostRowView: UIView {
     lzLabel.font = TiebaPostRowLayout.lzFont
     floorLabel.font = TiebaPostRowLayout.lzFont
     hotLabel.font = TiebaPostRowLayout.lzFont
-    likeLabel.font = TiebaPostRowLayout.actionFont
+    // M-B ⑤：点赞计数等宽数字，数字变化（999→1.0万）不抖宽。
+    likeLabel.font = TiebaFont.tabular(TiebaPostRowLayout.actionFont)
     nameLabel.numberOfLines = plan.nameMaxLines
     nameLabel.lineBreakMode = plan.nameMaxLines == 0
       ? .byWordWrapping
@@ -366,7 +367,9 @@ final class TiebaPostRowView: UIView {
     let likeCountChanged = previousIsAgree != nil && previousLikeText != model.likeText
     observedIsAgree = model.post.isAgree
     observedLikeText = model.likeText
-    if window != nil, likeStateChanged || likeCountChanged {
+    // M-B ①：列表滚动期装饰让位——点赞心/计数脉冲是「有戏」的反馈，但高速滚动时
+    // 行在飞，动画只会被扫过去；闸门关时直接落终态（layer.transform 保持在 identity）。
+    if window != nil, TiebaMotionWiring.allowsDecorativeMotion, likeStateChanged || likeCountChanged {
       TiebaInteractiveMotion.pulse(likeIcon, from: likeStateChanged ? 0.82 : 0.92)
       if likeCountChanged, likeLabel.isHidden == false {
         TiebaInteractiveMotion.pulse(likeLabel, from: 0.92)
@@ -454,7 +457,7 @@ final class TiebaPostRowView: UIView {
     let previousDisagreeText = observedDisagreeText
     observedIsDisagree = model.post.isDisagree
     observedDisagreeText = countText
-    if window != nil, previousIsDisagree != nil,
+    if window != nil, TiebaMotionWiring.allowsDecorativeMotion, previousIsDisagree != nil,
       previousIsDisagree != model.post.isDisagree || previousDisagreeText != countText
     {
       TiebaInteractiveMotion.pulse(
@@ -493,7 +496,9 @@ final class TiebaPostRowView: UIView {
     let polled = model.post.poll?.polledIndexes ?? []
     let previousPolled = observedPolledIndexes
     observedPolledIndexes = polled
-    if window != nil, let previousPolled, previousPolled != polled {
+    if window != nil, TiebaMotionWiring.allowsDecorativeMotion, let previousPolled,
+      previousPolled != polled
+    {
       TiebaInteractiveMotion.pulse(pollCardView, from: 0.985)
     }
     guard let cardFrame = plan.pollCardFrame,
@@ -704,6 +709,12 @@ final class TiebaPostRowView: UIView {
     TiebaInteractiveMotion.reset(subPostsBox)
     TiebaInteractiveMotion.reset(likeIcon)
     TiebaInteractiveMotion.reset(likeLabel)
+    // M-B ③：复用行可能停在 TiebaLiquidAnimation 的按压缩态（触点被回收不一定收到
+    // touchCancel），这里清掉 liquid 弹簧并把 layer.transform 回正，否则新行首帧是 0.97。
+    for control in pressControls {
+      TiebaMotionWiring.resetPressFeedback(pressFeedbackView(for: control))
+    }
+    TiebaMotionWiring.resetPressFeedback(subPostsBox)
     floorLabel.isHidden = true
     hotLabel.isHidden = true
     cardView.layer.shadowOpacity = 0
@@ -750,7 +761,9 @@ final class TiebaPostRowView: UIView {
     TiebaEntrance.cancel(on: self)
     layer.opacity = 1
     layer.transform = CATransform3DIdentity
-    guard UIAccessibility.isReduceMotionEnabled == false, let model else { return }
+    // M-B ①：入场是装饰性动效——滚动甩动期/Reduce Motion 直接落终态（上面已写好），
+    // 不再创建一次性 CAAnimation。
+    guard TiebaMotionWiring.allowsDecorativeMotion, let model else { return }
     let isHero = model.plan.role == .hero
     let opacity = CABasicAnimation(keyPath: "opacity")
     opacity.fromValue = 0
@@ -821,7 +834,8 @@ final class TiebaPostRowView: UIView {
     hotLabel.isHidden = true
     addSubview(likeIcon)
     likeIcon.isAccessibilityElement = false
-    likeLabel.font = TiebaPostRowLayout.actionFont
+    // M-B ⑤：点赞计数等宽数字，数字变化（999→1.0万）不抖宽。
+    likeLabel.font = TiebaFont.tabular(TiebaPostRowLayout.actionFont)
     likeLabel.isAccessibilityElement = false
     addSubview(likeLabel)
     addSubview(likeControl)
@@ -974,7 +988,8 @@ final class TiebaPostRowView: UIView {
     // F-C 点踩（与赞同一个操作组）：只在宿主支持行内动作时显示（见 layoutInlineExtension）。
     disagreeIcon.isAccessibilityElement = false
     disagreeIcon.contentMode = .scaleAspectFit
-    disagreeLabel.font = TiebaPostRowLayout.actionFont
+    // M-B ⑤：点踩计数等宽数字。
+    disagreeLabel.font = TiebaFont.tabular(TiebaPostRowLayout.actionFont)
     disagreeLabel.isAccessibilityElement = false
     addSubview(disagreeIcon)
     addSubview(disagreeLabel)
@@ -996,7 +1011,8 @@ final class TiebaPostRowView: UIView {
 
     addSubview(toolbarView)
     toolbarView.isHidden = true
-    toolbarReplyLabel.font = TiebaPostRowLayout.replyCountFont
+    // M-B ⑤：回复数（操作栏右侧计数）等宽数字，滚动/刷新时宽度不跳。
+    toolbarReplyLabel.font = TiebaFont.tabular(TiebaPostRowLayout.replyCountFont)
     toolbarReplyLabel.accessibilityTraits = .header
     toolbarReplyLabel.numberOfLines = 0
     // 标签与药丸挂在**行视图**上：plan 的 toolbarTextFrame/toolbarSeeLzFrame/
@@ -1434,7 +1450,8 @@ final class TiebaPostRowView: UIView {
     installToolbarPillsIfNeeded()
     seeLzButton.isHidden = false
     sortButton.isHidden = false
-    toolbarReplyLabel.font = TiebaPostRowLayout.replyCountFont
+    // M-B ⑤：回复数（操作栏右侧计数）等宽数字，滚动/刷新时宽度不跳。
+    toolbarReplyLabel.font = TiebaFont.tabular(TiebaPostRowLayout.replyCountFont)
     seeLzButton.titleLabel?.font = TiebaPostRowLayout.pillFont
     sortButton.titleLabel?.font = TiebaPostRowLayout.pillFont
     toolbarView.frame = frame
@@ -1502,7 +1519,9 @@ final class TiebaPostRowView: UIView {
     sortButton.accessibilityLabel = "回复排序"
     sortButton.accessibilityValue = toolbar.sort.title
     sortButton.accessibilityHint = "打开热门、正序、倒序菜单"
-    guard animateSelection, window != nil else { return }
+    guard animateSelection, window != nil, TiebaMotionWiring.allowsDecorativeMotion else {
+      return
+    }
     if let previousSeeLz, previousSeeLz != toolbar.seeLz {
       TiebaInteractiveMotion.pulse(seeLzButton, from: 0.94)
     }
@@ -1568,11 +1587,22 @@ final class TiebaPostRowView: UIView {
   }
 
   @objc private func handlePressDown(_ control: UIControl) {
-    TiebaInteractiveMotion.press(pressFeedbackView(for: control), pressed: true)
+    // M-B ③：按压反馈统一走 TiebaLiquidAnimation（临界阻尼 0.97）；高速滚动期
+    // isPressFeedbackAnimated=false ⇒ 直接落终态，不做弹簧（跟手区已经在飞了）。
+    // animated 参数在 RM 下也会被 press 内部再挡一层（双保险）。
+    TiebaLiquidAnimation.press(
+      pressFeedbackView(for: control),
+      isPressed: true,
+      animated: TiebaMotionWiring.isPressFeedbackAnimated
+    )
   }
 
   @objc private func handlePressUp(_ control: UIControl) {
-    TiebaInteractiveMotion.press(pressFeedbackView(for: control), pressed: false)
+    TiebaLiquidAnimation.press(
+      pressFeedbackView(for: control),
+      isPressed: false,
+      animated: TiebaMotionWiring.isPressFeedbackAnimated
+    )
   }
 
   @objc private func handleAvatar() {

@@ -892,11 +892,12 @@ public final class TiebaKindListContentView: UIView {
     layer.contents = nil
   }
 
-  /// 首屏入场只在上屏、非滚动、非 Reduce Motion、非低电量时启动；
+  /// 首屏入场只在上屏、非滚动/甩动、非 Reduce Motion、非低电量时启动；
   /// 其他情况保持终态，不创建一次性 CAAnimation。
+  /// M-B ①：再加一层装饰闸门（甩动中/收尾残速时也不播），与模板/页头装饰同一套口径。
   private var canPlayEntranceAnimation: Bool {
     guard entrancePending, isTouchInteractionActive == false, window != nil else { return false }
-    guard UIAccessibility.isReduceMotionEnabled == false else { return false }
+    guard TiebaMotionWiring.allowsDecorativeMotion else { return false }
     return ProcessInfo.processInfo.isLowPowerModeEnabled == false
   }
 
@@ -1108,6 +1109,11 @@ public final class TiebaKindListContentView: UIView {
 
   public override func didMoveToWindow() {
     super.didMoveToWindow()
+    // M-B ①：离窗时复位装饰闸门（甩动中被 push 的页面盖住时 delegate 会断流，
+    // 不复位会把闸门停在「关」，别的页面刚打开时装饰动画也不播）。
+    if !tiebaIsOnScreen {
+      TiebaMotionWiring.resetDecorationGate()
+    }
     if tiebaIsOnScreen { hasBeenOnScreen = true }
     updatePrefetcherPause()
     // 挂窗 = 开始显示 → 保活当前页；离窗（被 push 的帖子页盖住、或整页销毁）
@@ -2031,6 +2037,12 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     lastGateDragging = dragging
     lastGateDecelerating = decelerating
     TiebaFeedScrollGate.shared.update(isDragging: dragging, isDecelerating: decelerating)
+    // M-B ①：拖动/减速状态 + 已有的平滑速度一起喂给装饰闸门（手指仍按着时也能判高速）。
+    TiebaMotionWiring.updateScrollGate(
+      isDragging: dragging,
+      isDecelerating: decelerating,
+      velocityY: smoothedScrollVelocityY
+    )
     // P0-1：不再在 dragging/decelerating 时停预取（旧行为让滚动期预取形同虚设）。
     // 只有高速甩动才暂停/停止，见 isScrollInteractionActive 与 setFlinging。
   }
@@ -2038,6 +2050,9 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   private func setFlinging(_ value: Bool) {
     guard value != isFlinging else { return }
     isFlinging = value
+    // M-B ①：列表的甩动判定是唯一真源，同步给装饰动画闸门（骨架 shimmer / 数字滚轮等
+    // 在高速滚动期让位）。只做一次布尔转发，不在滚动回调里做任何布局/动画。
+    TiebaMotionWiring.setFlinging(value)
     if value {
       // 高速甩动：暂停在途预取，别让「预取 → 建任务/解码」的同步头段抢主线程；
       // 闸门落下（setFlinging(false)）后立刻补一轮可见窗预取。
