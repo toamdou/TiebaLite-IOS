@@ -317,9 +317,9 @@ enum TiebaSession {
       }
       try TiebaKvStore.shared.set(key: currentMetaKey, value: meta)
     }
-    let snapshot = TiebaBackgroundSnapshot.shared
-    snapshot.tbs = tbs
-    snapshot.persist()
+    // [B6] 快照里只改 tbs：整份替换 + Keychain 落盘在同一把锁内完成（updateTbs），
+    // 不再 setter 和 persist 各取一次锁（与并发整份 persist 交错会把旧 tbs 写回去）。
+    TiebaBackgroundSnapshot.shared.updateTbs(tbs)
   }
 
   // MARK: - 登录 wire（对齐 aiotieba /c/s/login；原 JS fetchAccountLogin）
@@ -411,22 +411,42 @@ enum TiebaSession {
   // MARK: - 持久化（JS saveAccountSync / deleteAccountSync 同形）
 
   /// 凭据 + 元数据全量落盘。任何一步失败都抛出 → activate 整体失败（111）。
+  ///
+  /// [B6] 写入顺序：先把 Keychain 写入序列与 KV 写入计划**全部构造好**（JSON 编码
+  /// 失败在零写入时抛出，不会留下「Keychain 已换新凭据、元数据还是旧账号」的半截
+  /// 状态），再写 Keychain，最后用一个 KV 事务把 active_id/账号列表整体翻转。
+  /// 活跃凭据后写、KV 最后翻：读者按 active_id 找凭据，尽量让它先看到旧账号全套
+  /// （Keychain 与 SQLite 之间没有跨存储事务，只剩这一小段无法消除的窗口，见报告风险）。
   private static func persist(_ account: TiebaAccount) throws {
+    var keychainWrites: [(key: String, value: String)] = []
     for field in credentialFields {
-      try setSecure("tiebalite.account.\(account.uid).\(field)", credentialValue(account, field: field))
+      keychainWrites.append(
+        ("tiebalite.account.\(account.uid).\(field)", credentialValue(account, field: field))
+      )
     }
     // 活跃凭据（bduss/stoken/cookie 非空写、空删；tbs/zid 同 persistMeta）
-    try setSecure("tiebalite.active.bduss", account.bduss)
-    try setSecure("tiebalite.active.stoken", account.sToken)
-    try setSecure("tiebalite.active.cookie", account.cookie)
-    try setSecure("tiebalite.active.tbs", account.tbs)
-    try setSecure("tiebalite.active.zid", account.zid)
-    try saveMetadata(account)
+    keychainWrites.append(("tiebalite.active.bduss", account.bduss))
+    keychainWrites.append(("tiebalite.active.stoken", account.sToken))
+    keychainWrites.append(("tiebalite.active.cookie", account.cookie))
+    keychainWrites.append(("tiebalite.active.tbs", account.tbs))
+    keychainWrites.append(("tiebalite.active.zid", account.zid))
+    // 先把元数据全部编码好：编码失败在这里抛出时 Keychain 一个字都还没动。
+    let accountMetadata = try metadataWrites(for: account)
+    for write in keychainWrites {
+      try setSecure(write.key, write.value)
+    }
+    // 身份切换的最后一步：账号 JSON / 列表 / active_id / current_meta 同事务。
+    try TiebaKvStore.shared.batchWrite(accountMetadata)
+    invalidateActiveUidCache()
   }
 
-  /// 账号 JSON + 列表 upsert（保留既有的 levelId/levelName 等档案字段）。
-  /// 编码失败或 KV 写失败都抛出：登录"成功"但元数据没落盘 = 重启后掉线（111）。
-  private static func saveMetadata(_ account: TiebaAccount) throws {
+  /// 账号 JSON + 列表 upsert（保留既有的 levelId/levelName 等档案字段）的完整
+  /// 写入计划。只编码不落盘：调用方可以先把整批内容准备好，编码失败时零副作用
+  /// （persist 据此保证不会出现「凭据写了、元数据没写」）。
+  /// 编码失败抛出：登录"成功"但元数据没落盘 = 重启后掉线（111）。
+  private static func metadataWrites(
+    for account: TiebaAccount
+  ) throws -> [(key: String, value: String?)] {
     var record = rawAccount(uid: account.uid)
     record["id"] = 0
     record["uid"] = account.uid
@@ -453,12 +473,18 @@ enum TiebaSession {
     // 账号 JSON / 账号列表 / active_id / current_meta 一次事务落盘：旧实现是
     // 3–4 条独立事务，中途失败会留下「列表已写、active_id 没写」的半截状态
     // （登录成功但重启掉线的 111 家族）。失败整批回滚并抛出，activate 整体失败。
-    try TiebaKvStore.shared.batchWrite([
+    return [
       (accountPrefix + account.uid, recordText),
       (accountListKey, listText),
       (activeIdKey, account.uid),
       (currentMetaKey, metaText),
-    ])
+    ]
+  }
+
+  /// 只重写账号元数据（档案回填时用）：复用 metadataWrites 的编码与整批事务。
+  private static func saveMetadata(_ account: TiebaAccount) throws {
+    let writes = try metadataWrites(for: account)
+    try TiebaKvStore.shared.batchWrite(writes)
     invalidateActiveUidCache()
   }
 
@@ -539,16 +565,19 @@ enum TiebaSession {
     let snapshot = TiebaBackgroundSnapshot.shared
     // 冷启动未 load 时先取回持久化的 clientId（JS syncBackgroundSnapshot 的 payload 同键）。
     if snapshot.bduss.isEmpty { snapshot.load() }
-    snapshot.bduss = account.bduss
-    snapshot.stoken = account.sToken
-    snapshot.cookie = account.cookie
-    snapshot.uid = account.uid
-    snapshot.tbs = account.tbs
-    snapshot.zid = account.zid
-    snapshot.clientId = resolvedClientId()
-    snapshot.forumIds = []
-    snapshot.forumNames = []
-    snapshot.persist()
+    // [B6] 一次锁内整体替换 + 整份落盘：原实现逐字段赋值（每个 setter 各拿一次锁），
+    // 并发读方（BGTask / 请求参数组装）可能看到「新 BDUSS + 旧 uid」的半新半旧快照。
+    snapshot.applySession(
+      bduss: account.bduss,
+      stoken: account.sToken,
+      cookie: account.cookie,
+      uid: account.uid,
+      tbs: account.tbs,
+      zid: account.zid,
+      clientId: resolvedClientId(),
+      forumIds: [],
+      forumNames: []
+    )
   }
 
   private static func resolvedClientId() -> String {

@@ -240,12 +240,23 @@ enum TiebaSQLiteCore {
   /// TiebaSQLite.openLocked），时机跟着各自的建表/导入顺序走。这里不设，
   /// 也不塞进任何事务——事务里切 journal_mode 会直接失败。
   static func open(path: String, profile: Profile) throws -> OpaquePointer {
+    let databaseDirectory = URL(fileURLWithPath: path).deletingLastPathComponent()
     try FileManager.default.createDirectory(
-      at: URL(fileURLWithPath: path).deletingLastPathComponent(),
+      at: databaseDirectory,
       withIntermediateDirectories: true
     )
+    // 安全审计 S4：库目录（Documents/SQLite，含 WAL/SHM/迁移备份）排除 iCloud/iTunes
+    // 备份，避免登录凭据与浏览记录随备份离开本设备；恢复旧备份还会把过期 WAL
+    // 拼进新库。page_cache 在 Caches 下本来就不进备份，跳过。
+    markDatabaseDirectoryExcludedFromBackupIfNeeded(databaseDirectory, profile: profile)
     var handle: OpaquePointer?
-    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+    // 安全审计 S4：新建库文件用「首次解锁后可读写（仅本设备）」的数据保护等级。
+    // 该标志只在 open_v2 创建新文件时生效，对已存在的库文件是 no-op，所以覆盖安装
+    // 的升级路径不受影响；旧库补保护只能靠文件属性（见 TiebaKvStore 的报告说明）。
+    let flags = SQLITE_OPEN_READWRITE
+      | SQLITE_OPEN_CREATE
+      | SQLITE_OPEN_FULLMUTEX
+      | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
     guard sqlite3_open_v2(path, &handle, flags, nil) == SQLITE_OK, let handle else {
       let detail = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown"
       // errno 必须在关句柄**之前**读：`sqlite3_system_errno` 读的是句柄上记的
@@ -266,6 +277,20 @@ enum TiebaSQLiteCore {
       TiebaDatabaseSchema.markCacheSchemaReadyIfCurrent(handle: handle)
     }
     return handle
+  }
+
+  /// 安全审计 S4：把库目录标记为「不参与备份」。目录级标记覆盖目录下所有文件
+  ///（SQLite、-wal、-shm、Backups/ 迁移副本、-open-failures 标记）。
+  /// 失败不致命：这是加固项，不应让开库失败（备份排除失败只影响隐私面，不影响可用性）。
+  private static func markDatabaseDirectoryExcludedFromBackupIfNeeded(
+    _ directory: URL,
+    profile: Profile
+  ) {
+    guard profile != .cache else { return }
+    var directory = directory
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? directory.setResourceValues(values)
   }
 
   /// 开库 PRAGMA 组（两条连接唯一的来源）。
@@ -692,7 +717,12 @@ enum TiebaDatabaseSchema {
     }
 
     var destination: OpaquePointer?
-    let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+    // 安全审计 S4：迁移备份同样是整库明文副本（含登录态 KV），新文件按本设备
+    // 首次解锁后可读写保护；目录已排除备份（见 markDatabaseDirectoryExcludedFromBackupIfNeeded）。
+    let flags = SQLITE_OPEN_READWRITE
+      | SQLITE_OPEN_CREATE
+      | SQLITE_OPEN_FULLMUTEX
+      | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
     guard sqlite3_open_v2(destinationURL.path, &destination, flags, nil) == SQLITE_OK,
           let destination else {
       if let destination { sqlite3_close_v2(destination) }
