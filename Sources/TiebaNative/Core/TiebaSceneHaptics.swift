@@ -15,6 +15,7 @@
 //     已判（TiebaHaptics.isEnabled），本文件不复制第二道闸。
 import Foundation
 
+@MainActor
 enum TiebaSceneHaptics {
   /// 播放某场景的触觉（scene 名与 JS HapticsScene 逐字一致：press / toggle / …）。
   static func fire(_ scene: String) {
@@ -69,12 +70,13 @@ enum TiebaSceneHaptics {
     case realtimeStyles = "hapticsRealtimeStyles"
   }
 
-  /// nonisolated(unsafe)：只在主线程读写；fire 的调用点全在 UI 事件里，
-  /// 订阅回调也在主队列（TiebaPreferenceChange.observe 的 queue: .main）。
-  /// ⚠️ 刻意不加锁、不跳队：触觉是最高频路径，锁与异步都是净开销。
-  nonisolated(unsafe) private static var tables: [Table: [String: String]] = [:]
+  /// B4：整类 @MainActor —— 表与订阅 token 都由主 actor 独占，编译期消除原
+  /// `nonisolated(unsafe)` 的无锁字典读写（fire 的调用点全在 UI 事件里，订阅回调
+  /// 也在主队列 TiebaPreferenceChange.observe 的 queue: .main，上主 actor 零跳队）。
+  /// 刻意不加锁：触觉是最高频路径，主 actor 隔离的静态检查比 NSLock 便宜。
+  private static var tables: [Table: [String: String]] = [:]
   /// 订阅 token（必须持有：本文件不注销订阅，进程内一直有效）。
-  nonisolated(unsafe) private static var changeToken: NSObjectProtocol?
+  private static var changeToken: NSObjectProtocol?
 
   /// 首次使用（回前台 warmUp / 第一次 fire）时读表并订阅偏好变更。
   /// 顺序是刻意的：先订阅再读，两件事之间落盘的写入不会漏（回调会重读）。

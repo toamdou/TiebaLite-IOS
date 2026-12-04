@@ -132,6 +132,20 @@ enum TiebaBlockStore {
     }
   }
 
+  /// 内存告警清理：屏蔽表内存副本 + 编译后的正则缓存（regexCache 是无界字典，
+  /// 每次屏蔽表变更都会新增 pattern 键；清空后下次使用按需重编译）。
+  /// 两把锁不嵌套，避免锁序死锁；变更计数同步自增，消费方派生缓存跟着失效。
+  static func clearMemoryCache() {
+    cacheLock.withLock {
+      cachedWords = nil
+      cachedUsers = nil
+      changeCount &+= 1
+    }
+    regexCacheLock.withLock {
+      regexCache.removeAll(keepingCapacity: false)
+    }
+  }
+
   // MARK: - 读写
 
   private static func write<T: Encodable>(_ item: T, key: String) throws {
