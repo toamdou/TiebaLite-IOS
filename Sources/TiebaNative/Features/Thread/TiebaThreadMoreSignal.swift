@@ -1,7 +1,7 @@
 import Foundation
 
-/// 帖子「更多」sheet → 帖子页的动作通道（原 JS 的 DeviceEventEmitter('thread-more-action')
-/// 的原生替身）。普通 Swift 类型，无 Expo 依赖：sheet 发布、帖子页按 threadId 观察。
+/// 帖子「更多」sheet → 帖子页的动作通道（旧实现的事件通道 'thread-more-action'
+/// 的原生替身）。普通 Swift 类型，无跨平台运行时依赖：sheet 发布、帖子页按 threadId 观察。
 ///
 /// 观察方必须在主线程调度动作（sheet 收起动画期间不能 present 新窗口），本类型
 /// 只负责同步投递。

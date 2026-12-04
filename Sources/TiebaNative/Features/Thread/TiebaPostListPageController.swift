@@ -88,7 +88,7 @@ class TiebaPostListPageController: UIViewController {
 
   var skeletonVariant: TiebaSkeletonVariant { .row }
   var skeletonCount: Int { 8 }
-  /// 骨架首行内白（原各页 SkeletonList paddingTop：帖子页 12 / 楼中楼 8）。
+  /// 骨架首行内白（旧实现各页 paddingTop：帖子页 12 / 楼中楼 8）。
   var skeletonInsetTop: CGFloat { 8 }
   /// 药丸停靠位（帖子页要让开底部浮动胶囊）。
   var pillBottomInset: CGFloat { 24 }
@@ -193,7 +193,7 @@ class TiebaPostListPageController: UIViewController {
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      // Toast.tsx 的 pill 停在 bottom = insets.bottom + pillBottomInset：帖子页必须
+      // 旧实现 Toast 的 pill 停在 bottom = insets.bottom + pillBottomInset：帖子页必须
       // 让开浮动胶囊（safeAreaBottom − 56），否则提示条会压在底栏上叠成一大块。
       pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -pillBottomInset),
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
@@ -301,7 +301,7 @@ class TiebaPostListPageController: UIViewController {
 
   var presenterViewController: UIViewController { parent ?? self }
 
-  /// 查看器顶栏标题：回复文字前 30 字（与旧页同规则）。
+  /// 查看器顶栏标题：回复文字前 30 字（与旧实现同规则）。
   static func floorSummary(_ post: TiebaThreadPost) -> String {
     let text = post.plainText
       .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)

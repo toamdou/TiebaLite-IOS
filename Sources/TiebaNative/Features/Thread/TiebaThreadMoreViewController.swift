@@ -1,10 +1,10 @@
 import UIKit
 
-/// 帖子「更多」sheet（原 src/app/thread/[id]/more.tsx）：只读客户端只保留
+/// 帖子「更多」sheet（旧实现）：只读客户端只保留
 /// 浏览、排序、跳页、分享；canDelete 仍随路由兼容传入，但不再生成删除入口。
 ///
 /// 点行先收起 sheet；本页 viewDidDisappear（收起转场结束）时经 TiebaThreadMoreSignal
-/// 把动作交给帖子页（原 DeviceEventEmitter 通道的原生替身）。
+/// 把动作交给帖子页（旧实现事件通道的原生替身）。
 final class TiebaThreadMoreViewController: UIViewController {
   private let threadId: String
   private let seeLz: Bool

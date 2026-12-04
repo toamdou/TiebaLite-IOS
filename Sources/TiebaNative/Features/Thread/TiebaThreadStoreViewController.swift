@@ -1,4 +1,4 @@
-// 我的收藏（原 src/app/threadstore.tsx）：登录引导 + 收藏信息流卡片列表 +
+// 我的收藏（旧实现）：登录引导 + 收藏信息流卡片列表 +
 // 左滑「取消收藏」+ 撤销；封面缩略图用收藏时的本地快照（服务端 store_list 不带图）。
 //
 // 数据 TiebaProfileAPI.favorites / removeFavorite；行渲染 TiebaKindListContentView
@@ -10,7 +10,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   private let list = TiebaKindListContentView()
   private let stateView = UIContentUnavailableView(configuration: .loading())
-  /// 首屏收藏骨架（原 threadstore.tsx SkeletonList variant="thread" count={6}）
+  /// 首屏收藏骨架（旧实现同款：thread 变体、6 行）
   private let skeletonView = TiebaSkeletonList(variant: .thread, count: 6)
   private let pill = TiebaPhotoBrowserPillView()
   private let undoBar = TiebaThreadStoreUndoBar()
@@ -370,7 +370,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       publish(fresh: true)
     }
     TiebaSceneHaptics.fire("action-success")
-    // 撤销 = 重新收藏（旧页只做本地插回，服务端仍是取消态；这里补上真实回写）。
+    // 撤销 = 重新收藏（旧实现只做本地插回，服务端仍是取消态；这里补上真实回写）。
     // post_id 拿不到就传空（服务端按 0 收）——传帖子 id 会被当"楼层不存在"（见
     // TiebaThreadViewController.firstFloorPostId 的说明）。
     let postId = TiebaSimpleRowParser.string(pending.row["firstPostId"]) ?? ""

@@ -1,4 +1,4 @@
-// 楼中楼（原 src/app/thread/[id]/subposts.tsx）：数据 TiebaThreadAPI.floor（pbFloor）。
+// 楼中楼（旧实现）：数据 TiebaThreadAPI.floor（pbFloor）。
 // 视觉结构 = 固定父楼上下文摘要 + 子回复无连线列表；父楼不再占主列表第 0 行，
 // 子回复用 TiebaPostRowView 的 reply role（头像列 + body 列 + 楼层徽标）渲染。
 // 分页/点赞/父楼图片查看器/顶栏回顶全在原生；媒体互斥沿用 TiebaThreadMediaCoordinator。
@@ -17,7 +17,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private let forumName: String
   private let threadTitle: String
 
-  /// 父楼（pbFloor 的 floorPost；旧页 parentPostCache 的权威替代）。
+  /// 父楼（pbFloor 的 floorPost；旧实现父帖缓存的权威替代）。
   private var floorPost: TiebaThreadPost?
   private var subPosts: [TiebaThreadPost] = []
   private var displayFloor = ""
