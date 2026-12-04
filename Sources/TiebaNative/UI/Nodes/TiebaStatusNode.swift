@@ -10,14 +10,13 @@
 // 这样切分的好处：draw 是纯函数、可重入、可离屏；动画状态只活在主线程的 Context 里，
 // 不会出现「画到一半状态变了」。
 //
-// 与本仓已有两个件的区别（UI/Nodes/TiebaActivityIndicator、UI/Drawing/TiebaCheckNode）：
+// 与本仓已有件的区别（UI/Nodes/TiebaActivityIndicator）：
 //   · TiebaActivityIndicator 是**单一职责**的转圈视图（系统 UIActivityIndicatorView 的自绘版）：
 //     没有状态机、没有过渡，只服务「加载中」一处；
-//   · TiebaCheckNode 是**参数→位图**的无状态绘制（勾选框的选中/高亮），它不认识「进度/图标」；
 //   · 本件是**多态状态指示器**：同一块地方在 进度/勾选/图标 之间切换，切换还带过渡。
-//     三者不重复：前两个各自把一件事做透，本件负责「同一位置的形态切换」。
-//     将来若合并：CheckNode 的绘制可以成为本件的一个 Context 实现（接口形状已经对得上：
-//     参数化主题 + 进度值 → 绘制），但那是接线时的事；本轮不合并（合并会动既有件的公开 API）。
+//     两者不重复：前者把「转圈」做透，本件负责「同一位置的形态切换」。
+//     （原 UI/Drawing/TiebaCheckNode 的「参数→位图」绘制已随该文件在 2026-12 死代码清理中删除，
+//      它的接口形状仍是本件 Context 设计的老祖；将来若要复用可从 git 历史取回。）
 //
 // 相对上游的改动（逐条）：
 //   1. ASDisplayNode + 异步图层 + Display/SwiftSignalKit/RLottieBinding/GZip 依赖全部去掉：

@@ -73,7 +73,8 @@ struct TiebaProtoMessage {
 }
 
 /// protos.json 描述符注册表（2026-08-29 角色变化）：
-/// wire 解码/编码已由 SwiftProtobuf 生成代码接管（TiebaSwiftProtoCodec），
+/// wire 解码/编码已由 SwiftProtobuf 生成代码接管（原 TiebaSwiftProtoCodec 编解码层
+/// 已随 Core/Proto/TiebaSwiftProtoCodec.swift 在 2026-12 死代码清理中删除），
 /// 本注册表仅保留描述符模型，供解码输出的 int64 归一化按 schema
 /// 还原旧解码器的输出形状（数字），JS 映射层零改动。
 /// （enum 归一化层已删除：描述符无任何 enum 节点、生成代码无 SwiftProtobuf.Enum，

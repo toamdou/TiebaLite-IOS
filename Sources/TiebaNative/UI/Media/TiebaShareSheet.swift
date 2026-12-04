@@ -132,8 +132,8 @@ enum TiebaShareSheet {
   /// [接线 2026-10-05] 这一步串起了三件移植件，且全部作用在**新建位图**上，不碰任何既有显示路径：
   ///   1. PDFKit 的 PDFPage.thumbnail(of:for:) 出整页可见的首页图（系统件）；
   ///   2. `TiebaBitmapContext`（UI/Drawing/TiebaDrawingSupport.swift）离屏合成方框 + 白底 + 居中；
-  ///   3. `TiebaImageCorners`（UI/Drawing/TiebaImageCorners.swift）切圆角 —— 用移植件的四角几何，
-  ///      而不是再手写一条 UIBezierPath + mask。
+  ///   3. 12pt 圆角直接按圆角矩形路径裁剪（原 TiebaImageCorners / TiebaTransformImageArguments
+  ///      移植件已随零调用清理删除，UIBezierPath 三行等价替代）。
   /// 尺寸用 `CGSize.fitted`（UI/Components/TiebaUIKitUtils.swift）算等比内接框。
   ///
   /// 成本：读一次 PDF 头 + 渲染 320pt 首页 + 缩小到 96pt 图标。只在用户点「分享」且文件是 PDF 时发生，
@@ -152,8 +152,13 @@ enum TiebaShareSheet {
     let fitted = pageBounds.size.fitted(boxSize)
     let pageImage = page.thumbnail(of: fitted, for: .mediaBox)
     // scale 2：图标最多显示到 ~192px，2x 足够且比默认屏幕 scale（3x）省 55% 位图。
-    guard let bitmap = TiebaBitmapContext(size: boxSize, scale: 2.0) else { return nil }
+    // clear: true —— 下面按圆角路径裁剪，路径外的角必须保持透明（否则缓冲未零化会漏脏像素）。
+    guard let bitmap = TiebaBitmapContext(size: boxSize, scale: 2.0, clear: true) else { return nil }
     bitmap.withContext { context in
+      // 圆角 12：按圆角矩形路径裁剪后绘制，三个角都透明（原 TiebaImageCorners 四角遮罩已删，
+      // 系统 UIBezierPath 等价替代）。
+      context.addPath(UIBezierPath(roundedRect: CGRect(origin: .zero, size: boxSize), cornerRadius: 12.0).cgPath)
+      context.clip()
       UIGraphicsPushContext(context)
       defer { UIGraphicsPopContext() }
       // 白底：PDF 页面本身没有背景，铺白才能在任何外观下面板里看清。
@@ -167,14 +172,6 @@ enum TiebaShareSheet {
       ))
     }
 
-    let corners = TiebaImageCorners(radius: 12.0)
-    let arguments = TiebaTransformImageArguments(
-      corners: corners,
-      imageSize: fitted,
-      boundingSize: boxSize,
-      intrinsicInsets: UIEdgeInsets()
-    )
-    corners.apply(to: bitmap, arguments: arguments)
     return bitmap.generateImage()
   }
 

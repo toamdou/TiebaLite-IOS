@@ -1,5 +1,5 @@
 // 移植自上游: submodules/Display/Source/TextNode.swift 的排版/测量/绘制静态实现
-// （上游 :1206-1240 的类型 + :1309-2798 的 calculateLayoutV2 / calculateLayout / draw），
+// （上游 :1206-1240 的类型 + :1309-2798 的 calculateLayout / draw），
 // 以及 submodules/Display/Source/GenerateImage.swift:302 的 generateTintedImage。
 //
 // 本文件 = 排版算法与绘制，全部收进 enum TiebaTextNode 命名空间（上游是 open class TextNode: ASDisplayNode 的
@@ -28,6 +28,10 @@
 //     DrawingParameters 是 NSObject 子类、TextNodeLayout 内是 CTLine，都不是 Sendable——它们只在同一隔离域内
 //     传递，编译器按"非 Sendable 值不跨隔离域"静态拦住越界使用。
 //  8) 算法一行未改。
+    //  9) [2026-12 死代码清理] block quote 专用排版路径 calculateLayoutV2、剧透 displaySpoilers、内嵌项
+    //     TiebaEmbeddedItem、删除线绘制、挖空 TiebaTextNodeCutout 五个特性全仓零设置方（属性无人写、
+    //     参数恒 false/nil），已连同专属类型与绘制分支删除；附件（CTRunDelegate 表情图）与下划线绘制
+    //     属真实在用功能，保留。
 
 import Foundation
 import UIKit
@@ -74,7 +78,7 @@ public enum TiebaTextNode {
     }
 
     // [移植] 上游 Display/Source/GenerateImage.swift:302 generateTintedImage(image:color:backgroundColor:)，
-    // 逐行照搬（纯 UIKit/CoreGraphics）。draw(:2621) 用它给内嵌项/表情按当前文字色着色。
+    // 逐行照搬（纯 UIKit/CoreGraphics）。draw(:2621) 用它给附件表情按当前文字色着色。
     static func tiebaTextGenerateTintedImage(image: UIImage?, color: UIColor, backgroundColor: UIColor? = nil) -> UIImage? {
         guard let image = image else {
             return nil
@@ -106,26 +110,6 @@ public enum TiebaTextNode {
         return tintedImage
     }
 
-    // [移植] 上游 TextNode.swift:9 / :13 的 quoteIcon / codeIcon：走 AppBundle 的
-    // UIImage(bundleImageName: "Chat/Message/ReplyQuoteIcon" / "Chat/Message/TextCodeIcon")。
-    // 本仓没有 上游资源包，故置 nil —— 效果等同于上游取不到资源：block quote 的底色/竖条照画，
-    // 只是不叠加角标图标。绘制处按上游结构加 if let 解包，其余绘制指令逐行照搬。
-    static let quoteIcon: UIImage? = nil
-    static let codeIcon: UIImage? = nil
-
-    // [移植] 上游 Display/Source/UIKitUtils.swift:95 的 UIColor.alpha（逐行照搬）。
-    // 本仓 UI/Drawing 组可能移植同名 UIColor 扩展，为避免同名重复声明，这里以命名空间内的函数内联。
-    static func colorAlpha(_ color: UIColor) -> CGFloat {
-        var alpha: CGFloat = 0.0
-        if color.getRed(nil, green: nil, blue: nil, alpha: &alpha) {
-            return alpha
-        } else if color.getWhite(nil, alpha: &alpha) {
-            return alpha
-        } else {
-            return 0.0
-        }
-    }
-
     // [移植] 上游 Display/Source/UIKitUtils.swift:407 的 withMultipliedAlpha（逐行照搬）。
     static func withMultipliedAlpha(_ color: UIColor, _ alpha: CGFloat) -> UIColor {
         var r1: CGFloat = 0.0
@@ -138,411 +122,9 @@ public enum TiebaTextNode {
         return color
     }
 
-    public static func calculateLayoutV2(
-        attributedString: NSAttributedString,
-        minimumNumberOfLines: Int,
-        maximumNumberOfLines: Int,
-        truncationType: CTLineTruncationType,
-        backgroundColor: UIColor?,
-        constrainedSize: CGSize,
-        alignment: NSTextAlignment,
-        verticalAlignment: TiebaTextVerticalAlignment,
-        lineSpacingFactor: CGFloat,
-        cutout: TiebaTextNodeCutout?,
-        insets: UIEdgeInsets,
-        lineColor: UIColor?,
-        textShadowColor: UIColor?,
-        textShadowBlur: CGFloat?,
-        textStroke: (UIColor, CGFloat)?,
-        displaySpoilers: Bool,
-        displayEmbeddedItemsUnderSpoilers: Bool,
-        customTruncationToken: NSAttributedString?
-    ) -> TiebaTextNodeLayout {
-        let blockQuoteLeftInset: CGFloat = 9.0
-        let blockQuoteRightInset: CGFloat = 0.0
-        let blockQuoteIconInset: CGFloat = 7.0
-        
-        struct StringSegment {
-            let title: NSAttributedString?
-            let substring: NSAttributedString
-            let firstCharacterOffset: Int
-            let blockQuote: TiebaTextNodeBlockQuoteData?
-            let tintColor: UIColor?
-            let secondaryTintColor: UIColor?
-            let tertiaryTintColor: UIColor?
-        }
-        var stringSegments: [StringSegment] = []
-        
-        let rawWholeString = attributedString.string as NSString
-        let wholeStringLength = rawWholeString.length
-        
-        var segmentCharacterOffset = 0
-        while true {
-            var found = false
-            attributedString.enumerateAttribute(NSAttributedString.Key("Attribute__Blockquote"), in: NSRange(location: segmentCharacterOffset, length: wholeStringLength - segmentCharacterOffset), using: { value, effectiveRange, stop in
-                found = true
-                stop.pointee = ObjCBool(true)
-                
-                if segmentCharacterOffset != effectiveRange.location {
-                    stringSegments.append(StringSegment(
-                        title: nil,
-                        substring: attributedString.attributedSubstring(from: NSRange(
-                            location: segmentCharacterOffset,
-                            length: effectiveRange.location - segmentCharacterOffset
-                        )),
-                        firstCharacterOffset: segmentCharacterOffset,
-                        blockQuote: nil,
-                        tintColor: nil,
-                        secondaryTintColor: nil,
-                        tertiaryTintColor: nil
-                    ))
-                }
-                
-                if let value = value as? TiebaTextNodeBlockQuoteData {
-                    if effectiveRange.length != 0 {
-                        stringSegments.append(StringSegment(
-                            title: value.title,
-                            substring: attributedString.attributedSubstring(from: effectiveRange),
-                            firstCharacterOffset: effectiveRange.location,
-                            blockQuote: value,
-                            tintColor: value.color,
-                            secondaryTintColor: value.secondaryColor,
-                            tertiaryTintColor: value.tertiaryColor
-                        ))
-                    }
-                    segmentCharacterOffset = effectiveRange.location + effectiveRange.length
-                    if segmentCharacterOffset < wholeStringLength && rawWholeString.character(at: segmentCharacterOffset) == 0x0a {
-                        segmentCharacterOffset += 1
-                    }
-                } else {
-                    stringSegments.append(StringSegment(
-                        title: nil,
-                        substring: attributedString.attributedSubstring(from: effectiveRange),
-                        firstCharacterOffset: effectiveRange.location,
-                        blockQuote: nil,
-                        tintColor: nil,
-                        secondaryTintColor: nil,
-                        tertiaryTintColor: nil
-                    ))
-                    segmentCharacterOffset = effectiveRange.location + effectiveRange.length
-                }
-            })
-            if !found {
-                if segmentCharacterOffset != wholeStringLength {
-                    stringSegments.append(StringSegment(
-                        title: nil,
-                        substring: attributedString.attributedSubstring(from: NSRange(
-                            location: segmentCharacterOffset,
-                            length: wholeStringLength - segmentCharacterOffset
-                        )),
-                        firstCharacterOffset: segmentCharacterOffset,
-                        blockQuote: nil,
-                        tintColor: nil,
-                        secondaryTintColor: nil,
-                        tertiaryTintColor: nil
-                    ))
-                }
-                
-                break
-            }
-        }
-        
-        struct CalculatedSegment {
-            var titleLine: TiebaTextNodeLine?
-            var lines: [TiebaTextNodeLine] = []
-            var tintColor: UIColor?
-            var secondaryTintColor: UIColor?
-            var tertiaryTintColor: UIColor?
-            var blockQuote: TiebaTextNodeBlockQuoteData?
-            var additionalWidth: CGFloat = 0.0
-        }
-        
-        var calculatedSegments: [CalculatedSegment] = []
-        
-        for segment in stringSegments {
-            var calculatedSegment = CalculatedSegment()
-            calculatedSegment.blockQuote = segment.blockQuote
-            calculatedSegment.tintColor = segment.tintColor
-            calculatedSegment.secondaryTintColor = segment.secondaryTintColor
-            calculatedSegment.tertiaryTintColor = segment.tertiaryTintColor
-            
-            let rawSubstring = segment.substring.string as NSString
-            let substringLength = rawSubstring.length
-            
-            let segmentTypesetterString = attributedString.attributedSubstring(from: NSRange(location: 0, length: segment.firstCharacterOffset + substringLength))
-            let typesetter = CTTypesetterCreateWithAttributedString(segmentTypesetterString as CFAttributedString)
-            
-            var currentLineStartIndex = segment.firstCharacterOffset
-            let segmentEndIndex = segment.firstCharacterOffset + substringLength
-            
-            var constrainedSegmentWidth = constrainedSize.width
-            var additionalOffsetX: CGFloat = 0.0
-            if segment.blockQuote != nil {
-                additionalOffsetX += blockQuoteLeftInset
-                constrainedSegmentWidth -= additionalOffsetX + blockQuoteLeftInset + blockQuoteRightInset
-                calculatedSegment.additionalWidth += blockQuoteLeftInset + blockQuoteRightInset
-            }
-            
-            var additionalSegmentRightInset: CGFloat = 0.0
-            if let blockQuote = segment.blockQuote {
-                switch blockQuote.kind {
-                case .quote:
-                    additionalSegmentRightInset = blockQuoteIconInset
-                case .code:
-                    if segment.title != nil {
-                        additionalSegmentRightInset = blockQuoteIconInset
-                    }
-                }
-            }
-            
-            if let title = segment.title {
-                let rawTitleLine = CTLineCreateWithAttributedString(title)
-                if let titleLine = CTLineCreateTruncatedLine(rawTitleLine, constrainedSegmentWidth - additionalSegmentRightInset, .end, nil) {
-                    var lineAscent: CGFloat = 0.0
-                    var lineDescent: CGFloat = 0.0
-                    let lineWidth = CTLineGetTypographicBounds(titleLine, &lineAscent, &lineDescent, nil)
-                    calculatedSegment.titleLine = TiebaTextNodeLine(
-                        line: titleLine,
-                        frame: CGRect(origin: CGPoint(x: additionalOffsetX, y: 0.0), size: CGSize(width: lineWidth + additionalSegmentRightInset, height: lineAscent + lineDescent)),
-                        ascent: lineAscent,
-                        descent: lineDescent,
-                        range: nil,
-                        isRTL: false,
-                        backgrounds: [],
-                        strikethroughs: [],
-                        underlines: [],
-                        spoilers: [],
-                        spoilerWords: [],
-                        embeddedItems: [],
-                        attachments: [],
-                        additionalTrailingLine: nil
-                    )
-                    additionalSegmentRightInset = 0.0
-                }
-            }
-            
-            while true {
-                let lineCharacterCount = CTTypesetterSuggestLineBreak(typesetter, currentLineStartIndex, constrainedSegmentWidth - additionalSegmentRightInset)
-                
-                if lineCharacterCount != 0 {
-                    let line = CTTypesetterCreateLine(typesetter, CFRange(location: currentLineStartIndex, length: lineCharacterCount))
-                    var lineAscent: CGFloat = 0.0
-                    var lineDescent: CGFloat = 0.0
-                    var lineWidth = CTLineGetTypographicBounds(line, &lineAscent, &lineDescent, nil)
-                    lineWidth = min(lineWidth, constrainedSegmentWidth - additionalSegmentRightInset)
-                    
-                    var isRTL = false
-                    let glyphRuns = CTLineGetGlyphRuns(line) as NSArray
-                    if glyphRuns.count != 0 {
-                        let run = glyphRuns[0] as! CTRun
-                        if CTRunGetStatus(run).contains(CTRunStatus.rightToLeft) {
-                            isRTL = true
-                        }
-                    }
-                    
-                    calculatedSegment.lines.append(TiebaTextNodeLine(
-                        line: line,
-                        frame: CGRect(origin: CGPoint(x: additionalOffsetX, y: 0.0), size: CGSize(width: lineWidth + additionalSegmentRightInset, height: lineAscent + lineDescent)),
-                        ascent: lineAscent,
-                        descent: lineDescent,
-                        range: NSRange(location: currentLineStartIndex, length: lineCharacterCount),
-                        isRTL: isRTL && segment.blockQuote == nil,
-                        backgrounds: [],
-                        strikethroughs: [],
-                        underlines: [],
-                        spoilers: [],
-                        spoilerWords: [],
-                        embeddedItems: [],
-                        attachments: [],
-                        additionalTrailingLine: nil
-                    ))
-                }
-                
-                additionalSegmentRightInset = 0.0
-                
-                currentLineStartIndex += lineCharacterCount
-                
-                if currentLineStartIndex >= segmentEndIndex {
-                    break
-                }
-            }
-            
-            calculatedSegments.append(calculatedSegment)
-        }
-        
-        var size = CGSize()
-        let isTruncated = false
-        
-        for segment in calculatedSegments {
-            if let titleLine = segment.titleLine {
-                size.width = max(size.width, titleLine.frame.origin.x + titleLine.frame.width + segment.additionalWidth)
-            }
-            for line in segment.lines {
-                size.width = max(size.width, line.frame.origin.x + line.frame.width + segment.additionalWidth)
-            }
-        }
-        
-        var lines: [TiebaTextNodeLine] = []
-        
-        var blockQuotes: [TiebaTextNodeBlockQuote] = []
-        
-        for i in 0 ..< calculatedSegments.count {
-            let segment = calculatedSegments[i]
-            if i != 0 {
-                if segment.blockQuote != nil {
-                    size.height += 6.0
-                }
-            } else {
-                if segment.blockQuote != nil {
-                    size.height += 7.0
-                }
-            }
-            
-            let blockMinY = size.height - insets.bottom
-            var blockWidth: CGFloat = 0.0
-            
-            if let titleLine = segment.titleLine {
-                titleLine.frame = CGRect(origin: CGPoint(x: titleLine.frame.origin.x, y: -insets.bottom + size.height + titleLine.frame.size.height), size: titleLine.frame.size)
-                titleLine.frame.size.width += max(0.0, segment.additionalWidth - 2.0)
-                size.height += titleLine.frame.height + titleLine.frame.height * lineSpacingFactor
-                blockWidth = max(blockWidth, titleLine.frame.origin.x + titleLine.frame.width)
-                
-                lines.append(titleLine)
-            }
-            
-            for line in segment.lines {
-                line.frame = CGRect(origin: CGPoint(x: line.frame.origin.x, y: -insets.bottom + size.height + line.frame.size.height), size: line.frame.size)
-                line.frame.size.width += max(0.0, segment.additionalWidth - 2.0)
-                size.height += line.frame.height + line.frame.height * lineSpacingFactor
-                blockWidth = max(blockWidth, line.frame.origin.x + line.frame.width)
-                
-                if let lineRange = line.range {
-                    attributedString.enumerateAttributes(in: lineRange, options: []) { attributes, range, _ in
-                        if attributes[NSAttributedString.Key(rawValue: "TiebaSpoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil {
-                            var ascent: CGFloat = 0.0
-                            var descent: CGFloat = 0.0
-                            CTLineGetTypographicBounds(line.line, &ascent, &descent, nil)
-                            
-                            var startIndex: Int?
-                            var currentIndex: Int?
-                            
-                            let nsString = (attributedString.string as NSString)
-                            nsString.enumerateSubstrings(in: range, options: .byComposedCharacterSequences) { substring, range, _, _ in
-                                if let substring = substring, substring.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
-                                    if let currentStartIndex = startIndex {
-                                        startIndex = nil
-                                        let endIndex = range.location
-                                        tiebaTextAddSpoilerWord(line: line, ascent: ascent, descent: descent, startIndex: currentStartIndex, endIndex: endIndex)
-                                    }
-                                } else if startIndex == nil {
-                                    startIndex = range.location
-                                }
-                                currentIndex = range.location + range.length
-                            }
-                            
-                            if let currentStartIndex = startIndex, let currentIndex = currentIndex {
-                                startIndex = nil
-                                let endIndex = currentIndex
-                                tiebaTextAddSpoilerWord(line: line, ascent: ascent, descent: descent, startIndex: currentStartIndex, endIndex: endIndex, rightInset: 0.0)
-                            }
-                            
-                            tiebaTextAddSpoiler(line: line, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                        } else if let _ = attributes[NSAttributedString.Key.strikethroughStyle] {
-                            let clampedEnd = max(range.location, min(lineRange.location + lineRange.length, range.location + range.length))
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(line.line, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(line.line, clampedEnd, nil))
-                            let x = lowerX < upperX ? lowerX : upperX
-                            line.strikethroughs.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: line.frame.height), color: nil, style: .single))
-                        }
-                        
-                        if let embeddedItem = (attributes[NSAttributedString.Key(rawValue: "TiebaEmbeddedItem")] as? AnyHashable ?? attributes[NSAttributedString.Key(rawValue: "Attribute__EmbeddedItem")] as? AnyHashable) {
-                            if displayEmbeddedItemsUnderSpoilers || (attributes[NSAttributedString.Key(rawValue: "TiebaSpoiler")] == nil && attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] == nil) {
-                                var ascent: CGFloat = 0.0
-                                var descent: CGFloat = 0.0
-                                CTLineGetTypographicBounds(line.line, &ascent, &descent, nil)
-                                
-                                tiebaTextAddEmbeddedItem(item: embeddedItem, line: line, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                            }
-                        }
-                        
-                        if let attachment = attributes[NSAttributedString.Key.attachment] as? UIImage {
-                            var ascent: CGFloat = 0.0
-                            var descent: CGFloat = 0.0
-                            CTLineGetTypographicBounds(line.line, &ascent, &descent, nil)
-                            
-                            tiebaTextAddAttachment(attachment: attachment, line: line, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                        }
-                    }
-                }
-                
-                lines.append(line)
-            }
-            
-            let blockMaxY = size.height - insets.bottom
-            
-            if i != calculatedSegments.count - 1 {
-                if segment.blockQuote != nil {
-                    size.height += 8.0
-                }
-            } else {
-                if segment.blockQuote != nil {
-                    size.height += 6.0
-                }
-            }
-            
-            if let blockQuote = segment.blockQuote, let tintColor = segment.tintColor {
-                blockQuotes.append(TiebaTextNodeBlockQuote(frame: CGRect(origin: CGPoint(x: 0.0, y: blockMinY - 2.0), size: CGSize(width: blockWidth, height: blockMaxY - (blockMinY - 2.0) + 4.0)), data: blockQuote, tintColor: tintColor, secondaryTintColor: segment.secondaryTintColor, tertiaryTintColor: segment.tertiaryTintColor, backgroundColor: blockQuote.backgroundColor))
-            }
-        }
-        
-        size.width = ceil(size.width)
-        size.height = ceil(size.height)
-        
-        let rawTextSize = size
-        size.width += insets.left + insets.right
-        size.height += insets.top + insets.bottom
-        
-        return TiebaTextNodeLayout(
-            attributedString: attributedString,
-            maximumNumberOfLines: maximumNumberOfLines,
-            truncationType: truncationType,
-            constrainedSize: constrainedSize,
-            explicitAlignment: alignment,
-            resolvedAlignment: alignment,
-            verticalAlignment: verticalAlignment,
-            lineSpacing: lineSpacingFactor,
-            cutout: cutout,
-            insets: insets,
-            size: size,
-            rawTextSize: rawTextSize,
-            truncated: isTruncated,
-            firstLineOffset: lines.first?.descent ?? 0.0,
-            lines: lines,
-            blockQuotes: blockQuotes,
-            backgroundColor: backgroundColor,
-            lineColor: lineColor,
-            textShadowColor: textShadowColor,
-            textShadowBlur: textShadowBlur,
-            textStroke: textStroke,
-            displaySpoilers: displaySpoilers
-        )
-    }
-    
-
-    public static func calculateLayout(attributedString: NSAttributedString?, minimumNumberOfLines: Int, maximumNumberOfLines: Int, truncationType: CTLineTruncationType, backgroundColor: UIColor?, constrainedSize: CGSize, alignment: NSTextAlignment, verticalAlignment: TiebaTextVerticalAlignment, lineSpacingFactor: CGFloat, cutout: TiebaTextNodeCutout?, insets: UIEdgeInsets, lineColor: UIColor?, textShadowColor: UIColor?, textShadowBlur: CGFloat?, textStroke: (UIColor, CGFloat)?, displaySpoilers: Bool, displayEmbeddedItemsUnderSpoilers: Bool, customTruncationToken: NSAttributedString?) -> TiebaTextNodeLayout {
+    public static func calculateLayout(attributedString: NSAttributedString?, minimumNumberOfLines: Int, maximumNumberOfLines: Int, truncationType: CTLineTruncationType, backgroundColor: UIColor?, constrainedSize: CGSize, alignment: NSTextAlignment, verticalAlignment: TiebaTextVerticalAlignment, lineSpacingFactor: CGFloat, insets: UIEdgeInsets, lineColor: UIColor?, textShadowColor: UIColor?, textShadowBlur: CGFloat?, textStroke: (UIColor, CGFloat)?, customTruncationToken: NSAttributedString?) -> TiebaTextNodeLayout {
         guard let attributedString else {
-            return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: alignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, cutout: cutout, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], blockQuotes: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displaySpoilers: displaySpoilers)
-        }
-        
-        var found = false
-        attributedString.enumerateAttribute(NSAttributedString.Key("Attribute__Blockquote"), in: NSRange(location: 0, length: attributedString.length), using: { value, effectiveRange, _ in
-            if let _ = value as? TiebaTextNodeBlockQuoteData {
-                found = true
-            }
-        })
-        
-        if found {
-            return calculateLayoutV2(attributedString: attributedString, minimumNumberOfLines: minimumNumberOfLines, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, backgroundColor: backgroundColor, constrainedSize: constrainedSize, alignment: alignment, verticalAlignment: verticalAlignment, lineSpacingFactor: lineSpacingFactor, cutout: cutout, insets: insets, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displaySpoilers: displaySpoilers, displayEmbeddedItemsUnderSpoilers: displayEmbeddedItemsUnderSpoilers, customTruncationToken: customTruncationToken)
+            return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: alignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke)
         }
         
         let stringLength = attributedString.length
@@ -576,12 +158,10 @@ public enum TiebaTextNode {
         let fontLineSpacing = floor(fontLineHeight * lineSpacingFactor)
         
         var lines: [TiebaTextNodeLine] = []
-        let blockQuotes: [TiebaTextNodeBlockQuote] = []
-        
         var maybeTypesetter: CTTypesetter?
         maybeTypesetter = CTTypesetterCreateWithAttributedString(attributedString as CFAttributedString)
         if maybeTypesetter == nil {
-            return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: resolvedAlignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, cutout: cutout, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], blockQuotes: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displaySpoilers: displaySpoilers)
+            return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: resolvedAlignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke)
         }
         
         let typesetter = maybeTypesetter!
@@ -589,119 +169,23 @@ public enum TiebaTextNode {
         var lastLineCharacterIndex: CFIndex = 0
         var layoutSize = CGSize()
         
-        var cutoutEnabled = false
-        var cutoutMinY: CGFloat = 0.0
-        var cutoutMaxY: CGFloat = 0.0
-        var cutoutWidth: CGFloat = 0.0
-        var cutoutOffset: CGFloat = 0.0
-        
-        var bottomCutoutEnabled = false
-        var bottomCutoutSize = CGSize()
-                    
-        if let topLeft = cutout?.topLeft {
-            cutoutMinY = -fontLineSpacing
-            cutoutMaxY = topLeft.height + fontLineSpacing
-            cutoutWidth = topLeft.width
-            cutoutOffset = cutoutWidth
-            cutoutEnabled = true
-        } else if let topRight = cutout?.topRight {
-            cutoutMinY = -fontLineSpacing
-            cutoutMaxY = topRight.height + fontLineSpacing
-            cutoutWidth = topRight.width
-            cutoutEnabled = true
-        }
-        
-        if let bottomRight = cutout?.bottomRight {
-            bottomCutoutSize = bottomRight
-            bottomCutoutEnabled = true
-        }
-        
         let firstLineOffset = tiebaTextFloorToScreenPixels(fontDescent)
         
         var truncated = false
         var first = true
         while true {
             var backgrounds: [TiebaTextNodeStrikethrough] = []
-            var strikethroughs: [TiebaTextNodeStrikethrough] = []
             var underlines: [TiebaTextNodeStrikethrough] = []
-            var spoilers: [TiebaTextNodeSpoiler] = []
-            var spoilerWords: [TiebaTextNodeSpoiler] = []
-            var embeddedItems: [TiebaTextNodeEmbeddedItem] = []
             var attachments: [TiebaTextNodeAttachment] = []
             
             var lineConstrainedWidth = constrainedSize.width
-            var lineConstrainedWidthDelta: CGFloat = 0.0
             var lineOriginY = tiebaTextFloorToScreenPixels(layoutSize.height + fontAscent)
             if !first {
                 lineOriginY += fontLineSpacing
             }
-            var lineCutoutOffset: CGFloat = 0.0
             var lineAdditionalWidth: CGFloat = 0.0
             
-            if cutoutEnabled {
-                if lineOriginY - fontLineHeight < cutoutMaxY && lineOriginY + fontLineHeight > cutoutMinY {
-                    lineConstrainedWidth = max(1.0, lineConstrainedWidth - cutoutWidth)
-                    lineConstrainedWidthDelta = -cutoutWidth
-                    lineCutoutOffset = cutoutOffset
-                    lineAdditionalWidth = cutoutWidth
-                }
-            }
-            
             let lineCharacterCount = CTTypesetterSuggestLineBreak(typesetter, lastLineCharacterIndex, Double(lineConstrainedWidth))
-            
-            func tiebaTextAddSpoiler(line: CTLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int) {
-                var secondaryLeftOffset: CGFloat = 0.0
-                let rawLeftOffset = CTLineGetOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
-                var leftOffset = floor(rawLeftOffset)
-                if !tiebaTextIsEqual(rawLeftOffset, secondaryLeftOffset) {
-                    leftOffset = floor(secondaryLeftOffset)
-                }
-                
-                var secondaryRightOffset: CGFloat = 0.0
-                let rawRightOffset = CTLineGetOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
-                var rightOffset = ceil(rawRightOffset)
-                if !tiebaTextIsEqual(rawRightOffset, secondaryRightOffset) {
-                    rightOffset = ceil(secondaryRightOffset)
-                }
-                
-                spoilers.append(TiebaTextNodeSpoiler(range: NSMakeRange(startIndex, endIndex - startIndex + 1), frame: CGRect(x: min(leftOffset, rightOffset), y: descent - (ascent + descent), width: abs(rightOffset - leftOffset), height: ascent + descent)))
-            }
-            
-            func tiebaTextAddSpoilerWord(line: CTLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, rightInset: CGFloat = 0.0) {
-                var secondaryLeftOffset: CGFloat = 0.0
-                let rawLeftOffset = CTLineGetOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
-                var leftOffset = floor(rawLeftOffset)
-                if !tiebaTextIsEqual(rawLeftOffset, secondaryLeftOffset) {
-                    leftOffset = floor(secondaryLeftOffset)
-                }
-                
-                var secondaryRightOffset: CGFloat = 0.0
-                let rawRightOffset = CTLineGetOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
-                var rightOffset = ceil(rawRightOffset)
-                if !tiebaTextIsEqual(rawRightOffset, secondaryRightOffset) {
-                    rightOffset = ceil(secondaryRightOffset)
-                }
-                
-                spoilerWords.append(TiebaTextNodeSpoiler(range: NSMakeRange(startIndex, endIndex - startIndex + 1), frame: CGRect(x: min(leftOffset, rightOffset), y: descent - (ascent + descent), width: abs(rightOffset - leftOffset) + rightInset, height: ascent + descent)))
-            }
-            
-            func tiebaTextAddEmbeddedItem(item: AnyHashable, line: CTLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, rightInset: CGFloat = 0.0) {
-                var secondaryLeftOffset: CGFloat = 0.0
-                let rawLeftOffset = CTLineGetOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
-                var leftOffset = floor(rawLeftOffset)
-                if !tiebaTextIsEqual(rawLeftOffset, secondaryLeftOffset) {
-                    leftOffset = floor(secondaryLeftOffset)
-                }
-                
-                var secondaryRightOffset: CGFloat = 0.0
-                let rawRightOffset = CTLineGetOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
-                var rightOffset = ceil(rawRightOffset)
-                if !tiebaTextIsEqual(rawRightOffset, secondaryRightOffset) {
-                    rightOffset = ceil(secondaryRightOffset)
-                }
-                
-                embeddedItems.append(TiebaTextNodeEmbeddedItem(range: NSMakeRange(startIndex, endIndex - startIndex + 1), frame: CGRect(x: min(leftOffset, rightOffset), y: descent - (ascent + descent), width: abs(rightOffset - leftOffset) + rightInset, height: ascent + descent), item: item))
-            }
             
             func tiebaTextAddAttachment(attachment: UIImage, line: CTLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, isAtEndOfTheLine: Bool, rightInset: CGFloat = 0.0) {
                 var secondaryLeftOffset: CGFloat = 0.0
@@ -762,11 +246,7 @@ public enum TiebaTextNode {
                 let coreTextLine: CTLine
                 let originalLine = CTTypesetterCreateLineWithOffset(typesetter, lineRange, 0.0)
                 
-                var lineConstrainedSize = constrainedSize
-                lineConstrainedSize.width += lineConstrainedWidthDelta
-                if bottomCutoutEnabled {
-                    lineConstrainedSize.width -= bottomCutoutSize.width
-                }
+                let lineConstrainedSize = constrainedSize
                 
                 let truncatedTokenString: NSAttributedString
                 if let customTruncationToken {
@@ -861,47 +341,12 @@ public enum TiebaTextNode {
                 var headIndent: CGFloat = 0.0
                 if brokenLineRange.location >= 0 && brokenLineRange.length > 0 && brokenLineRange.location + brokenLineRange.length <= attributedString.length {
                     attributedString.enumerateAttributes(in: NSMakeRange(brokenLineRange.location, brokenLineRange.length), options: []) { attributes, range, _ in
-                        if attributes[NSAttributedString.Key(rawValue: "TiebaSpoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil {
-                            var ascent: CGFloat = 0.0
-                            var descent: CGFloat = 0.0
-                            CTLineGetTypographicBounds(coreTextLine, &ascent, &descent, nil)
-                            
-                            var startIndex: Int?
-                            var currentIndex: Int?
-                            
-                            let nsString = (attributedString.string as NSString)
-                            nsString.enumerateSubstrings(in: range, options: .byComposedCharacterSequences) { substring, range, _, _ in
-                                if let substring = substring, substring.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
-                                    if let currentStartIndex = startIndex {
-                                        startIndex = nil
-                                        let endIndex = range.location
-                                        tiebaTextAddSpoilerWord(line: coreTextLine, ascent: ascent, descent: descent, startIndex: currentStartIndex, endIndex: endIndex)
-                                    }
-                                } else if startIndex == nil {
-                                    startIndex = range.location
-                                }
-                                currentIndex = range.location + range.length
-                            }
-                            
-                            if let currentStartIndex = startIndex, let currentIndex = currentIndex {
-                                startIndex = nil
-                                let endIndex = currentIndex
-                                tiebaTextAddSpoilerWord(line: coreTextLine, ascent: ascent, descent: descent, startIndex: currentStartIndex, endIndex: endIndex, rightInset: truncated ? 12.0 : 0.0)
-                            }
-                            
-                            tiebaTextAddSpoiler(line: coreTextLine, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                        } else if let _ = attributes[NSAttributedString.Key(rawValue: "TiebaBackground")] {
+                        if let _ = attributes[NSAttributedString.Key(rawValue: "TiebaBackground")] {
                             let clampedEnd = max(range.location, min(brokenLineRange.location + brokenLineRange.length, range.location + range.length))
                             let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
                             let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
                             let x = lowerX < upperX ? lowerX : upperX
                             backgrounds.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: nil, style: .single))
-                        } else if let _ = attributes[NSAttributedString.Key.strikethroughStyle] {
-                            let clampedEnd = max(range.location, min(brokenLineRange.location + brokenLineRange.length, range.location + range.length))
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
-                            let x = lowerX < upperX ? lowerX : upperX
-                            strikethroughs.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: nil, style: .single))
                         } else if let underlineStyle = attributes[NSAttributedString.Key.underlineStyle] as? Int {
                             let clampedEnd = max(range.location, min(brokenLineRange.location + brokenLineRange.length, range.location + range.length))
                             let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
@@ -910,16 +355,6 @@ public enum TiebaTextNode {
                             underlines.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor, style: underlineStyle == NSUnderlineStyle.patternDot.rawValue ? .wavy : .single))
                         } else if let paragraphStyle = attributes[NSAttributedString.Key.paragraphStyle] as? NSParagraphStyle {
                             headIndent = paragraphStyle.headIndent
-                        }
-
-                        if let embeddedItem = (attributes[NSAttributedString.Key(rawValue: "TiebaEmbeddedItem")] as? AnyHashable ?? attributes[NSAttributedString.Key(rawValue: "Attribute__EmbeddedItem")] as? AnyHashable) {
-                            if displayEmbeddedItemsUnderSpoilers || (attributes[NSAttributedString.Key(rawValue: "TiebaSpoiler")] == nil && attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] == nil) {
-                                var ascent: CGFloat = 0.0
-                                var descent: CGFloat = 0.0
-                                CTLineGetTypographicBounds(coreTextLine, &ascent, &descent, nil)
-
-                                tiebaTextAddEmbeddedItem(item: embeddedItem, line: coreTextLine, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                            }
                         }
 
                         if let attachment = attributes[NSAttributedString.Key.attachment] as? UIImage {
@@ -935,7 +370,7 @@ public enum TiebaTextNode {
                 var lineAscent: CGFloat = 0.0
                 var lineDescent: CGFloat = 0.0
                 let lineWidth = min(lineConstrainedSize.width, ceil(CGFloat(CTLineGetTypographicBounds(coreTextLine, &lineAscent, &lineDescent, nil) - CTLineGetTrailingWhitespaceWidth(coreTextLine))))
-                let lineFrame = CGRect(x: lineCutoutOffset + headIndent, y: lineOriginY, width: lineWidth, height: fontLineHeight)
+                let lineFrame = CGRect(x: headIndent, y: lineOriginY, width: lineWidth, height: fontLineHeight)
                 layoutSize.height += fontLineHeight + fontLineSpacing
                 
                 if let (_, additionalTrailingLineWidth) = additionalTrailingLine {
@@ -961,11 +396,7 @@ public enum TiebaTextNode {
                     range: NSMakeRange(effectiveLineRange.location, effectiveLineRange.length),
                     isRTL: isRTL,
                     backgrounds: backgrounds,
-                    strikethroughs: strikethroughs,
                     underlines: underlines,
-                    spoilers: spoilers,
-                    spoilerWords: spoilerWords,
-                    embeddedItems: embeddedItems,
                     attachments: attachments,
                     additionalTrailingLine: additionalTrailingLine
                 ))
@@ -991,47 +422,12 @@ public enum TiebaTextNode {
                     
                     var headIndent: CGFloat = 0.0
                     attributedString.enumerateAttributes(in: NSMakeRange(lineRange.location, lineRange.length), options: []) { attributes, range, _ in
-                        if attributes[NSAttributedString.Key(rawValue: "TiebaSpoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil {
-                            var ascent: CGFloat = 0.0
-                            var descent: CGFloat = 0.0
-                            CTLineGetTypographicBounds(coreTextLine, &ascent, &descent, nil)
-                                                            
-                            var startIndex: Int?
-                            var currentIndex: Int?
-                            
-                            let nsString = (attributedString.string as NSString)
-                            nsString.enumerateSubstrings(in: range, options: .byComposedCharacterSequences) { substring, range, _, _ in
-                                if let substring = substring, substring.rangeOfCharacter(from: .whitespacesAndNewlines) != nil {
-                                    if let currentStartIndex = startIndex {
-                                        startIndex = nil
-                                        let endIndex = range.location
-                                        tiebaTextAddSpoilerWord(line: coreTextLine, ascent: ascent, descent: descent, startIndex: currentStartIndex, endIndex: endIndex)
-                                    }
-                                } else if startIndex == nil {
-                                    startIndex = range.location
-                                }
-                                currentIndex = range.location + range.length
-                            }
-                            
-                            if let currentStartIndex = startIndex, let currentIndex = currentIndex {
-                                startIndex = nil
-                                let endIndex = currentIndex
-                                tiebaTextAddSpoilerWord(line: coreTextLine, ascent: ascent, descent: descent, startIndex: currentStartIndex, endIndex: endIndex)
-                            }
-                            
-                            tiebaTextAddSpoiler(line: coreTextLine, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                        } else if let _ = attributes[NSAttributedString.Key(rawValue: "TiebaBackground")] {
+                        if let _ = attributes[NSAttributedString.Key(rawValue: "TiebaBackground")] {
                             let clampedEnd = max(range.location, min(lineRange.location + lineRange.length, range.location + range.length))
                             let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
                             let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
                             let x = lowerX < upperX ? lowerX : upperX
                             backgrounds.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: nil, style: .single))
-                        } else if let _ = attributes[NSAttributedString.Key.strikethroughStyle] {
-                            let clampedEnd = max(range.location, min(lineRange.location + lineRange.length, range.location + range.length))
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
-                            let x = lowerX < upperX ? lowerX : upperX
-                            strikethroughs.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: nil, style: .single))
                         } else if let underlineStyle = attributes[NSAttributedString.Key.underlineStyle] as? Int {
                             let clampedEnd = max(range.location, min(lineRange.location + lineRange.length, range.location + range.length))
                             let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
@@ -1040,16 +436,6 @@ public enum TiebaTextNode {
                             underlines.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor, style: underlineStyle == NSUnderlineStyle.patternDot.rawValue ? .wavy : .single))
                         } else if let paragraphStyle = attributes[NSAttributedString.Key.paragraphStyle] as? NSParagraphStyle {
                             headIndent = paragraphStyle.headIndent
-                        }
-
-                        if let embeddedItem = (attributes[NSAttributedString.Key(rawValue: "TiebaEmbeddedItem")] as? AnyHashable ?? attributes[NSAttributedString.Key(rawValue: "Attribute__EmbeddedItem")] as? AnyHashable) {
-                            if displayEmbeddedItemsUnderSpoilers || (attributes[NSAttributedString.Key(rawValue: "TiebaSpoiler")] == nil && attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] == nil) {
-                                var ascent: CGFloat = 0.0
-                                var descent: CGFloat = 0.0
-                                CTLineGetTypographicBounds(coreTextLine, &ascent, &descent, nil)
-
-                                tiebaTextAddEmbeddedItem(item: embeddedItem, line: coreTextLine, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                            }
                         }
 
                         if let attachment = attributes[NSAttributedString.Key.attachment] as? UIImage {
@@ -1064,7 +450,7 @@ public enum TiebaTextNode {
                     var lineAscent: CGFloat = 0.0
                     var lineDescent: CGFloat = 0.0
                     let lineWidth = ceil(CGFloat(CTLineGetTypographicBounds(coreTextLine, &lineAscent, &lineDescent, nil) - CTLineGetTrailingWhitespaceWidth(coreTextLine)))
-                    let lineFrame = CGRect(x: lineCutoutOffset + headIndent, y: lineOriginY, width: lineWidth, height: fontLineHeight)
+                    let lineFrame = CGRect(x: headIndent, y: lineOriginY, width: lineWidth, height: fontLineHeight)
                     layoutSize.height += fontLineHeight
                     layoutSize.width = max(layoutSize.width, lineWidth + lineAdditionalWidth + headIndent)
                     
@@ -1085,11 +471,7 @@ public enum TiebaTextNode {
                         range: NSMakeRange(lineRange.location, lineRange.length),
                         isRTL: isRTL,
                         backgrounds: backgrounds,
-                        strikethroughs: strikethroughs,
                         underlines: underlines,
-                        spoilers: spoilers,
-                        spoilerWords: spoilerWords,
-                        embeddedItems: embeddedItems,
                         attachments: attachments,
                         additionalTrailingLine: nil
                     ))
@@ -1103,17 +485,6 @@ public enum TiebaTextNode {
         }
         
         let rawLayoutSize = layoutSize
-        if !lines.isEmpty && bottomCutoutEnabled {
-            let proposedWidth = lines[lines.count - 1].frame.width + bottomCutoutSize.width
-            if proposedWidth > layoutSize.width {
-                if proposedWidth <= constrainedSize.width + .ulpOfOne {
-                    layoutSize.width = proposedWidth
-                } else {
-                    layoutSize.height += bottomCutoutSize.height
-                }
-            }
-        }
-        
         if lines.count < minimumNumberOfLines {
             var lineCount = lines.count
             while lineCount < minimumNumberOfLines {
@@ -1125,7 +496,7 @@ public enum TiebaTextNode {
             }
         }
         
-        return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: resolvedAlignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, cutout: cutout, insets: insets, size: CGSize(width: ceil(layoutSize.width) + insets.left + insets.right, height: ceil(layoutSize.height) + insets.top + insets.bottom), rawTextSize: CGSize(width: ceil(rawLayoutSize.width) + insets.left + insets.right, height: ceil(rawLayoutSize.height) + insets.top + insets.bottom), truncated: truncated, firstLineOffset: firstLineOffset, lines: lines, blockQuotes: blockQuotes, backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displaySpoilers: displaySpoilers)
+        return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: resolvedAlignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, insets: insets, size: CGSize(width: ceil(layoutSize.width) + insets.left + insets.right, height: ceil(layoutSize.height) + insets.top + insets.bottom), rawTextSize: CGSize(width: ceil(rawLayoutSize.width) + insets.left + insets.right, height: ceil(rawLayoutSize.height) + insets.top + insets.bottom), truncated: truncated, firstLineOffset: firstLineOffset, lines: lines, backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke)
     }
 
     public static func draw(_ bounds: CGRect, withParameters parameters: DrawingParameters, isCancelled: () -> Bool, isRasterizing: Bool) {
@@ -1150,7 +521,6 @@ public enum TiebaTextNode {
         
         let renderContentTypes: RenderContentTypes = parameters.renderContentTypes
         
-        var clearRects: [CGRect] = []
         if let layout = parameters.cachedLayout {
             if !isRasterizing || layout.backgroundColor != nil {
                 context.setBlendMode(.copy)
@@ -1176,130 +546,6 @@ public enum TiebaTextNode {
             
             if !layout.lines.isEmpty {
                 offset.y += layout.lines[0].descent
-            }
-            
-            for blockQuote in layout.blockQuotes {
-                let radius: CGFloat = 4.0
-                let lineWidth: CGFloat = 3.0
-                
-                var blockFrame = blockQuote.frame.offsetBy(dx: offset.x + 2.0, dy: offset.y)
-                if blockFrame.origin.x + blockFrame.size.width > bounds.width - layout.insets.right - 2.0 - 30.0 {
-                    blockFrame.size.width = bounds.width - layout.insets.right - blockFrame.origin.x - 2.0
-                }
-                blockFrame.size.width += 4.0
-                blockFrame.origin.x -= 2.0
-                
-                context.setFillColor(blockQuote.backgroundColor.cgColor)
-                context.addPath(UIBezierPath(roundedRect: blockFrame, cornerRadius: radius).cgPath)
-                context.fillPath()
-                
-                context.setFillColor(blockQuote.tintColor.cgColor)
-                
-                switch blockQuote.data.kind {
-                case .quote:
-                    // [移植] 上游直接引用非可选 quoteIcon；本仓无资源包，故 if let 解包（见常量处注释）。
-                    if let quoteIcon = quoteIcon {
-                        let quoteRect = CGRect(origin: CGPoint(x: blockFrame.maxX - 4.0 - quoteIcon.size.width, y: blockFrame.minY + 4.0), size: quoteIcon.size)
-                        context.saveGState()
-                        context.translateBy(x: quoteRect.midX, y: quoteRect.midY)
-                        context.scaleBy(x: 1.0, y: -1.0)
-                        context.translateBy(x: -quoteRect.midX, y: -quoteRect.midY)
-                        context.clip(to: quoteRect, mask: quoteIcon.cgImage!)
-                        context.fill(quoteRect)
-                        context.restoreGState()
-                        context.resetClip()
-                    }
-                case .code:
-                    if blockQuote.data.title != nil, let codeIcon = codeIcon {
-                        let quoteRect = CGRect(origin: CGPoint(x: blockFrame.maxX - 4.0 - codeIcon.size.width, y: blockFrame.minY + 4.0), size: codeIcon.size)
-                        context.saveGState()
-                        context.translateBy(x: quoteRect.midX, y: quoteRect.midY)
-                        context.scaleBy(x: 1.0, y: -1.0)
-                        context.translateBy(x: -quoteRect.midX, y: -quoteRect.midY)
-                        context.clip(to: quoteRect, mask: codeIcon.cgImage!)
-                        context.fill(quoteRect)
-                        context.restoreGState()
-                        context.resetClip()
-                    }
-                }
-                
-                let lineFrame = CGRect(origin: CGPoint(x: blockFrame.minX, y: blockFrame.minY), size: CGSize(width: lineWidth, height: blockFrame.height))
-                context.move(to: CGPoint(x: lineFrame.minX, y: lineFrame.minY + radius))
-                context.addArc(tangent1End: CGPoint(x: lineFrame.minX, y: lineFrame.minY), tangent2End: CGPoint(x: lineFrame.minX + radius, y: lineFrame.minY), radius: radius)
-                context.addLine(to: CGPoint(x: lineFrame.minX + radius, y: lineFrame.maxY))
-                context.addArc(tangent1End: CGPoint(x: lineFrame.minX, y: lineFrame.maxY), tangent2End: CGPoint(x: lineFrame.minX, y: lineFrame.maxY - radius), radius: radius)
-                context.closePath()
-                context.clip()
-                
-                if let secondaryTintColor = blockQuote.secondaryTintColor {
-                    let isMonochrome = colorAlpha(secondaryTintColor) == 0.0
-                    
-                    let tertiaryTintColor = blockQuote.tertiaryTintColor
-                    let dashHeight: CGFloat = tertiaryTintColor != nil ? 6.0 : 9.0
-                    
-                    do {
-                        context.saveGState()
-                        
-                        let dashOffset: CGFloat
-                        if let _ = tertiaryTintColor {
-                            dashOffset = isMonochrome ? -7.0 : 5.0
-                        } else {
-                            dashOffset = isMonochrome ? -4.0 : 5.0
-                        }
-                        
-                        if isMonochrome {
-                            context.setFillColor(withMultipliedAlpha(blockQuote.tintColor, 0.2).cgColor)
-                            context.fill(lineFrame)
-                            context.setFillColor(blockQuote.tintColor.cgColor)
-                        } else {
-                            context.setFillColor(blockQuote.tintColor.cgColor)
-                            context.fill(lineFrame)
-                            context.setFillColor(secondaryTintColor.cgColor)
-                        }
-                        
-                        if let _ = tertiaryTintColor {
-                            context.translateBy(x: 0.0, y: dashHeight)
-                        }
-                        
-                        func drawDashes() {
-                            context.translateBy(x: blockFrame.minX, y: blockFrame.minY + dashOffset)
-                            
-                            var offset = 0.0
-                            while offset < blockFrame.height {
-                                context.move(to: CGPoint(x: 0.0, y: 3.0))
-                                context.addLine(to: CGPoint(x: lineWidth, y: 0.0))
-                                context.addLine(to: CGPoint(x: lineWidth, y: dashHeight))
-                                context.addLine(to: CGPoint(x: 0.0, y: dashHeight + 3.0))
-                                context.closePath()
-                                context.fillPath()
-                                
-                                context.translateBy(x: 0.0, y: 18.0)
-                                offset += 18.0
-                            }
-                        }
-                        
-                        drawDashes()
-                        context.restoreGState()
-                        
-                        if let tertiaryTintColor {
-                            context.saveGState()
-                            if isMonochrome {
-                                context.setFillColor(blockQuote.tintColor.withAlphaComponent(0.4).cgColor)
-                            } else {
-                                context.setFillColor(tertiaryTintColor.cgColor)
-                            }
-                            drawDashes()
-                            context.restoreGState()
-                        }
-                    }
-                } else {
-                    context.setFillColor(blockQuote.tintColor.cgColor)
-                    context.setBlendMode(.copy)
-                    context.fill(lineFrame)
-                    context.setBlendMode(.normal)
-                }
-                
-                context.resetClip()
             }
             
             if let textShadowColor = layout.textShadowColor {
@@ -1334,7 +580,7 @@ public enum TiebaTextNode {
                 } else if alignment == .natural {
                     if line.isRTL {
                         lineFrame.origin.x = offset.x + floor(bounds.size.width - lineFrame.width)
-                        lineFrame = tiebaTextDisplayLineFrame(frame: lineFrame, isRTL: line.isRTL, boundingRect: CGRect(origin: CGPoint(), size: bounds.size), cutout: layout.cutout)
+                        lineFrame = tiebaTextDisplayLineFrame(frame: lineFrame, isRTL: line.isRTL, boundingRect: CGRect(origin: CGPoint(), size: bounds.size))
                     } else {
                         lineFrame.origin.x += offset.x
                     }
@@ -1347,17 +593,6 @@ public enum TiebaTextNode {
                 
                 context.textPosition = CGPoint(x: lineFrame.minX, y: lineFrame.minY)
                 
-                if layout.displaySpoilers && !line.spoilers.isEmpty {
-                    context.saveGState()
-                    var clipRects: [CGRect] = []
-                    for spoiler in line.spoilerWords {
-                        var spoilerClipRect = spoiler.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY - tiebaTextUIScreenPixel)
-                        spoilerClipRect.size.height += 1.0 + tiebaTextUIScreenPixel
-                        clipRects.append(spoilerClipRect)
-                    }
-                    context.clip(to: clipRects)
-                }
-                    
                 let glyphRuns = CTLineGetGlyphRuns(line.line) as NSArray
                 
                 if glyphRuns.count != 0 {
@@ -1366,10 +601,6 @@ public enum TiebaTextNode {
                         let run = run as! CTRun
                         let glyphCount = CTRunGetGlyphCount(run)
                         let attributes = CTRunGetAttributes(run) as NSDictionary
-                        if attributes["Attribute__EmbeddedItem"] != nil {
-                            continue
-                        }
-                        
                         if renderContentTypes != .all {
                             if let font = attributes["NSFont"] as? UIFont, font.fontName.contains("ColorEmoji") {
                                 if !renderContentTypes.contains(.emoji) {
@@ -1535,37 +766,6 @@ public enum TiebaTextNode {
                     }
                 }
                 
-                if !line.strikethroughs.isEmpty {
-                    for strikethrough in line.strikethroughs {
-                        guard let lineRange = line.range else {
-                            continue
-                        }
-                        var textColor: UIColor?
-                        layout.attributedString?.enumerateAttributes(in: NSMakeRange(lineRange.location, lineRange.length), options: []) { attributes, range, _ in
-                            if range == strikethrough.range, let color = attributes[NSAttributedString.Key.foregroundColor] as? UIColor {
-                                textColor = color
-                            }
-                        }
-                        if let textColor = textColor {
-                            context.setFillColor(textColor.cgColor)
-                        }
-                        let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                        context.fill(CGRect(x: frame.minX, y: frame.minY - 5.0, width: frame.width, height: 1.0))
-                    }
-                }
-                
-                if !line.spoilers.isEmpty {
-                    if layout.displaySpoilers {
-                        context.restoreGState()
-                    } else {
-                        for spoiler in line.spoilerWords {
-                            var spoilerClearRect = spoiler.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY - tiebaTextUIScreenPixel)
-                            spoilerClearRect.size.height += 1.0 + tiebaTextUIScreenPixel
-                            clearRects.append(spoilerClearRect)
-                        }
-                    }
-                }
-                
                 if let (additionalTrailingLine, _) = line.additionalTrailingLine {
                     context.textPosition = CGPoint(x: lineFrame.maxX, y: lineFrame.minY)
                     
@@ -1575,9 +775,6 @@ public enum TiebaTextNode {
                             let run = run as! CTRun
                             let glyphCount = CTRunGetGlyphCount(run)
                             let attributes = CTRunGetAttributes(run) as NSDictionary
-                            if attributes["Attribute__EmbeddedItem"] != nil {
-                                continue
-                            }
                             
                             var fixDoubleEmoji = false
                             if glyphCount == 2, let font = attributes["NSFont"] as? UIFont, font.fontName.contains("ColorEmoji"), let string = layout.attributedString {
@@ -1617,10 +814,6 @@ public enum TiebaTextNode {
         }
         
         context.setBlendMode(.normal)
-        
-        for rect in clearRects {
-            context.clear(rect)
-        }
     }
     
 }

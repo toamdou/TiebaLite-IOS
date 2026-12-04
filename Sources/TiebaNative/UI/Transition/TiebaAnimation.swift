@@ -75,8 +75,8 @@ enum TiebaAnimationDuration {
     /// 微动效：**按下反馈**、换数（上游 0.12 档）。
     ///
     /// 上游：`submodules/Display/Source/ContextGesture.swift:77` 一族；
-    /// 本仓调用方：UI/Nodes/TiebaTooltipController.swift:460（提示条换文案的交叉淡入）、
-    /// Features/Forum/TiebaForumViewController.swift:1127（悬浮按钮按下缩到 0.85）。
+    /// 本仓调用方：行内按压反馈（TiebaPostRowInline）、主页/吧页/探索页的微动效
+    /// （TiebaHomeViewController、TiebaForumViewController、TiebaHotListViewController 等）。
     /// 手感：按下就"到位"——0.12 是"看得见但感觉不到时长"的那一档。
     static let microFeedback: TimeInterval = 0.12
     /// 状态切换（最轻的一档：图标/文字状态互换）。

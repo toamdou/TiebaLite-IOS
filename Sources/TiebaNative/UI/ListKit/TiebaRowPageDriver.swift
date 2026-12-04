@@ -5,9 +5,10 @@
 // 仍是本次发布的页时才 setPage——旧页测量后到不得覆盖新页（唯一竞态修复点）。
 //
 // 行的身份 = **内容指纹**（TiebaRowDiff）：判"纯追加"从"逐行 NSDictionary 递归深比较"
-// 换成整数比较（旧行指纹随 lastRows 缓存，不重算）；变了的时候用 vendored
-// 上游 Support 模块 的 tiebaMergeListsStableWithUpdates(isLess:isEqual:getId:) 算出
-// 并随页把**内容身份**（TiebaRowDiff.Entry.identity）交给列表（setPage(pageKey:identities:)）：
+// 换成整数比较（旧行指纹随 lastRows 缓存，不重算）；变了的时候把**内容身份**
+// （TiebaRowDiff.Entry.identity）交给列表（setPage(pageKey:identities:)）：
+// （原 vendored 上游 tiebaMergeListsStableWithUpdates 已随 Core/TiebaMergeLists.swift 在
+//  2026-12 死代码清理中删除——增量改由 diffable 自己算，不再需要该合并函数。）
 // 列表的 TiebaKindItem 以内容身份为标识，diffable 据此自己算增量，
 // 因此同页重推不再需要"可见行全量重配"。
 
