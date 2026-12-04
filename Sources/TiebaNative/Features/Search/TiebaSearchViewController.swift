@@ -86,10 +86,16 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 服务端联想词（SearchSug），随输入防抖刷新；本地历史前缀匹配在它后面补位。
   private var remoteSuggestions: [String] = []
   private var suggestTask: Task<Void, Never>?
+  // MARK: F-F 贴吧号精准搜人（只做输入侧；资料卡由 f4 的用户资料卡负责）
+  /// 纯数字关键词（≤20 位）并行查回的 uid 用户；命中行排在「人」tab 普通结果前。
+  private var uidMatch: TiebaUserCardAPI.UidUser?
+  /// 命中对应的关键词：关键词一变立即作废（迟到的响应不会串台）。
+  private var uidMatchKeyword = ""
+  private var uidMatchTask: Task<Void, Never>?
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     setupSearchBar()
     setupSortButton()
     historyView.onSelect = { [weak self] text in self?.commit(text) }
@@ -263,7 +269,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   /// 主题变化：背景、空态、行色（行字典里的主题色是发布时注入的）一起重刷。
   func screenThemeDidChange() {
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
     refreshSuggestionDisplay()
     if hasSearched, !list.isHidden {
@@ -417,8 +423,102 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     userHits = []
     searchedTabs = [activeTab]
     expandedIds = []
+    // F-F：纯数字（≤20 位）= 可能是贴吧号，与普通搜索**并行**按 uid 查人。
+    cancelUIDMatch()
+    if let tiebaUid = Self.numericTiebaUid(in: trimmed) {
+      startUIDMatch(tiebaUid: tiebaUid)
+    }
     updateChrome()
     runSearch(reset: true)
+  }
+
+  // MARK: - F-F 贴吧号精准搜人
+
+  /// 纯数字贴吧号（1…20 位）；含任何非 ASCII 数字一律不当作 uid。
+  private static func numericTiebaUid(in text: String) -> String? {
+    guard (1...20).contains(text.count) else { return nil }
+    return text.allSatisfy { $0.isASCII && $0.isNumber } ? text : nil
+  }
+
+  private func startUIDMatch(tiebaUid: String) {
+    uidMatchTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      guard let user = try? await TiebaUserCardAPI.userByTiebaUid(tiebaUid),
+            user.tiebaUid == tiebaUid else { return }
+      guard !Task.isCancelled else { return }
+      applyUIDMatch(user)
+    }
+  }
+
+  private func cancelUIDMatch() {
+    uidMatchTask?.cancel()
+    uidMatchTask = nil
+    uidMatch = nil
+    uidMatchKeyword = ""
+  }
+
+  /// 命中后置顶到「人」tab：普通搜索结果照旧并行跑，人 tab 首次出结果时把命中行排在最前。
+  /// 未搜过人 tab 时主动切过去（否则用户看不到命中），已搜过就直接重发当前桶。
+  private func applyUIDMatch(_ user: TiebaUserCardAPI.UidUser) {
+    guard hasSearched, uidMatchKeyword.isEmpty || uidMatchKeyword == keyword else { return }
+    uidMatch = user
+    uidMatchKeyword = keyword
+    if activeTab != .user {
+      activeTab = .user
+      searchBar.selectedScopeButtonIndex = Tab.user.rawValue
+    }
+    updateChrome()
+    if searchedTabs.contains(.user) {
+      showCurrentTabContent()
+    } else {
+      runSearch(reset: true)
+    }
+  }
+
+  /// 已生效的 uid 命中行（人 tab 已有一条同 uid 的普通结果时不再重复置顶）。
+  private var visibleUIDMatch: TiebaUserCardAPI.UidUser? {
+    guard let uidMatch, uidMatchKeyword == keyword else { return nil }
+    guard !userHits.contains(where: { $0.uid == uidMatch.tiebaUid }) else { return nil }
+    return uidMatch
+  }
+
+  /// uid 命中行：与 TiebaSearchAPI.UserHit 的 row 同 schema（kind simple + variant user），
+  /// 左侧头像区用贴吧号做角标，副标题给简介 / 吧龄 / 贴吧号，点击走既有 .user(uid:)。
+  private func uidMatchRow(_ user: TiebaUserCardAPI.UidUser) -> [String: Any] {
+    var subtitle: [String] = []
+    if !user.intro.isEmpty { subtitle.append(user.intro) }
+    if !user.tbAge.isEmpty { subtitle.append("吧龄 \(user.tbAge)") }
+    subtitle.append("贴吧号 \(user.tiebaUid)")
+    return [
+      "kind": "simple",
+      "variant": "user",
+      "a11y": "贴吧号精确命中 \(user.displayName)",
+      "avatar": user.portrait,
+      "avatarInitial": String(user.displayName.prefix(1)),
+      "avatarSize": 44,
+      "title": user.displayName,
+      "titleSize": 16,
+      "titleWeight": 600,
+      "titleLineHeight": 21,
+      "subtitle": subtitle.joined(separator: " · "),
+      "subtitleSize": 13,
+      "subtitleLineHeight": 18,
+      "subtitleMarginTop": 2,
+      "badge": "贴吧号",
+      "badgeSize": 12,
+      "badgeWeight": 600,
+      "badgePaddingH": 7,
+      "badgePaddingV": 3,
+      "badgeRadius": 8,
+      "chevron": true,
+      "marginH": 10,
+      "marginV": 6,
+      "paddingH": 14,
+      "paddingV": 14,
+      "gap": 12,
+      "radius": 20,
+      "borderWidth": 0.5,
+    ]
   }
 
   /// 结果区当前在显示什么（nil = 列表）：退出编辑态时按它还原（见 updateChrome）。
@@ -476,9 +576,13 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
           let result = try await TiebaSearchAPI.threads(keyword: keyword, page: requestPage, order: order)
           guard seq == requestSeq else { return }
           if reset {
-            threadHits = dedupedThreads(result.hits, excluding: [])
+            threadHits = dedupedThreads(visibleThreadHits(result.hits), excluding: [])
           } else {
-            threadHits.append(contentsOf: dedupedThreads(result.hits, excluding: Set(threadHits.map(\.id))))
+            threadHits.append(
+              contentsOf: dedupedThreads(
+                visibleThreadHits(result.hits), excluding: Set(threadHits.map(\.id))
+              )
+            )
           }
           page = requestPage
           hasMore = result.hasMore
@@ -492,7 +596,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
         case .user:
           let hits = try await TiebaSearchAPI.users(keyword: keyword)
           guard seq == requestSeq else { return }
-          userHits = dedupedUsers(hits)
+          var users = dedupedUsers(hits)
+          // F-F：uid 精确命中优先占位（同 uid 的模糊结果去掉，避免一行重复两次）。
+          if let match = uidMatch, uidMatchKeyword == keyword {
+            users.removeAll { $0.uid == match.tiebaUid }
+          }
+          userHits = users
         }
         searchedTabs.insert(target)
         // 只有目标 tab 还是当前 tab 才动 UI：切到已缓存 tab 期间到达的响应
@@ -529,7 +638,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     switch activeTab {
     case .thread: return threadHits.count
     case .forum: return forumHits.count
-    case .user: return userHits.count
+    case .user: return userHits.count + (visibleUIDMatch == nil ? 0 : 1)
     }
   }
 
@@ -548,7 +657,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       ready.keyword == keyword, ready.order == order
     {
       prefetched = nil
-      threadHits.append(contentsOf: ready.hits)
+      // 预取页在"预取之后才拉黑"的情况下可能带旧行：落地时同样过一遍屏蔽表。
+      threadHits.append(contentsOf: visibleThreadHits(ready.hits))
       page = ready.page
       hasMore = ready.hasMore
       list.footerState = ready.hasMore ? .more : .none
@@ -604,6 +714,29 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
+  /// 拉黑/屏蔽词过滤（审计 B8）：贴子结果落地前过 TiebaPostBlockFilter。
+  /// 屏蔽作者只在本地 removeAll 行不够——重搜/翻页/预取命中时同一批内容会复活，
+  /// 所以过滤放在每次写 threadHits 的入口（runSearch 两个分支 + 预取消费）。
+  private func visibleThreadHits(_ hits: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
+    let filter = TiebaPostBlockFilter.load()
+    guard !filter.isEmpty || !filter.users.isEmpty else { return hits }
+    return hits.filter { hit in
+      let row = hit.row
+      if !filter.isEmpty {
+        let title = TiebaSimpleRowParser.string(row["title"]) ?? ""
+        let abstract = TiebaSimpleRowParser.string(row["abstract"]) ?? ""
+        if filter.isContentBlocked("\(title) \(abstract)") { return false }
+      }
+      if !filter.users.isEmpty {
+        let uid = TiebaSimpleRowParser.string(row["authorId"]) ?? ""
+        let name = TiebaSimpleRowParser.nonEmpty(row["authorNameShow"])
+          ?? TiebaSimpleRowParser.string(row["authorName"]) ?? ""
+        if filter.isUserBlocked(uid: uid, name: name) { return false }
+      }
+      return true
+    }
+  }
+
   /// 结果去重（服务端跨页重复/抖动）：贴按 id、吧按名、人按 uid；空 id 原样保留。
   private func dedupedThreads(
     _ hits: [TiebaSearchAPI.ThreadHit], excluding existing: Set<String>
@@ -654,7 +787,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     case .forum:
       return forumHits.map { themed($0.row) }
     case .user:
-      return userHits.map { themed($0.row) }
+      var rows: [[String: Any]] = []
+      if let match = visibleUIDMatch {
+        rows.append(themed(uidMatchRow(match)))
+      }
+      rows.append(contentsOf: userHits.map { themed($0.row) })
+      return rows
     }
   }
 
@@ -733,6 +871,15 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.forum(name: name))
     case .user:
+      var index = index
+      if let match = visibleUIDMatch {
+        if index == 0 {
+          TiebaSceneHaptics.fire("press")
+          TiebaNavigator.shared.navigate(.user(uid: match.tiebaUid))
+          return
+        }
+        index -= 1
+      }
       guard userHits.indices.contains(index) else { return }
       let uid = userHits[index].uid
       guard !uid.isEmpty else { return }

@@ -557,6 +557,7 @@ enum TiebaSearchHistory {
       ON search_history(forum_id, timestamp DESC, id DESC);
     """
 
+  /// 同步读：`load` 仅保留给非主线程的旧调用点（见 `loadAsync` 的迁移说明）。
   static func load(forumId: String?, limit: Int) -> [Item] {
     guard let rows = try? TiebaSQLite.shared.query(
       database: database,
@@ -652,7 +653,10 @@ enum TiebaSearchHistory {
   ///
   /// 原行为对照：语义与上面的 `load(forumId:limit:)` 完全相同（同 SQL、同去重、
   /// 同 limit），只是把语句放到 TiebaSQLite 的串行 IO 队列上执行。
-  private static func loadAsync(forumId: String?, limit: Int) async -> [Item] {
+  ///
+  /// 主线程调用点（搜索页历史区）应迁移到本方法：`load` 的同步 query 会在主线程
+  /// 等 TiebaSQLite 的连接锁，冷启动/后台写事务期间就是掉帧窗口。
+  static func loadAsync(forumId: String?, limit: Int) async -> [Item] {
     let scope = forumId ?? ""
     do {
       return try await TiebaSQLite.shared.readAsync(database: database) { db in
@@ -676,12 +680,13 @@ enum TiebaSearchHistory {
   /// 事务内/队列上的读：`SELECT keyword, timestamp` + 小写关键词去重 + limit。
   /// 与 `load(forumId:limit:)` 的过滤/去重/截断逐条等价，只是直接用句柄执行。
   private static func historyItems(_ db: OpaquePointer, scope: String, limit: Int) -> [Item] {
-    guard let statement = TiebaSQLiteCore.prepare(
+    guard let prepared = TiebaSQLiteCore.prepareCached(
       db,
       "SELECT keyword, timestamp FROM search_history WHERE forum_id = ?"
         + " ORDER BY timestamp DESC, id DESC"
     ) else { return [] }
-    defer { sqlite3_finalize(statement) }
+    defer { prepared.recycle() }
+    let statement = prepared.statement
     TiebaSQLiteCore.bind(statement, 1, scope)
     var seen = Set<String>()
     var items: [Item] = []
@@ -697,6 +702,11 @@ enum TiebaSearchHistory {
     return items
   }
 
+  /// 删除一条历史并按同一 scope 读回列表。
+  ///
+  /// [同步版·过渡保留] 仅供后台线程或尚未迁移的旧调用点使用：它先 `run`（写锁）
+  /// 再 `load`（读锁），两步之间别的写者可以插进来，返回值不是严格快照。
+  /// 主线程/异步上下文请改用 `removeAsync(keyword:forumId:limit:)`。
   static func remove(keyword: String, forumId: String?, limit: Int) -> [Item] {
     _ = try? TiebaSQLite.shared.run(
       database: database,
@@ -706,11 +716,56 @@ enum TiebaSearchHistory {
     return load(forumId: forumId, limit: limit)
   }
 
+  /// 删除一条历史（`writeAsync` 单事务版）：DELETE 与读回在同一个连接锁/事务里，
+  /// 期间没有别的线程能插队——消除旧实现「写一次锁、读一次锁」的跨锁窗口。
+  static func removeAsync(keyword: String, forumId: String?, limit: Int) async -> [Item] {
+    let scope = forumId ?? ""
+    let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
+    do {
+      return try await TiebaSQLite.shared.writeAsync(database: database) { db in
+        _ = TiebaSQLiteCore.execute(
+          db,
+          "DELETE FROM search_history WHERE forum_id = ? AND lower(keyword) = lower(?)",
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, scope)
+            TiebaSQLiteCore.bind(statement, 2, trimmed)
+          }
+        )
+        return historyItems(db, scope: scope, limit: limit)
+      }
+    } catch {
+      // 与 append 的失败兜底同口径：表/索引不存在时补建一次 schema 再读。
+      await ensureSchema()
+      return await loadAsync(forumId: forumId, limit: limit)
+    }
+  }
+
+  /// 清空某个 scope 的历史。
+  ///
+  /// [同步版·过渡保留] 同 `remove`：主线程/异步上下文请改用 `clearAsync(forumId:)`。
   static func clear(forumId: String?) {
     _ = try? TiebaSQLite.shared.run(
       database: database,
       sql: "DELETE FROM search_history WHERE forum_id = ?",
       params: [["v": forumId ?? ""]]
     )
+  }
+
+  /// 清空某个 scope（`writeAsync` 单事务版；失败兜底补建 schema）。
+  static func clearAsync(forumId: String?) async {
+    let scope = forumId ?? ""
+    do {
+      _ = try await TiebaSQLite.shared.writeAsync(database: database) { db in
+        _ = TiebaSQLiteCore.execute(
+          db,
+          "DELETE FROM search_history WHERE forum_id = ?",
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, scope)
+          }
+        )
+      }
+    } catch {
+      await ensureSchema()
+    }
   }
 }
