@@ -36,7 +36,15 @@ enum TiebaPostRowIdentity {
     for image in post.images {
       images += "|\(image.src)|\(image.bigSrc)|\(image.originSrc)|\(image.width)|\(image.height)"
     }
-    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.displayName)|\(post.agreeNum)|\(post.isAgree)|\(post.subPostNum)|\(post.plainText)|\(images)"
+    // 点踩/投票也是行内容态：状态变了 identity 必须变，否则 setPage 的 diffable
+    // 认为这一行没动、不重配（投票/踩就看不到更新）。投票指纹只取"是否已投 + 票数 +
+    // 总参与 + 已选集合"，题目/选项文本本身是帖子级数据、不变。
+    let poll = post.poll.map { poll in
+      let options = poll.options.map { "\($0.index):\($0.num)" }.joined(separator: ",")
+      return "\(poll.isPolled)|\(poll.totalNum)|\(poll.totalPoll)|"
+        + "\(poll.polledIndexes.map(String.init).joined(separator: ","))|\(options)"
+    } ?? "-"
+    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.displayName)|\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(poll)|\(post.subPostNum)|\(post.plainText)|\(images)"
   }
 }
 

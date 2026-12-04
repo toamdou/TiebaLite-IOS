@@ -108,6 +108,22 @@ struct TiebaPostRowPlan {
   /// 工具栏左侧标题最多几行：常规字号固定单行（放不下就截断），AX 纵向布局才允许换行。
   var toolbarTextMaxLines: Int = 1
 
+  // MARK: - 点踩（F-C）
+  /// 踩按钮命中框（menu / like / disagree 依次右对齐排列）；"已踩"时图标填色。
+  var disagreeFrame: CGRect = .zero
+  var disagreeIconFrame: CGRect = .zero
+  var disagreeCountFrame: CGRect?
+
+  // MARK: - 帖内投票卡（F-B；只有 hero 且有 poll 时非 nil）
+  /// 卡片外框（浅底圆角容器）。
+  var pollCardFrame: CGRect?
+  /// 题目（最多 2 行；无题时为 nil）。
+  var pollTitleFrame: CGRect?
+  /// 每个选项行的命中/绘制帧（顺序与 poll.options 一致）。
+  var pollOptionFrames: [CGRect] = []
+  /// 底部元信息（参与人数 · 截止/已结束 · tips）。
+  var pollMetaFrame: CGRect?
+
   init(_ inputs: TiebaPostRowPlanInputs) {
     let width = inputs.containerWidth
     let role: Role = inputs.isMain
@@ -261,7 +277,21 @@ struct TiebaPostRowPlan {
       likeIconSide + (likeTextWidth > 0 ? likeGap + likeTextWidth : 0),
       44
     )
+    // 点踩（F-C）：与赞并列在最右（menu · like · disagree）。计数为 0 时只留 18pt
+    // 图标 + 44pt 命中框，不占文字宽。
+    let disagreeText = inputs.post.disagreeNum > 0
+      ? TiebaForumFormat.count(inputs.post.disagreeNum)
+      : ""
+    let disagreeIconSide = likeIconSide
+    let disagreeTextWidth = disagreeText.isEmpty
+      ? 0
+      : TiebaSimpleText.singleLineWidth(disagreeText, font: actionFont) + 4
+    let disagreeWidth = TiebaPostRowLayout.disagreeWidth(
+      iconSide: disagreeIconSide,
+      textWidth: disagreeTextWidth
+    )
     let actionsWidth = menuSide + TiebaPostRowLayout.actionGap + likeWidth
+      + TiebaPostRowLayout.actionGap + disagreeWidth
     let actionsRight = contentX + contentW
     let fullNameMaxWidth = max(actionsRight - nameX, 0)
     let inlineNameMaxWidth = max(
@@ -504,6 +534,31 @@ struct TiebaPostRowPlan {
         height: likeLabelHeight
       )
     }
+    disagreeFrame = CGRect(
+      x: actionsX + menuSide + TiebaPostRowLayout.actionGap + likeWidth
+        + TiebaPostRowLayout.actionGap,
+      y: actionY,
+      width: disagreeWidth,
+      height: actionHitHeight
+    )
+    let disagreeContentWidth = disagreeIconSide
+      + (disagreeTextWidth > 0 ? likeGap + disagreeTextWidth : 0)
+    let disagreeContentX = disagreeFrame.minX + (disagreeWidth - disagreeContentWidth) / 2
+    disagreeIconFrame = CGRect(
+      x: disagreeContentX,
+      y: actionY + (actionHitHeight - disagreeIconSide) / 2,
+      width: disagreeIconSide,
+      height: disagreeIconSide
+    )
+    if disagreeText.isEmpty == false {
+      let disagreeLabelHeight = ceil(actionFont.lineHeight)
+      disagreeCountFrame = CGRect(
+        x: disagreeIconFrame.maxX + likeGap,
+        y: actionY + (actionHitHeight - disagreeLabelHeight) / 2,
+        width: max(disagreeTextWidth, 0),
+        height: disagreeLabelHeight
+      )
+    }
 
     let authorBottom = max(
       max(avatarFrame.maxY, metaFrame.maxY),
@@ -696,6 +751,58 @@ struct TiebaPostRowPlan {
       audioFrame = CGRect(x: contentX, y: y, width: contentW, height: TiebaPostRowLayout.audioHeight)
       y += TiebaPostRowLayout.audioHeight
       gap = blockGap
+    }
+
+    // ── 帖内投票卡（F-B）──
+    // hero 主贴在正文之后（楼中楼预览框之后、卡底留白之前）整行插入。楼中楼预览框
+    // 代表"别人的回复"，投票属于主贴内容，故在其上方、正文媒体之下。
+    if role == .hero, let poll = inputs.post.poll, poll.options.isEmpty == false {
+      flushGap()
+      y += TiebaPostRowLayout.pollCardGap
+      let pollPadding = TiebaPostRowLayout.pollCardPadding
+      let pollX = contentX + pollPadding
+      let pollW = max(contentW - pollPadding * 2, 0)
+      let cardTop = y
+      var cursorY = cardTop + pollPadding
+
+      if poll.title.isEmpty == false {
+        let font = TiebaPostRowLayout.pollTitleFont
+        let lineHeight = max(TiebaPostRowLayout.pollTitleLineHeight, ceil(font.lineHeight))
+        let attributed = TiebaSimpleText.makeAttributed(
+          text: poll.title,
+          font: font,
+          lineHeight: lineHeight,
+          truncating: false
+        )
+        let height = TiebaSimpleText.measureHeight(
+          attributed,
+          width: pollW,
+          maxLines: TiebaPostRowLayout.pollTitleLineLimit
+        )
+        pollTitleFrame = CGRect(x: pollX, y: cursorY, width: pollW, height: height)
+        cursorY += height + 10
+      }
+      for _ in poll.options {
+        pollOptionFrames.append(CGRect(
+          x: pollX,
+          y: cursorY,
+          width: pollW,
+          height: TiebaPostRowLayout.pollOptionHeight
+        ))
+        cursorY += TiebaPostRowLayout.pollOptionHeight + TiebaPostRowLayout.pollOptionSpacing
+      }
+      cursorY -= TiebaPostRowLayout.pollOptionSpacing
+      let metaText = TiebaPostRowLayout.pollMetaText(poll)
+      if metaText.isEmpty == false {
+        let font = TiebaPostRowLayout.pollMetaFont
+        let metaHeight = max(ceil(font.lineHeight), TiebaPostRowLayout.pollMetaLineHeight)
+        pollMetaFrame = CGRect(x: pollX, y: cursorY + 8, width: pollW, height: metaHeight)
+        cursorY += 8 + metaHeight
+      }
+      let pollHeight = max(cursorY + pollPadding - cardTop, TiebaPostRowLayout.pollOptionHeight)
+      pollCardFrame = CGRect(x: contentX, y: cardTop, width: contentW, height: pollHeight)
+      y = cardTop + pollHeight
+      gap = 0
     }
 
     // ── 楼中楼预览 ──

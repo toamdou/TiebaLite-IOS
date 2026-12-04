@@ -22,6 +22,12 @@ enum TiebaPostRowLayout {
   /// 楼中楼页子回复的头像边长：比父楼摘要（36pt）小一档，形成天然主次差；
   /// 内容列随之上收到 56pt（16 + 30 + 10），单屏能多装 25% 子回复。
   static let subReplyAvatarSide: CGFloat = 30
+  /// 子回复之间的净间距 8pt（ROUND2 U2）：上下各半（4 + 4），
+  /// 楼层发丝线正好落在两行内容中间，父楼/子回复形成「松 → 紧」的层级节奏。
+  /// 只在 `compactReply == true`（楼中楼页子回复）时生效；帖子页回复仍走 12 + 12。
+  static let subReplySpacing: CGFloat = 8
+  static let subReplyTopPadding: CGFloat = subReplySpacing / 2
+  static let subReplyBottomPadding: CGFloat = subReplySpacing / 2
   static let avatarGap: CGFloat = 10
   /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的 `isCardAppearance = false`）。
   /// 楼层行没有卡面，这三项就是它**唯一**的边距来源：骨架屏、已知主贴占位卡
@@ -36,7 +42,16 @@ enum TiebaPostRowLayout {
   static let levelGap: CGFloat = 6
   static let actionGap: CGFloat = 12
   static let mediaGap: CGFloat = 12
-  static let imageRadius: CGFloat = TiebaDesignSystem.Radius.card
+  /// 媒体统一圆角（ROUND2 U2：与 `TiebaFeedRowLayout.mediaCornerRadius` 同口径）。
+  /// 扁平档（帖子页楼层行恒扁平）= 通栏 media 档 10pt；卡片档与卡面同心
+  ///（外圆角 − 卡内边距）。**不能写成 `static let`**：外观档运行期可切换，
+  /// 旧值会在切档后残留，所以和 feed 行一样按 `TiebaListAppearance.isFlat` 现算。
+  static let mediaCornerRadius: CGFloat = TiebaDesignSystem.Radius.media
+  static var imageRadius: CGFloat {
+    TiebaListAppearance.isFlat
+      ? mediaCornerRadius
+      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPadding)
+  }
   static let stripHeight: CGFloat = 160
   static let stripSpacing: CGFloat = 6
   static let longImageHeight: CGFloat = 300
@@ -104,6 +119,14 @@ enum TiebaPostRowLayout {
   static var badgeFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .bold) }
   /// 徽标圆角（micro 档 = 6pt；C 队 Radius.micro 落地后改为引用同一 token）。
   static let badgeRadius: CGFloat = 6
+  /// 徽标描边令牌（ROUND2 U2）：等级/楼主/高赞共用 1 物理像素、同色 32% 描边，
+  /// 与 badgeRadius 一起构成唯一一套「圆角 + 描边」口径。只在填充色外面**加一条线**，
+  /// 不再叠第二层外框（去掉「方框套方框」）。
+  static let badgeBorderAlpha: CGFloat = 0.32
+  static func badgeBorderWidth(_ displayScale: CGFloat) -> CGFloat { hairline(displayScale) }
+  static func badgeBorderColor(_ tint: UIColor) -> UIColor {
+    tint.withAlphaComponent(badgeBorderAlpha)
+  }
   static var lzFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .semibold) }
   /// 楼层号（「#3」）在 E4 里从灰底小方框改成纯文本：等宽数字 + 12pt + tertiaryLabel，
   /// 宽高都按文本自身算，不再预留胶囊内边距。
@@ -168,6 +191,78 @@ enum TiebaPostRowLayout {
       parts.append("IP属地：\(post.ipLocation)")
     }
     return parts.joined(separator: " · ")
+  }
+
+  // MARK: - 帖内投票卡 / 点踩（F-B、F-C）
+
+  /// 投票卡与主贴正文的间距（正文块已经 flushGap 过，这里再加一拍呼吸）。
+  static let pollCardGap: CGFloat = 12
+  /// 卡片内边距。
+  static let pollCardPadding: CGFloat = 12
+  /// 卡片圆角（与楼中楼预览框同档，低面积嵌套容器）。
+  static let pollCardRadius: CGFloat = 12
+  /// 选项行高（百分比条与文字同高）与行间距。
+  static let pollOptionHeight: CGFloat = 30
+  static let pollOptionSpacing: CGFloat = 8
+  /// 题目：15pt semibold，最多 2 行。
+  static let pollTitleFont = TiebaSimpleText.font(size: 15, weight: .semibold)
+  static let pollTitleLineHeight: CGFloat = 20
+  static let pollTitleLineLimit = 2
+  /// 选项文字：14pt regular；右侧票数/百分比 12pt medium（小字号信息色）。
+  static let pollOptionFont = TiebaSimpleText.font(size: 14, weight: .regular)
+  static let pollOptionDetailFont = TiebaSimpleText.font(size: 12, weight: .medium)
+  /// 底部元信息（共 N 人参与 · 截止时间 / tips）：11pt，metadata 色。
+  static let pollMetaFont = TiebaSimpleText.font(size: 11, weight: .regular)
+  static let pollMetaLineHeight: CGFloat = 15
+  /// 选项文字左侧留白 / 右侧票数留白（进度条铺满行宽，文字叠在上面）。
+  static let pollOptionTextInset: CGFloat = 10
+  static let pollOptionDetailGap: CGFloat = 8
+
+  /// 点踩按钮宽度：图标 18 + 间距 4 + 计数文本宽（无计数时只留图标命中区）。
+  static func disagreeWidth(iconSide: CGFloat = 18, gap: CGFloat = 4, textWidth: CGFloat = 0) -> CGFloat {
+    max(iconSide + (textWidth > 0 ? gap + textWidth + 4 : 0), 44)
+  }
+
+  /// 投票卡底部元信息：「1234 人参与 · 截止 3月2日 12:00」(或「已结束」) + tips。
+  static func pollMetaText(_ poll: TiebaThreadPoll) -> String {
+    var parts: [String] = []
+    parts.append("\(poll.displayTotal) 人参与")
+    if poll.isClosed {
+      parts.append("已结束")
+    } else if poll.endTime > 0 {
+      parts.append("截止 \(pollDeadlineText(endTime: poll.endTime))")
+    }
+    if poll.isMulti { parts.append("多选") }
+    if poll.tips.isEmpty == false { parts.append(poll.tips) }
+    return parts.joined(separator: " · ")
+  }
+
+  /// 截止时间：同年只显示「M月d日 HH:mm」，跨年补年份（Unix 秒）。
+  static func pollDeadlineText(endTime: Int32) -> String {
+    let date = Date(timeIntervalSince1970: TimeInterval(endTime))
+    let calendar = Calendar.current
+    if calendar.component(.year, from: date) == calendar.component(.year, from: Date()) {
+      return TiebaDateFormats.fixed("M月d日 HH:mm").string(from: date)
+    }
+    return TiebaDateFormats.fixed("yyyy年M月d日 HH:mm").string(from: date)
+  }
+
+  /// 选项右侧明细：「45% · 123票」（总票数为 0 时只显示「0票」）。
+  static func pollOptionDetailText(_ poll: TiebaThreadPoll, option: TiebaThreadPollOption) -> String {
+    guard poll.displayTotal > 0 else { return "\(option.num)票" }
+    let percent = Int((poll.ratio(of: option) * 100).rounded())
+    return "\(percent)% · \(option.num)票"
+  }
+
+  /// 已选选项的无障碍/选中文案（读屏用）。
+  static func pollOptionAccessibilityText(
+    _ poll: TiebaThreadPoll,
+    option: TiebaThreadPollOption
+  ) -> String {
+    var parts: [String] = [option.text]
+    parts.append(pollOptionDetailText(poll, option: option))
+    if poll.hasVoted(option.index) { parts.append("已选") }
+    return parts.joined(separator: "，")
   }
 
   /// Kotlin getIconColorByLevel + greifyColor(0.2)（等级色字 + 25% 透明底）。

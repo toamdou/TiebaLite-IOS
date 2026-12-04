@@ -65,6 +65,81 @@ struct TiebaThreadSubPost: Sendable {
   }
 }
 
+// MARK: - 投票（ThreadInfo.poll_info）
+
+/// 投票选项。`index` 是**从 1 开始的选项序号**（服务端 `options` 字段用的就是它，
+/// 不是 `id`）；`num` 是该选项当前票数。
+struct TiebaThreadPollOption: Sendable {
+  var id = 0
+  var num = 0
+  var text = ""
+  var image = ""
+  var index = 0
+}
+
+/// 帖内投票（`ThreadInfo.poll_info` 的视图模型）。
+///
+/// 字段口径来自 `PollInfo.pb.swift`；`polled_value` 是逗号分隔的已选序号字符串
+/// （如 "1" / "1,3"），这里解析成 `polledIndexes`。`type`/`status`/`lastTime` 的
+/// 取值语义尚未抓包确认（只透传，UI 不据此禁用），截止判定只认 `endTime`。
+struct TiebaThreadPoll: Sendable {
+  var title = ""
+  var type = 0
+  var isMulti = false
+  /// 参与人数（PollInfo.total_num；部分服务端只回 total_poll，取二者较大值）。
+  var totalNum = 0
+  var totalPoll = 0
+  var isPolled = false
+  /// 已投票的选项序号（1-based，来自 polledValue）。
+  var polledIndexes: [Int] = []
+  var tips = ""
+  /// 截止时间（Unix 秒；0 = 无截止/未知）。
+  var endTime: Int32 = 0
+  var lastTime: UInt32 = 0
+  var status = 0
+  var options: [TiebaThreadPollOption] = []
+
+  var displayTotal: Int {
+    max(totalNum, totalPoll)
+  }
+
+  /// 是否已截止：只认 endTime（type/status 语义未确认，不参与判定）。
+  var isClosed: Bool {
+    endTime > 0 && Int(Date().timeIntervalSince1970) >= Int(endTime)
+  }
+
+  func hasVoted(_ index: Int) -> Bool {
+    polledIndexes.contains(index)
+  }
+
+  /// 弹层/无障碍文案用的选项百分比（0…1；总票数为 0 时按 0）。
+  func ratio(of option: TiebaThreadPollOption) -> Double {
+    let total = max(displayTotal, 1)
+    return min(1, max(0, Double(option.num) / Double(total)))
+  }
+
+  /// 投票成功的乐观结算：把 `indexes` 差额计进票数/总票数（服务端 addPollPost
+  /// 不返回新计数，只能本地结算；失败时调用方整体回滚成旧值）。
+  mutating func applyingVote(indexes: [Int]) {
+    let old = Set(polledIndexes)
+    let new = Set(indexes)
+    for position in options.indices {
+      let sequence = options[position].index
+      if new.contains(sequence), !old.contains(sequence) {
+        options[position].num += 1
+      } else if !new.contains(sequence), old.contains(sequence) {
+        options[position].num = max(0, options[position].num - 1)
+      }
+    }
+    let added = new.subtracting(old).count
+    let removed = old.subtracting(new).count
+    totalNum = max(0, totalNum + added - removed)
+    totalPoll = max(0, totalPoll + added - removed)
+    polledIndexes = new.sorted()
+    isPolled = true
+  }
+}
+
 struct TiebaThreadPost: Sendable {
   var id = ""
   var floor = 0
@@ -82,6 +157,12 @@ struct TiebaThreadPost: Sendable {
   var subPostNum = 0
   var agreeNum = 0
   var isAgree = false
+  /// 点踩数（PbPost.agree.disagree_num；(agree_type 语义待抓包确认)。
+  var disagreeNum = 0
+  /// 当前用户是否踩过这层：服务端无字段可判，只在会话内由本地乐观态维护（见映射层注释）。
+  var isDisagree = false
+  /// 帖内投票（只有首楼持有；来自 ThreadInfo.poll_info，见 makePage）。
+  var poll: TiebaThreadPoll?
 
   var displayName: String {
     authorNameShow.isEmpty ? authorName : authorNameShow
@@ -125,6 +206,8 @@ struct TiebaThreadInfo: Sendable {
   var hasAgree = false
   var createTimeMs = 0.0
   var firstPostId = ""
+  /// 帖内投票（ThreadInfo.poll_info 的原样映射；首楼行会拷贝一份用于渲染）。
+  var poll: TiebaThreadPoll?
 
   var displayName: String {
     authorNameShow.isEmpty ? authorName : authorNameShow
@@ -253,6 +336,14 @@ enum TiebaThreadAPI {
     guard TiebaPageCache.shared.beginRevalidation(scope: scope) else { return }
     Task.detached(priority: .utility) {
       defer { TiebaPageCache.shared.endRevalidation(scope: scope) }
+      guard TiebaPageCache.isScopeCurrent(scope) else { return }
+      // SWR 二次发布：先记住旧 payload（touch:false 不扰动 LRU），回源成功后比较字节。
+      // 只有内容真的变了才广播 —— 否则在屏列表会被服务端计数抖动反复刷新（闪跳）。
+      let previousPayload = await TiebaPageCache.shared.load(
+        scope: scope,
+        maxStale: TiebaPageCacheKind.thread.maxStale,
+        touch: false
+      )?.payload
       guard TiebaPageCache.isScopeCurrent(scope),
             let data = try? await fetchRawPageData(
         threadId: threadId,
@@ -269,16 +360,11 @@ enum TiebaThreadAPI {
         payload: data,
         ttl: TiebaPageCacheKind.thread.freshTTL
       )
-      // SWR：过期旧值已经先返回给调用方，回源成功后广播一次，在屏页面可按
-      // (kind, pageKey) 过滤做局部刷新（不订阅也不影响旧值可用）。
-      NotificationCenter.default.post(
-        name: TiebaPageCache.didRevalidateNotification,
-        object: nil,
-        userInfo: [
-          TiebaPageCache.revalidatedKindKey: scope.kind.rawValue,
-          TiebaPageCache.revalidatedPageKeyKey: scope.pageKey,
-        ]
-      )
+      // 过期旧值已经先返回给调用方；内容确有变化才广播一次，消费方在同 generation 内
+      // 做局部更新（不重建列表、不重出骨架；不订阅也不影响旧值可用）。
+      if let previousPayload, previousPayload != data {
+        TiebaPageCache.postDidRevalidate(scope: scope)
+      }
     }
   }
 
@@ -422,6 +508,13 @@ enum TiebaThreadAPI {
       // 也看得见（2026-09-15 用户报"外面有图、点进去没有"）。两个线程级字段服务端
       // 不保证都下发，故按 media → firstPostContent（首楼全文）顺序取第一个有图的。
       // 只补第一页的主贴（floor == 1，与详情页钉主贴同一判据）。
+      // 投票挂在 ThreadInfo 上：首楼行才是渲染投票卡的那一行，这里把线程级数据
+      // 拷进 floor == 1 的 post（标题楼也可能是 firstFloorPost 并进来的，同样命中）。
+      // 不限 page：倒序/翻页时 firstFloorPost 仍可能带首楼，多挂一份无害。
+      if let poll = result.thread?.poll,
+         let index = result.posts.firstIndex(where: { $0.floor == 1 }) {
+        result.posts[index].poll = poll
+      }
       if page == 1, let index = result.posts.firstIndex(where: { $0.floor == 1 }) {
         appendMainPostImages(
           to: &result.posts[index],
@@ -536,6 +629,36 @@ enum TiebaThreadAPI {
     author.ipAddress.isEmpty ? author.ip : author.ipAddress
   }
 
+  /// 投票映射（PollInfo.pb：type/isMulti/totalNum/isPolled/polledValue/tips/endTime/
+  /// options/totalPoll/status/title/lastTime）。选项序号取数组下标 + 1（服务端
+  /// addPollPost 的 options 参数就是这个序号，不是 option.id）。
+  private static func poll(_ raw: Tieba_PollInfo) -> TiebaThreadPoll {
+    var poll = TiebaThreadPoll()
+    poll.title = raw.title
+    poll.type = Int(raw.type)
+    poll.isMulti = raw.isMulti == 1
+    poll.totalNum = Int(raw.totalNum)
+    poll.totalPoll = Int(raw.totalPoll)
+    poll.isPolled = raw.isPolled == 1
+    poll.polledIndexes = raw.polledValue
+      .split(separator: ",")
+      .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+    poll.tips = raw.tips
+    poll.endTime = raw.endTime
+    poll.lastTime = raw.lastTime
+    poll.status = Int(raw.status)
+    poll.options = raw.options.enumerated().map { offset, option in
+      var item = TiebaThreadPollOption()
+      item.id = Int(option.id)
+      item.num = Int(option.num)
+      item.text = option.text
+      item.image = option.image
+      item.index = offset + 1
+      return item
+    }
+    return poll
+  }
+
   private static func thread(_ raw: Tieba_ThreadInfo, forum: Tieba_SimpleForum?) -> TiebaThreadInfo {
     var info = TiebaThreadInfo()
     info.id = String(raw.id != 0 ? raw.id : raw.threadID)
@@ -560,6 +683,9 @@ enum TiebaThreadAPI {
     // 不存在"回错（"点收藏永远失败"）。消费方必须先认这个兜底值：
     // 见 TiebaThreadViewController.firstFloorPostId。
     info.firstPostId = String(raw.firstPostID != 0 ? raw.firstPostID : raw.id)
+    if raw.hasPollInfo {
+      info.poll = poll(raw.pollInfo)
+    }
     return info
   }
 
@@ -576,6 +702,16 @@ enum TiebaThreadAPI {
     post.subPostNum = Int(raw.subPostNumber)
     post.agreeNum = Int(raw.agree.agreeNum)
     post.isAgree = raw.agree.hasAgree_p == 1
+    // 踩：aiotieba agree_type 语义 2=赞 / 5=踩（opAgree 的 agree_type），PbPost 里
+    // 服务端回显的 agree_type 未抓包核对，先按「非 0 且非赞」当踩，计数仍以
+    // disagree_num 为准（客户端乐观翻转后由 patched post 覆盖）。
+    post.disagreeNum = Int(raw.agree.disagreeNum)
+    // Agree.proto（官方/安卓/aiotieba 三处一致）只有 agree_num/has_agree/agree_type/
+    // disagree_num/diff_agree_num —— **没有** has_disagree，也没有可判"我踩过"的字段；
+    // agree_type 在响应里的取值域未抓包（不能把 2/5 当成踩态，否则会大面积误标已踩）。
+    // 因此服务端只认计数，踩的选中态只在本次会话内由本地乐观更新维持（失败回滚），
+    // 重新进页不恢复已踩高亮 —— 列在报告「未确认字段」里。
+    post.isDisagree = false
 
     let authorId = raw.authorID != 0 ? raw.authorID : raw.author.id
     let author = raw.hasAuthor ? raw.author : (users[String(authorId)] ?? Tieba_User())
