@@ -340,9 +340,11 @@ final class TiebaWebViewController: UIViewController {
 
   /// 共享 Cookie → WebKit（同名时 WK 覆盖，与 JS getNativeCookies 一致）。
   /// **不等待完成**：这条链路只影响页面看到的登录态，一条坏 cookie 不该让整页卡在加载中。
+  /// 安全审计 S3：只灌百度系域的 cookie，避免把共享存储里的其它站点 cookie 带进
+  /// 贴吧页面上下文。
   private static func syncSharedCookiesToWebKit(webView: WKWebView) {
     let store = webView.configuration.websiteDataStore.httpCookieStore
-    for cookie in HTTPCookieStorage.shared.cookies ?? [] {
+    for cookie in HTTPCookieStorage.shared.cookies ?? [] where tiebaIsSharedCookieDomain(cookie) {
       store.setCookie(cookie, completionHandler: nil)
     }
   }
@@ -456,9 +458,13 @@ final class TiebaWebViewController: UIViewController {
   // MARK: - 可信域名
 
   /// 与 JS isTrustedHost(url, WEBVIEW_TRUSTED_HOSTS) 同义：hostname 等于宿或为其子域。
+  /// 安全审计 S1：scheme 必须是 https。host 白名单只约束"域名"，`http://` 可被
+  /// 中间人改写、`file:`/自定义 scheme 根本不是网页；只查 host 会让这些内容在
+  /// 应用 WebView 里以可信身份加载。
   static func isTrustedWebURL(_ rawURL: String) -> Bool {
-    guard let components = URLComponents(string: rawURL), let host = components.host?.lowercased(),
-      !host.isEmpty
+    guard let components = URLComponents(string: rawURL),
+      components.scheme?.lowercased() == "https",
+      let host = components.host?.lowercased(), !host.isEmpty
     else { return false }
     return trustedHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
   }
@@ -474,14 +480,16 @@ extension TiebaWebViewController: WKNavigationDelegate {
   ) {
     let request = navigationAction.request
     // 非 http(s) 的自定义 scheme（weixin:// taobao:// bilibili://…）：WKWebView 自己
-    // 处理不了，原行为是"点了没反应"。只认用户真的点了链接（linkActivated）——
-    // iframe 里的 data:/about: 之类别误伤。
+    // 处理不了。安全审计 S2：不能无条件交给 UIApplication——页面里的链接可借此
+    // 静默唤起任意 App / 系统动作；只认用户真的点了链接（linkActivated），档位由
+    // tiebaExternalSchemeVerdict 决定（直开/确认/拒绝），iframe 里的 data:/about:
+    // 之类别误伤。
     if navigationAction.navigationType == .linkActivated,
       let url = request.url, let scheme = url.scheme?.lowercased(),
       scheme != "http", scheme != "https"
     {
       decisionHandler(.cancel)
-      UIApplication.shared.open(url)
+      TiebaLinkOpener.openExternalScheme(url)
       return
     }
     // isTopFrame 判据与旧包一致：请求 URL == 主文档 URL = 顶层导航。
@@ -627,8 +635,11 @@ extension TiebaWebViewController: WKUIDelegate {
 extension TiebaWebViewController: WKHTTPCookieStoreObserver {
   func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
     // WK 侧 cookie 变化 → 写回 Foundation 存储（旧包 cookiesDidChangeInCookieStore 同款）。
+    // 安全审计 S3：WebView 里的第三方资源（广告/统计/iframe）也会触发这里，原实现
+    // 全量写回，等于把第三方 cookie 灌进进程级共享存储（之后所有 WebView/URLSession
+    // 都能看到）。只回写百度系域。
     cookieStore.getAllCookies { cookies in
-      for cookie in cookies {
+      for cookie in cookies where tiebaIsSharedCookieDomain(cookie) {
         HTTPCookieStorage.shared.setCookie(cookie)
       }
     }

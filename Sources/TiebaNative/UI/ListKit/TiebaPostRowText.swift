@@ -372,14 +372,11 @@ private final class TiebaEmoticonRunDelegate {
       alignment: .natural,
       verticalAlignment: .top,
       lineSpacingFactor: lineSpacing,
-      cutout: nil,
       insets: .zero,
       lineColor: nil,
       textShadowColor: nil,
       textShadowBlur: nil,
       textStroke: nil,
-      displaySpoilers: false,
-      displayEmbeddedItemsUnderSpoilers: false,
       customTruncationToken: nil
     )
   }

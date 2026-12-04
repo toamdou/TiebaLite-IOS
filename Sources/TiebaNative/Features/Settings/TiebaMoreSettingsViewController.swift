@@ -73,6 +73,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             id: "notificationPollMinutes",
             kind: .picker,
             title: "消息检查频率",
+            subtitle: "前台轮询未读消息的间隔；低电量模式自动加倍",
+            icon: "bell.badge",
             value: poll,
             options: options(Self.pollOptions)
           )
@@ -85,6 +87,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             id: "cacheAutoCleanDays",
             kind: .picker,
             title: "自动清理缓存",
+            subtitle: "超过设定天数未使用的图片缓存自动清理",
+            icon: "clock.arrow.circlepath",
             value: TiebaPreferences.numberLiteral(autoClean),
             options: options(Self.autoCleanOptions)
           ),
@@ -92,6 +96,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             id: "cacheMaxSizeMb",
             kind: .picker,
             title: "最大缓存大小",
+            subtitle: "图片缓存占用上限，超出后按最近最少使用自动淘汰",
+            icon: "externaldrive",
             value: TiebaPreferences.numberLiteral(maxSize),
             options: options(Self.maxSizeOptions)
           ),

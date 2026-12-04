@@ -176,8 +176,10 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
         rows: [
           pickerRow(
             "hapticPreset", "触觉风格",
+            icon: "iphone.radiowaves.left.and.right",
             value: currentPreset(),
-            options: presetOptions()
+            options: presetOptions(),
+            subtitle: "选择后立即回放一次试听；「关闭」只静音场景覆盖，不动总开关"
           )
         ]
       ),
@@ -197,9 +199,12 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
   }
 
   private func pickerRow(
-    _ id: String, _ title: String, value: String, options: [TiebaFormOption]
+    _ id: String, _ title: String, icon: String? = nil, value: String,
+    options: [TiebaFormOption], subtitle: String? = nil
   ) -> TiebaFormRow {
-    TiebaFormRow(id: id, kind: .picker, title: title, value: value, options: options)
+    TiebaFormRow(
+      id: id, kind: .picker, title: title, subtitle: subtitle, icon: icon,
+      value: value, options: options)
   }
 
   override func handle(_ event: TiebaFormEvent) {
@@ -269,12 +274,15 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
   }
 
   private func pickerRow(
-    _ id: String, _ title: String, value: String, options: [(value: String, label: String)]
+    _ id: String, _ title: String, icon: String? = nil, value: String,
+    options: [(value: String, label: String)], subtitle: String? = nil
   ) -> TiebaFormRow {
     TiebaFormRow(
       id: id,
       kind: .picker,
       title: title,
+      subtitle: subtitle,
+      icon: icon,
       value: value,
       options: self.options(options)
     )
@@ -288,11 +296,13 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
         pickerRow(
           "strength:\(meta.scene)", "\(meta.label) · 力度",
           value: TiebaHapticsCatalog.safe(styles[meta.scene], TiebaHapticsCatalog.sceneStyles),
-          options: TiebaHapticsCatalog.sceneStyles),
+          options: TiebaHapticsCatalog.sceneStyles,
+          subtitle: "「跟随默认」使用内置 AHAP 模式；轻/中/强为整体浓淡缩放"),
         pickerRow(
           "waveform:\(meta.scene)", "\(meta.label) · 波形",
           value: TiebaHapticsCatalog.safe(waveforms[meta.scene], TiebaHapticsCatalog.waveforms),
-          options: TiebaHapticsCatalog.waveforms),
+          options: TiebaHapticsCatalog.waveforms,
+          subtitle: "改变触觉节奏，与力度档位叠加生效"),
       ]
     }
   }
@@ -320,7 +330,8 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
             "realtime:\(effect.id)", effect.label,
             value: TiebaHapticsCatalog.safe(
               realtime[effect.id], TiebaHapticsCatalog.realtimeLevels, fallback: "medium"),
-            options: TiebaHapticsCatalog.realtimeLevels)
+            options: TiebaHapticsCatalog.realtimeLevels,
+            subtitle: "跟随手势连续出力，只在对应手势进行时生效")
         }
       ),
       TiebaFormSection(

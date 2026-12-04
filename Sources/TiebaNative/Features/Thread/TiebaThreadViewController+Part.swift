@@ -227,7 +227,7 @@ final class TiebaThreadFloatingBar: UIView {
   /// 边缘高光，`isInteractive` 由 makeEffect 打开），**不再叠卡片色 tint、不再画
   /// 手写黑投影**（style.txt:161-182 / 232-248：悬浮件零手工白边与黑投影）。
   /// 材质只在 init 建一次，滚动路径绝不新建 UIVisualEffectView / mask / shadow。
-  private let glass = TiebaGlassContainerView.makeEffect()
+  private let glass = TiebaGlassContainerView.makeEffect(interactive: true)
   private static let cornerRadius: CGFloat = 27
   private let copyButton = TiebaThreadFloatingBar.makeButton("link")
   // 点赞图标与计数水平并排（不再上下堆叠：纵向排布在大字号下会顶出 54pt 胶囊顶边）。

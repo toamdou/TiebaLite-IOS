@@ -24,7 +24,13 @@ final class TiebaPhotoBrowserActionController {
   /// 动作进行中自持：查看器被关闭（会话释放）时保存/分享不半路丢失。
   private var selfRetain: TiebaPhotoBrowserActionController?
 
-  /// 把胶囊挂到宿主 view：底部居中，底边锚**安全区底**再上移 96pt
+  /// 底部胶囊的停靠位：安全区底再上移 `Space.l × 4`（= 96pt）。
+  /// 值来自旧底部缩略条时代的实测让位量，用于避开底部页码点（点 + 44pt 触控热区）；
+  /// 锚在 `safeAreaLayoutGuide` 后系统已扣掉 home 指示条，这里只留内容让位，
+  /// 不再像旧版那样把安全区差值重复叠进常数里。
+  private static let pillBottomInset: CGFloat = TiebaDesignSystem.Space.l * 4
+
+  /// 把胶囊挂到宿主 view：底部居中，底边锚**安全区底**再上移 `pillBottomInset`
   /// （旧实现锚在 view 底、再把 96 叠在屏幕底，home 指示条机型上位置错误；
   /// 锚到 safeAreaLayoutGuide 后由系统统一处理底部安全区，无需再算差值）。
   /// 最大宽 min(宿主 82%, 浮动条上限)。
@@ -34,7 +40,10 @@ final class TiebaPhotoBrowserActionController {
     host.addSubview(pill)
     NSLayoutConstraint.activate([
       pill.centerXAnchor.constraint(equalTo: host.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: host.safeAreaLayoutGuide.bottomAnchor, constant: -96),
+      pill.bottomAnchor.constraint(
+        equalTo: host.safeAreaLayoutGuide.bottomAnchor,
+        constant: -Self.pillBottomInset
+      ),
       pill.widthAnchor.constraint(lessThanOrEqualTo: host.widthAnchor, multiplier: 0.82),
       pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
       pill.widthAnchor.constraint(greaterThanOrEqualToConstant: 112),

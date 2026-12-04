@@ -43,16 +43,31 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private let parentSectionHeader = UIView()
   private let parentSectionLabel = UILabel()
   private let parentDivider = UIView()
+  /// ROUND2 U2：父楼「背景 + 描边」。背景 = 宿主极浅色阶（secondarySystemBackground），
+  /// 描边 = 上下各 1 物理像素极淡发丝线（不再做水平内缩卡片，避免父楼比子回复窄一圈）。
+  private let parentTopHairline = UIView()
+  private let parentSectionHairline = UIView()
   /// E6 父楼展开态：父楼模型会因宽度/主题变化重建，用户点过「展开全文」不该被折回去。
   private var parentContextExpanded = false
 
   /// E6 父楼块固定 chrome：8pt 上留白 + 32pt 计数条 + 6pt 色带 = 46pt。
+  /// ROUND2 U2：数值全部走设计令牌（Space/字阶），空态栅格也收进这里，避免散落魔法数。
   private enum ParentHeaderMetrics {
-    static let topInset: CGFloat = 8
+    static let topInset: CGFloat = TiebaDesignSystem.Space.s
     static let sectionHeight: CGFloat = 32
     static let dividerHeight: CGFloat = 6
     static var chromeHeight: CGFloat { topInset + sectionHeight + dividerHeight }
+    /// 有父楼但无子回复的空态：左右/上 16、底 24（安全区之上）、最小高度 220。
+    static let emptyHorizontalInset: CGFloat = TiebaDesignSystem.Space.m
+    static let emptyTopInset: CGFloat = TiebaDesignSystem.Space.m
+    static let emptyBottomInset: CGFloat = TiebaDesignSystem.Space.l
+    static let emptyMinHeight: CGFloat = 220
   }
+
+  /// 骨架首行内白与楼中楼 8pt 节奏同源（基类默认值即 8，这里显式声明来源）。
+  override var skeletonInsetTop: CGFloat { TiebaDesignSystem.Space.s }
+  /// 浮条停靠位 = 安全区底 + Space.l(24)，与基类默认一致但不再靠魔法数。
+  override var pillBottomInset: CGFloat { TiebaDesignSystem.Space.l }
 
   override var reachEndThreshold: CGFloat { 0.5 }
   override var emptySecondaryText: String { "成为第一个加入这场对话的人" }
@@ -124,7 +139,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     parentSectionHeader.isUserInteractionEnabled = false
     parentHost.addSubview(parentSectionHeader)
     parentSectionLabel.translatesAutoresizingMaskIntoConstraints = false
-    parentSectionLabel.font = TiebaFont.with(size: 13, weight: .medium)
+    parentSectionLabel.font = TiebaFont.with(size: TiebaDesignSystem.Typography.meta, weight: .medium)
     parentSectionLabel.textColor = .secondaryLabel
     parentSectionLabel.text = "全部回复"
     parentSectionLabel.accessibilityTraits = .header
@@ -133,6 +148,16 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     parentDivider.backgroundColor = .tertiarySystemFill
     parentDivider.isUserInteractionEnabled = false
     parentHost.addSubview(parentDivider)
+
+    // ROUND2 U2：父楼描边 = 上下 1px 发丝线（层级靠「色阶 + 线」，不再给父楼加卡片/圆角，
+    // 保持与子回复同一 16pt 内容列，不产生第二次水平缩进）。
+    let hairline = TiebaPostRowLayout.hairline(view.traitCollection.displayScale)
+    for line in [parentTopHairline, parentSectionHairline] {
+      line.translatesAutoresizingMaskIntoConstraints = false
+      line.backgroundColor = .separator
+      line.isUserInteractionEnabled = false
+      parentHost.addSubview(line)
+    }
 
     let height = parentHost.heightAnchor.constraint(
       equalToConstant: ParentHeaderMetrics.chromeHeight
@@ -158,6 +183,15 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       parentHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       parentHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       height,
+      // ROUND2 U2 父楼描边：顶部 1px（与状态栏/导航区分界）、父楼内容与计数条之间 1px。
+      parentTopHairline.topAnchor.constraint(equalTo: parentHost.topAnchor),
+      parentTopHairline.leadingAnchor.constraint(equalTo: parentHost.leadingAnchor),
+      parentTopHairline.trailingAnchor.constraint(equalTo: parentHost.trailingAnchor),
+      parentTopHairline.heightAnchor.constraint(equalToConstant: hairline),
+      parentSectionHairline.bottomAnchor.constraint(equalTo: parentSectionHeader.topAnchor),
+      parentSectionHairline.leadingAnchor.constraint(equalTo: parentHost.leadingAnchor),
+      parentSectionHairline.trailingAnchor.constraint(equalTo: parentHost.trailingAnchor),
+      parentSectionHairline.heightAnchor.constraint(equalToConstant: hairline),
       parentSurface.topAnchor.constraint(
         equalTo: parentHost.topAnchor,
         constant: ParentHeaderMetrics.topInset
@@ -173,11 +207,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       ),
       parentSectionLabel.leadingAnchor.constraint(
         equalTo: parentSectionHeader.leadingAnchor,
-        constant: 16
+        constant: TiebaDesignSystem.Space.m
       ),
       parentSectionLabel.trailingAnchor.constraint(
         lessThanOrEqualTo: parentSectionHeader.trailingAnchor,
-        constant: -16
+        constant: -TiebaDesignSystem.Space.m
       ),
       parentSectionLabel.centerYAnchor.constraint(equalTo: parentSectionHeader.centerYAnchor),
       parentDivider.topAnchor.constraint(equalTo: parentSectionHeader.bottomAnchor),
@@ -211,23 +245,28 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
     let emptyLeading = emptySurface.leadingAnchor.constraint(
       equalTo: view.leadingAnchor,
-      constant: 12
+      constant: ParentHeaderMetrics.emptyHorizontalInset
     )
     let emptyTrailing = emptySurface.trailingAnchor.constraint(
       equalTo: view.trailingAnchor,
-      constant: -12
+      constant: -ParentHeaderMetrics.emptyHorizontalInset
     )
     emptyLeadingConstraint = emptyLeading
     emptyTrailingConstraint = emptyTrailing
     let emptyBottom = emptySurface.bottomAnchor.constraint(
       equalTo: view.safeAreaLayoutGuide.bottomAnchor,
-      constant: -24
+      constant: -ParentHeaderMetrics.emptyBottomInset
     )
     emptyBottom.priority = .defaultHigh
-    let emptyMinHeight = emptySurface.heightAnchor.constraint(greaterThanOrEqualToConstant: 220)
+    let emptyMinHeight = emptySurface.heightAnchor.constraint(
+      greaterThanOrEqualToConstant: ParentHeaderMetrics.emptyMinHeight
+    )
     emptyMinHeight.priority = .defaultHigh
     NSLayoutConstraint.activate([
-      emptySurface.topAnchor.constraint(equalTo: parentHost.bottomAnchor, constant: 12),
+      emptySurface.topAnchor.constraint(
+        equalTo: parentHost.bottomAnchor,
+        constant: ParentHeaderMetrics.emptyTopInset
+      ),
       emptyLeading,
       emptyTrailing,
       emptyBottom,
@@ -377,7 +416,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let contextHeight = parentModel == nil ? 0 : (parentHeightConstraint?.constant ?? 0)
     // 顶部让出父楼那一块（父楼随后会随滚动一起滑走，见 updateParentHeaderOffset）。
     list.contentInsetTop = view.safeAreaInsets.top + contextHeight
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
+    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l
     // 父楼与列表同一内容列：不再额外收 12pt（收窄会让父楼比下面的楼中楼窄一圈、
     // 头像/正文整体右偏 12pt —— 用户报的"严重右偏"就是这个）。
     let inset = list.horizontalInset

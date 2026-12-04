@@ -11,7 +11,7 @@
 //      故本类的基类 = TiebaTextView（UIView），排版/测量/绘制全部沿用上游同一套静态实现（未重写任何算法）。
 //      类型名按铁律 6 加了 Tieba 前缀，本文件同步改名：TextNodeLayoutArguments → TiebaTextNodeLayoutArguments、
 //      TextNodeLayout → TiebaTextNodeLayout、TextVerticalAlignment → TiebaTextVerticalAlignment、
-//      TextNodeCutout → TiebaTextNodeCutout、TextView → TiebaTextView。
+//      TextView → TiebaTextView。
 //      上游同文件里的 open class ImmediateTextView: TextView 与本类在本模块里是同一件事，
 //      因此用 typealias TiebaImmediateTextView = TiebaImmediateTextNode 保留上游第二个名字。
 //   2) 去掉 ASDK 生命周期：override func didLoad()（ASDisplayNode 回调）删除——它只调用下面的
@@ -56,8 +56,6 @@ open class TiebaImmediateTextNode: TiebaTextView {
     public var textShadowColor: UIColor?
     public var textShadowBlur: CGFloat?
     public var textStroke: (UIColor, CGFloat)?
-    public var cutout: TiebaTextNodeCutout?
-    public var displaySpoilers = false
     
     public var trailingLineWidth: CGFloat?
     
@@ -74,7 +72,7 @@ open class TiebaImmediateTextNode: TiebaTextView {
         self.constrainedSize = constrainedSize
         
         let makeLayout = TiebaTextView.asyncLayout(self)
-        let (layout, apply) = makeLayout(TiebaTextNodeLayoutArguments(attributedString: self.attributedText, backgroundColor: nil, maximumNumberOfLines: self.maximumNumberOfLines, truncationType: self.truncationType, constrainedSize: constrainedSize, alignment: self.textAlignment, verticalAlignment: self.verticalAlignment, lineSpacing: self.lineSpacing, cutout: self.cutout, insets: self.insets, textShadowColor: self.textShadowColor, textShadowBlur: self.textShadowBlur, textStroke: self.textStroke, displaySpoilers: self.displaySpoilers))
+        let (layout, apply) = makeLayout(TiebaTextNodeLayoutArguments(attributedString: self.attributedText, backgroundColor: nil, maximumNumberOfLines: self.maximumNumberOfLines, truncationType: self.truncationType, constrainedSize: constrainedSize, alignment: self.textAlignment, verticalAlignment: self.verticalAlignment, lineSpacing: self.lineSpacing, insets: self.insets, textShadowColor: self.textShadowColor, textShadowBlur: self.textShadowBlur, textStroke: self.textStroke))
         let _ = apply()
         if layout.numberOfLines > 1 {
             self.trailingLineWidth = layout.trailingLineWidth

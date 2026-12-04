@@ -18,10 +18,8 @@ final class TiebaPhotoBrowserPillView: UIView {
     return TiebaGlassContainerView.makeEffect(tint: UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 0.55), clear: true)
   }()
 
-  /// A5：阴影烤成一张九宫格拉伸图，**不进 layer.shadow*** —— 后者会给每个玻璃面板带来一次
-  /// 离屏合成，而且本视图宽度随文案变、高度随进度条变，shadowPath 追不上形状。
-  private let shadowView = UIImageView()
-  private var bakedShadow: TiebaBakedShadow?
+  /// 阴影用原生 layer.shadow*：形状在 layoutSubviews 里用 shadowPath 跟随，
+  /// 不再烤九宫格图（自绘阴影图已删）。
   /// B1 进场动画的键（hide / 复用前要摘掉，否则会带着在途动画）。
   private static let entranceKey = "tieba.pill.entrance"
 
@@ -46,18 +44,12 @@ final class TiebaPhotoBrowserPillView: UIView {
     addSubview(glassBackground)
     layer.cornerRadius = Self.cornerRadius
     layer.cornerCurve = .continuous
-    // A5：改前 = layer.shadow*（opacity 0.18 / radius 10 / offset (0,4)）—— 形状一变阴影就追不上；
-    // 改后 = 同一组观感参数（blur ≈ 2×radius）烤成一张九宫格图，任意尺寸拉伸而模糊度不变。
-    shadowView.isUserInteractionEnabled = false
-    insertSubview(shadowView, at: 0)
-    let bakedShadow = TiebaShadowImage.stretchable(
-      cornerRadius: Self.cornerRadius,
-      intensity: 0.18,
-      blur: 20.0,
-      offset: CGSize(width: 0, height: 4)
-    )
-    self.bakedShadow = bakedShadow
-    shadowView.image = bakedShadow?.image
+    // 阴影沿用旧观感参数：opacity 0.18 / radius 10 / offset (0,4)。shadowPath 在
+    // layoutSubviews 里按当前 bounds 重设，宽度随文案变、高度随进度条变也能跟上形状。
+    layer.shadowColor = UIColor.black.cgColor
+    layer.shadowOpacity = 0.18
+    layer.shadowRadius = 10
+    layer.shadowOffset = CGSize(width: 0, height: 4)
     isUserInteractionEnabled = false
     isHidden = true
     alpha = 0
@@ -102,9 +94,7 @@ final class TiebaPhotoBrowserPillView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     glassBackground.frame = bounds
-    if let bakedShadow {
-      shadowView.frame = bounds.insetBy(dx: -bakedShadow.inset, dy: -bakedShadow.inset)
-    }
+    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Self.cornerRadius).cgPath
     let progressExtra = progressFraction != nil ? Self.progressHeight + 2 : 0
     var x = Self.horizontalPadding
     let contentHeight = max(bounds.height - Self.verticalPadding * 2 - progressExtra, 0)

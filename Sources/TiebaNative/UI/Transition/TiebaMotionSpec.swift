@@ -145,7 +145,8 @@ enum TiebaMotionSpec {
         ///
         /// 手感：小 → 左边缘长按会同时触发"返回上一页"和上下文菜单（两个动作抢一次触摸）；
         /// 大 → 左边缘一条长按不出菜单。8pt 与系统返回手势自己的起手区等宽。
-        /// 调用方：UI/Context/TiebaContextGesture.swift:197。
+        /// 调用方：原 UI/Context/TiebaContextGesture.swift:197（该文件已随 UI/Context 死代码清理删除，
+        /// 本常量目前 0 调用点，保留待钩子；见 junk1 清理报告「下一批」）。
         static let leftEdgeReserved: CGFloat = 8.0
 
         /// **方向锁定**（手势先验证方向再上报）：主轴 2pt 起步、交叉轴 4pt 否决。
