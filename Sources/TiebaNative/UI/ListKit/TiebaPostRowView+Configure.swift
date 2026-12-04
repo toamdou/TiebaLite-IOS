@@ -170,6 +170,10 @@ extension TiebaPostRowView {
       hotLabel.accessibilityLabel = "高赞回复"
     }
 
+    // 用户要求：主贴不显示 ⋯/赞/踩；回复只显示点赞（贴最右）。帧归零即视为隐藏。
+    let showsLike = plan.likeFrame != .zero
+    likeIcon.isHidden = !showsLike
+    likeControl.isHidden = !showsLike
     likeIcon.frame = plan.likeIconFrame
     // SF Symbol 走 TiebaSymbols 缓存：每次 apply 现建一张会走 CoreGlyphs（滚动时每行两次）。
     likeIcon.image = TiebaSymbols.image(
@@ -181,7 +185,7 @@ extension TiebaPostRowView {
     let quietActionColor = isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
     likeIcon.tintColor = model.post.isAgree ? model.palette.liked : quietActionColor
     likeControl.frame = plan.likeFrame
-    likeLabel.isHidden = plan.likeCountFrame == nil
+    likeLabel.isHidden = !showsLike || plan.likeCountFrame == nil
     if let frame = plan.likeCountFrame {
       likeLabel.frame = frame
       likeLabel.text = model.likeText
@@ -193,6 +197,7 @@ extension TiebaPostRowView {
     likeControl.accessibilityHint = model.post.isAgree ? "双击取消点赞" : "双击点赞"
     likeControl.accessibilityValue = model.likeText.isEmpty ? nil : model.likeText
     likeControl.accessibilityTraits = model.post.isAgree ? [.button, .selected] : .button
+    menuButton.isHidden = plan.menuFrame == .zero
     menuButton.frame = plan.menuFrame
     menuButton.setImage(TiebaSymbols.image("ellipsis", pointSize: 18, weight: .bold), for: .normal)
     menuButton.tintColor = TiebaAccessibleColors.icon
@@ -372,6 +377,10 @@ extension TiebaPostRowView {
   }
 
   func prepareForReuse() {
+    // 复用行可能还挂着上一行的长按编辑菜单：不清掉的话菜单会指向复用后的楼层
+    //（复制到别人的内容），先撤菜单再清状态。
+    rowBlankMenu = nil
+    rowBlankMenuInteraction?.dismissMenu()
     // 复用楼层可能跨越了外观档切换：先按当前档刷不透明声明。
     applyFlatSurface()
     // 复用复位契约（TiebaEntrance 文件头）：只清自持状态、不清 layer 上的在途入场动画，

@@ -13,9 +13,16 @@ extension TiebaPostRowPlan {
     var y = state.y
     // 块间距挂在"下一个块的块首"，不再挂在块尾：末尾没有块时那 12pt 会变成正文
     // 最后一行到卡底的多余空白（用户 2026-09-15 报"回复离卡底空白太多"）。
-    let blockGap = role == .hero
-      ? TiebaPostRowLayout.mediaGap + 4
-      : TiebaPostRowLayout.mediaGap
+    // 回复（conversation 子楼）收窄块间距：用户反馈「回复最后一行到楼中楼预览框之间的距离偏大」。
+    // hero 仍 16、父楼 12，回复 8；预览框自身再补 6（见 layoutSubPosts），合计 14pt。
+    let blockGap: CGFloat
+    if role == .hero {
+      blockGap = TiebaPostRowLayout.mediaGap + 4
+    } else if role == .reply {
+      blockGap = 8
+    } else {
+      blockGap = TiebaPostRowLayout.mediaGap
+    }
     var gap: CGFloat = 0
     func flushGap() {
       y += gap
@@ -108,7 +115,9 @@ extension TiebaPostRowPlan {
     let subPosts = inputs.post.subPosts
     if isContext == false, !subPosts.isEmpty || inputs.post.subPostNum > 0 {
       flushGap()
-      y += TiebaPostRowLayout.subPostTop
+      // 回复行的预览框贴得更紧（见 layoutText 里的 blockGap 说明），父楼保持 10pt。
+      // 回复正文末行 → 楼中楼预览框：blockGap(8) 之外不再加钩子（用户：间距偏大）。
+      y += isReply ? 0 : TiebaPostRowLayout.subPostTop
       // 预览整段收进一个浅底圆角框：框自己就是"这段是别人的回复"的分区。
       // E3：框与内容列同宽（x = contentX / width = contentW），不再左右各外扩 10pt
       // 怼到距屏幕边缘只剩 6pt；内部文字左右各缩进 boxPadding（10pt），框圆角走 media 档 10pt。

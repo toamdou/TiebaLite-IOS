@@ -14,52 +14,17 @@ import NukeExtensions
 extension TiebaPostRowView {
   // MARK: 子视图装配
 
-  /// F-C：踩按钮的贴帧与状态（与赞同款几何/无障碍口径）。
+  /// 点踩已从全应用移除（用户要求「整个应用删除点踩按钮」）：控件与图标常隐藏，
+  /// 不再参与贴帧/脉冲/无障碍，保留本函数作为装配钩子（调用点不动）。
   func layoutInlineExtension(
     model: TiebaPostRowModel,
     plan: TiebaPostRowPlan,
     isHotReply: Bool,
     quietActionColor: UIColor
   ) {
-    let available = inlineActionHost != nil
-    let countText = model.post.disagreeNum > 0
-      ? TiebaForumFormat.count(model.post.disagreeNum)
-      : ""
-    let previousIsDisagree = observedIsDisagree
-    let previousDisagreeText = observedDisagreeText
-    observedIsDisagree = model.post.isDisagree
-    observedDisagreeText = countText
-    if window != nil, TiebaMotionWiring.allowsDecorativeMotion, previousIsDisagree != nil,
-      previousIsDisagree != model.post.isDisagree || previousDisagreeText != countText
-    {
-      TiebaInteractiveMotion.pulse(
-        disagreeIcon,
-        from: previousIsDisagree != model.post.isDisagree ? 0.82 : 0.92
-      )
-    }
-    disagreeControl.isHidden = available == false
-    disagreeIcon.isHidden = available == false
-    disagreeLabel.isHidden = available == false || plan.disagreeCountFrame == nil
-    guard available else { return }
-    disagreeIcon.frame = plan.disagreeIconFrame
-    disagreeIcon.image = TiebaSymbols.image(
-      model.post.isDisagree ? "hand.thumbsdown.fill" : "hand.thumbsdown",
-      pointSize: 18,
-      weight: .regular
-    )
-    // 已踩用主色（与点赞红心区分：赞=喜欢、踩=反对，两套语义不共用同一强调色）。
-    disagreeIcon.tintColor = model.post.isDisagree ? model.palette.primary : quietActionColor
-    disagreeControl.frame = plan.disagreeFrame
-    if let frame = plan.disagreeCountFrame {
-      disagreeLabel.frame = frame
-      disagreeLabel.text = countText
-      disagreeLabel.textColor = TiebaAccessibleColors.metadata
-    }
-    disagreeControl.isAccessibilityElement = true
-    disagreeControl.accessibilityLabel = model.post.isDisagree ? "取消点踩" : "点踩"
-    disagreeControl.accessibilityHint = model.post.isDisagree ? "双击取消点踩" : "双击点踩"
-    disagreeControl.accessibilityValue = countText.isEmpty ? nil : countText
-    disagreeControl.accessibilityTraits = model.post.isDisagree ? [.button, .selected] : .button
+    disagreeControl.isHidden = true
+    disagreeIcon.isHidden = true
+    disagreeLabel.isHidden = true
   }
 
   /// F-B：投票卡的贴帧与状态。宿主不支持（楼中楼父卡）或帖内无投票时整卡隐藏。

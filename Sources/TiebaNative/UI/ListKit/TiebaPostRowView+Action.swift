@@ -106,6 +106,66 @@ extension TiebaPostRowView {
   }
 
   /// 长按标题：出「复制标题」菜单（标题是 UILabel，走不了正文那套选择层）。
+  /// 用户要求：回复行不再有右上角 ⋯ 按钮，改为「长按空白处」弹小菜单
+  /// （复制内容 / 分享链接），交互与长按图片弹出的小框一致。
+  /// 只对 role == .reply 生效；落在正文/标题/图片/控件等可交互内容上时不抢长按
+  /// （正文有自己的选词与链接长按，图片有自己的保存/分享菜单）。
+  func installRowBlankLongPress() {
+    guard rowBlankPressRecognizer == nil else { return }
+    let interaction = UIEditMenuInteraction(delegate: self)
+    addInteraction(interaction)
+    rowBlankMenuInteraction = interaction
+    let press = UILongPressGestureRecognizer(
+      target: self,
+      action: #selector(handleRowBlankLongPress(_:))
+    )
+    press.minimumPressDuration = 0.45
+    press.cancelsTouchesInView = false
+    press.delegate = self
+    addGestureRecognizer(press)
+    rowBlankPressRecognizer = press
+  }
+
+  /// 长按落点是否算「回复空白处」：回复角色 + 命中链上没有正文/图片/按钮。
+  func allowsRowBlankLongPress(at point: CGPoint) -> Bool {
+    // 回复与楼中楼页的父楼卡都支持「长按空白处」菜单：这两类行都不再有 ⋯，
+    // 复制内容/分享链接的唯一入口就是长按。
+    guard let model, model.plan.role == .reply || model.plan.role == .context else { return false }
+    guard let hit = hitTest(point, with: nil) else { return false }
+    var node: UIView? = hit
+    while let current = node, current !== self {
+      if current is UIControl || current is UIImageView || current is UITextView {
+        return false
+      }
+      if current is TiebaImmediateTextNode { return false }
+      // 正文选择节点对自身 bounds 内全部点返回 self（它自己管 0.3s 选词长按），
+      // 若不排除，回复正文会被判成"空白"从而和选词手势抢同一个菜单。
+      if current is TiebaTextSelectionNode { return false }
+      node = current.superview
+    }
+    return true
+  }
+
+  @objc func handleRowBlankLongPress(_ recognizer: UILongPressGestureRecognizer) {
+    guard recognizer.state == .began else { return }
+    let point = recognizer.location(in: self)
+    guard allowsRowBlankLongPress(at: point) else { return }
+    // 与图片长按同一口径：列表惯性滚动期间不触发（避免滑动末端"手一停就弹菜单"）。
+    guard TiebaDecelerationGuard.shouldAllowLongPress(at: point, in: self) else { return }
+    TiebaSceneHaptics.fire("long-press")
+    rowBlankMenu = UIMenu(children: [
+      UIAction(title: "复制内容", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+        self?.onEvent?(.copyContent)
+      },
+      UIAction(title: "分享链接", image: UIImage(systemName: "link")) { [weak self] _ in
+        self?.onEvent?(.copyLink)
+      },
+    ])
+    rowBlankMenuInteraction?.presentEditMenu(
+      with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point)
+    )
+  }
+
   @objc func handleTitleLongPress(_ recognizer: UILongPressGestureRecognizer) {
     guard recognizer.state == .began else { return }
     let text = titleLabel.attributedText?.string ?? titleLabel.text ?? ""
@@ -358,6 +418,10 @@ extension TiebaPostRowView: UIGestureRecognizerDelegate {
   // `UIView` 自己就声明了 `gestureRecognizerShouldBegin`（UIKit 给的默认实现），
   // 子类扩展里再声明同名方法必须写 `override`，否则 Swift 6 直接报错。
   override func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+    // 回复行「长按空白处」：只在空白区成立，落点判定见 allowsRowBlankLongPress。
+    if recognizer === rowBlankPressRecognizer {
+      return allowsRowBlankLongPress(at: recognizer.location(in: self))
+    }
     guard recognizer === linkPressRecognizer else { return true }
     return linkAttribute(at: recognizer.location(in: textNode)) != nil
   }
@@ -371,6 +435,7 @@ extension TiebaPostRowView: @MainActor UIEditMenuInteractionDelegate {
   ) -> UIMenu? {
     // 标题的交互与正文选择层共用本代理，靠 interaction 区分菜单来源。
     if interaction === titleMenuInteraction { return titleMenu }
+    if interaction === rowBlankMenuInteraction { return rowBlankMenu }
     return selectionMenu ?? UIMenu(children: suggestedActions)
   }
 
@@ -381,6 +446,7 @@ extension TiebaPostRowView: @MainActor UIEditMenuInteractionDelegate {
   ) {
     // 菜单收掉就把缓存的那份 UIMenu 放掉：它捕获的是行事件，留着等于替旧行续命。
     if interaction === titleMenuInteraction { titleMenu = nil }
+    if interaction === rowBlankMenuInteraction { rowBlankMenu = nil }
   }
 }
 

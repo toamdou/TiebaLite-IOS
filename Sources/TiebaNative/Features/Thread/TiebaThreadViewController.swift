@@ -64,6 +64,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 控制浮条入场只在该次 appear 后触发一次，避免 viewWillAppear 的
   /// applyChromeVisibility 与 viewDidAppear 各推一次。
   private var hasAppeared = false
+  /// 首屏入场是否已经播过：`hasAppeared` 在 viewWillDisappear 会复位（浮条/chrome 需要它），
+  /// 不能拿它判"首次露出"——否则从楼中楼 pop 回来会把列表入场动画重播一遍（用户报「退出闪一下」）。
+  private var hasPlayedFirstScreenEntrance = false
 
   override var skeletonVariant: TiebaSkeletonVariant { .post }
   override var skeletonCount: Int { 5 }
@@ -164,7 +167,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // Hero 返回/首次落位完成后，浮条再做 10pt 的短浮入；它只动 chrome，
     // 不抢主贴卡目标几何，也不会与导航转场同时抢第一帧。
     floatingBar.playEntranceIfNeeded()
-    if isFirstAppearance { playFirstScreenEntrance() }
+    if isFirstAppearance, !hasPlayedFirstScreenEntrance {
+      hasPlayedFirstScreenEntrance = true
+      playFirstScreenEntrance()
+    }
   }
 
   override func viewWillDisappear(_ animated: Bool) {

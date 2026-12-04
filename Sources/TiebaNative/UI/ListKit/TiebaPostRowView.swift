@@ -100,6 +100,11 @@ final class TiebaPostRowView: UIView {
   /// 主贴标题的长按菜单（标题是 UILabel，不走正文的 TextNode 选择层，单独挂一套）。
   var titleMenu: UIMenu?
   var titleMenuInteraction: UIEditMenuInteraction?
+  /// 回复行「长按空白处」菜单（用户要求：替代回复右上角的 ⋯ 按钮）：
+  /// 只对 role == .reply 生效，命中范围内避开正文/媒体/操作控件。
+  var rowBlankMenu: UIMenu?
+  var rowBlankMenuInteraction: UIEditMenuInteraction?
+  var rowBlankPressRecognizer: UILongPressGestureRecognizer?
   let blockedTipView = UIView()
   let blockedTipLabel = UILabel()
   let blockedTipIcon = UIImageView()
@@ -162,6 +167,7 @@ final class TiebaPostRowView: UIView {
     applyFlatSurface()
     clipsToBounds = true
     buildSubviews()
+    installRowBlankLongPress()
     // E7：正文链接的 VoiceOver 树只在旁白开启时构建；开关切换时补建/清空一次。
     // 通知改由列表容器统一监听后分发到在屏行（此前每个楼层各挂一条 observer，
     // 预取/复用的行也各自占一次主队列回调）。

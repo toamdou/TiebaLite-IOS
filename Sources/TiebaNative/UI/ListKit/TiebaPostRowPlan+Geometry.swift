@@ -223,21 +223,16 @@ extension TiebaPostRowPlan {
       likeIconSide + (likeTextWidth > 0 ? likeGap + likeTextWidth : 0),
       44
     )
-    // 点踩（F-C）：与赞并列在最右（menu · like · disagree）。计数为 0 时只留 18pt
-    // 图标 + 44pt 命中框，不占文字宽。
-    let disagreeText = inputs.post.disagreeNum > 0
-      ? TiebaForumFormat.count(inputs.post.disagreeNum)
-      : ""
-    let disagreeIconSide = likeIconSide
-    let disagreeTextWidth = disagreeText.isEmpty
-      ? 0
-      : TiebaSimpleText.singleLineWidth(disagreeText, font: actionFont) + 4
-    let disagreeWidth = TiebaPostRowLayout.disagreeWidth(
-      iconSide: disagreeIconSide,
-      textWidth: disagreeTextWidth
-    )
-    let actionsWidth = menuSide + TiebaPostRowLayout.actionGap + likeWidth
-      + TiebaPostRowLayout.actionGap + disagreeWidth
+    // 用户要求：主贴（hero）右侧的「⋯更多 / 点赞 / 点踩」全部删除；回复与楼中楼
+    // 只保留点赞，且点赞贴内容列最右；点踩在整个应用移除入口。
+    let showsMenu = role != .hero && isReply == false && isContext == false
+    let showsLike = role != .hero
+    let actionsWidth = (showsMenu ? menuSide + TiebaPostRowLayout.actionGap : 0)
+      + (showsLike ? likeWidth : 0)
+    // 回复行的点赞贴着屏幕右缘再收 8pt（用户：楼中楼页点赞离右边太远）。
+    // 主贴/父楼仍按内容列右缘对齐，避免正文列与操作组各算一套边距。
+    let actionAnchorRight = contentX + contentW
+      + (role == .reply ? max(TiebaPostRowLayout.replyInset - 8, 0) : 0)
     let actionsRight = contentX + contentW
     let fullNameMaxWidth = max(actionsRight - nameX, 0)
     let inlineNameMaxWidth = max(
@@ -333,7 +328,7 @@ extension TiebaPostRowPlan {
       ))
     }
 
-    let inlineBadgeRight = actionsRight - (stackedActions ? 0 : actionsWidth) - 4
+    let inlineBadgeRight = actionAnchorRight - (stackedActions ? 0 : actionsWidth) - 4
     let inlineBadgeStart = nameFrame.maxX + badgeGap
     let totalBadgeWidth = badgeSpecs.reduce(CGFloat(0)) { $0 + $1.width }
       + CGFloat(max(badgeSpecs.count - 1, 0)) * badgeGap
@@ -446,69 +441,68 @@ extension TiebaPostRowPlan {
       height: max(metaHeight, floorHeight)
     )
 
-    // 操作组：AX 下独占一行；普通字号仍在作者行右侧，但控件自身为 ≥44pt 命中框。
+    // 操作组：主贴不显示任何操作；回复只留点赞且贴最右（不再有 ⋯/踩 排队占位）。
     let actionY = stackedActions
       ? metaFrame.maxY + 8
       : max(y + nameFrame.height / 2 - actionHitHeight / 2, 0)
-    let actionsX = actionsRight - actionsWidth
-    menuFrame = CGRect(
-      x: actionsX,
-      y: actionY,
-      width: menuSide,
-      height: actionHitHeight
-    )
-    likeFrame = CGRect(
-      x: actionsX + menuSide + TiebaPostRowLayout.actionGap,
-      y: actionY,
-      width: likeWidth,
-      height: actionHitHeight
-    )
-    let likeContentWidth = likeIconSide + (likeTextWidth > 0 ? likeGap + likeTextWidth : 0)
-    let likeContentX = likeFrame.minX + (likeWidth - likeContentWidth) / 2
-    likeIconFrame = CGRect(
-      x: likeContentX,
-      y: actionY + (actionHitHeight - likeIconSide) / 2,
-      width: likeIconSide,
-      height: likeIconSide
-    )
-    if likeText.isEmpty == false {
-      let likeLabelHeight = ceil(actionFont.lineHeight)
-      likeCountFrame = CGRect(
-        x: likeIconFrame.maxX + likeGap,
-        y: actionY + (actionHitHeight - likeLabelHeight) / 2,
-        width: max(likeTextWidth, 0),
-        height: likeLabelHeight
+    let actionsX = actionAnchorRight - actionsWidth
+    if showsMenu {
+      menuFrame = CGRect(
+        x: actionsX,
+        y: actionY,
+        width: menuSide,
+        height: actionHitHeight
       )
+    } else {
+      menuFrame = .zero
     }
-    disagreeFrame = CGRect(
-      x: actionsX + menuSide + TiebaPostRowLayout.actionGap + likeWidth
-        + TiebaPostRowLayout.actionGap,
-      y: actionY,
-      width: disagreeWidth,
-      height: actionHitHeight
-    )
-    let disagreeContentWidth = disagreeIconSide
-      + (disagreeTextWidth > 0 ? likeGap + disagreeTextWidth : 0)
-    let disagreeContentX = disagreeFrame.minX + (disagreeWidth - disagreeContentWidth) / 2
-    disagreeIconFrame = CGRect(
-      x: disagreeContentX,
-      y: actionY + (actionHitHeight - disagreeIconSide) / 2,
-      width: disagreeIconSide,
-      height: disagreeIconSide
-    )
-    if disagreeText.isEmpty == false {
-      let disagreeLabelHeight = ceil(actionFont.lineHeight)
-      disagreeCountFrame = CGRect(
-        x: disagreeIconFrame.maxX + likeGap,
-        y: actionY + (actionHitHeight - disagreeLabelHeight) / 2,
-        width: max(disagreeTextWidth, 0),
-        height: disagreeLabelHeight
+    if showsLike {
+      let likeX = showsMenu
+        ? actionsX + menuSide + TiebaPostRowLayout.actionGap
+        : actionAnchorRight - likeWidth
+      likeFrame = CGRect(
+        x: likeX,
+        y: actionY,
+        width: likeWidth,
+        height: actionHitHeight
       )
+      let likeContentWidth = likeIconSide + (likeTextWidth > 0 ? likeGap + likeTextWidth : 0)
+      // 回复行的点赞内容贴帧右缘（帧本身已外扩到屏幕右缘附近），不再居中，
+      // 否则 44pt 命中区把图标又推回屏内 13pt（用户：楼中楼页点赞离右边太远）。
+      let likeContentX = role == .reply
+        ? likeFrame.maxX - likeContentWidth
+        : likeFrame.minX + (likeWidth - likeContentWidth) / 2
+      likeIconFrame = CGRect(
+        x: likeContentX,
+        y: actionY + (actionHitHeight - likeIconSide) / 2,
+        width: likeIconSide,
+        height: likeIconSide
+      )
+      if likeText.isEmpty == false {
+        let likeLabelHeight = ceil(actionFont.lineHeight)
+        likeCountFrame = CGRect(
+          x: likeIconFrame.maxX + likeGap,
+          y: actionY + (actionHitHeight - likeLabelHeight) / 2,
+          width: max(likeTextWidth, 0),
+          height: likeLabelHeight
+        )
+      } else {
+        likeCountFrame = nil
+      }
+    } else {
+      likeFrame = .zero
+      likeIconFrame = .zero
+      likeCountFrame = nil
     }
+    // 点踩按钮已从 UI 移除（全应用）：帧归零，视图层据此隐藏控件。
+    disagreeFrame = .zero
+    disagreeIconFrame = .zero
+    disagreeCountFrame = nil
 
+    let actionsBottom = (showsMenu || showsLike) ? actionY + actionHitHeight : 0
     let authorBottom = max(
       max(avatarFrame.maxY, metaFrame.maxY),
-      max(badgeBottom, actionY + actionHitHeight)
+      max(badgeBottom, actionsBottom)
     )
     y = authorBottom + (role == .hero ? 18 : TiebaPostRowLayout.authorBottom)
     state.y = y

@@ -38,30 +38,45 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private var emptyLeadingConstraint: NSLayoutConstraint?
   private var emptyTrailingConstraint: NSLayoutConstraint?
 
-  /// E6：父楼摘要与子回复之间的固定 chrome —— 32pt「全部 N 条回复」计数条 + 6pt
-  /// 极浅色阶带。都挂在固定父楼宿主里：随父楼一起滑走，滑走后子回复直接贴顶。
+  /// 父楼摘要与子回复之间的固定 chrome —— 32pt「全部 N 条回复」计数条 + 1px 分界线。
+  /// 都挂在固定父楼宿主里：随父楼一起滑走，滑走后子回复直接贴顶。
   private let parentSectionHeader = UIView()
   private let parentSectionLabel = UILabel()
+  /// 父楼块与楼中楼列表的分界：1 物理像素发丝线（原 6pt tertiarySystemFill 灰带已去掉）。
   private let parentDivider = UIView()
-  /// ROUND2 U2：父楼「背景 + 描边」。背景 = 宿主极浅色阶（secondarySystemBackground），
-  /// 描边 = 上下各 1 物理像素极淡发丝线（不再做水平内缩卡片，避免父楼比子回复窄一圈）。
+  /// 父楼块顶部、父楼内容与计数条之间的结构性发丝线：只保留 1 物理像素槽位，
+  /// 颜色已随灰色隔断一起去掉（不再用 secondarySystemBackground 做色阶分层）。
   private let parentTopHairline = UIView()
   private let parentSectionHairline = UIView()
   /// E6 父楼展开态：父楼模型会因宽度/主题变化重建，用户点过「展开全文」不该被折回去。
   private var parentContextExpanded = false
+  /// 转场（push/pop 动画）或离屏期间收到的主题变化不立刻整表刷新：只记一笔，
+  /// 等下一次 viewDidAppear 再落地。刷新会重建行视图与富文本配色，叠在转场帧上就是
+  /// 用户看到的「退出楼中楼时闪一下」；转场期间只允许等动画结束后补。
+  private var pendingThemeRepublish = false
 
-  /// E6 父楼块固定 chrome：8pt 上留白 + 32pt 计数条 + 6pt 色带 = 46pt。
-  /// ROUND2 U2：数值全部走设计令牌（Space/字阶），空态栅格也收进这里，避免散落魔法数。
+  /// 父楼块固定 chrome：上留白（topInset，默认 0）+ 32pt 计数条 + 1 物理像素分界线。
+  /// 数值全部走设计令牌（Space/字阶），空态栅格也收进这里，避免散落魔法数。
   private enum ParentHeaderMetrics {
-    static let topInset: CGFloat = TiebaDesignSystem.Space.s
+    /// 父楼块与导航栏之间不再留灰带：用户反馈「主回复与顶栏被灰色空白隔开」。
+    /// 0 让父楼行直接贴在安全区顶（导航栏是玻璃浮层，内容从它下面开始）。
+    static let topInset: CGFloat = 0
     static let sectionHeight: CGFloat = 32
-    static let dividerHeight: CGFloat = 6
-    static var chromeHeight: CGFloat { topInset + sectionHeight + dividerHeight }
     /// 有父楼但无子回复的空态：左右/上 16、底 24（安全区之上）、最小高度 220。
     static let emptyHorizontalInset: CGFloat = TiebaDesignSystem.Space.m
     static let emptyTopInset: CGFloat = TiebaDesignSystem.Space.m
     static let emptyBottomInset: CGFloat = TiebaDesignSystem.Space.l
     static let emptyMinHeight: CGFloat = 220
+  }
+
+  /// 1 物理像素发丝线宽度：与行内 hairline 同源，换屏/换缩放比例都不漂移。
+  private var parentHairline: CGFloat {
+    TiebaPostRowLayout.hairline(view.traitCollection.displayScale)
+  }
+
+  /// 父楼块固定 chrome 高度 = topInset 上留白 + 32pt 计数条 + 1 物理像素分界线。
+  private var parentChromeHeight: CGFloat {
+    ParentHeaderMetrics.topInset + ParentHeaderMetrics.sectionHeight + parentHairline
   }
 
   /// 骨架首行内白与楼中楼 8pt 节奏同源（基类默认值即 8，这里显式声明来源）。
@@ -105,9 +120,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
     parentHost.translatesAutoresizingMaskIntoConstraints = false
     parentHost.isHidden = true
-    // E6：父楼宿主用比列表低一档的 system 底色轻微分层（子回复仍是白底 conversation），
-    // 配合底部 6pt 色带，「父楼层 / 楼中楼层」不再是一整片无差别白。
-    parentHost.backgroundColor = .secondarySystemBackground
+    // 宿主铺不透明页面底（= 扁平列表 pageBackground），父楼行自身也是白底：
+    // 顶栏与父楼之间、父楼与子回复之间都不再出现 secondarySystemBackground 灰带。
+    parentHost.backgroundColor = .systemBackground
     view.addSubview(parentHost)
 
     parentSurface.translatesAutoresizingMaskIntoConstraints = false
@@ -133,9 +148,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
     parentSurface.addSubview(parentRow)
 
-    // E6 父楼底部 chrome：32pt 计数条（「全部 N 条回复」）+ 6pt 色阶带。
+    // 父楼底部 chrome：32pt 计数条（「全部 N 条回复」），直接铺在页面画布上。
     parentSectionHeader.translatesAutoresizingMaskIntoConstraints = false
-    parentSectionHeader.backgroundColor = .systemBackground
+    parentSectionHeader.backgroundColor = .clear
     parentSectionHeader.isUserInteractionEnabled = false
     parentHost.addSubview(parentSectionHeader)
     parentSectionLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -145,22 +160,23 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     parentSectionLabel.accessibilityTraits = .header
     parentSectionHeader.addSubview(parentSectionLabel)
     parentDivider.translatesAutoresizingMaskIntoConstraints = false
-    parentDivider.backgroundColor = .tertiarySystemFill
+    parentDivider.backgroundColor = .separator
     parentDivider.isUserInteractionEnabled = false
     parentHost.addSubview(parentDivider)
 
-    // ROUND2 U2：父楼描边 = 上下 1px 发丝线（层级靠「色阶 + 线」，不再给父楼加卡片/圆角，
-    // 保持与子回复同一 16pt 内容列，不产生第二次水平缩进）。
+    // 父楼不再做「描边」：顶栏与计数条上方只保留 1px 结构槽位（颜色 clear，不画线），
+    // 保持与子回复同一 16pt 内容列、不产生水平缩进；底部 1px 由 parentDivider 承担。
     let hairline = TiebaPostRowLayout.hairline(view.traitCollection.displayScale)
     for line in [parentTopHairline, parentSectionHairline] {
       line.translatesAutoresizingMaskIntoConstraints = false
-      line.backgroundColor = .separator
+      // 不再画灰色分隔线（用户反馈灰色空白难看）：槽位留着，避免布局链改动。
+      line.backgroundColor = .clear
       line.isUserInteractionEnabled = false
       parentHost.addSubview(line)
     }
 
     let height = parentHost.heightAnchor.constraint(
-      equalToConstant: ParentHeaderMetrics.chromeHeight
+      equalToConstant: parentChromeHeight
     )
     // 父楼与下面的楼中楼共用同一条内容列：外边距 0，头像由行自己的 16pt 内白给。
     let leading = parentSurface.leadingAnchor.constraint(
@@ -183,7 +199,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       parentHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       parentHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       height,
-      // ROUND2 U2 父楼描边：顶部 1px（与状态栏/导航区分界）、父楼内容与计数条之间 1px。
+      // 父楼块结构性发丝线槽位：顶部 1px、父楼内容与计数条之间 1px（颜色 clear，不画线）。
       parentTopHairline.topAnchor.constraint(equalTo: parentHost.topAnchor),
       parentTopHairline.leadingAnchor.constraint(equalTo: parentHost.leadingAnchor),
       parentTopHairline.trailingAnchor.constraint(equalTo: parentHost.trailingAnchor),
@@ -196,7 +212,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         equalTo: parentHost.topAnchor,
         constant: ParentHeaderMetrics.topInset
       ),
-      // 高度口径：8pt 上留白 + 行高 + 32pt 计数条 + 6pt 色带，与 applyParentContext 一致。
+      // 高度口径：topInset 上留白 + 行高 + 32pt 计数条 + 1px 分界线，与 applyParentContext 一致。
       // 下链固定串到 host.bottom（父楼行高度由该链反推），不会像旧版那样被 Auto Layout
       // 解析成 0 高把父楼内容整块裁掉。
       parentSurface.bottomAnchor.constraint(equalTo: parentSectionHeader.topAnchor),
@@ -217,7 +233,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       parentDivider.topAnchor.constraint(equalTo: parentSectionHeader.bottomAnchor),
       parentDivider.leadingAnchor.constraint(equalTo: parentHost.leadingAnchor),
       parentDivider.trailingAnchor.constraint(equalTo: parentHost.trailingAnchor),
-      parentDivider.heightAnchor.constraint(equalToConstant: ParentHeaderMetrics.dividerHeight),
+      parentDivider.heightAnchor.constraint(equalToConstant: hairline),
       parentDivider.bottomAnchor.constraint(equalTo: parentHost.bottomAnchor),
       leading,
       trailing,
@@ -285,14 +301,14 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   /// 父楼摘要落地：`nil` = 没有父楼（藏宿主并把高度压到只剩固定 chrome）。
   ///
-  /// 高度 = 8(上留白) + 父楼行高 + 32(「全部 N 条回复」计数条) + 6(色带)，与
+  /// 高度 = topInset(上留白) + 父楼行高 + 32(「全部 N 条回复」计数条) + 1px(分界线)，与
   /// `installParentContext` 里的约束一一对应；只改约束常量、不重建视图，所以
   /// 点赞/主题切换/展开全文都不会重绑父楼行。
   private func applyParentContext(model: TiebaPostRowModel?) {
     parentModel = model
     guard let model else {
       parentHost.isHidden = true
-      parentHeightConstraint?.constant = ParentHeaderMetrics.chromeHeight
+      parentHeightConstraint?.constant = parentChromeHeight
       return
     }
     parentHost.isHidden = false
@@ -300,7 +316,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     // E6 32pt 吸顶计数条：条数优先取服务端的楼中楼总数，首包未回时退回已加载条数。
     let total = model.post.subPostNum > 0 ? model.post.subPostNum : subPosts.count
     parentSectionLabel.text = total > 0 ? "全部 \(total) 条回复" : "全部回复"
-    parentHeightConstraint?.constant = model.measuredHeight + ParentHeaderMetrics.chromeHeight
+    parentHeightConstraint?.constant = model.measuredHeight + parentChromeHeight
     // 高度变了要按新高度重新钳一次上移量：点赞/换字号/展开全文会让父楼长高，
     // 此时如果已经滚走，直接 isHidden=false 会把父楼"弹"回屏幕。
     applyParentHeaderOffset()
@@ -314,7 +330,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let expanded = model.expandedContext()
     parentModel = expanded
     parentRow.apply(model: expanded)
-    parentHeightConstraint?.constant = expanded.measuredHeight + ParentHeaderMetrics.chromeHeight
+    parentHeightConstraint?.constant = expanded.measuredHeight + parentChromeHeight
     applyParentHeaderOffset()
     // 列表顶部让位的高度必须跟着长高：不重算 contentInset，子回复会被展开的父楼盖住。
     applyInsets()
@@ -343,9 +359,19 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
+  /// 转场动画中或视图已离屏时只挂起，等 `viewDidAppear` 再整表刷新：转场帧里改背景色 /
+  /// 重建行视图会闪一下（退出楼中楼的观感问题），而离屏时刷新本来也没人看。
   func screenThemeDidChange() {
+    guard view.window != nil, transitionCoordinator == nil else {
+      pendingThemeRepublish = true
+      return
+    }
+    applyPaletteAndRepublish()
+  }
+
+  /// 主题落地：重刷自绘色 + 重建父楼/子回复模型（父楼在 list 之外，只换 label 颜色不够）。
+  private func applyPaletteAndRepublish() {
     applyPalette()
-    // 父楼在 list 之外，主题变化需要重建它的富文本/媒体配色，而不只是换 label 颜色。
     parentModel = nil
     // 宽度闸门与"宽度未就位就暂存"都归 driver，这里只判"已经发布过一页"。
     if pageKey.isEmpty == false {
@@ -353,16 +379,23 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
   }
 
+  /// 转场期间积压的主题刷新在动画结束后补一次（只补最后状态，不排队）。
+  private func flushPendingThemeRepublishIfNeeded() {
+    guard pendingThemeRepublish else { return }
+    pendingThemeRepublish = false
+    applyPaletteAndRepublish()
+  }
+
   override func applyPalette() {
     super.applyPalette()
-    // E6 轻分层：父楼宿主比列表低一档（secondarySystemBackground），子回复仍是白底
-    // conversation；计数条回白底、底部 6pt 色带用极浅系统填充，层级不靠重阴影。
+    // 页面画布 = 扁平列表的 pageBackground（= .systemBackground），父楼宿主铺同一张
+    // 不透明底、计数条 clear：不再用 secondarySystemBackground / tertiarySystemFill 做色阶分层。
     view.backgroundColor = .systemBackground
     list.backgroundColor = .clear
-    parentHost.backgroundColor = .secondarySystemBackground
-    parentSectionHeader.backgroundColor = .systemBackground
+    parentHost.backgroundColor = .systemBackground
+    parentSectionHeader.backgroundColor = .clear
     parentSectionLabel.textColor = .secondaryLabel
-    parentDivider.backgroundColor = .tertiarySystemFill
+    parentDivider.backgroundColor = .separator
     parentSurface.backgroundColor = .clear
     parentSurface.layer.cornerRadius = 0
     parentSurface.layer.borderWidth = 0
@@ -408,6 +441,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       self?.updateParentHeaderOffset(scrollView)
     }
     reload()
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    // 转场期间挂起的主题刷新在这里落地：此时 push/pop 动画已结束，刷新不会闪转场帧。
+    flushPendingThemeRepublishIfNeeded()
   }
 
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
