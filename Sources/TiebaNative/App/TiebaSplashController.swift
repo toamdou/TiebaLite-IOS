@@ -1,24 +1,23 @@
-// 启动画面控制——替代 expo-splash-screen。
+// 启动画面控制——替代旧实现的 splash 屏控制。
 //
-// 机制选择：expo 的方案是把 storyboard 的 view 挂到 RN root view 的
-// loadingView 上（依赖 RCTSurfaceHostingProxyRootView 的内部字段，expo 自己的
-// 源码注释都写明"新架构下 customizeRootView 的 cast 不再可靠"）。这里改用
-// 独立的全屏子 VC：把 SplashScreen.storyboard 的初始 VC 作为 child 盖在导航壳
-// 根 VC 上，hide 时淡出移除——与 RN 版本/内部结构完全解耦。
+// 机制选择：旧方案是把 storyboard 的 view 挂到旧根容器的 loadingView 上
+//（依赖其内部字段，旧方案的源码注释也写明这类 cast 不可靠）。这里改用独立的
+// 全屏子 VC：把 SplashScreen.storyboard 的初始 VC 作为 child 盖在导航壳根 VC 上，
+// hide 时淡出移除——与旧实现的内部结构完全解耦。
 //
-// storyboard 本体仍是 ios/tiebalite/SplashScreen.storyboard（launchScreen=YES），
+// storyboard 本体仍是 TiebaLite/SplashScreen.storyboard（launchScreen=YES），
 // 其中的 named color / image asset 按系统亮暗自动取图，深浅色启动不闪白。
 //
-// 时序：preventAutoHide 由 JS 在 bundle 求值期调用（早于首帧提交），因此
+// 时序：preventAutoHide 由原生启动流程调用（早于首帧提交），因此
 // "系统撤掉 launch storyboard"的那一帧里我们的 splash 已经盖在 window 上，
-// 不会露出中间内容帧。若 JS 从未调 hide（bundle 崩溃），splash 会一直盖着——
-// 与 expo preventAutoHide 的语义一致，不做超时自动撤销（会把崩溃伪装成正常）。
+// 不会露出中间内容帧。若从未调 hide（启动流程崩溃），splash 会一直盖着——
+// 与旧实现阻止自动隐藏的语义一致，不做超时自动撤销（会把崩溃伪装成正常）。
 //
 // ------------------------------------------------------------
 // 本次接线（task-12，落地说明见 docs/uikit-migration/22-接线-viewport.md）：
 //   1) 淡出仍走系统 UIView.animate（判据③：系统接口更优就别动；本处不需要可中断/可拖拽）。
 //   2) 并发：原来靠 @unchecked Sendable 把线程安全交给"约定"（入口先查 isMainThread 再 hop）。
-//      本类是单例、会被 JS 桥从任意线程调，所以可变状态收进 TiebaMutex<State>（TiebaMutex shim：iOS 18 的 Synchronization.Mutex 在 iOS 17 不可用，见 Core/TiebaMutex.swift），
+//      本类是单例、会被任意线程调用，所以可变状态收进 TiebaMutex<State>（TiebaMutex shim：iOS 18 的 Synchronization.Mutex 在 iOS 17 不可用，见 Core/TiebaMutex.swift），
 //      类型改成真 Sendable —— 没有 nonisolated(unsafe) / @unchecked Sendable / assumeIsolated。
 //      视图操作仍然只在主线程做：入口的 isMainThread 检查与 hop 原样保留。
 // ============================================================
@@ -30,7 +29,7 @@ final class TiebaSplashController: Sendable {
   private static let log = Logger(subsystem: "com.tiebalite.app", category: "splash")
 
   /// 可变状态（见文件头改动 2）。三个字段都在锁里读写：
-  ///   fade / duration ← JS setOptions 下发（任意线程）
+  ///   fade / duration ← setOptions 下发（任意线程）
   ///   splashViewController ← preventAutoHide/hide 里挂上与摘下的那个覆盖 VC（只在主线程动）
   private struct State {
     var fade = true
@@ -43,15 +42,15 @@ final class TiebaSplashController: Sendable {
   private init() {}
 
   func setOptions(fade: Bool, durationMs: Double) {
-    // 淡出参数（duration 毫秒口径与 JS setOptions({duration}) 一致）。
-    // 默认 280ms 与本仓原 SplashScreen.setOptions 的下发值一致。
+    // 淡出参数（duration 毫秒口径与旧实现参数下发一致）。
+    // 默认 280ms 与旧实现的下发值一致。
     state.withLock {
       $0.fade = fade
       $0.duration = max(0, durationMs / 1000)
     }
   }
 
-  /// 挂上 splash（幂等）。JS 的 preventAutoHideAsync 走这里。
+  /// 挂上 splash（幂等）。旧实现的阻止自动隐藏调用走这里。
   func preventAutoHide() {
     guard Thread.isMainThread else {
       DispatchQueue.main.async { self.preventAutoHide() }
@@ -59,7 +58,7 @@ final class TiebaSplashController: Sendable {
     }
     guard state.withLock({ $0.splashViewController }) == nil else { return }
     guard let host = Self.rootViewController() else {
-      // JS 调 preventAutoHide 时导航壳必已 install，走到这里说明启动顺序被改坏。
+      // 调 preventAutoHide 时导航壳必已 install，走到这里说明启动顺序被改坏。
       // 记日志而不是静默：splash 不生效表现为用户可见的启动闪烁。
       Self.log.error("no root view controller yet; splash not attached")
       return
@@ -76,7 +75,7 @@ final class TiebaSplashController: Sendable {
     state.withLock { $0.splashViewController = splash }
   }
 
-  /// 淡出并移除（幂等）。JS 的 hideAsync 走这里；preventAutoHide 未调用时是
+  /// 淡出并移除（幂等）。旧实现的隐藏调用走这里；preventAutoHide 未调用时是
   /// no-op（此时由系统 launch storyboard 自己管显隐，不应凭空造一个 splash）。
   func hide() {
     guard Thread.isMainThread else {
@@ -121,8 +120,8 @@ final class TiebaSplashController: Sendable {
     return nil
   }
 
-  /// storyboard 名与 expo 同款查找：Info.plist 的 UILaunchStoryboardName，
-  /// 缺省 "SplashScreen"（本仓 ios/tiebalite/SplashScreen.storyboard）。
+  /// storyboard 名沿用旧实现的查找方式：Info.plist 的 UILaunchStoryboardName，
+  /// 缺省 "SplashScreen"（本仓 TiebaLite/SplashScreen.storyboard）。
   private static func makeSplashViewController() -> UIViewController? {
     let name = Bundle.main.object(forInfoDictionaryKey: "UILaunchStoryboardName") as? String
       ?? "SplashScreen"

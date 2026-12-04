@@ -18,6 +18,10 @@ import UIKit
 public protocol TiebaNativeScreen: UIViewController {
   /// 本屏标题。nil = 用路由表里的标题。
   var screenTitle: String? { get }
+  /// 本屏是否要系统大标题（根栈已统一打开 navigationBar.prefersLargeTitles）。
+  /// 只有 tab 根屏（关注 / 动态 / 消息 / 我的）声明 true：一进屏展开大标题、
+  /// 上滑收成小标题；压栈子页保持默认 false，走系统小标题 + 返回箭头。
+  var screenPrefersLargeTitle: Bool { get }
   /// nil = 跟随导航壳的全局默认（TiebaNavigator.defaultStatusBarStyle）。
   var preferredScreenStatusBarStyle: UIStatusBarStyle? { get }
   /// 本屏自绘的右侧栏按钮（nil = 无）。宿主落到自己的 navigationItem 上；
@@ -42,6 +46,7 @@ public protocol TiebaNativeScreen: UIViewController {
 
 public extension TiebaNativeScreen {
   var screenTitle: String? { nil }
+  var screenPrefersLargeTitle: Bool { false }
   var preferredScreenStatusBarStyle: UIStatusBarStyle? { nil }
   var screenRightBarItems: [UIBarButtonItem]? { nil }
   var screenLeftBarItems: [UIBarButtonItem]? { nil }
@@ -60,38 +65,38 @@ public extension TiebaNativeScreen {
 public enum TiebaNativeRouteTable {
   public static func make(_ route: TiebaRoute) -> UIViewController {
     switch route {
-    // 找不到页面（原 src/app/+not-found.tsx）：纯静态屏，无 store、无网络、不渲染参数。
+    // 找不到页面：纯静态屏，无共享状态、无网络、不渲染参数。
     case .notFound:
       return TiebaNotFoundViewController()
-    // 关于（原 src/app/settings/about.tsx）：表单 + 原生更新检查 + 结果弹窗
-    //（页面局部状态，不读共享 store；仅从原生 KV 现读 lightTheme/darkTheme）。
+    // 关于：表单 + 原生更新检查 + 结果弹窗
+    //（页面局部状态，不读共享状态；仅从原生 KV 现读 lightTheme/darkTheme）。
     case .settingsAbout:
       return TiebaAboutViewController()
-    // 内置浏览器（原 src/app/webview.tsx）：工具栏 + WKWebView；url/title
-    // 是类型化参数（原生解析，JS 侧不参与）。
+    // 内置浏览器：工具栏 + WKWebView；url/title
+    // 是类型化参数（原生直接解析）。
     case .webview(let url, let title):
       return TiebaWebViewController(url: url, title: title)
-    // 吧页（原 src/app/forum/[name].tsx）：frsPage proto + 关注/签到，滚动头 =
+    // 吧页：frsPage proto + 关注/签到，滚动头 =
     // 吧名片/分段/排序/分类行。
     case .forum(let name, let forumId):
       return TiebaForumViewController(name: name, forumId: forumId)
-    // 吧三页（原 src/app/forum/[name]/{detail,rules,bawu}.tsx）：数据走 TiebaForumAPI。
+    // 吧三页：数据走 TiebaForumAPI。
     case .forumDetail(let name, let forumId):
       return TiebaForumDetailViewController(name: name, forumId: forumId)
     case .forumRules(let name, let forumId):
       return TiebaForumRulesViewController(name: name, forumId: forumId)
     case .forumBawu(let name, let forumId):
       return TiebaBawuTeamViewController(name: name, forumId: forumId)
-    // 吧成员（原 src/app/forum/[name]/members.tsx）：proto 会员信息 + web 兜底/排行。
+    // 吧成员：proto 会员信息 + web 兜底/排行。
     case .forumMembers(let name, let forumId):
       return TiebaForumMembersViewController(name: name, forumId: forumId)
-    // 帖子详情（原 src/app/thread/[id].tsx）：pbPage 数据 + post 行列表（主贴卡 +
+    // 帖子详情：pbPage 数据 + post 行列表（主贴卡 +
     // 回复工具栏 = 第 0 行）；浮动胶囊/更多 sheet/跳页/点赞收藏删除全原生。
     case .thread(let id, let postId, let seeLz, let fromFavorites):
       return TiebaThreadViewController(
         threadId: id, postId: postId, seeLz: seeLz, fromFavorites: fromFavorites
       )
-    // 楼中楼（原 src/app/thread/[id]/subposts.tsx）：pbFloor 数据 + post 行列表
+    // 楼中楼：pbFloor 数据 + post 行列表
     //（父楼 = 第 0 行）；点赞/删除/查看器/分页全在原生。
     case .subposts(let threadId, let postId, let forumId, let floor, let threadAuthorId, let forumName, let threadTitle):
       return TiebaSubpostsViewController(
@@ -103,25 +108,25 @@ public enum TiebaNativeRouteTable {
         forumName: forumName,
         threadTitle: threadTitle
       )
-    // 帖子「更多」sheet（原 src/app/thread/[id]/more.tsx）：行来自路由参数；
+    // 帖子「更多」sheet：行来自路由参数；
     // 动作经 TiebaThreadMoreSignal 交给帖子页（见该文件）。
     case .threadMore(let id, let canDelete, let seeLz, let sort):
       return TiebaThreadMoreViewController(
         threadId: id, canDelete: canDelete, seeLz: seeLz, sort: sort
       )
-    // 登录（原 src/app/login.tsx）：通行证 WKWebView + Cookie 提取 + 原生会话激活。
+    // 登录：通行证 WKWebView + Cookie 提取 + 原生会话激活。
     case .login:
       return TiebaLoginViewController()
-    // 账号管理（原 src/app/settings/account.tsx）：账号列表/切换/移除 + 退出登录。
+    // 账号管理：账号列表/切换/移除 + 退出登录。
     case .account:
       return TiebaAccountViewController()
-    // 编辑资料（原 src/app/settings/edit-profile.tsx）：头像上传 + 昵称/性别/简介。
+    // 编辑资料：头像上传 + 昵称/性别/简介。
     case .editProfile:
       return TiebaEditProfileViewController()
-    // 屏蔽设置（原 src/app/settings/block.tsx）：本地屏蔽项读写原生 KV。
+    // 屏蔽设置：本地屏蔽项读写原生 KV。
     case .blockSettings:
       return TiebaBlockSettingsViewController()
-    // 设置群（原 src/app/settings/{index,theme,habit,haptics,image,oksign,more}.tsx）：
+    // 设置群：
     // 分组列表 = TiebaFormListView，偏好读写全原生（TiebaPreferences）。
     case .settings:
       return TiebaSettingsViewController()
@@ -137,36 +142,36 @@ public enum TiebaNativeRouteTable {
       return TiebaOKSignViewController()
     case .settingsMore:
       return TiebaMoreSettingsViewController()
-    // 话题详情（原 src/app/topic/[id].tsx）：feed 行 + 滚动页头，数据走 TiebaTopicAPI。
+    // 话题详情：feed 行 + 滚动页头，数据走 TiebaTopicAPI。
     case .topic(let id, let name):
       return TiebaTopicViewController(topicId: id, name: name)
-    // 关注 tab 根屏（原 src/app/(tabs)/index.tsx）：顶栏 + 最近访问 + 关注吧列表。
+    // 关注 tab 根屏：顶栏 + 最近访问 + 关注吧列表。
     case .index:
       return TiebaHomeViewController()
-    // 消息 tab 根屏（原 src/app/(tabs)/notifications.tsx）：三段消息列表 + 未读计数。
+    // 消息 tab 根屏：三段消息列表 + 未读计数。
     // 深链的 initialTab 不入构造：由导航壳转交已常驻的根屏（receiveInitialTab）。
     case .notifications:
       return TiebaNotificationsViewController()
-    // 我的 tab 根屏（原 src/app/(tabs)/profile.tsx）：用户卡片 + 设置表单。
+    // 我的 tab 根屏：用户卡片 + 设置表单。
     case .profile:
       return TiebaMyViewController()
-    // 发现 tab 根屏（原 src/app/(tabs)/explore.tsx）：分段 + 推荐/关注/热榜三段。
+    // 发现 tab 根屏：分段 + 推荐/关注/热榜三段。
     case .explore:
       return TiebaExploreViewController()
-    // 搜索（原 src/app/search/index.tsx）：系统搜索栏 + 贴吧人三桶 + 历史。
+    // 搜索：系统搜索栏 + 贴吧人三桶 + 历史。
     case .search(let keyword):
       return TiebaSearchViewController(initialKeyword: keyword)
-    // 吧内搜索（原 src/app/forum/[name]/search.tsx）：排序/筛选 + 吧维度历史。
+    // 吧内搜索：排序/筛选 + 吧维度历史。
     case .forumSearch(let name, let forumId):
       return TiebaForumSearchViewController(name: name, forumId: forumId)
-    // 用户主页（原 src/app/user/[uid].tsx）：资料卡滚动头 + 贴子/回复/关注的吧
+    // 用户主页：资料卡滚动头 + 贴子/回复/关注的吧
     // 三段 + 粉丝关注 sheet。
     case .user(let uid, let tab):
       return TiebaUserProfileViewController(uid: uid, tab: tab ?? "")
-    // 浏览记录（原 src/app/history.tsx）：visit_history 表 + 日期分组信息流卡片。
+    // 浏览记录：visit_history 表 + 日期分组信息流卡片。
     case .history(let tab):
       return TiebaHistoryViewController(tab: tab ?? "")
-    // 我的收藏（原 src/app/threadstore.tsx）：store_list + 本地图片快照 + 取消收藏。
+    // 我的收藏：store_list + 本地图片快照 + 取消收藏。
     case .threadstore:
       return TiebaThreadStoreViewController()
     }

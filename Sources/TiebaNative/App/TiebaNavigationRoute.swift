@@ -1,6 +1,6 @@
 import Foundation
 
-// 原生路由表（替 expo-router 的文件路由）。
+// 原生路由表（替代旧实现的文件路由）。
 //
 // 名字仍是「文件路径即路由名」——"thread/[id]"、"settings/about"，方括号段是
 // 参数占位。这张表只解决两件事：
@@ -10,7 +10,7 @@ import Foundation
 // ⚠️ 本文件**不构造 VC**：页面构造只有 TiebaNativeRouteTable 一条路径，解析器
 // 只产出类型化路由再交给它——两套构造逻辑必然漂移。
 
-/// 呈现方式。login 与 thread/[id]/more 在 expo-router 时代是 formSheet，
+/// 呈现方式。login 与 thread/[id]/more 在旧实现里是 formSheet，
 /// 其余一律压栈。
 public enum TiebaRoutePresentation: Equatable {
   case push
@@ -42,7 +42,7 @@ public struct TiebaRouteEntry {
 }
 
 public enum TiebaRouteTable {
-  /// tab 根屏（顺序 = 底栏顺序，与 NativeTabs.Trigger 的声明顺序一致）。
+  /// tab 根屏（顺序 = 底栏顺序，与底栏 tab 声明顺序一致）。
   /// 名字由 TiebaRoute.name 提供，不再另抄一份字符串。
   public static let tabRoots: [TiebaRoute] = [
     .index, .explore, .notifications(initialTab: nil), .profile,
@@ -92,8 +92,8 @@ public enum TiebaRouteTable {
     // settings/logs 已随页面删除：数据源 modules/tieba-system 从未编进 App。
     entry("settings/about", title: "关于"),
 
-    // ── 上推表单（原 expo-router 的 presentation: 'formSheet'）──
-    // login 与「更多」在 _layout.tsx 里声明了 formSheet；更多那张固定三档
+    // ── 上推表单（旧实现的 presentation: 'formSheet'）──
+    // login 与「更多」在旧路由表里声明了 formSheet；更多那张固定三档
     // detents + 贴底可拖拽（fitToContents 会不贴底、不可拉伸，用户实测过）。
     // 登录是整页 WKWebView：半屏（0.5）放不下百度通行证页面，且下方会露出底下的
     // 界面（用户实证"窗口不够大 / 最下面透明"）。用近全高（1.0 → .large）。
@@ -131,7 +131,7 @@ public enum TiebaRouteTable {
   /// 「字面段最多」的那个（比如 /forum/x/bawu 必须命中 forum/[name]/bawu 而
   /// 不是 forum/[name]）。
   ///
-  /// 两条与 expo-router 对齐的规范化（否则老链接/深链会落 +not-found）：
+  /// 两条与旧实现对齐的规范化（否则老链接/深链会落 not-found）：
   ///   - `/` 与空串 = tab 0 根屏（'index'）
   ///   - 末段缺省 = index：`/settings` → `settings/index`、`/search` → `search/index`
   public static func parse(path rawPath: String) -> TiebaRoute? {

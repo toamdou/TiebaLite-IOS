@@ -25,7 +25,7 @@ public final class TiebaAppBootstrap {
   private var started = false
   /// 系统外观变化 → 跟随模式下重刷主题（iOS 17 registerForTraitChanges）。
   private var traitRegistration: UITraitChangeRegistration?
-  /// 自动检测更新：同会话只跑一次（原 JS 的 lastCheckedAt 内存节流同义）。
+  /// 自动检测更新：同会话只跑一次（与旧实现的内存节流同义）。
   private var autoUpdateChecked = false
 
   private init() {}
@@ -182,7 +182,7 @@ public final class TiebaAppBootstrap {
     )
     TiebaSettingsForm.applyTheme(dark: dark, accentHex: accent)
     // 跟随模式必须下发 nil：具体值会锁死窗口 trait，系统切换不再生效
-    // （原 ThemeContext 的 Appearance.setColorScheme('unspecified') 同判据）。
+    // （与旧实现"清空外观覆盖"的判据相同）。
     // ⚠️ 这是**全应用唯一的深浅决策点**（连同设置页 applyChrome 的同一条）：
     // 落点是窗口级 override（TiebaChrome.setChromeDarkMode 同步写），栏/底栏/
     // 宿主/表单都不再各自写 override，随窗口继承。
@@ -222,7 +222,7 @@ public final class TiebaAppBootstrap {
     )
   }
 
-  /// 启动图：原生挂载（幂等）后延一帧淡出。原 JS 在 bundle 求值期 prevent、
+  /// 启动图：原生挂载（幂等）后延一帧淡出。旧实现在启动流程开始时 prevent、
   /// 首帧 hide；这里 prevent 更早，hide 让出一次主队列（makeKeyAndVisible 已返回）。
   private func startSplash() {
     TiebaSplashController.shared.setOptions(fade: true, durationMs: 280)
@@ -243,7 +243,7 @@ public final class TiebaAppBootstrap {
   }
 
   private func installMemoryWarningObserver() {
-    // 内存告警 → 清图片缓存（原 JS 经 tieba-system 事件转一手，现直接观察系统通知）。
+    // 内存告警 → 清图片缓存（旧实现经自定义事件转一手，现直接观察系统通知）。
     // 改前症状：告警只清 Nuke，行内文字位图缓存（TiebaFeedRowTextCanvas，整表上限 24MB）
     // 一个字节都不放，告警后仍常驻，且它唯一的作废入口 invalidateCache() 只有换外观档才走到。
     // 改后行为：告警同时作废整表（画布下次布局按需重烘），与 Nuke 一同把峰值还给系统。
@@ -279,9 +279,6 @@ public final class TiebaAppBootstrap {
     // [P1 冷启 I/O] 图片缓存上限挪到这里：缩容档会同步 sweep 整个磁盘缓存目录，
     // 放在首帧主线程上就是一次可感知的启动卡顿（B 队容器线程上进行，主线程零成本）。
     applyCacheLimits()
-    // 描述符解析最先完成：注册表契约是"先于任何请求建表"，本段在首帧前发起，
-    // 任何页面请求都排在首帧 + 网络 RTT 之后，远慢于一次本地解析。
-    TiebaProtoRegistry.shared.loadBundled()
     // 旧 TiebaImageIO 磁盘目录一次性清扫（可能上百 MB，放后台不卡首帧）。
     Task.detached(priority: .utility) {
       TiebaNuke.removeLegacyImageCacheDirectory()
@@ -328,7 +325,7 @@ public final class TiebaAppBootstrap {
     URLCache.shared.removeAllCachedResponses()
   }
 
-  /// 冷启动重排自动签到（原 JS ensureAutoSignScheduled）：BGTask 请求不保证跨启动
+  /// 冷启动重排自动签到（旧实现的自动签到排期）：BGTask 请求不保证跨启动
   /// 存活，偏好里开着就重新提交一次（registerAutoSign 内部按 identifier 覆盖）。
   private nonisolated static func scheduleAutoSign() {
     guard TiebaPreferences.bool("autoSign", default: false) else { return }
@@ -345,7 +342,7 @@ public final class TiebaAppBootstrap {
     }
   }
 
-  /// 抢救残留的签到 Live Activity（进程被杀后灵动岛会一直挂着）——原 JS
+  /// 抢救残留的签到 Live Activity（进程被杀后灵动岛会一直挂着）——旧实现
   /// recoverStaleSignLiveActivities，含清掉持久化的 activity id。
   private nonisolated static func recoverLiveActivities() async {
     try? TiebaKvStore.shared.remove(key: "tiebalite_sign_live_activity_id")
@@ -361,7 +358,7 @@ public final class TiebaAppBootstrap {
     await TiebaLiveActivityManager.shared.endAll(state: state, dismissalPolicy: .immediate)
   }
 
-  /// 通知权限 + 原生后台同步注册（原 JS setupNotifications）。
+  /// 通知权限 + 原生后台同步注册（旧实现的通知注册）。
   private nonisolated static func setupNotifications() async {
     // 无头 UI 冒烟/截图环境：系统权限弹窗会独占模拟器窗口，导致 autopilot 无法截图。
     // 只由显式 launch env 触发，生产构建与正常调试路径完全不变。
@@ -370,7 +367,7 @@ public final class TiebaAppBootstrap {
     var status = await center.permissionStatus()
     if status == .notDetermined { status = await center.requestPermission() }
     guard TiebaForegroundNotifier.allowsDelivery(status) else {
-      // 未授权 = 后台拉取无意义（与 JS 同语义：拒绝就撤销注册）。
+      // 未授权 = 后台拉取无意义（与旧实现同语义：拒绝就撤销注册）。
       TiebaBackgroundSync.shared.cancelNotificationSync()
       return
     }
@@ -384,7 +381,7 @@ public final class TiebaAppBootstrap {
   }
 
   /// 自动检测更新（设置开关，默认开）：同会话一次，静默失败。
-  /// 结果落在 TiebaUpdateService，「关于」页读同一份状态（原 updateStore 同义）。
+  /// 结果落在 TiebaUpdateService，「关于」页读同一份状态（与旧实现同义）。
   private func maybeAutoCheckUpdate() {
     guard !autoUpdateChecked else { return }
     autoUpdateChecked = true

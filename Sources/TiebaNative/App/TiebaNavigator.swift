@@ -3,7 +3,7 @@ import NukeExtensions
 import UIKit
 
 // 导航协调器：把类型化路由（TiebaRoute）翻译成 UIKit 的压栈/切 tab/上推，
-// 原 expo-router 的 router.push/back/replace 语义在这里。
+// 旧实现的 push/back/replace 语义在这里，全部由原生导航栈执行。
 //
 // 状态只有一份：当前 tab 那条栈的 viewControllers 就是当前导航栈，tabBar 就是底栏。
 //
@@ -14,8 +14,8 @@ import UIKit
 // 唯一的下层入口 TiebaAppHooks.Routing 是 @Sendable 闭包：其中的实现用
 // `onMain` 跳板进主线程（离线回调也能安全调用），不再有 assumeIsolated。
 
-/// 底栏重复点击的**原生**受理面：tab 根屏已是原生 VC 时（不再有 JS 侧
-/// TAB_RESELECT 订阅），由壳直接回调，语义与 JS 的 tabReselect 分发一致。
+/// 底栏重复点击的**原生**受理面：tab 根屏已是原生 VC 时（不再有旧实现的
+/// 跨层重选通知），由壳直接回调，语义与旧实现的 tab 重选分发一致。
 @MainActor
 protocol TiebaTabReselectable: UIViewController {
   func tabReselected()
@@ -143,7 +143,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
 
     let tab = TiebaMainTabBarController()
     tab.onReselect = { [weak self] idx in
-      // 原生 tab 根屏直接受理（JS 侧 TAB_RESELECT 订阅在页面原生化后消失）。
+      // 原生 tab 根屏直接受理（旧实现的跨层重选通知在页面原生化后消失）。
       // onReselect 是 @MainActor 闭包（TiebaNavigationShell.swift），这里本就是主 actor 上下文，
       // 所以直接访问 @MainActor 的宿主/页面即可 —— 原来的 MainActor.assumeIsolated 是多余的绕过标注。
       guard let self else { return }
@@ -252,7 +252,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     TiebaChromeTheme.current = theme
     tabBar?.applyTheme(theme)
     // 栏按钮色用 navTint 而不是 tint：默认主题下底栏选中是主色、返回箭头是
-    // colors.text，两者本来就不是一个颜色（原 headerTint 的语义）。
+    // text 色，两者本来就不是一个颜色（旧实现标题栏着色的语义）。
     for nav in tabNavs.values {
       nav.navigationBar.tintColor = theme.navTint
       nav.view.backgroundColor = theme.background
@@ -292,7 +292,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     tabBar?.setBadge(text.isEmpty ? nil : text, routeIndex: index)
   }
 
-  /// 四个 tab 的图标/标签（与 NativeTabs.Trigger 的声明一致：systemImage 的
+  /// 四个 tab 的图标/标签（与底栏 tab 声明一致：systemImage 的
   /// 未选中/选中变体、10pt 半粗标签）。
   private static func tabSpec(index: Int) -> (normal: String, selected: String, title: String) {
     let spec: (normal: String, selected: String, title: String)
@@ -339,14 +339,14 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// 路由入口（类型化）。深链先经 TiebaRouteTable.parse 产出同一个类型，再走这里；
   /// 调用点与深链只有这一条构造/压栈路径。
   @discardableResult
-  /// H16：原 mode（push/replace/root）里 replace 全仓零调用、root 不可达（notifications 是
+  /// H16：旧的导航模式（push/replace/root）里 replace 全仓零调用、root 不可达（notifications 是
   /// tab 根屏，navigate 在 tab 分流就 return），却为不可达路径留了一处无防御下标
   /// targetNav.viewControllers[0]（栈空即崩）——整层已删，行为零变化。
   public func navigate(_ route: TiebaRoute) -> Bool {
     let entry = TiebaRouteTable.entry(named: route.name)
     if let tabIdx = entry?.tabIndex {
-      // tab 根屏：语义是"切到那个 tab"，不是压栈。expo-router 里
-      // router.push('/(tabs)/notifications') 同样只是切 tab。
+      // tab 根屏：语义是"切到那个 tab"，不是压栈。旧实现里
+      // 打开 tab 根屏的 push 同样只是切 tab。
       selectTab(tabIdx)
       // 深链参数（notifications/2 → 初始分段）交给已原生的根屏；未实现的根屏
       // 无接收方，参数照旧丢弃。本类已 @MainActor，navigate 的调用点都在主线程，
@@ -365,7 +365,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// 用户实测"进吧/进设置过渡很卡"，见 2026-10 审查 P0）。
   private func pushRoute(_ route: TiebaRoute) {
     guard let nav = currentNav else { return }
-    // 连点去重：同一路由 450ms 内只认一次（原 RN 侧靠 Pressable 的按压态挡，
+    // 连点去重：同一路由 450ms 内只认一次（旧实现靠按钮按压态挡，
     // 原生栏按钮没有那层，快速双击会压出两屏同样内容）。
     let sig = route.signature
     let now = CACurrentMediaTime()
@@ -450,7 +450,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     pruneHosts()
   }
 
-  /// 能否返回（router.canGoBack）。
+  /// 能否返回（对应旧实现的 canGoBack 语义）。
   public var canGoBack: Bool {
     guard let nav = activeNav else { return false }
     if nav.presentedViewController != nil { return true }
@@ -649,7 +649,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return true
   }
 
-  /// src/utils/index.ts 的 extractThreadId 原生版（H17：入参是 URLComponents 已解好的结构化字段，
+  /// 旧实现帖子 id 提取逻辑的原生版（H17：入参是 URLComponents 已解好的结构化字段，
   /// 不再拿 absoluteString 做未锚定子串匹配——理由见 open(url:) 的 H17 注释）。
   /// 安全审计 S8：tid 只可能是数字，原实现把 query/path 段原样拼进路由；统一过
   /// normalizedThreadId（纯数字 + 长度上限），非法值按"解析不出"处理。
@@ -817,8 +817,8 @@ extension TiebaNavigator: UINavigationControllerDelegate {
 
 // MARK: - 顶栏头像按钮
 
-/// 导航栏右侧的吧头像按钮（替 ThreadHeader / ForumAvatarWithHdr 的 React 节点）。
-/// 自带 App Store 风格按压高光（按下瞬间白色斜向扫光），与 HdrPressable 一致。
+/// 导航栏右侧的吧头像按钮（替代旧实现的帖子头/吧头像节点）。
+/// 自带 App Store 风格按压高光（按下瞬间白色斜向扫光），与旧实现的按压组件一致。
 final class TiebaBarAvatarButton: UIControl {
   var onTap: (() -> Void)?
   private let imageView = UIImageView()

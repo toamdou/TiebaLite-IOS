@@ -2,7 +2,7 @@ import UIKit
 
 // 原生导航壳：窗口根一条只做容器的 UINavigationController +
 // TiebaMainTabBarController（手机 = 底部 tab 栏，iPad = 可折叠侧边栏）+
-// 每屏一个宿主 VC。替掉 react-native-screens 的原生栈与 expo-router 的文件路由。
+// 每屏一个宿主 VC。替代旧实现的栈与文件路由。
 //
 // 结构：
 //   window.rootViewController = TiebaRootNavigationController  ← 容器栈，自身不压栈
@@ -22,7 +22,7 @@ import UIKit
 
 // MARK: - 根导航栈
 
-/// 根栈。导航栏形态与 expo-router 的 screenOptions 对齐：
+/// 根栈。导航栏形态与旧实现的 screenOptions 对齐：
 /// 透明栏底（内容从栏下滚过）、无分隔线、返回箭头只画 chevron 不带上一屏标题、
 /// 交互式返回手势常开、滚动边缘效果交给 TiebaNavBarChrome 统一管理。
 public final class TiebaRootNavigationController: UINavigationController {
@@ -35,6 +35,12 @@ public final class TiebaRootNavigationController: UINavigationController {
     )
     navigationBar.backIndicatorTransitionMaskImage = navigationBar.backIndicatorImage
     navigationBar.tintColor = .label
+    // iOS 27 大标题：根栈统一打开「大标题」能力开关（4 个 tab 栈 + 外壳栈 + sheet 栈
+    // 共用本类）。具体每屏展开还是收起由 navigationItem.largeTitleDisplayMode 决定：
+    // 根屏 .always / 子页 .never，落在宿主上（见 syncNativeScreenChrome）。
+    // 只开能力、不写任何 UINavigationBarAppearance，字号/材质/折叠动画全交给系统
+    // （Liquid Glass 自动渲染）。
+    navigationBar.prefersLargeTitles = true
     interactivePopGestureRecognizer?.isEnabled = true
     interactivePopGestureRecognizer?.delegate = self
     // 栏内按压判定（轻触觉）：挂载点即装好，不必等 chrome 重扫。
@@ -63,7 +69,7 @@ extension TiebaRootNavigationController: UIGestureRecognizerDelegate {
 
 // MARK: - 底栏
 
-/// 底栏容器。四个 tab 的图标/标签/顺序与 NativeTabs 声明一致；
+/// 底栏容器。四个 tab 的图标/标签/顺序与底栏 tab 声明一致；
 /// 配色跟随应用内主题（不是系统外观），否则"应用强制深色 + 系统浅色"
 /// 会出现亮色标签配深色内容页的脱节——机制是窗口级 override（见
 /// TiebaChrome.setChromeDarkMode），本控制器不再自己写。
@@ -288,11 +294,11 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     let selected = indexOfSelected
     if index == selected {
       // 重按已选中 tab（回顶/刷新由各 tab 根屏的 tabReselected 受理），档位
-      // 对齐原 JS handleTabReselect 的 'press'。
+      // 与旧实现的 tab 重选同一档位（'press'）。
       TiebaSceneHaptics.fire("press")
       onReselect?(index)
     } else {
-      // 换 tab：档位对齐原 JS 底栏按钮的 'segment'。程序化赋值 selectedTab
+      // 换 tab：档位对齐旧实现底栏按钮的 'segment'。程序化赋值 selectedTab
       // 不触发本回调，深链切 tab 不会误振。
       TiebaSceneHaptics.fire("segment")
     }
@@ -441,6 +447,11 @@ public final class TiebaRouteHostViewController: UIViewController {
   func syncNativeScreenChrome() {
     let child = nativeChild
     child.overrideUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
+    // 大标题姿态：根屏 .always / 子页 .never。压栈的是宿主，UINavigationController 只认
+    // 宿主的 navigationItem，所以姿态必须落在宿主上；不实现协议的宿主按子页（.never）
+    // 处理，避免压栈页把根屏的大标题带进转场。
+    navigationItem.largeTitleDisplayMode =
+      (child as? TiebaNativeScreen)?.screenPrefersLargeTitle == true ? .always : .never
     guard let screen = child as? TiebaNativeScreen else { return }
     // 屏声明优先；没声明时回落到路由表标题（如「我的」这类纯静态标题的根屏，
     // 页面里不必重复抄一份字符串）。
@@ -470,12 +481,12 @@ public final class TiebaRouteHostViewController: UIViewController {
   }
 
   public override var preferredStatusBarStyle: UIStatusBarStyle {
-    // 逐屏覆盖优先，否则用全局默认（由 JS 按"工具栏主色调 / 状态栏字色"
-    // 偏好算出后下发）。应用内主题 ≠ 系统外观，所以不能交给 UIKit 自己判。
+    // 逐屏覆盖优先，否则用全局默认（由原生按"工具栏主色调 / 状态栏字色"
+    // 偏好算出后注入）。应用内主题 ≠ 系统外观，所以不能交给 UIKit 自己判。
     statusBarStyleOverride ?? TiebaNavigator.shared.defaultStatusBarStyle
   }
 
-  /// 逐屏覆盖（JS 显式下发 statusBarStyle 时才有值）。
+  /// 逐屏覆盖（原生显式设置 statusBarStyle 时才有值）。
   var statusBarStyleOverride: UIStatusBarStyle? {
     didSet { setNeedsStatusBarAppearanceUpdate() }
   }

@@ -1,8 +1,8 @@
 import UIKit
 
-/// 「找不到页面」（原 `src/app/+not-found.tsx`）。
+/// 「找不到页面」。
 ///
-/// 第一个走 `TiebaNativeRouteTable` 的原生页面：纯 UIKit、零 Expo 依赖。
+/// 第一个走 `TiebaNativeRouteTable` 的原生页面：纯 UIKit、无第三方框架依赖。
 /// 页面本体就是这个类——过渡期由 TiebaRouteHostViewController 套一层壳，
 /// 终局那层壳删掉时它一行都不用改。
 ///
@@ -30,7 +30,7 @@ public final class TiebaNotFoundViewController: UIViewController, TiebaNativeScr
       TiebaSceneHaptics.fire("press")
       // ⚠️ 不能 replace('/')：原生路由表按路径段解析，'/' 没有对应条目，会再次
       // 落回本页（无限套娃）。显式切 tab 0——selectTab 先把栈收敛回根屏，本页
-      // 随即被 pop。（与旧页面 router.selectTab(0) 走的是同一条原生入口。）
+      // 随即被 pop。（与旧页面切 tab 0 走的是同一条原生入口。）
       TiebaNavigator.shared.selectTab(0)
     }
     contentUnavailableConfiguration = config

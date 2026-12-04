@@ -1,7 +1,7 @@
-// TiebaLinkOpener —— 链接打开（原 src/utils/linkOpener.ts 的 openLink 分支）
+// TiebaLinkOpener —— 链接打开（旧实现链接打开逻辑的原生版）
 //
-// 调用方：关于页的 5 个仓库按钮 / 吧规正文里的链接（openLink(url)）、
-// Release 相关按钮（openLink(url, false) = openExternal）。
+// 调用方：关于页的 5 个仓库按钮 / 吧规正文里的链接（open(url)）、
+// Release 相关按钮（openExternal(url)）。
 // 吧规链接会命中 tryTiebaInApp（贴吧站内链接直达）——这两个分支不是死代码。
 //
 // 行为对齐（逐条）：
@@ -9,19 +9,18 @@
 //     百度站外链接确认页 /mo/q/checkurl?url= 解包后直开真实目标；
 //   - useBuiltInBrowser 偏好从原生 KV 现读（缺省 true，与 DEFAULT_PREFERENCES 一致）；
 //   - 内置浏览器 = SFSafariViewController（TiebaInAppBrowser），controlsColor 用
-//     应用内主题主色——JS 那边是 getThemeColors(...).primary，与导航壳收到的
-//     themeTint 同源同值；
+//     应用内主题主色——与导航壳收到的 themeTint 同源同值；
 //   - 系统浏览器 = UIApplication.open(_:options:)（现代面）；打不开时弹 Alert（标题
-//     「无法打开链接」，正文是 URL 本身）——与 JS 的 `Alert.alert('无法打开链接', url)` 同形；
+//     「无法打开链接」，正文是 URL 本身）——与旧实现的提示框同形；
 //     安全审计 S2：该分支只放行 http/https（系统浏览器该有的协议），其余 scheme 走
 //     openExternalScheme 的显式策略（直开/确认/拒绝），不得原样交给 UIApplication；
-//   - 内置浏览器 present 失败时回落系统浏览器（JS 的 catch → Linking.openURL）。
+//   - 内置浏览器 present 失败时回落系统浏览器（旧实现捕获失败后同样回落）。
 import Darwin
 import UIKit
 
 @MainActor
 enum TiebaLinkOpener {
-  /// openLink(url)：站内直达 → 确认页解包 → 非 http(s) 走 scheme 策略 → 按「内置浏览器」偏好分流。
+  /// open(url)：站内直达 → 确认页解包 → 非 http(s) 走 scheme 策略 → 按「内置浏览器」偏好分流。
   static func open(_ urlString: String) {
     if openTiebaInApp(urlString) { return }
     if let target = checkURLRedirectTarget(urlString) {
@@ -44,8 +43,8 @@ enum TiebaLinkOpener {
     }
   }
 
-  /// 贴吧站内链接直达（原 tryTiebaInApp，2026-08-29 用户反馈）：帖子 /p/<tid> 与
-  /// 吧 /f?kw=<吧名> 命中时 router.push 站内页；短链无法静态还原，维持原行为。
+  /// 贴吧站内链接直达（旧实现的站内直达入口，2026-08-29 用户反馈）：帖子 /p/<tid> 与
+  /// 吧 /f?kw=<吧名> 命中时原生压栈站内页；短链无法静态还原，维持原行为。
   private static func openTiebaInApp(_ raw: String) -> Bool {
     guard let components = URLComponents(string: raw),
       let host = components.host?.lowercased(),
@@ -100,7 +99,7 @@ enum TiebaLinkOpener {
     return host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1
   }
 
-  /// openLink(url, false)：强制系统浏览器（Release 页面 / 弹窗里的「在浏览器中打开」）。
+  /// openExternal(url)：强制系统浏览器（Release 页面 / 弹窗里的「在浏览器中打开」）。
   /// 不预检 canOpenURL：SDK 已标记它废弃（UIApplication.h:98，"Prefer attempting to
   /// open URLs and handling any failures"），open 的 completion(false) 就是同一失败信号。
   static func openExternal(_ urlString: String) {
@@ -125,7 +124,7 @@ enum TiebaLinkOpener {
   /// 唤起任意 App 或系统动作。档位由 `tiebaExternalSchemeVerdict` 决定：
   ///   - 百度系自家 App 深链（tieba://、com.baidu.tieba://、百度 App）：直接打开；
   ///   - tel:/mailto:/常见三方 App 深链：先弹确认框展示真实 URL，用户点「打开」才唤起；
-  ///   - 其余 scheme：不打开（恢复旧包"点了没反应"的行为）。
+  ///   - 其余 scheme：不打开（恢复旧实现"点了没反应"的行为）。
   static func openExternalScheme(_ url: URL) {
     switch tiebaExternalSchemeVerdict(url) {
     case .open:
@@ -164,7 +163,7 @@ enum TiebaLinkOpener {
           readerMode: false
         )
       } catch {
-        // 旧 JS 的 catch 分支同样回落系统浏览器（再失败才提示）。
+        // 旧实现的 catch 分支同样回落系统浏览器（再失败才提示）。
         openExternal(urlString)
       }
     }
@@ -173,8 +172,8 @@ enum TiebaLinkOpener {
   private static func showCannotOpen(_ urlString: String) {
     guard let presenter = TiebaTopViewController.find() else { return }
     let alert = UIAlertController(title: "无法打开链接", message: urlString, preferredStyle: .alert)
-    // Alert.alert(title, message) 不给按钮时，RN 补的是本地化的 "OK"
-    //（RCTAlertManager.mm:96 的 RCTUIKitLocalizedString(@"OK")，中文环境显示「好」）。
+    // 提示框不给按钮时，系统补的是本地化的 "OK"
+    //（UIKit 的本地化字符串，中文环境显示「好」）。
     let okTitle = Bundle(for: UIApplication.self)
       .localizedString(forKey: "OK", value: nil, table: "Localizable")
     alert.addAction(UIAlertAction(title: okTitle, style: .default))

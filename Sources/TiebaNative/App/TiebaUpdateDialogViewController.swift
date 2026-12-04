@@ -1,11 +1,11 @@
 // TiebaUpdateDialogViewController —— 「检查更新」结果弹窗
-//（原 src/components/settings/UpdateDialog.tsx，随关于页一起原生化）
+//（随关于页一起原生化）
 //
 // 形态：`.overFullScreen` + `.crossDissolve` + 半透明遮罩（rgba(0,0,0,0.35)），
 // 卡片 = iOS 26 液态玻璃（UIGlassEffect）+ 圆角 20（连续
 // 曲率）+ 最大宽 420 / 最大高 78%——不再手绘不透明底与阴影。
 //
-// 内容与旧组件逐条同源（读数来自 TiebaUpdateService，即原 updateStore 的页面侧）：
+// 内容与旧实现逐条同源（读数来自 TiebaUpdateService）：
 //   title：checking → 正在检查更新… / error → 检查更新失败 / 无 release → 检查更新 /
 //          hasUpdate → 发现新版本 v{version} / 否则 已是最新版本 v{currentVersion}
 //   meta（done+release）：{最新|当前} v{x}[ · 发布于 yyyy-MM-dd]
@@ -14,7 +14,7 @@
 //   按钮：done+release →「在浏览器中打开」（主色底/白字）+「关闭」；
 //         其余只有「关闭」。
 //
-// ⚠️ 状态是**活的**：原弹窗订阅 zustand store，"检查中点两次"时它会从
+// ⚠️ 状态是**活的**：旧弹窗订阅共享状态，"检查中点两次"时它会从
 // 「正在检查更新…」自动变成结果。这里同样订阅 TiebaUpdateService（addObserver），
 // 在弹窗存续期间刷新内容。
 import UIKit
@@ -53,7 +53,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    // 遮罩：rgba(0,0,0,0.35)，点遮罩不关闭（旧 Modal 同样没有 backdrop onPress）。
+    // 遮罩：rgba(0,0,0,0.35)，点遮罩不关闭（旧弹窗同样没有遮罩点击关闭）。
     view.backgroundColor = UIColor.black.withAlphaComponent(0.35)
     setUpCard()
     reload()
@@ -66,7 +66,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    // 与 zustand 订阅同义：弹窗存续期间跟着服务状态走。
+    // 与旧实现的订阅同义：弹窗存续期间跟着服务状态走。
     observerToken = service.addObserver { [weak self] in self?.reload() }
     reload()
   }
@@ -81,7 +81,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    // width: '100%', maxWidth: 420（backdrop padding 24）。
+    // 卡片满宽，最大 420（遮罩左右各留 24）。
     cardWidthConstraint?.constant = min(420, view.bounds.width - 48)
   }
 
@@ -156,7 +156,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
       notesLabel.bottomAnchor.constraint(equalTo: notesScroll.contentLayoutGuide.bottomAnchor),
       notesLabel.widthAnchor.constraint(equalTo: notesScroll.frameLayoutGuide.widthAnchor),
 
-      // 按钮行右对齐（原 actions: flexDirection row + justifyContent flex-end）。
+      // 按钮行右对齐（旧实现的 actions 行：横向排列、主端对齐）。
       actionsStack.leadingAnchor.constraint(greaterThanOrEqualTo: actionsRow.leadingAnchor),
       actionsStack.trailingAnchor.constraint(equalTo: actionsRow.trailingAnchor),
       actionsStack.topAnchor.constraint(equalTo: actionsRow.topAnchor),
@@ -166,7 +166,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     cardWidthConstraint?.isActive = true
   }
 
-  /// 按钮形态：padding 16/9 + 胶囊圆角 + 14pt semibold（原 button/buttonText 样式）。
+  /// 按钮形态：padding 16/9 + 胶囊圆角 + 14pt semibold（旧实现的按钮 / 按钮文字样式）。
   /// 主色底/白字由刷新时按当前主题填（主题色不是常量）。
   private func configure(button: UIButton, title: String) {
     var config = UIButton.Configuration.plain()
@@ -233,7 +233,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     }
 
     openReleaseButton.isHidden = !(status == .done && release != nil)
-    // 主色跟随应用内主题（原 colors.primary / colors.text / colors.background）。
+    // 主色跟随应用内主题（旧实现的主色 / 文字色 / 背景色三元组）。
     openReleaseButton.configuration?.baseForegroundColor = .white
     openReleaseButton.configuration?.background.backgroundColor = theme.tint
     closeButton.configuration?.baseForegroundColor = .label
@@ -247,7 +247,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     lastStatus = status
   }
 
-  /// 原 UpdateDialog 的 title 计算（逐字）。
+  /// 旧实现的标题计算（逐字）。
   static func dialogTitle(
     status: TiebaUpdateStatus,
     release: TiebaReleaseInfo?,
@@ -260,12 +260,12 @@ final class TiebaUpdateDialogViewController: UIViewController {
     return hasUpdate ? "发现新版本 v\(release.version)" : "已是最新版本 v\(currentVersion)"
   }
 
-  // MARK: - 动作（两处都带 press 触觉，与旧组件的 HdrPressable 调用点一致）
+  // MARK: - 动作（两处都带 press 触觉，与旧实现的调用点一致）
 
   @objc private func openReleasePressed() {
     TiebaSceneHaptics.fire("press")
     guard let url = service.release?.url else { return }
-    // 原组件：openLink(release.url, false) → 强制系统浏览器。
+    // 旧实现：以强制系统浏览器方式打开 release 链接。
     TiebaLinkOpener.openExternal(url)
   }
 
