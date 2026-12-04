@@ -1,0 +1,549 @@
+// F-F · 吧内资料卡（user_forum_info）
+//
+// 入口：吧内有用户头像的场景（消息中心「收到的赞」行头像等）先弹本卡，展示该用户
+// 在「当前吧」的等级/经验/头衔；资料卡加载失败时降级为「直接进入主页」，不挡路。
+// 入口之外保留「进主页 / 拉黑 / 复制」三个动作（F-F 要求长按菜单替代后仍保留入口）。
+//
+// 数据：Core/Networking/TiebaUserCardAPI.userForumInfo(forumId:portrait:)（api1）。
+// 失败语义：网络/格式错误 → 错误态 + 降级按钮；portrait 为空 → 直接降级。
+import UIKit
+
+/// 打开用户主页时携带的「吧上下文」：只有带吧上下文的入口（如帖子页/收到的赞）
+/// 才知道用户属于哪个吧；主页据此可选展示吧内等级。
+struct TiebaForumLevelContext: Sendable, Equatable, Hashable {
+  let forumId: Int64
+  let forumName: String
+}
+
+/// 吧上下文与用户主页之间的窄桥：发起方 stash，主页 viewDidLoad 时 consume。
+///
+/// 为什么不塞进 TiebaRoute.user(uid:tab:)：路由是共享基础设施（非本任务写域），
+/// 且「吧上下文」只影响主页的**可选**展示，丢掉也不影响主页本身。
+@MainActor
+enum TiebaUserCardBridge {
+  private static var pending: (uid: String, context: TiebaForumLevelContext)?
+
+  /// 进主页前暂存吧上下文（uid 匹配才生效，避免串页）。
+  static func stashProfileContext(uid: String, context: TiebaForumLevelContext) {
+    pending = (uid: uid, context: context)
+  }
+
+  /// 用户主页读取后即清空：只对紧接的一次导航生效。
+  static func consumeProfileContext(matching uid: String) -> TiebaForumLevelContext? {
+    guard let pending, pending.uid == uid else { return nil }
+    self.pending = nil
+    return pending.context
+  }
+}
+
+final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
+  private let forumId: Int64
+  private let forumName: String
+  private let userUid: String
+  private let portrait: String
+
+  private let scrollView = UIScrollView()
+  private let contentStack = UIStackView()
+  private let stateView = TiebaStateContentView()
+  private let statusLabel = UILabel()
+
+  private let avatarView = TiebaForumAvatarView(size: 64)
+  private let nameLabel = UILabel()
+  private let subtitleLabel = UILabel()
+  private let roleLabel = UILabel()
+
+  private let levelCard = UIView()
+  private let levelValueLabel = UILabel()
+  private let levelTitleLabel = UILabel()
+  private let scoreLabel = UILabel()
+  private let progressView = UIProgressView(progressViewStyle: .default)
+
+  private lazy var statRow = TiebaStatColumnsRow(
+    valueFont: TiebaSimpleText.font(size: 17, weight: .semibold),
+    labelFont: TiebaSimpleText.font(size: 11, weight: .regular),
+    separator: .fixed(height: TiebaDesignSystem.Space.m)
+  )
+
+  private let primaryButton = UIButton(type: .system)
+  private let blockButton = UIButton(type: .system)
+  private let copyButton = UIButton(type: .system)
+
+  private var card: TiebaUserCardAPI.ForumUserCard?
+  private var isLoading = false
+  private var blocked = false
+  private var statusHideWorkItem: DispatchWorkItem?
+
+  init(forumId: Int64, forumName: String, uid: String, portrait: String) {
+    self.forumId = forumId
+    self.forumName = forumName
+    self.userUid = uid
+    self.portrait = portrait
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  // MARK: - TiebaNativeScreen
+
+  var screenTitle: String? { "吧内名片" }
+  var screenRightBarItems: [UIBarButtonItem]? {
+    [UIBarButtonItem(title: "关闭", image: nil, target: self, action: #selector(closeTapped))]
+  }
+
+  @objc private func closeTapped() {
+    dismiss(animated: true)
+  }
+
+  // MARK: - 生命周期
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    // sheet 里外层是普通 UINavigationController，不会走宿主 chrome：就地配标题与关闭。
+    navigationItem.title = "吧内名片"
+    navigationItem.rightBarButtonItem = UIBarButtonItem(
+      title: "关闭",
+      image: nil,
+      target: self,
+      action: #selector(closeTapped)
+    )
+    buildStaticLayout()
+    blocked = TiebaBlockStore.users().contains { $0.uid == userUid }
+    updateBlockButton()
+    applyTheme()
+    load()
+  }
+
+  func screenThemeDidChange() {
+    applyTheme()
+  }
+
+  private func applyTheme() {
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    levelCard.backgroundColor = .secondarySystemGroupedBackground
+  }
+
+  private func buildStaticLayout() {
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    contentStack.axis = .vertical
+    contentStack.spacing = TiebaDesignSystem.Space.l
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    contentStack.isHidden = true
+
+    stateView.isHidden = true
+    stateView.onButtonPress = { [weak self] id in
+      guard let self else { return }
+      if id == "home" {
+        self.openProfile()
+      } else {
+        self.load()
+      }
+    }
+    stateView.translatesAutoresizingMaskIntoConstraints = false
+
+    // 头部：头像 + 昵称 + 吧上下文 + 吧内身份 chip。
+    let header = UIStackView()
+    header.axis = .horizontal
+    header.spacing = TiebaDesignSystem.Space.m
+    header.alignment = .center
+    avatarView.setContentHuggingPriority(.required, for: .horizontal)
+    let headerText = UIStackView()
+    headerText.axis = .vertical
+    headerText.spacing = TiebaDesignSystem.Space.xxs
+    nameLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.title,
+      weight: .semibold
+    )
+    nameLabel.textColor = .label
+    nameLabel.numberOfLines = 1
+    subtitleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.meta,
+      weight: .regular
+    )
+    subtitleLabel.textColor = .secondaryLabel
+    roleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption,
+      weight: .semibold
+    )
+    roleLabel.textColor = TiebaChromeTheme.current.tint
+    roleLabel.textAlignment = .center
+    roleLabel.layer.cornerRadius = TiebaDesignSystem.Radius.micro
+    roleLabel.layer.masksToBounds = true
+    roleLabel.isHidden = true
+    let roleRow = UIStackView(arrangedSubviews: [roleLabel, UIView()])
+    roleRow.axis = .horizontal
+    roleRow.spacing = TiebaDesignSystem.Space.xs
+    headerText.addArrangedSubview(nameLabel)
+    headerText.addArrangedSubview(subtitleLabel)
+    headerText.addArrangedSubview(roleRow)
+    header.addArrangedSubview(avatarView)
+    header.addArrangedSubview(headerText)
+    contentStack.addArrangedSubview(header)
+
+    // 等级卡：Lv / 头衔 / 经验进度（无数据整卡隐藏）。
+    levelCard.layer.cornerRadius = TiebaDesignSystem.Radius.card
+    let levelStack = UIStackView()
+    levelStack.axis = .vertical
+    levelStack.spacing = TiebaDesignSystem.Space.xs
+    levelStack.translatesAutoresizingMaskIntoConstraints = false
+    levelCard.addSubview(levelStack)
+    NSLayoutConstraint.activate([
+      levelStack.leadingAnchor.constraint(
+        equalTo: levelCard.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      levelStack.trailingAnchor.constraint(
+        equalTo: levelCard.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      levelStack.topAnchor.constraint(
+        equalTo: levelCard.topAnchor, constant: TiebaDesignSystem.Space.m),
+      levelStack.bottomAnchor.constraint(
+        equalTo: levelCard.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+    ])
+    let levelRow = UIStackView()
+    levelRow.axis = .horizontal
+    levelRow.alignment = .firstBaseline
+    levelRow.spacing = TiebaDesignSystem.Space.s
+    levelValueLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.heading,
+      weight: .bold
+    )
+    levelValueLabel.textColor = TiebaChromeTheme.current.tint
+    levelTitleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body,
+      weight: .medium
+    )
+    levelTitleLabel.textColor = .label
+    levelRow.addArrangedSubview(levelValueLabel)
+    levelRow.addArrangedSubview(levelTitleLabel)
+    levelRow.addArrangedSubview(UIView())
+    scoreLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.meta,
+      weight: .regular
+    )
+    scoreLabel.textColor = .secondaryLabel
+    scoreLabel.numberOfLines = 0
+    progressView.progressTintColor = TiebaChromeTheme.current.tint
+    progressView.trackTintColor = .tertiarySystemFill
+    levelStack.addArrangedSubview(levelRow)
+    levelStack.addArrangedSubview(progressView)
+    levelStack.addArrangedSubview(scoreLabel)
+    levelCard.isHidden = true
+    contentStack.addArrangedSubview(levelCard)
+
+    // 吧内统计三列。
+    statRow.isHidden = true
+    contentStack.addArrangedSubview(statRow)
+
+    // 动作：进主页（主）/ 拉黑 / 复制。
+    configureActionButton(
+      primaryButton,
+      title: "进主页",
+      icon: "person.crop.circle",
+      prominent: true
+    )
+    primaryButton.addAction(
+      UIAction { [weak self] _ in self?.openProfile() }, for: .touchUpInside)
+    configureActionButton(
+      copyButton,
+      title: "复制贴吧号",
+      icon: "doc.on.doc",
+      prominent: false
+    )
+    copyButton.addAction(
+      UIAction { [weak self] _ in self?.copyUid() }, for: .touchUpInside)
+    let actions = UIStackView(arrangedSubviews: [primaryButton, blockButton, copyButton])
+    actions.axis = .vertical
+    actions.spacing = TiebaDesignSystem.Space.s
+    contentStack.addArrangedSubview(actions)
+
+    // 状态提示（复制成功/拉黑失败等）。
+    statusLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption,
+      weight: .regular
+    )
+    statusLabel.textColor = .secondaryLabel
+    statusLabel.textAlignment = .center
+    statusLabel.numberOfLines = 0
+    statusLabel.isHidden = true
+    contentStack.addArrangedSubview(statusLabel)
+
+    view.addSubview(scrollView)
+    view.addSubview(stateView)
+    scrollView.addSubview(contentStack)
+    NSLayoutConstraint.activate([
+      scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      contentStack.leadingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.leadingAnchor,
+        constant: TiebaDesignSystem.Space.m),
+      contentStack.trailingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.trailingAnchor,
+        constant: -TiebaDesignSystem.Space.m),
+      contentStack.topAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.topAnchor,
+        constant: TiebaDesignSystem.Space.m),
+      contentStack.bottomAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.bottomAnchor,
+        constant: -TiebaDesignSystem.Space.l),
+      contentStack.widthAnchor.constraint(
+        equalTo: scrollView.frameLayoutGuide.widthAnchor,
+        constant: -TiebaDesignSystem.Space.m * 2),
+      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: view.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    applyHeader()
+  }
+
+  private func configureActionButton(
+    _ button: UIButton,
+    title: String,
+    icon: String,
+    prominent: Bool
+  ) {
+    var configuration: UIButton.Configuration = prominent ? .borderedProminent() : .bordered()
+    configuration.title = title
+    configuration.image = UIImage(systemName: icon)
+    configuration.imagePadding = TiebaDesignSystem.Space.xs
+    configuration.cornerStyle = .medium
+    configuration.baseForegroundColor = prominent ? nil : TiebaChromeTheme.current.tint
+    button.configuration = configuration
+    button.contentHorizontalAlignment = .center
+  }
+
+  // MARK: - 数据
+
+  private func load() {
+    guard !isLoading else { return }
+    guard forumId > 0 else {
+      showFailure(message: "缺少吧 ID，无法加载吧内资料")
+      return
+    }
+    isLoading = true
+    stateView.applyListState(.loading)
+    stateView.isHidden = false
+    contentStack.isHidden = true
+    Task { @MainActor in
+      defer { isLoading = false }
+      do {
+        let card = try await TiebaUserCardAPI.userForumInfo(
+          forumId: forumId,
+          portrait: portrait
+        )
+        self.card = card
+        render(card)
+        stateView.isHidden = true
+        contentStack.isHidden = false
+      } catch {
+        showFailure(message: error.localizedDescription)
+      }
+    }
+  }
+
+  private var displayName: String {
+    if let card {
+      if !card.nickName.isEmpty { return card.nickName }
+      if !card.userName.isEmpty { return card.userName }
+      if !card.userId.isEmpty { return card.userId }
+    }
+    return userUid
+  }
+
+  private var effectiveUid: String {
+    if let card, !card.userId.isEmpty { return card.userId }
+    return userUid
+  }
+
+  private func applyHeader() {
+    avatarView.configure(url: card?.portrait ?? portrait, initial: displayName)
+    nameLabel.text = displayName
+    let name = card?.forumName.isEmpty == false ? card!.forumName : forumName
+    subtitleLabel.text = name.isEmpty ? "吧内资料" : "\(name)吧"
+    if let role = card?.roleName, !role.isEmpty {
+      roleLabel.text = "  \(role)  "
+      roleLabel.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.12)
+      roleLabel.isHidden = false
+    } else {
+      roleLabel.isHidden = true
+    }
+  }
+
+  private func render(_ card: TiebaUserCardAPI.ForumUserCard) {
+    applyHeader()
+    // 等级卡：服务端没给等级/头衔/经验 → 整卡隐藏（「无数据隐藏」）。
+    let hasLevel = card.levelId > 0 || !card.levelName.isEmpty || card.currentScore > 0
+    levelCard.isHidden = !hasLevel
+    if hasLevel {
+      levelValueLabel.text = "Lv.\(card.levelId)"
+      levelTitleLabel.text = card.levelName.isEmpty ? "吧等级" : card.levelName
+      if card.levelUpScore > 0 {
+        let progress = min(max(CGFloat(card.currentScore) / CGFloat(card.levelUpScore), 0), 1)
+        progressView.progress = Float(progress)
+        progressView.isHidden = false
+        if let remaining = card.remainingScore {
+          scoreLabel.text =
+            "本吧经验 \(card.currentScore) / \(card.levelUpScore) · 距升级 \(remaining)"
+        } else {
+          scoreLabel.text = "本吧经验 \(card.currentScore) / \(card.levelUpScore)"
+        }
+      } else {
+        progressView.isHidden = true
+        scoreLabel.text = "本吧经验 \(card.currentScore)"
+      }
+    }
+    // 统计三列：全 0 时隐藏。
+    let hasStats = card.threadCount > 0 || card.signDays > 0 || card.followDays > 0
+      || card.dayPostCount > 0
+    statRow.isHidden = !hasStats
+    if hasStats {
+      statRow.setColumns(
+        values: [
+          String(card.threadCount),
+          card.signDays > 0 ? String(card.signDays) : "-",
+          card.followDays > 0 ? String(card.followDays) : "-",
+        ],
+        labels: ["发帖", "签到", "关注天"],
+        valueColor: .label,
+        labelColor: .secondaryLabel
+      )
+    }
+    subtitleLabel.text = {
+      let name = card.forumName.isEmpty ? forumName : card.forumName
+      let prefix = name.isEmpty ? "吧内资料" : "\(name)吧"
+      if card.followDays > 0 { return "\(prefix) · 关注 \(card.followDays) 天" }
+      if card.daySignNo > 0 { return "\(prefix) · 今日已签到" }
+      return prefix
+    }()
+    primaryButton.isEnabled = !effectiveUid.isEmpty
+    copyButton.isEnabled = !effectiveUid.isEmpty
+    updateBlockButton()
+  }
+
+  /// 加载失败：错误态 + 「直接进入主页」降级按钮（不挡用户去看主页）。
+  private func showFailure(message: String) {
+    contentStack.isHidden = true
+    stateView.isHidden = false
+    stateView.imageName = "person.crop.circle.badge.questionmark"
+    stateView.imageColor = TiebaChromeTheme.current.tint
+    stateView.text = "吧内资料加载失败"
+    stateView.secondaryText = message
+    stateView.showsSpinner = false
+    stateView.buttons = [
+      TiebaStateButton(raw: [
+        "id": "retry",
+        "title": "重试",
+        "style": "bordered",
+        "icon": "arrow.clockwise",
+        "capsule": true,
+      ]),
+      TiebaStateButton(raw: [
+        "id": "home",
+        "title": "直接进入主页",
+        "style": "glassProminent",
+        "icon": "person.crop.circle",
+        "capsule": true,
+      ]),
+    ]
+  }
+
+  // MARK: - 动作
+
+  private func openProfile() {
+    let uid = effectiveUid
+    guard !uid.isEmpty else { return }
+    TiebaSceneHaptics.fire("press")
+    dismiss(animated: true) {
+      TiebaUserCardBridge.stashProfileContext(
+        uid: uid,
+        context: TiebaForumLevelContext(forumId: forumId, forumName: forumName)
+      )
+      TiebaNavigator.shared.navigate(.user(uid: uid))
+    }
+  }
+
+  private func copyUid() {
+    let uid = effectiveUid
+    guard !uid.isEmpty else { return }
+    TiebaClipboard.setString(uid)
+    TiebaSceneHaptics.fire("toggle")
+    showStatus("已复制贴吧号 \(uid)")
+  }
+
+  private func toggleBlock() {
+    guard !userUid.isEmpty, !effectiveUid.isEmpty else { return }
+    guard TiebaUserAPI.isLoggedIn else {
+      showStatus("请先登录后再拉黑")
+      return
+    }
+    let uid = effectiveUid
+    let target = !blocked
+    blockButton.isEnabled = false
+    Task { @MainActor in
+      defer { blockButton.isEnabled = true }
+      do {
+        try await TiebaProfileAPI.setBlack(uid: uid, black: target)
+        if target {
+          let record = TiebaBlockedUser(
+            id: "\(Int(Date().timeIntervalSince1970 * 1000))",
+            uid: uid,
+            username: displayName
+          )
+          try TiebaBlockStore.add(user: record)
+        } else {
+          try TiebaBlockStore.removeUser(uid: uid)
+        }
+        blocked = target
+        updateBlockButton()
+        TiebaSceneHaptics.fire(target ? "toggle" : "press")
+        showStatus(target ? "已拉黑" : "已取消拉黑")
+      } catch {
+        showStatus("操作失败：\(error.localizedDescription)")
+      }
+    }
+  }
+
+  private func updateBlockButton() {
+    var configuration = UIButton.Configuration.bordered()
+    configuration.title = blocked ? "取消拉黑" : "拉黑"
+    configuration.image = UIImage(systemName: blocked ? "hand.raised.slash" : "hand.raised")
+    configuration.imagePadding = TiebaDesignSystem.Space.xs
+    configuration.cornerStyle = .medium
+    configuration.baseForegroundColor = blocked ? .secondaryLabel : TiebaChromeTheme.current.tint
+    blockButton.configuration = configuration
+  }
+
+  private func showStatus(_ text: String) {
+    statusHideWorkItem?.cancel()
+    statusLabel.text = text
+    statusLabel.isHidden = false
+    let item = DispatchWorkItem { [weak self] in self?.statusLabel.isHidden = true }
+    statusHideWorkItem = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
+  }
+
+  // MARK: - 进入主页（供消息页等直接复用）
+
+  /// 以 sheet 形式打开吧内资料卡（外层包 UINavigationController，方便「关闭」）。
+  static func makeSheet(
+    forumId: Int64,
+    forumName: String,
+    uid: String,
+    portrait: String
+  ) -> UIViewController {
+    let card = TiebaUserCardViewController(
+      forumId: forumId,
+      forumName: forumName,
+      uid: uid,
+      portrait: portrait
+    )
+    let nav = UINavigationController(rootViewController: card)
+    nav.modalPresentationStyle = .pageSheet
+    if let sheet = nav.sheetPresentationController {
+      sheet.detents = [.medium(), .large()]
+      sheet.prefersGrabberVisible = true
+    }
+    return nav
+  }
+}

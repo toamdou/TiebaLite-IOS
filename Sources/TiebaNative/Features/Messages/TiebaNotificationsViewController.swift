@@ -12,24 +12,44 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   private lazy var segmented: UISegmentedControl = makeSegmentControl()
   private let container = UIView()
   private let stateView = TiebaStateContentView()
-  /// 三个列表实例常驻（UIPageViewController 装卸的是视图，VC 与滚动位置都在）。
-  private lazy var lists: [TiebaMessageListViewController] = TiebaMessageTab.allCases.map {
-    TiebaMessageListViewController(category: $0)
-  }
+  /// F-G：三个页实例常驻（UIPageViewController 装卸的是视图，VC 与滚动位置都在）。
+  /// 前两页 = 回复/提到（页码分页）；第三页 = 收到的赞（get_agrees 游标分页，
+  /// TiebaMessageExtraAPI.agrees）。段数保持 3，深链 index 2 语义不变。
+  private lazy var pages: [TiebaMessagePage] = [
+    TiebaMessageListViewController(category: .reply),
+    TiebaMessageListViewController(category: .at),
+    TiebaAgreesViewController(),
+  ]
   /// 横滑分页器：系统滚动手势跟手（原手写 UISwipeGestureRecognizer 是翻页式）。
   private lazy var pager = UIPageViewController(
     transitionStyle: .scroll,
     navigationOrientation: .horizontal
   )
-  private var current: TiebaMessageListViewController?
+  private var current: TiebaMessagePage?
   private var activeIndex = 0
   /// viewDidLoad 之前到达的深链目标段（宿主先切 tab 再投初始分段）。
   private var pendingIndex: Int?
+  /// 分段标题：F-G 第三段由「赞我的」换成「收到的赞」（TiebaAgreesViewController）。
+  static let segmentTitles = ["回复我的", "提到我的", "收到的赞"]
 
   // TiebaNativeScreen（C3）：标题「消息」+ 分段移进 navigationItem.titleView。
   // 子 VC 的 navigationItem 会被导航控制器忽略，由宿主 syncNativeScreenChrome 落地。
   var screenTitle: String? { "消息" }
   var screenTitleView: UIView? { segmented }
+  /// 右栏：私信入口（F-G 只读查看；缺 WS 传输层时页内给边界态，不提供发送）。
+  var screenRightBarItems: [UIBarButtonItem]? {
+    guard TiebaUserAPI.isLoggedIn else { return nil }
+    return [
+      UIBarButtonItem(
+        image: UIImage(systemName: "envelope"),
+        primaryAction: UIAction { [weak self] _ in
+          guard let self else { return }
+          TiebaSceneHaptics.fire("press")
+          TiebaPrivateMessageViewController.open(from: self)
+        }
+      )
+    ]
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -76,8 +96,8 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     for gesture in pager.gestureRecognizers {
       (gesture as? UIPanGestureRecognizer)?.addTarget(self, action: #selector(handlePagerPan(_:)))
     }
-    pager.setViewControllers([lists[0]], direction: .forward, animated: false)
-    current = lists[0]
+    pager.setViewControllers([pages[0]] as [UIViewController], direction: .forward, animated: false)
+    current = pages[0]
     applyLoginState()
     if let pendingIndex {
       self.pendingIndex = nil
@@ -132,6 +152,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
+    current?.screenThemeDidChange()
   }
 
   /// 底栏重复点击：当前列表回顶 + 刷新，并刷新未读计数。
@@ -142,7 +163,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
 
   /// 深链 tiebalite://notifications/N —— 选中对应分段（N = 0/1/2）。
   func receiveInitialTab(_ index: Int) {
-    guard index >= 0, index < TiebaMessageTab.allCases.count else { return }
+    guard index >= 0, index < pages.count else { return }
     guard isViewLoaded else {
       pendingIndex = index
       return
@@ -160,14 +181,14 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   private var pendingShowIndex: Int?
 
   private func handleSegmentSelect(_ index: Int) {
-    guard index >= 0, index < lists.count else { return }
+    guard index >= 0, index < pages.count else { return }
     TiebaSceneHaptics.fire("toggle")
     requestShow(index)
   }
 
   /// 请求换页：能开就开；开不了只挂起「另一个目标」，正在去同一个目标就直接丢。
   private func requestShow(_ index: Int) {
-    guard index >= 0, index < lists.count else { return }
+    guard index >= 0, index < pages.count else { return }
     guard !structureTransitionInFlight else {
       if index != activeIndex { pendingShowIndex = index }
       return
@@ -185,18 +206,18 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
 
   /// 单实例常驻：切换只换视图，子 VC 与其滚动位置/数据都常驻。
   private func performShow(_ index: Int) {
-    guard index >= 0, index < lists.count else { return }
+    guard index >= 0, index < pages.count else { return }
     selectSegment(index, animated: true)
     let previous = activeIndex
     activeIndex = index
     guard TiebaUserAPI.isLoggedIn else { return }
-    let next = lists[index]
-    if next !== current {
+    let next = pages[index]
+    if !isSamePage(next, current) {
       // 手势还在进行中就被换页请求打断：先把系统滚动手势取消掉（上游 :732-735 的三行）。
       TiebaScrollGestureHandoff.cancelInFlightScroll(resolvedPagerScrollView())
       structureTransitionInFlight = true
       pager.setViewControllers(
-        [next],
+        [next] as [UIViewController],
         direction: index >= previous ? .forward : .reverse,
         animated: current != nil
       ) { [weak self] _ in
@@ -222,7 +243,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 顶栏分段。iOS 26+ 系统控件原样上桌（不叠自绘白片，材质/圆角/命中/无障碍
   /// 全由系统给）；更早系统退回 TiebaTabSelector，保持原有观感与跟手能力。
   private func makeSegmentControl() -> UISegmentedControl {
-    let titles = TiebaMessageTab.allCases.map(\.title)
+    let titles = Self.segmentTitles
     if #available(iOS 26.0, *) {
       let control = UISegmentedControl(items: titles)
       control.selectedSegmentIndex = 0
@@ -241,7 +262,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 选中某段。原生 UISegmentedControl 没有"动画选段"公开 API（系统惯例就是瞬时
   /// 切换），旧系统自定义控件保留 0.25s 指示器滑动。
   private func selectSegment(_ index: Int, animated: Bool) {
-    guard index >= 0, index < lists.count else { return }
+    guard index >= 0, index < pages.count else { return }
     if let legacy = segmented as? TiebaTabSelector {
       legacy.select(index, animated: animated)
     } else {
@@ -286,9 +307,18 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       return
     }
     if current == nil {
-      pager.setViewControllers([lists[activeIndex]], direction: .forward, animated: false)
-      current = lists[activeIndex]
+      pager.setViewControllers(
+        [pages[activeIndex]] as [UIViewController], direction: .forward, animated: false)
+      current = pages[activeIndex]
     }
+    // 登录态会影响右栏（私信入口）→ 让宿主重新落地一次原生屏幕壳。
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  /// 分页器给回来的是 UIViewController；区分「是不是同一页实例」而不引入强 cast。
+  private func isSamePage(_ lhs: UIViewController?, _ rhs: UIViewController?) -> Bool {
+    guard let lhs, let rhs else { return false }
+    return lhs === rhs
   }
 
   private func reloadCurrent() {
@@ -319,20 +349,21 @@ extension TiebaNotificationsViewController: UIPageViewControllerDataSource {
     _ pageViewController: UIPageViewController,
     viewControllerBefore viewController: UIViewController
   ) -> UIViewController? {
-    guard let list = viewController as? TiebaMessageListViewController,
-      let index = lists.firstIndex(where: { $0 === list }), index > 0
+    guard let page = viewController as? TiebaMessagePage,
+      let index = pages.firstIndex(where: { ($0 as AnyObject) === (page as AnyObject) }), index > 0
     else { return nil }
-    return lists[index - 1]
+    return pages[index - 1]
   }
 
   func pageViewController(
     _ pageViewController: UIPageViewController,
     viewControllerAfter viewController: UIViewController
   ) -> UIViewController? {
-    guard let list = viewController as? TiebaMessageListViewController,
-      let index = lists.firstIndex(where: { $0 === list }), index < lists.count - 1
+    guard let page = viewController as? TiebaMessagePage,
+      let index = pages.firstIndex(where: { ($0 as AnyObject) === (page as AnyObject) }),
+      index < pages.count - 1
     else { return nil }
-    return lists[index + 1]
+    return pages[index + 1]
   }
 }
 
@@ -353,13 +384,13 @@ extension TiebaNotificationsViewController: UIPageViewControllerDelegate {
     transitionCompleted completed: Bool
   ) {
     if completed,
-      let list = pageViewController.viewControllers?.first as? TiebaMessageListViewController,
-      let index = lists.firstIndex(where: { $0 === list }) {
+      let page = pageViewController.viewControllers?.first as? TiebaMessagePage,
+      let index = pages.firstIndex(where: { ($0 as AnyObject) === (page as AnyObject) }) {
       activeIndex = index
-      current = list
+      current = page
       TiebaSceneHaptics.fire("toggle")
-      list.loadIfNeeded()
-      list.handleBecameVisible()
+      page.loadIfNeeded()
+      page.handleBecameVisible()
     }
     // completed = false（没拖过半、松手弹回）时连续位置停在半路，这一句负责滑回原位。
     selectSegment(activeIndex, animated: true)

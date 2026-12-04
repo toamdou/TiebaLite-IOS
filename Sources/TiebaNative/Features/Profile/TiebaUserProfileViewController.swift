@@ -8,7 +8,7 @@ import UIKit
 
 final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen {
   var screenTitle: String? { detail?.displayName }
-  var screenRightBarItems: [UIBarButtonItem]? { shareBarItem() }
+  var screenRightBarItems: [UIBarButtonItem]? { (shareBarItem() ?? []) + forumCardBarItem() }
 
   private let uid: String
   private let list = TiebaKindListContentView()
@@ -35,6 +35,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   private var likeMirror: [String: Bool] = [:]
   /// 头像补齐后的合并重推任务（见 scheduleAvatarRepublish）。
   private var avatarRepublishWork: DispatchWorkItem?
+  /// F-F：带吧上下文的入口（收到的赞等）进来时可选项展示该用户「在本吧等级」。
+  private var forumContext: TiebaForumLevelContext?
+  private var forumCard: TiebaUserCardAPI.ForumUserCard?
+  private var forumCardRequested = false
 
   private static let tabs: [(label: String, value: String)] = [
     ("贴子", "threads"), ("回复", "replies"), ("关注的吧", "forums"),
@@ -62,6 +66,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     super.viewDidLoad()
     view.backgroundColor = TiebaChromeTheme.current.background
     applyPalette()
+    forumContext = TiebaUserCardBridge.consumeProfileContext(matching: uid)
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.isHidden = true
     stateView.isHidden = true
@@ -161,6 +166,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
           self?.list.isHidden = false
         }
         syncHeader()
+        loadForumCardIfNeeded()
         // 标题来自资料卡（路由表标题为空），到数据后让壳重刷一次。
         (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
         await listTask
@@ -353,7 +359,79 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
     driver.publish(fresh: fresh) { [weak self] () -> [[String: Any]] in
       guard let self else { return [] }
-      return rows.isEmpty ? emptyRows() : rows
+      return displayRows()
+    }
+  }
+
+  /// 显示序列：吧内等级行（可选）固定第 0 行，其后是数据行（或空态占位行）。
+  /// rows/rowItems 本身不插行，点击索引统一走 contentIndex(for:)，避免整套索引错位。
+  private func displayRows() -> [[String: Any]] {
+    let content = rows.isEmpty ? emptyRows() : rows
+    guard let cardRow = forumCardRow else { return content }
+    return [cardRow] + content
+  }
+
+  private var forumCardRow: [String: Any]? {
+    guard let card = forumCard else { return nil }
+    var row: [String: Any] = [
+      "kind": TiebaKindRowKind.simple.rawValue,
+      "variant": "user",
+      "a11y": "在本吧等级 Lv.\(card.levelId)",
+      "avatar": card.forumAvatar,
+      "avatarInitial": String(card.forumName.prefix(2)),
+      "avatarSize": 36,
+      "title": "在本吧等级 Lv.\(card.levelId)",
+      "titleSize": 14,
+      "titleWeight": 600,
+      "subtitle": forumCardSubtitle(card),
+      "subtitleSize": 11,
+      "subtitleWeight": 400,
+      "subtitleMarginTop": Double(TiebaDesignSystem.Space.xxs),
+      "chevron": true,
+      "marginV": Double(TiebaDesignSystem.Space.xs),
+      "paddingH": Double(Metrics.contentInsetH),
+      "paddingV": 12,
+      "gap": Double(TiebaDesignSystem.Space.s),
+      "radius": Double(TiebaDesignSystem.Radius.card),
+    ]
+    row.merge(TiebaRowTheme.colors()) { _, new in new }
+    return row
+  }
+
+  private func forumCardSubtitle(_ card: TiebaUserCardAPI.ForumUserCard) -> String {
+    var parts: [String] = []
+    if !card.forumName.isEmpty { parts.append("\(card.forumName)吧") }
+    parts.append("头衔 \(card.levelName.isEmpty ? "Lv.\(card.levelId)" : card.levelName)")
+    if card.levelUpScore > 0 {
+      parts.append("经验 \(card.currentScore)/\(card.levelUpScore)")
+    } else if card.currentScore > 0 {
+      parts.append("经验 \(card.currentScore)")
+    }
+    return parts.joined(separator: " · ")
+  }
+
+  /// 可选吧内等级：仅当入口带吧上下文且资料卡已就绪才拉；失败静默不插行（降级 = 主页照旧）。
+  private func loadForumCardIfNeeded() {
+    guard let forumContext, !forumCardRequested, let detail else { return }
+    guard !detail.portrait.isEmpty else {
+      forumContext = nil
+      return
+    }
+    forumCardRequested = true
+    let forumId = forumContext.forumId
+    let portrait = detail.portrait
+    Task { @MainActor in
+      do {
+        forumCard = try await TiebaUserCardAPI.userForumInfo(
+          forumId: forumId,
+          portrait: portrait
+        )
+        publish(fresh: true)
+        (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+      } catch {
+        // 降级：不展示吧内等级（无数据隐藏），主页其余功能不受影响。
+        forumCard = nil
+      }
     }
   }
 
@@ -455,6 +533,34 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     return [item]
   }
 
+  private func forumCardBarItem() -> [UIBarButtonItem] {
+    guard forumCard != nil else { return [] }
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "person.text.rectangle"),
+      style: .plain,
+      target: nil,
+      action: nil
+    )
+    item.accessibilityLabel = "吧内名片"
+    item.tintColor = TiebaChromeTheme.current.navTint
+    item.primaryAction = UIAction { [weak self] _ in self?.openForumCard() }
+    return [item]
+  }
+
+  private func openForumCard() {
+    guard let forumContext else { return }
+    TiebaSceneHaptics.fire("press")
+    present(
+      TiebaUserCardViewController.makeSheet(
+        forumId: forumContext.forumId,
+        forumName: forumContext.forumName,
+        uid: uid,
+        portrait: forumCard?.portrait.isEmpty == false ? forumCard!.portrait : (detail?.portrait ?? "")
+      ),
+      animated: true
+    )
+  }
+
   private func shareProfile() {
     guard let detail else { return }
     let id = detail.portrait.isEmpty ? uid : detail.portrait
@@ -553,10 +659,17 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func handleRowTap(index: Int, region: String, actionIndex: Int?) {
-    guard rows.indices.contains(index) else { return }
-    let row = rows[index]
+    if forumCardRow != nil {
+      guard index != 0 else {
+        openForumCard()
+        return
+      }
+    }
+    let contentIndex = index - (forumCardRow == nil ? 0 : 1)
+    guard rows.indices.contains(contentIndex) else { return }
+    let row = rows[contentIndex]
     if activeTab == "forums" {
-      guard let forum = rowItems[safe: index] as? TiebaProfileForum else { return }
+      guard let forum = rowItems[safe: contentIndex] as? TiebaProfileForum else { return }
       openForum(forum.forumName)
       return
     }
@@ -570,12 +683,12 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       guard expandedKeys.insert(key).inserted else { return }
       TiebaSceneHaptics.fire("toggle")
       // publish(fresh: false) 复用已存的 rows：必须就地写入 expanded 才会被重新量高。
-      rows[index]["expanded"] = true
+      rows[contentIndex]["expanded"] = true
       publish(fresh: false)
     case "action":
       switch actionIndex {
       case 1: shareThread(row)
-      case 2: toggleLike(index)
+      case 2: toggleLike(contentIndex)
       default: openThread(row)
       }
     case "quote":

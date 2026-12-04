@@ -5,6 +5,20 @@ import UIKit
 final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen {
   var screenTitle: String? { "吧信息" }
 
+  /// 1–18 级头衔表入口（F-G）。走壳的右栏项，不额外改共享导航基础设施。
+  var screenRightBarItems: [UIBarButtonItem]? {
+    [UIBarButtonItem(
+      image: UIImage(systemName: "list.number"),
+      style: .plain,
+      target: self,
+      action: #selector(openLevelTableFromChrome)
+    )]
+  }
+
+  @objc private func openLevelTableFromChrome() {
+    presentLevelTable()
+  }
+
   private let name: String
   private let forumId: String
 
@@ -15,6 +29,8 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   private enum Row {
     case profile
     case stats
+    case trend
+    case levelEntry
     case link(route: TiebaRoute, title: String, subtitle: String, icon: String, tint: UIColor)
     case text(String, icon: String?, color: UIColor?)
     case value(String, String)
@@ -29,6 +45,13 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   private var sections: [Section] = []
   private var detail: TiebaForumDetail?
   private var isLoading = false
+
+  // F-G：近 7 天活跃/签到趋势（get_statistics，需吧务权限；失败静默隐藏）与
+  // 1–18 级头衔表（get_forum_level，高亮当前等级）。
+  private var statistics: TiebaForumStatAPI.ForumStatistics?
+  private var levelInfo: TiebaForumStatAPI.ForumLevelInfo?
+  private var statisticsRequested = false
+  private var levelRequested = false
 
   init(name: String, forumId: String) {
     self.name = name
@@ -48,6 +71,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     table.register(TiebaForumProfileCell.self, forCellReuseIdentifier: TiebaForumProfileCell.reuseID)
     table.register(TiebaForumStatsCell.self, forCellReuseIdentifier: TiebaForumStatsCell.reuseID)
     table.register(TiebaForumSelectableCell.self, forCellReuseIdentifier: TiebaForumSelectableCell.reuseID)
+    table.register(TiebaForumTrendCell.self, forCellReuseIdentifier: TiebaForumTrendCell.reuseID)
     table.register(UITableViewCell.self, forCellReuseIdentifier: "default")
     refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
     table.refreshControl = refreshControl
@@ -75,6 +99,9 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
 
   @objc private func handleRefresh() {
     isUserRefresh = true
+    // 趋势/等级是附加数据：下拉刷新时允许重取，失败仍静默。
+    statisticsRequested = false
+    levelRequested = false
     reload()
   }
 
@@ -108,6 +135,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
         }
         stateView.isHidden = true
         table.isHidden = false
+        loadExtras()
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
         if detail == nil { showError(error.localizedDescription) }
@@ -141,6 +169,14 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
         .link(route: .forumRules(name: name, forumId: forumId), title: "吧规", subtitle: "查看吧内规则与说明", icon: "doc.text.fill", tint: .systemOrange),
       ]),
     ]
+    if let statistics {
+      // 少于两个点画不出折线，整块静默隐藏。
+      let activity = statistics.last(7, of: statistics.post)
+      if activity.count >= 2 {
+        sections.append(Section(title: "近 7 天趋势", rows: [.trend]))
+      }
+    }
+    sections.append(Section(title: "吧等级", rows: [.levelEntry]))
     if !detail.intro.isEmpty {
       sections.append(Section(title: "简介", rows: [.text(detail.intro, icon: nil, color: nil)]))
     }
@@ -160,6 +196,58 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       .browser,
     ]))
     return sections
+  }
+
+  // MARK: - 附加数据（趋势 / 吧等级，失败静默）
+
+  /// 详情主体加载完再 best-effort 拉统计与等级：两者都缺也不影响页面主体。
+  private func loadExtras() {
+    guard let numericId = Int64(forumId), numericId > 0 else { return }
+    if !statisticsRequested {
+      statisticsRequested = true
+      Task { @MainActor in
+        // get_statistics 需要吧务权限：普通吧友会报错，静默隐藏趋势卡。
+        self.statistics = try? await TiebaForumStatAPI.statistics(forumId: numericId)
+        self.rebuildSectionsIfPossible()
+      }
+    }
+    if !levelRequested {
+      levelRequested = true
+      Task { @MainActor in
+        // get_forum_level 未登录/失败时静默：头衔表入口仍可用（不带高亮）。
+        self.levelInfo = try? await TiebaForumStatAPI.forumLevel(forumId: numericId)
+        self.rebuildSectionsIfPossible()
+      }
+    }
+  }
+
+  private func rebuildSectionsIfPossible() {
+    guard let detail else { return }
+    sections = buildSections(detail)
+    table.reloadData()
+  }
+
+  private var levelEntrySubtitle: String {
+    guard let levelInfo else {
+      return "查看 1–18 级头衔与升级经验门槛"
+    }
+    let title = levelInfo.levelName.isEmpty ? "吧等级" : levelInfo.levelName
+    return "当前 Lv.\(levelInfo.levelId) \(title) · 查看 1–18 级头衔"
+  }
+
+  private func presentLevelTable() {
+    TiebaSceneHaptics.fire("press")
+    let table = TiebaForumLevelTableViewController(
+      currentLevel: levelInfo?.levelId ?? 0,
+      currentTitle: levelInfo?.levelName ?? ""
+    )
+    let nav = UINavigationController(rootViewController: table)
+    nav.modalPresentationStyle = .pageSheet
+    if let sheet = nav.sheetPresentationController {
+      sheet.detents = [.medium(), .large()]
+      sheet.prefersGrabberVisible = true
+    }
+    present(nav, animated: true)
   }
 
   // MARK: - 状态
@@ -185,6 +273,10 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     case .link(let route, _, _, _, _):
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(route)
+    case .levelEntry:
+      presentLevelTable()
+    case .trend:
+      break
     case .browser:
       TiebaSceneHaptics.fire("press")
       // 原 handleOpenInBrowser = openLink(buildForumUrl(name))：贴吧吧链接命中
@@ -230,6 +322,23 @@ extension TiebaForumDetailViewController: UITableViewDataSource, UITableViewDele
       ]
       if let postCount = detail?.postCount { stats.append(("回贴", TiebaForumFormat.count(postCount))) }
       cell.configure(stats: stats)
+      return cell
+    case .trend:
+      let cell = tableView.dequeueReusableCell(
+        withIdentifier: TiebaForumTrendCell.reuseID, for: indexPath
+      ) as! TiebaForumTrendCell
+      cell.configure(statistics: statistics)
+      return cell
+    case .levelEntry:
+      let cell = tableView.dequeueReusableCell(withIdentifier: "default", for: indexPath)
+      var config = UIListContentConfiguration.subtitleCell()
+      config.text = "吧等级头衔"
+      config.secondaryText = levelEntrySubtitle
+      config.image = UIImage(systemName: "list.number")
+      config.imageProperties.tintColor = TiebaChromeTheme.current.tint
+      cell.contentConfiguration = config
+      cell.accessoryType = .disclosureIndicator
+      cell.selectionStyle = .default
       return cell
     default:
       // 简介 / 吧数据中心 / 吧ID：原页面这些 Text 都是 selectable，走自绘行。
@@ -462,5 +571,276 @@ private final class TiebaForumStatsCell: UITableViewCell {
       valueColor: .label,
       labelColor: TiebaAccessibleColors.metadata
     )
+  }
+}
+
+// MARK: - 近 7 天趋势卡（F-G）
+
+/// 近 7 天活跃（发帖数）/ 签到率折线卡。数据来自吧务后台 get_statistics；
+/// 取不到数据（普通吧友无权限 / 接口失败）时整块 section 不出现，此 cell 也就不会
+/// 被创建 —— 渲染侧只负责画图，不做降级判断。
+private final class TiebaForumTrendCell: UITableViewCell {
+  static let reuseID = "TiebaForumTrendCell"
+
+  private let titleLabel = UILabel()
+  private let legendLabel = UILabel()
+  private let chart = TiebaForumSparklineView(frame: .zero)
+
+  override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+    super.init(style: style, reuseIdentifier: reuseIdentifier)
+    selectionStyle = .none
+
+    titleLabel.font = TiebaSimpleText.font(size: 17, weight: .semibold)
+    titleLabel.textColor = .label
+    titleLabel.text = "近 7 天活跃 / 签到"
+
+    legendLabel.font = TiebaSimpleText.font(size: 11, weight: .regular)
+    legendLabel.numberOfLines = 2
+
+    chart.translatesAutoresizingMaskIntoConstraints = false
+    let stack = UIStackView(arrangedSubviews: [titleLabel, legendLabel, chart])
+    stack.axis = .vertical
+    stack.spacing = 6
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
+      stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
+      chart.heightAnchor.constraint(equalToConstant: 72),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(statistics: TiebaForumStatAPI.ForumStatistics?) {
+    guard let statistics else { return }
+    let activity = statistics.last(7, of: statistics.post).map { CGFloat($0) }
+    let signRate = statistics.last(7, of: statistics.signRatio).map { CGFloat($0) }
+    chart.configure(activity: activity, signRate: signRate)
+
+    let todayActivity = activity.last.map { Int($0) } ?? 0
+    let todaySign = signRate.last ?? 0
+    let legend = NSMutableAttributedString()
+    legend.append(NSAttributedString(
+      string: "● 活跃",
+      attributes: [
+        .font: TiebaSimpleText.font(size: 11, weight: .semibold),
+        .foregroundColor: TiebaChromeTheme.current.tint,
+      ]
+    ))
+    legend.append(NSAttributedString(
+      string: "   今日 \(todayActivity) 篇",
+      attributes: [
+        .font: TiebaSimpleText.font(size: 11, weight: .regular),
+        .foregroundColor: TiebaAccessibleColors.metadata,
+      ]
+    ))
+    legend.append(NSAttributedString(
+      string: "   ● 签到",
+      attributes: [
+        .font: TiebaSimpleText.font(size: 11, weight: .semibold),
+        .foregroundColor: UIColor.systemGreen,
+      ]
+    ))
+    legend.append(NSAttributedString(
+      string: "   签到率 \(Int(todaySign))%",
+      attributes: [
+        .font: TiebaSimpleText.font(size: 11, weight: .regular),
+        .foregroundColor: TiebaAccessibleColors.metadata,
+      ]
+    ))
+    legendLabel.attributedText = legend
+    accessibilityLabel = "近 7 天活跃与签到趋势，今日发帖 \(todayActivity) 篇，签到率 \(Int(todaySign))%"
+    isAccessibilityElement = true
+  }
+}
+
+/// 双折线小图：统一归一化后叠加绘制（避免两条量级不同的序列互相压扁）。
+/// 圆角/色彩走 TiebaDesignSystem 与主题 tint，不自绘任何装饰性奇形。
+private final class TiebaForumSparklineView: UIView {
+  private let gridLayer = CAShapeLayer()
+  private let activityLayer = CAShapeLayer()
+  private let signLayer = CAShapeLayer()
+  private let activityDot = CAShapeLayer()
+  private let signDot = CAShapeLayer()
+  private var activity: [CGFloat] = []
+  private var signRate: [CGFloat] = []
+  private let chartInsets = UIEdgeInsets(top: 6, left: 3, bottom: 6, right: 3)
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isOpaque = false
+    backgroundColor = .clear
+    for layer in [gridLayer, activityLayer, signLayer, activityDot, signDot] {
+      layer.fillColor = nil
+      self.layer.addSublayer(layer)
+    }
+    gridLayer.lineWidth = 1 / UIScreen.main.scale
+    gridLayer.lineDashPattern = [2, 3]
+    for layer in [activityLayer, signLayer] {
+      layer.lineWidth = 2
+      layer.lineCap = .round
+      layer.lineJoin = .round
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(activity: [CGFloat], signRate: [CGFloat]) {
+    self.activity = activity
+    self.signRate = signRate
+    setNeedsLayout()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    rebuild()
+  }
+
+  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+    super.traitCollectionDidChange(previousTraitCollection)
+    if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+      rebuild()
+    }
+  }
+
+  private func rebuild() {
+    let rect = bounds.inset(by: chartInsets)
+    guard rect.width > 0, rect.height > 0 else { return }
+    let grid = UIBezierPath()
+    for step in 0...2 {
+      let y = rect.minY + rect.height * CGFloat(step) / 2
+      grid.move(to: CGPoint(x: rect.minX, y: y))
+      grid.addLine(to: CGPoint(x: rect.maxX, y: y))
+    }
+    gridLayer.path = grid.cgPath
+    gridLayer.strokeColor = UIColor.separator.cgColor
+    draw(series: activity, layer: activityLayer, dot: activityDot, rect: rect,
+         color: TiebaChromeTheme.current.tint)
+    draw(series: signRate, layer: signLayer, dot: signDot, rect: rect,
+         color: .systemGreen)
+  }
+
+  private func draw(
+    series: [CGFloat],
+    layer: CAShapeLayer,
+    dot: CAShapeLayer,
+    rect: CGRect,
+    color: UIColor
+  ) {
+    guard series.count >= 2 else {
+      layer.path = nil
+      dot.path = nil
+      return
+    }
+    let maxValue = max(series.max() ?? 1, 1)
+    let stepX = rect.width / CGFloat(series.count - 1)
+    let path = UIBezierPath()
+    var lastPoint = CGPoint(x: rect.minX, y: rect.maxY)
+    for (index, value) in series.enumerated() {
+      let x = rect.minX + stepX * CGFloat(index)
+      let normalized = max(min(value / maxValue, 1), 0)
+      let y = rect.maxY - normalized * rect.height
+      let point = CGPoint(x: x, y: y)
+      lastPoint = point
+      if index == 0 {
+        path.move(to: point)
+      } else {
+        path.addLine(to: point)
+      }
+    }
+    layer.path = path.cgPath
+    layer.strokeColor = color.cgColor
+    dot.path = UIBezierPath(
+      ovalIn: CGRect(x: lastPoint.x - 2.5, y: lastPoint.y - 2.5, width: 5, height: 5)
+    ).cgPath
+    dot.fillColor = color.cgColor
+  }
+}
+
+// MARK: - 1–18 级头衔表（F-G）
+
+/// 吧等级头衔表：1–18 级 + 本地可算的累计经验门槛，当前等级高亮。
+/// 头衔文案只有服务端下发当前级（每吧自定义），其余级回退 "Lv.N"。
+private final class TiebaForumLevelTableViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+  private let table = UITableView(frame: .zero, style: .insetGrouped)
+  private let rows: [TiebaForumStatAPI.ForumLevelRow]
+
+  init(currentLevel: Int, currentTitle: String) {
+    rows = TiebaForumLevelCatalog.rows(currentLevel: currentLevel, currentTitle: currentTitle)
+    super.init(nibName: nil, bundle: nil)
+    title = "吧等级头衔"
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .systemGroupedBackground
+    navigationItem.leftBarButtonItem = UIBarButtonItem(
+      title: "关闭", style: .plain, target: self, action: #selector(closeTapped)
+    )
+    table.dataSource = self
+    table.delegate = self
+    table.register(UITableViewCell.self, forCellReuseIdentifier: "level")
+    table.translatesAutoresizingMaskIntoConstraints = false
+    table.tableHeaderView = makeHeader()
+    view.addSubview(table)
+    NSLayoutConstraint.activate([
+      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      table.topAnchor.constraint(equalTo: view.topAnchor),
+      table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+  }
+
+  @objc private func closeTapped() {
+    dismiss(animated: true)
+  }
+
+  private func makeHeader() -> UIView {
+    let label = UILabel()
+    label.font = TiebaSimpleText.font(size: 12, weight: .regular)
+    label.textColor = TiebaAccessibleColors.metadata
+    label.numberOfLines = 0
+    label.text = "等级头衔由各吧自定义；升级经验门槛为累计值（Lv.2 需 5 经验，之后逐级递增）。当前等级已高亮。"
+    let width = UIScreen.main.bounds.width
+    let size = label.sizeThatFits(CGSize(width: width - 48, height: .greatestFiniteMagnitude))
+    label.frame = CGRect(x: 20, y: 8, width: width - 40, height: size.height + 12)
+    let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: size.height + 20))
+    container.addSubview(label)
+    return container
+  }
+
+  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+    rows.count
+  }
+
+  func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+    let row = rows[indexPath.row]
+    let cell = tableView.dequeueReusableCell(withIdentifier: "level", for: indexPath)
+    var configuration = UIListContentConfiguration.subtitleCell()
+    configuration.text = "Lv.\(row.level)  \(row.title)"
+    configuration.secondaryText = row.threshold > 0
+      ? "升级所需累计经验 \(row.threshold)"
+      : "初始等级"
+    configuration.image = UIImage(systemName: row.isCurrent ? "star.circle.fill" : "circle")
+    let tint = TiebaChromeTheme.current.tint
+    configuration.imageProperties.tintColor = row.isCurrent ? tint : .tertiaryLabel
+    configuration.textProperties.color = row.isCurrent ? tint : .label
+    if row.isCurrent {
+      configuration.textProperties.font = TiebaSimpleText.font(size: 16, weight: .semibold)
+    }
+    cell.contentConfiguration = configuration
+    cell.accessoryType = row.isCurrent ? .checkmark : .none
+    cell.tintColor = tint
+    cell.selectionStyle = .none
+    cell.backgroundColor = row.isCurrent ? tint.withAlphaComponent(0.08) : .secondarySystemGroupedBackground
+    return cell
   }
 }

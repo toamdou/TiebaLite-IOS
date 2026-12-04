@@ -1,0 +1,254 @@
+// F-G · 私信只读查看页（get_group_msg / set_msg_readed）
+//
+// 贴吧私信走 im.tieba.baidu.com:8000 的 WebSocket（cmd=202003 get_group_msg、
+// cmd=205006 set_msg_readed），api1 只交付了 wire 编解码与门面方法：
+//   TiebaMessageExtraAPI.privateMessageGroups(groupIds:lastMsgIds:getType:)
+//   TiebaMessageExtraAPI.markPrivateMessagesRead(groupId:peerUid:msgId:)
+// 并在传输层缺失时抛 unsupportedTransport（当前恒为 false 可用）。
+//
+// 本页职责：只读展示消息，不提供输入框与发送；通道不可用时给出明确的边界态
+// （而不是黑屏/崩溃），并保留重试。等 root 补齐 WS 传输层后本页无需改动即可用。
+import UIKit
+
+final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScreen {
+  private let groupIds: [Int64]
+  private let peerUid: Int64
+  private let peerTitle: String
+
+  private let table = UITableView(frame: .zero, style: .insetGrouped)
+  private let stateView = TiebaStateContentView()
+
+  private var groups: [TiebaMessageExtraAPI.PrivateMessageGroup] = []
+  private var messages: [TiebaMessageExtraAPI.PrivateMessage] = []
+  private var isLoading = false
+
+  init(groupIds: [Int64] = [], peerUid: Int64 = 0, peerTitle: String = "私信") {
+    self.groupIds = groupIds
+    self.peerUid = peerUid
+    self.peerTitle = peerTitle
+    super.init(nibName: nil, bundle: nil)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  var screenTitle: String? { "私信 · 只读" }
+
+  var screenRightBarItems: [UIBarButtonItem]? {
+    [
+      UIBarButtonItem(
+        title: "关闭",
+        image: nil,
+        target: self,
+        action: #selector(closeTapped)
+      )
+    ]
+  }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    // sheet 里外层是普通 UINavigationController，不会走宿主 chrome：就地配标题与关闭。
+    navigationItem.title = "私信 · 只读"
+    navigationItem.rightBarButtonItem = UIBarButtonItem(
+      title: "关闭",
+      image: nil,
+      target: self,
+      action: #selector(closeTapped)
+    )
+    table.delegate = self
+    table.dataSource = self
+    table.rowHeight = UITableView.automaticDimension
+    table.estimatedRowHeight = 64
+    table.backgroundColor = TiebaListAppearance.pageBackground
+    table.register(UITableViewCell.self, forCellReuseIdentifier: "msg")
+    table.tableFooterView = makeFooter()
+    stateView.isHidden = true
+    stateView.onButtonPress = { [weak self] _ in self?.load() }
+    for subview in [table, stateView] as [UIView] {
+      subview.translatesAutoresizingMaskIntoConstraints = false
+      view.addSubview(subview)
+    }
+    NSLayoutConstraint.activate([
+      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      table.topAnchor.constraint(equalTo: view.topAnchor),
+      table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: view.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    if #available(iOS 26, *) {
+      table.sectionHeaderTopPadding = 0
+    }
+    load()
+  }
+
+  /// 私信通道不可用的边界态（不是错误：能力尚未接入）。
+  private func showUnavailable() {
+    stateView.applyListState(
+      .empty(
+        image: "lock.slash",
+        title: "私信通道尚未接入",
+        subtitle: "贴吧私信依赖 WebSocket（ws_sec_key）传输层，当前版本只提供只读编解码，不提供发送。",
+        refresh: true
+      )
+    )
+    stateView.isHidden = false
+    table.isHidden = true
+  }
+
+  private func makeFooter() -> UIView {
+    let label = UILabel()
+    label.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.meta,
+      weight: .regular
+    )
+    label.textColor = tiebaTertiaryLabel
+    label.textAlignment = .center
+    label.numberOfLines = 0
+    label.text = "只读模式 · 不提供发送"
+    label.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 56)
+    return label
+  }
+
+  private var tiebaTertiaryLabel: UIColor {
+    TiebaAccessibleColors.metadata
+  }
+
+  @objc private func closeTapped() {
+    dismiss(animated: true)
+  }
+
+  // MARK: - 数据
+
+  private func load() {
+    guard !isLoading else { return }
+    guard TiebaMessageExtraAPI.isPrivateMessageTransportAvailable else {
+      // api1 的门面当前恒抛 unsupportedTransport：直接给边界态，省一次无意义请求。
+      showUnavailable()
+      return
+    }
+    guard TiebaUserAPI.isLoggedIn else {
+      stateView.applyListState(
+        .empty(
+          image: "person.crop.circle.badge.questionmark",
+          title: "请先登录",
+          subtitle: "登录后可查看私信",
+          refresh: true
+        )
+      )
+      stateView.isHidden = false
+      table.isHidden = true
+      return
+    }
+    isLoading = true
+    if messages.isEmpty {
+      stateView.applyListState(.loading)
+      stateView.isHidden = false
+      table.isHidden = true
+    }
+    Task { @MainActor in
+      defer { isLoading = false }
+      do {
+        let result = try await TiebaMessageExtraAPI.privateMessageGroups(
+          groupIds: groupIds,
+          lastMsgIds: groupIds.map { _ in 0 }
+        )
+        groups = result
+        messages = result.flatMap(\.messages).sorted { $0.createTime < $1.createTime }
+        if messages.isEmpty {
+          stateView.applyListState(
+            .empty(
+              image: "bubble.left.and.bubble.right",
+              title: "暂无消息",
+              subtitle: "该会话还没有可展示的私信",
+              refresh: true
+            )
+          )
+          stateView.isHidden = false
+          table.isHidden = true
+        } else {
+          stateView.isHidden = true
+          table.isHidden = false
+          table.reloadData()
+          markLatestRead()
+        }
+      } catch {
+        if messages.isEmpty {
+          stateView.applyListState(.error(error.localizedDescription))
+          stateView.isHidden = false
+          table.isHidden = true
+        } else {
+          stateView.isHidden = true
+          table.isHidden = false
+        }
+      }
+    }
+  }
+
+  /// 末条已读回执：set_msg_readed（WS）。失败静默 —— 只读查看不能因回执失败而中断。
+  private func markLatestRead() {
+    guard let latest = messages.last else { return }
+    let groupId = groups.first(where: { $0.messages.contains(where: { $0.id == latest.id }) })?.groupId
+      ?? groups.first?.groupId
+      ?? 0
+    let targetUid = latest.userId != 0 ? latest.userId : peerUid
+    Task { @MainActor in
+      _ = try? await TiebaMessageExtraAPI.markPrivateMessagesRead(
+        groupId: groupId,
+        peerUid: targetUid,
+        msgId: latest.msgId
+      )
+    }
+  }
+}
+
+extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewDelegate {
+  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+    messages.count
+  }
+
+  func tableView(
+    _ tableView: UITableView,
+    cellForRowAt indexPath: IndexPath
+  ) -> UITableViewCell {
+    let cell = tableView.dequeueReusableCell(withIdentifier: "msg", for: indexPath)
+    let message = messages[indexPath.row]
+    var content = cell.defaultContentConfiguration()
+    content.text = message.content.isEmpty ? "[非文本消息]" : message.content
+    content.textProperties.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body,
+      weight: .regular
+    )
+    content.textProperties.numberOfLines = 0
+    content.secondaryText = "\(message.userName) · \(TiebaTimeText.label(ms: message.createTime.timeIntervalSince1970 * 1000))"
+    content.secondaryTextProperties.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption,
+      weight: .regular
+    )
+    content.secondaryTextProperties.color = TiebaAccessibleColors.metadata
+    cell.contentConfiguration = content
+    cell.selectionStyle = .none
+    return cell
+  }
+
+  func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+    tableView.deselectRow(at: indexPath, animated: true)
+  }
+}
+
+extension TiebaPrivateMessageViewController {
+  /// 从私信列表/消息根屏打开（无可用会话时也给同一入口）。
+  static func open(from presenter: UIViewController) {
+    let controller = TiebaPrivateMessageViewController()
+    let nav = UINavigationController(rootViewController: controller)
+    nav.modalPresentationStyle = .pageSheet
+    if let sheet = nav.sheetPresentationController {
+      sheet.detents = [.medium(), .large()]
+      sheet.prefersGrabberVisible = true
+    }
+    presenter.present(nav, animated: true)
+  }
+}
