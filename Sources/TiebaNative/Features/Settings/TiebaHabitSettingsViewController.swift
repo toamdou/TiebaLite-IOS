@@ -6,6 +6,9 @@
 // 数据面（键名、默认档、白名单清洗、写盘/回推约定）一字未改：内容整体搬到
 // TiebaHabitSettingsDetailViewController，旧页的每条注释与判定都随行迁移。
 //
+// F-E（账号同步）：媒体与隐私页新增「账号同步」分节，手动同步账号黑名单 / 反感吧；
+// 合并策略以本地为准（只推本地新增、绝不删本地），失败不影响本地，成功用 pill 提示。
+//
 // 全部行直接经 TiebaPreferences 读写；每个开关/选择器先 fire('toggle') 再落库
 //（与旧页一致）。枚举选择器的当前值必须过白名单（脏值不得直通消费侧）；布尔行
 // id 与偏好键逐字同名。
@@ -226,12 +229,14 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
 
   private func picker(
     _ id: String, _ title: String, table: [(value: String, label: String)], value: String,
-    subtitle: String? = nil
+    icon: String, subtitle: String? = nil
   ) -> TiebaFormRow {
+    // 图标：同组 toggle 行都有 29pt 图槽，picker 不给图标会导致同组文字左边缘锯齿。
     var row = TiebaFormRow(
       id: id,
       kind: .picker,
       title: title,
+      icon: icon,
       value: value,
       options: options(table)
     )
@@ -262,13 +267,19 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         rows: [
           toggle("homePageShowHistoryForum", "显示历史吧", "clock.fill", default: true),
           toggle("forumListSingle", "关注吧列表单列", "list.bullet", default: true),
-          picker("startTab", "启动默认页", table: Self.startTabs, value: startTab),
+          picker(
+            "startTab", "启动默认页", table: Self.startTabs, value: startTab,
+            icon: "square.grid.2x2.fill",
+            subtitle: "冷启动后直接落在的底栏页面"),
         ]
       ),
       TiebaFormSection(
         title: "列表与收藏",
         rows: [
-          picker("defaultSortType", "吧默认排序方式", table: Self.sortTypes, value: sortType),
+          picker(
+            "defaultSortType", "吧默认排序方式", table: Self.sortTypes, value: sortType,
+            icon: "arrow.up.arrow.down",
+            subtitle: "进入贴吧列表时默认使用的排序"),
           toggle("collectSeeLz", "收藏贴子只看楼主", "person.fill", default: true),
           toggle("collectDescSort", "收藏贴子倒序查看", "arrow.up.arrow.down", default: false),
         ]
@@ -301,12 +312,21 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         rows: [
           toggle("showBothUsername", "显示两个用户名", "person.2.fill", default: false),
           toggle("showShortcutInThread", "贴内显示快捷按钮", "bolt.fill", default: true),
-          picker("defaultPostSort", "帖子排序规则", table: Self.postSortTypes, value: postSort),
+          picker(
+            "defaultPostSort", "帖子排序规则", table: Self.postSortTypes, value: postSort,
+            icon: "arrow.up.arrow.down.circle",
+            subtitle: "打开帖子页时回复的默认顺序"),
           toggle(
             "threadShowForumName", "帖子页显示吧名", "textformat", default: true,
             subtitle: "帖子页右上角吧头像旁显示当前吧名（如「iphone吧」）；关闭后只显示头像"),
-          picker("forumFabFunction", "悬浮按钮功能", table: Self.fabFunctions, value: fabFunction),
-          picker("timestampStyle", "时间显示格式", table: Self.timestampStyles, value: timestamp),
+          picker(
+            "forumFabFunction", "悬浮按钮功能", table: Self.fabFunctions, value: fabFunction,
+            icon: "hand.point.up.left.fill",
+            subtitle: "帖子页右下角悬浮按钮执行的动作"),
+          picker(
+            "timestampStyle", "时间显示格式", table: Self.timestampStyles, value: timestamp,
+            icon: "clock.fill",
+            subtitle: "楼层时间显示为相对时间或绝对时间"),
           toggle("showIpLocation", "显示 IP 属地", "location.fill", default: true),
           toggle("showLevelBadge", "显示等级徽标", "shield.fill", default: true),
           toggle(
@@ -336,7 +356,9 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
             subtitle: "图片加载完成时淡入；关闭后直接就绪上屏，进帖看图更跟手"),
           picker(
             "searchImageRatio", "搜索页图片比例", table: Self.searchImageRatios,
-            value: searchRatio),
+            value: searchRatio,
+            icon: "aspectratio",
+            subtitle: "搜索结果里的图片按原比例或固定比例裁切显示"),
           toggle(
             "searchCardTwoLine", "搜索页两行作者信息", "person.text.rectangle", default: true,
             subtitle: "作者区拆成两行：名字一行、发帖时间与吧名一行；标题与头像左对齐，不再缩进"),
@@ -361,11 +383,92 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
             subtitle: "动态流里「回复：…」开头的推荐卡点进去常只剩「帖子已被删除」，默认隐藏；关闭后原样显示"),
         ]
       ),
+      TiebaFormSection(
+        title: "账号同步",
+        footer: "以本地为准：只把本地新增的条目推到云端，云端多出来的不会写回、也不会删除本地数据；"
+          + "单条推送失败不影响本地。每次同步都会记录时间。",
+        rows: [
+          TiebaFormRow(
+            id: Self.syncBlacklistRowID,
+            kind: .link,
+            title: "同步账号黑名单",
+            subtitle: syncSubtitle(.blacklist, rowID: Self.syncBlacklistRowID),
+            icon: "person.crop.circle.badge.xmark"
+          ),
+          TiebaFormRow(
+            id: Self.syncDislikeRowID,
+            kind: .link,
+            title: "同步反感吧",
+            subtitle: syncSubtitle(.dislikeForums, rowID: Self.syncDislikeRowID),
+            icon: "hand.thumbsdown.fill"
+          ),
+        ]
+      ),
     ]
+  }
+
+  // MARK: - 账号同步（F-E）
+
+  private static let syncBlacklistRowID = "accountSync.blacklist"
+  private static let syncDislikeRowID = "accountSync.dislikeForums"
+  private var syncingRowIDs: Set<String> = []
+
+  private func syncSubtitle(_ kind: TiebaAccountSyncService.Kind, rowID: String) -> String {
+    if syncingRowIDs.contains(rowID) { return "同步中…" }
+    return TiebaAccountSyncService.statusText(kind)
+  }
+
+  /// 手动同步：不影响本地数据；结果用 pill 提示，行副标题回推上次同步时间。
+  private func startSync(_ kind: TiebaAccountSyncService.Kind, rowID: String) {
+    guard !syncingRowIDs.contains(rowID) else { return }
+    guard TiebaAccountSyncService.isLoggedIn else {
+      TiebaSceneHaptics.fire("action-fail")
+      TiebaToast.show("登录后才能同步\(kind.title)", success: false)
+      return
+    }
+    TiebaSceneHaptics.fire("press")
+    syncingRowIDs.insert(rowID)
+    reload()
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      defer {
+        self.syncingRowIDs.remove(rowID)
+        self.reload()
+      }
+      do {
+        let summary: TiebaAccountSyncService.Summary
+        switch kind {
+        case .blacklist: summary = try await TiebaAccountSyncService.syncBlacklist()
+        case .dislikeForums: summary = try await TiebaAccountSyncService.syncDislikeForums()
+        }
+        TiebaSceneHaptics.fire("action-success")
+        TiebaToast.show(Self.successText(summary))
+      } catch {
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaToast.show("\(kind.title)同步失败，本地数据未受影响", success: false)
+      }
+    }
+  }
+
+  private static func successText(_ summary: TiebaAccountSyncService.Summary) -> String {
+    var parts: [String] = []
+    if summary.pushed > 0 { parts.append("推送 \(summary.pushed) 条") }
+    if summary.fetched > 0 { parts.append("补全 \(summary.fetched) 条") }
+    if summary.failed > 0 { parts.append("失败 \(summary.failed) 条") }
+    let detail = parts.isEmpty ? "已是最新" : parts.joined(separator: "，")
+    return "\(summary.kind.title)同步完成：\(detail)"
   }
 
   override func handle(_ event: TiebaFormEvent) {
     switch event {
+    case .press(let id):
+      if id == Self.syncBlacklistRowID {
+        startSync(.blacklist, rowID: id)
+      } else if id == Self.syncDislikeRowID {
+        startSync(.dislikeForums, rowID: id)
+      } else {
+        super.handle(event)
+      }
     case .toggle(let id, let value):
       // 触觉不在页面层补发：行内控件（cell.toggleChanged）拨动时已经发过一次，
       // 再补一次就是背靠背两次相同 pattern（用户口径「手感发糊」）。
