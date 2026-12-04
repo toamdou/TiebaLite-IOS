@@ -293,13 +293,30 @@ public final class TiebaKindListContentView: UIView {
       && identities.count == count
       && previousIdentities.count == previousItemCount
       && Array(identities.prefix(previousItemCount)) == previousIdentities
-    if !canReuseFrameHeightPrefix {
-      frameHeightCache = nil
-    }
     // [采用] 内容身份下，diffable 自己就能算出"哪几行变了"（旧身份消失 + 新身份出现），
     // 因此同页重推**不再需要 reconfigureSamePageItems() 把可见行全部重配**。
     // 位置身份（identities 未传，帖子页等整页重发路径）时行为不变，仍走全量重配。
     let useContentIdentity = identities.count == count && count > 0
+    // [P0-5] 同页同行的内容重推（点赞回填 / 单行重发）：diffable 只会重配"变了"的行，
+    // 几何也只该重算那几行 —— 这是行级失效通道的真实调用点。三个约束：
+    //   · 只认「逐位可对齐的内容身份」（identities 与上一版同行数），才能把"变了"定位到行号；
+    //   · 变更行数设上限 maxPreciseInvalidationRows：主线程同步补测 N 行的代价一旦超过整表
+    //     重建就不划算，且超过上限说明是批量内容更新，整表更稳；
+    //   · 帧高缓存先在 setPage 里同步补测变更行、再入队失效：即使同 runloop 里被合并成
+    //     整表强失效，缓存里也已是新高度，不会有一行顶着旧高度直到下次滚动才被修正。
+    var preciseChangedRows: [IndexPath] = []
+    if isSamePage, count == itemCount, useContentIdentity,
+      previousIdentities.count == identities.count
+    {
+      var rows: [IndexPath] = []
+      for index in identities.indices where identities[index] != previousIdentities[index] {
+        rows.append(IndexPath(item: index, section: 0))
+      }
+      if rows.count <= Self.maxPreciseInvalidationRows { preciseChangedRows = rows }
+    }
+    if !canReuseFrameHeightPrefix, preciseChangedRows.isEmpty {
+      frameHeightCache = nil
+    }
     if isSamePage, count == itemCount {
       if useContentIdentity {
         var samePageSnapshot = NSDiffableDataSourceSnapshot<Int, TiebaKindItem>()
@@ -311,7 +328,16 @@ public final class TiebaKindListContentView: UIView {
       } else {
         reconfigureSamePageItems()
       }
-      refreshGeometry()
+      if preciseChangedRows.isEmpty {
+        refreshGeometry()
+      } else if remeasureRowsForPreciseInvalidation(at: preciseChangedRows) {
+        geometryInvalidations.invalidateAndRebuild(itemsAt: preciseChangedRows)
+      } else {
+        // 精确路径的前提（同页/同宽/同行数的帧高缓存）不成立：退回整表强失效；
+        // 缓存已不可信，清掉让它按新内容重测。
+        frameHeightCache = nil
+        refreshGeometry()
+      }
       flushPendingReveal()
       // 本次发布已按当前宽度产出内容：记下这一版宽度，避免紧随其后的布局趟再重配一次。
       lastReconfiguredWidth = itemWidth
@@ -374,6 +400,92 @@ public final class TiebaKindListContentView: UIView {
   /// 同一批里出现过强请求就整批按强失效走。
   private func applyGeometryInvalidation(rebuild: Bool) {
     geometryInvalidationCount += 1
+    performGeometryInvalidation(rebuild: rebuild)
+  }
+
+  /// 同页内容重推走行级失效的变更行数上限：再多就整表重建（主线程同步补测 N 行的代价
+  /// 一旦超过整表重建就不划算）。
+  private static let maxPreciseInvalidationRows = 4
+
+  /// 行级精准失效：只重测点名的行，其余行沿用帧高缓存里的旧高度；布局侧
+  /// （TiebaRowListLayout）按点名集合做局部重建 —— 点名行变高时只把**其后**的行 y 顺移。
+  ///
+  /// 精确路径要求「其余行高度逐位未变 + 行数/行宽/页头不变」，任一不满足都退化为整表
+  /// 强失效：宁可多算一遍，也不能让某一行顶着旧 y 错位。
+  private func applyGeometryInvalidation(items: [IndexPath], rebuild: Bool) {
+    geometryInvalidationCount += 1
+    // 与整表路径同口径：几何变了，触底闸门要按新内容尺寸重算。
+    reachEndGateDirty = true
+    guard let layout = collectionView.collectionViewLayout as? TiebaRowListLayout,
+          currentPage != nil
+    else {
+      performGeometryInvalidation(rebuild: true)
+      return
+    }
+    let rowCount = min(itemCount, currentItemCount)
+    let validItems = items.filter { $0.section == 0 && $0.item >= 0 && $0.item < rowCount }
+    guard !validItems.isEmpty else {
+      performGeometryInvalidation(rebuild: rebuild)
+      return
+    }
+    if rebuild, !remeasureRowsForPreciseInvalidation(at: validItems) {
+      performGeometryInvalidation(rebuild: true)
+      return
+    }
+    // 锚点：被点名行若在视口上方且变高，整屏内容会位移，重建后要补回 contentOffset。
+    let anchor = scrollAnchorSnapshot()
+    let context = UICollectionViewLayoutInvalidationContext()
+    context.invalidateItems(at: validItems)
+    layout.invalidateLayout(with: context)
+    // UIKit 的布局是下一趟才 prepare；先手动 prepare 一趟，锚点补偿才能读到点名行变高
+    // 后的新 y（否则读到的是旧属性，delta 恒 0，补偿形同虚设）。
+    layout.prepare()
+    if let anchor {
+      restoreScrollAnchor(anchor)
+    }
+  }
+
+  /// 把点名行的**新高度**写回帧高缓存并置权威。返回 false = 精确路径不成立（没有可对照
+  /// 的帧高缓存 / 宽度不符 / 点名行无法同步实测）。
+  ///
+  /// 必须同步测量：紧接着的 `prepare()` 就会用缓存里的高度拼几何，缓存若还是旧高度，
+  /// 重建出来的仍是旧 frame —— 行级失效就白做了。
+  private func remeasureRowsForPreciseInvalidation(at items: [IndexPath]) -> Bool {
+    guard let cache = frameHeightCache,
+          cache.pageKey == pageKey,
+          cache.width == itemWidth,
+          cache.heights.count == currentItemCount,
+          cache.authoritative.count == currentItemCount
+    else { return false }
+    var heights = cache.heights
+    var authoritative = cache.authoritative
+    for indexPath in Set(items).sorted() where indexPath.item < heights.count {
+      let row = frameHeight(at: indexPath.item, width: itemWidth, syncRemeasure: true)
+      guard row.authoritative else { return false }
+      heights[indexPath.item] = row.height
+      authoritative[indexPath.item] = true
+    }
+    frameHeightCache = (pageKey, itemWidth, heights, authoritative)
+    return true
+  }
+
+  /// 行级几何失效公共入口（perf P0-5 收尾：宿主"只更新个别行"时不必整页重建几何）。
+  ///
+  /// - Parameter rebuildHeights: true = 先按当前宽度重新实测这些行的高度再重建几何；
+  ///   false = 行高逐位未变、只让点名行重排/重配（弱失效）。
+  ///
+  /// 与其它几何失效同一条事务队：同一 runloop 内合并，滚动中顺延到停稳后执行。
+  public func invalidateRowGeometry(at indexPaths: [IndexPath], rebuildHeights: Bool = true) {
+    guard !indexPaths.isEmpty else { return }
+    if rebuildHeights {
+      geometryInvalidations.invalidateAndRebuild(itemsAt: indexPaths)
+    } else {
+      geometryInvalidations.invalidate(itemsAt: indexPaths)
+    }
+  }
+
+  /// 真正执行几何失效（整表；强失效是弱失效的超集）。
+  private func performGeometryInvalidation(rebuild: Bool) {
     reachEndGateDirty = true
     // 04-07：重建会重算**全部** frame。如果视口上方那几行（补测窗口是「可见 ±4」）的高度
     // 被修正，`contentOffset` 不变就意味着可见内容整体上下位移 —— 用户看到的是「自己跳了一下」。
@@ -387,6 +499,9 @@ public final class TiebaKindListContentView: UIView {
       collectionView.collectionViewLayout.invalidateLayout()
     }
     if let anchor {
+      // UIKit 的 prepare 在下一布局趟才跑；不先手动 prepare，restoreScrollAnchor 读到的
+      // 仍是重建前的旧属性 —— delta 恒为 0，锚点补偿形同虚设。
+      collectionView.collectionViewLayout.prepare()
       restoreScrollAnchor(anchor)
     }
   }
@@ -634,17 +749,35 @@ public final class TiebaKindListContentView: UIView {
   /// 入口共 10 处（footerState / horizontalInset / separatorHeight / contentInsetTop /
   /// palette / setPage×3 / layoutSubviews / rebuildHeader）；设计与选型见
   /// TiebaGeometryInvalidationQueue 的头注。
-  private lazy var geometryInvalidations = TiebaGeometryInvalidationQueue(
-    apply: { [weak self] rebuild in
-      guard let self else { return }
-      if self.isTouchInteractionActive {
-        self.deferredGeometryInvalidationPending = true
-        self.deferredGeometryNeedsRebuild = self.deferredGeometryNeedsRebuild || rebuild
-        return
+  private lazy var geometryInvalidations: TiebaGeometryInvalidationQueue = {
+    let queue = TiebaGeometryInvalidationQueue(
+      apply: { [weak self] rebuild in
+        guard let self else { return }
+        self.runOrDeferGeometryInvalidation(rebuild: rebuild) {
+          self.applyGeometryInvalidation(rebuild: rebuild)
+        }
       }
-      self.applyGeometryInvalidation(rebuild: rebuild)
+    )
+    // 行级通道：队列把本次合并窗口里的点名行交过来；滚动中同样顺延到停稳后整表失效
+    // （滚动期整页 TextKit 补测会掉帧，且滚停时几何本来就要重算）。
+    queue.applyItems = { [weak self] indexPaths, rebuild in
+      guard let self else { return }
+      self.runOrDeferGeometryInvalidation(rebuild: rebuild) {
+        self.applyGeometryInvalidation(items: indexPaths, rebuild: rebuild)
+      }
     }
-  )
+    return queue
+  }()
+
+  /// 触摸/滚动窗口内不做几何重建：记下"停稳后要补"的标志。
+  private func runOrDeferGeometryInvalidation(rebuild: Bool, _ action: () -> Void) {
+    if isTouchInteractionActive {
+      deferredGeometryInvalidationPending = true
+      deferredGeometryNeedsRebuild = deferredGeometryNeedsRebuild || rebuild
+      return
+    }
+    action()
+  }
 
   /// debug：真正执行过的几何失效次数（一次数据变更应当只 +1——验证"收成一条队"）。
   private(set) var geometryInvalidationCount = 0

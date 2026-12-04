@@ -262,7 +262,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     levelTrack.layer.cornerRadius = 3
     levelTrack.clipsToBounds = true
     levelFill.layer.cornerRadius = 3
-    levelLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+    // 等宽数字：先走 TiebaSimpleText（应用内界面字号×Dynamic Type），再换 tabular。
+    levelLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 11, weight: .semibold))
+    levelLabel.adjustsFontForContentSizeCategory = true
     levelLabel.setContentHuggingPriority(.required, for: .horizontal)
     levelLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     levelFill.translatesAutoresizingMaskIntoConstraints = false
@@ -298,6 +300,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
     // ── 分段（原生 UISegmentedControl）──
     segment.selectedSegmentIndex = 0
+    // 无障碍：分段控件自身可访问，补一句领域标签，VoiceOver 读「帖子分类，热门」。
+    segment.accessibilityLabel = "帖子分类"
     segment.addTarget(self, action: #selector(handleSegmentChanged), for: .valueChanged)
     // 系统控件自带材质/圆角/命中区/无障碍；行容器只撑 44pt 行高与 16pt 通栏栅格。
     segment.translatesAutoresizingMaskIntoConstraints = false
@@ -581,10 +585,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     metaLabel.font = TiebaSimpleText.font(size: 13, weight: .medium)
     introLabel.font = TiebaSimpleText.font(size: 13, weight: .regular)
     levelBadge.font = TiebaSimpleText.font(size: 11, weight: .heavy)
-    levelLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
-      for: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold),
-      compatibleWith: traitCollection
-    )
+    levelLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 11, weight: .semibold))
     nameLabel.numberOfLines = ax ? 0 : 1
     metaLabel.numberOfLines = ax ? 0 : 1
     introLabel.numberOfLines = ax ? 0 : 1

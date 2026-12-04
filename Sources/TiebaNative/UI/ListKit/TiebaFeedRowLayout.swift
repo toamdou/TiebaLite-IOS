@@ -121,8 +121,8 @@ nonisolated enum TiebaFeedRowLayout {
   static var cardPaddingX: CGFloat { TiebaListAppearance.isFlat ? 16 : 12 }
   static var cardPaddingTop: CGFloat { TiebaListAppearance.isFlat ? 12 : 12 }
   static var cardPaddingBottom: CGFloat { TiebaListAppearance.isFlat ? 10 : 8 }
-  /// 行卡面圆角：扁平档没有卡面，自然为 0。
-  static var cardRadius: CGFloat { TiebaListAppearance.isFlat ? 0 : 20 }
+  /// 行卡面圆角：扁平档没有卡面，自然为 0；卡片档跟随设计令牌（文档：16pt）。
+  static var cardRadius: CGFloat { TiebaListAppearance.isFlat ? 0 : TiebaDesignSystem.Radius.card }
   /// 扁平档在行底画 1 物理像素 hairline；卡片档靠间距分隔，不画。
   static var drawsRowHairline: Bool { TiebaListAppearance.isFlat }
   /// 发际线左右缩进：扁平档 1px 分隔线从卡片内边距（16pt）起画，不顶到屏幕边。

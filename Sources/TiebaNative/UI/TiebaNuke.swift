@@ -588,13 +588,30 @@ public enum TiebaNuke {
   // 消费口径：卡片显示静态档 + HEAD 判角标；进帖/查看器拉动图档播放；「查看原图」
   // 走 originSrc（GIF 与原图同字节，命中缓存秒切）。
 
-  /// 探测结果缓存（会话级；进程内字典即可，HEAD 本身零 body，别为它落盘）。
+  /// 探测结果缓存（会话级内存表 + 小 KV 持久化，≤512 条 / 7 天过期，见下方
+  /// 「GIF 探测结论持久化」段；冷启动首探时把磁盘结论合并回内存）。
   ///
   /// [接线 2026-10-05] 原为 `nonisolated(unsafe) static var` + NSLock。该写法属于 Swift 6 绕过
-  /// （人工声明「这块全局可变状态是安全的」，编译器不再检查）。改成 `TiebaMutex<[URL: Bool]>`
+  /// （人工声明「这块全局可变状态是安全的」，编译器不再检查）。改成 `TiebaMutex` 包裹
   /// （跨版本 shim，见 Core/TiebaMutex.swift；标准库 Mutex 是 iOS 18+）：
-  /// 同样的会话级字典，但互斥由运行时对象保证，`Sendable` 由编译器校验，`nonisolated(unsafe)` 消失。
-  private static let gifProbeResults = TiebaMutex<[URL: Bool]>([:])
+  /// 同样的字典，但互斥由运行时对象保证，`Sendable` 由编译器校验，`nonisolated(unsafe)` 消失。
+  private static let gifProbeResults = TiebaMutex<[URL: GIFProbeEntry]>([:])
+
+  /// 一条探测结论 + 写入时刻（毫秒）。
+  private struct GIFProbeEntry: Sendable {
+    let value: Bool
+    let at: Int64
+  }
+
+  /// 落盘形状（JSON 键 = URL 绝对串；字段短名控体积，512 条约 40KB）。
+  private struct GIFProbeRecord: Codable {
+    let v: Bool
+    let at: Int64
+  }
+
+  private static let gifProbeKVKey = "@tiebalite:gif_probe_v1"
+  private static let gifProbeMaxEntries = 512
+  private static let gifProbeExpiry: Int64 = 7 * 24 * 60 * 60 * 1000
 
   /// 零流量 GIF 判定：HEAD 看 Content-Type，头不明确时退到前 6 字节魔数。
   /// 探测目标必须是**动图档 URL**（帖页 big_cdn_src / 动态页 src_pic，服务端原样
@@ -602,7 +619,9 @@ public enum TiebaNuke {
   /// docs/uikit-migration/41-*），对它做 HEAD 必然漏判。失败（网络错/非 http(s)）
   /// 返回 nil 不缓存，下次再试；结论缓存整个会话。
   public static func probeGIF(_ url: URL) async -> Bool? {
-    if let cached = gifProbeResults.withLock({ $0[url] }) { return cached }
+    // 冷启动读回磁盘结论（只读一次、在后台 Task 里；首探多等一个 DB 读，省一批 HEAD）。
+    await ensureGIFProbeResultsLoaded()
+    if let cached = gifProbeResults.withLock({ $0[url]?.value }) { return cached }
     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
           components.scheme?.hasPrefix("http") == true else { return nil }
     // 单飞：同一 URL 的在途探测共享一个 Task（见 gifProbeInFlight 的理由）。
@@ -637,7 +656,7 @@ public enum TiebaNuke {
     guard let reply = await probeReply(for: request) else { return nil }
     let contentType = reply.contentType
     if contentType.contains("image/gif") {
-      gifProbeResults.withLock { $0[url] = true }
+      recordGIFProbe(url, isGIF: true)
       return true
     }
     // 头"不是 gif"分两种：明确是别的图片类型（可信，直接判否）；缺失/octet-stream/
@@ -647,12 +666,116 @@ public enum TiebaNuke {
     let headerIsConclusive = contentType.hasPrefix("image/")
       && !contentType.contains("octet-stream")
     if headerIsConclusive {
-      gifProbeResults.withLock { $0[url] = false }
+      recordGIFProbe(url, isGIF: false)
       return false
     }
     guard let isGIF = await sniffGIFMagic(url) else { return nil }
-    gifProbeResults.withLock { $0[url] = isGIF }
+    recordGIFProbe(url, isGIF: isGIF)
     return isGIF
+  }
+
+  // MARK: - GIF 探测结论持久化（跨冷启动，≤512 条 / 7 天过期）
+
+  /// 去抖落盘状态：`scheduled` 已有排队任务；`dirty` 排队期间又有新结论（写完再排一次）；
+  /// `generation` 用于内存告警清空后**作废**排队中的写回（否则 1.5s 后会把空表写进磁盘）。
+  private struct GIFProbePersistState: Sendable {
+    var scheduled = false
+    var dirty = false
+    var generation = 0
+  }
+
+  private static let gifProbePersistState = TiebaMutex<GIFProbePersistState>(.init())
+
+  /// 冷启动只读一次：首次探测前把磁盘结论合并进内存表（读取在后台 Task，不占主线程）。
+  private static let gifProbeLoadTask = TiebaMutex<Task<Void, Never>?>(nil)
+
+  private static func ensureGIFProbeResultsLoaded() async {
+    let task = gifProbeLoadTask.withLock { state -> Task<Void, Never>? in
+      if let existing = state { return existing }
+      let created = Task<Void, Never> { loadGIFProbeResults() }
+      state = created
+      return created
+    }
+    await task?.value
+  }
+
+  private static func loadGIFProbeResults() {
+    guard let text = TiebaKvStore.shared.get(key: gifProbeKVKey),
+          let data = text.data(using: .utf8),
+          let records = try? JSONDecoder().decode([String: GIFProbeRecord].self, from: data)
+    else { return }
+    let now = TiebaPageCache.nowMilliseconds()
+    var loaded: [URL: GIFProbeEntry] = [:]
+    loaded.reserveCapacity(records.count)
+    for (string, record) in records {
+      guard let url = URL(string: string), record.at > 0,
+            now - record.at <= gifProbeExpiry
+      else { continue }
+      loaded[url] = GIFProbeEntry(value: record.v, at: record.at)
+    }
+    guard !loaded.isEmpty else { return }
+    gifProbeResults.withLock { results in
+      // 内存里已有（本次会话刚探的）优先，不被旧磁盘结论覆盖。
+      for (url, entry) in loaded where results[url] == nil { results[url] = entry }
+      trimGIFProbeResultsLocked(&results)
+    }
+  }
+
+  /// 记一条探测结论（内存 + 异步落盘）。所有结论走这里，保证磁盘与内存同一份口径。
+  private static func recordGIFProbe(_ url: URL, isGIF: Bool) {
+    let now = TiebaPageCache.nowMilliseconds()
+    gifProbeResults.withLock { results in
+      results[url] = GIFProbeEntry(value: isGIF, at: now)
+      trimGIFProbeResultsLocked(&results)
+    }
+    scheduleGIFProbePersist()
+  }
+
+  /// 超过上限按 `at` 淘汰最旧（512 条上限只为兜住尺寸，正常使用远达不到）。
+  private static func trimGIFProbeResultsLocked(_ results: inout [URL: GIFProbeEntry]) {
+    let overflow = results.count - gifProbeMaxEntries
+    guard overflow > 0 else { return }
+    let oldest = results.sorted { $0.value.at < $1.value.at }.prefix(overflow).map(\.key)
+    for url in oldest { results.removeValue(forKey: url) }
+  }
+
+  /// 1.5s 去抖：列表连探几十张图只落一次盘；排队期间再有结论只标 `dirty`，写完后补一轮。
+  private static func scheduleGIFProbePersist() {
+    let scheduledGeneration = gifProbePersistState.withLock { state -> Int? in
+      if state.scheduled {
+        state.dirty = true
+        return nil
+      }
+      state.scheduled = true
+      return state.generation
+    }
+    guard let scheduledGeneration else { return }
+    Task.detached(priority: .utility) {
+      try? await Task.sleep(nanoseconds: 1_500_000_000)
+      let snapshot = gifProbeResults.withLock { results in
+        Dictionary(
+          uniqueKeysWithValues: results.map {
+            ($0.key.absoluteString, GIFProbeRecord(v: $0.value.value, at: $0.value.at))
+          }
+        )
+      }
+      let (isCurrent, needsAnotherPass) = gifProbePersistState.withLock { state -> (Bool, Bool) in
+        state.scheduled = false
+        let current = state.generation == scheduledGeneration
+        let another = state.dirty
+        state.dirty = false
+        return (current, another)
+      }
+      if isCurrent { persistGIFProbeResults(snapshot) }
+      if needsAnotherPass { scheduleGIFProbePersist() }
+    }
+  }
+
+  private static func persistGIFProbeResults(_ records: [String: GIFProbeRecord]) {
+    guard let data = try? JSONEncoder().encode(records),
+          let text = String(data: data, encoding: .utf8)
+    else { return }
+    try? TiebaKvStore.shared.set(key: gifProbeKVKey, value: text)
   }
 
   /// 依序探测候选 URL，返回**第一个判定为动图**的 URL；全不命中 → nil。
@@ -785,9 +908,13 @@ public enum TiebaNuke {
   /// 线程：nonisolated，ImageCache 与 TiebaMutex 自身线程安全，任意线程可调。
   public static func clearMemoryCache() {
     pipeline.cache.removeAll(caches: [.memory])
-    // GIF 探测结论是会话级字典（URL → Bool），数据量小但属纯内存态：内存告警时
-    // 一并释放；清掉后下次重新 HEAD 判定即可（结论本来就不落盘）。
+    // GIF 探测结论：只清内存表（磁盘副本保留，冷启动还能读回）；同时 generation++ 作废
+    // 排队中的去抖写回 —— 否则 1.5s 后会把「已清空」写进磁盘，白丢已有结论。
     gifProbeResults.withLock { $0.removeAll(keepingCapacity: false) }
+    gifProbePersistState.withLock { state in
+      state.generation &+= 1
+      state.dirty = false
+    }
   }
 
   /// 只清 Nuke 的两层缓存（手动"清理缓存"/系统内存告警用）。

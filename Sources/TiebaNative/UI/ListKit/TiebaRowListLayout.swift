@@ -40,6 +40,10 @@ final class TiebaRowListLayout: UICollectionViewLayout {
   /// 强失效标志：为 true 时下一趟 `prepare()` 无视"输入等值"短路、必定重建。
   /// 只清标志不丢 `preparedInput`，这样重建仍能吃到旧行高前缀（见 invalidateAndRebuild）。
   private var needsRebuild = false
+  /// 行级失效上下文里点名的行（= `UICollectionViewLayoutInvalidationContext
+  /// .invalidatedItemIndexPaths`，由 `invalidateLayout(with:)` 收集）。`prepare()` 消费
+  /// 一次即清空；空集合 = 走整表重建路径（与原行为一致）。
+  private var pendingInvalidatedItems: Set<IndexPath> = []
 
   /// 强失效：下一次布局趟的 `prepare()` 必然重建（即使几何与上次逐位相同）。
   ///
@@ -58,20 +62,49 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     invalidateLayout()
   }
 
+  /// 行级（精准）失效：UIKit 把「只点名了部分行」的上下文交给布局时，收集点名行，
+  /// 由 `prepare()` 做"点名行变高 → 其后行顺移"的局部重建（见 applyPreciseRebuild）。
+  ///
+  /// 整表失效（reloadData / 行数变化 / 无上下文的 `invalidateLayout()`）覆盖所有行，
+  /// 点名集合作废——避免上一批行级请求泄漏到下一次整表重建。
+  /// 默认实现会把上下文转给 collection view 触发下一布局趟，故必须 `super`。
+  override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
+    if context.invalidateEverything || context.invalidateDataSourceCounts {
+      pendingInvalidatedItems.removeAll()
+    } else if let items = context.invalidatedItemIndexPaths, !items.isEmpty {
+      pendingInvalidatedItems.formUnion(items)
+    }
+    super.invalidateLayout(with: context)
+  }
+
   override func prepare() {
     super.prepare()
     let input = geometryProvider?() ?? TiebaRowListLayoutInput()
     let forceRebuild = needsRebuild
-    guard forceRebuild || input != preparedInput else { return }
+    // 点名集合是一次性的：这一趟要么用掉，要么降级整表重建后作废。
+    let pendingItems = pendingInvalidatedItems
+    pendingInvalidatedItems.removeAll()
     needsRebuild = false
+    if forceRebuild || pendingItems.isEmpty {
+      applyFullRebuild(input: input, forceRebuild: forceRebuild)
+    } else if !applyPreciseRebuild(input: input, pendingItems: pendingItems) {
+      // 条件不成立（行数/行宽变了、点名外的行高也变了…）：退化为整表重建。
+      // 宁可多算一遍，也不能让后续行沿用旧 y 造成错位。
+      applyFullRebuild(input: input, forceRebuild: false)
+    }
+  }
+
+  /// 整表重建：纯追加时吃旧行高前缀，否则 0..<count 全建。语义与改造前逐位一致。
+  private func applyFullRebuild(input: TiebaRowListLayoutInput, forceRebuild: Bool) {
+    guard forceRebuild || input != preparedInput else { return }
     let previous = preparedInput
     preparedInput = input
 
-    headerAttributes = nil
-    footerAttributes = nil
     guard !input.isEmpty else {
       itemAttributes = []
       itemsBottom = 0
+      headerAttributes = nil
+      footerAttributes = nil
       return
     }
     let heights = input.heights
@@ -96,20 +129,89 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     itemAttributes.reserveCapacity(count)
     var y = itemsBottom
     for index in reuse..<count {
-      let attributes = UICollectionViewLayoutAttributes(
-        forCellWith: IndexPath(item: index, section: 0)
-      )
-      attributes.frame = CGRect(
-        x: input.horizontalInset,
-        y: y,
-        width: input.itemWidth,
-        height: heights[index]
-      )
-      itemAttributes.append(attributes)
+      itemAttributes.append(makeItemAttributes(index: index, y: y, input: input))
       y += heights[index]
     }
     itemsBottom = y
+    rebuildSupplementaryViews(input: input)
+  }
 
+  /// 行级精准重建：只有**被点名的行**行高可能变化，其余行高逐位未变。
+  ///
+  /// 行宽/内缩/页头高不变时前缀行的 frame 不受影响，原属性对象沿用；点名行变高会
+  /// 平移它后面的每一行（行 y 是连续累加的），所以从**首个点名且变高的行**起把尾部
+  /// 整段重算——不是整表，但也不会让后面的行顶着旧 y 错位。
+  ///
+  /// - Returns: false = 精确路径不成立（行数/行宽/页头变了、点名外的行高也变了），
+  ///   由调用方退化整表重建。
+  private func applyPreciseRebuild(
+    input: TiebaRowListLayoutInput,
+    pendingItems: Set<IndexPath>
+  ) -> Bool {
+    let previous = preparedInput
+    guard !input.isEmpty,
+          !previous.isEmpty,
+          input.heights.count == previous.heights.count,
+          itemAttributes.count == previous.heights.count,
+          input.itemWidth == previous.itemWidth,
+          input.horizontalInset == previous.horizontalInset,
+          input.headerHeight == previous.headerHeight
+    else { return false }
+    // 没被点名的行高变了 = 失效上下文不完整（点名漏了行）：沿用会错位，必须整表重建。
+    var firstAffected = Int.max
+    for index in input.heights.indices where input.heights[index] != previous.heights[index] {
+      guard pendingItems.contains(IndexPath(item: index, section: 0)) else { return false }
+      firstAffected = min(firstAffected, index)
+    }
+    preparedInput = input
+    if firstAffected == Int.max {
+      // 点名行高度逐位未变：行 y 不变，只让内容尺寸/页脚跟随新输入。
+      rebuildSupplementaryViews(input: input)
+      return true
+    }
+    rebuildAttributes(from: firstAffected, input: input)
+    return true
+  }
+
+  /// 从 `firstAffected` 起重算属性：[0, firstAffected) 的前缀属性对象原样留用，
+  /// 尾部整段重造（点名行高度变化会让其后所有行的 y 平移）。
+  private func rebuildAttributes(from firstAffected: Int, input: TiebaRowListLayoutInput) {
+    let heights = input.heights
+    let count = heights.count
+    itemAttributes.removeSubrange(firstAffected..<itemAttributes.count)
+    var y: CGFloat = firstAffected == 0
+      ? input.headerHeight
+      : itemAttributes[firstAffected - 1].frame.maxY
+    itemAttributes.reserveCapacity(count)
+    for index in firstAffected..<count {
+      itemAttributes.append(makeItemAttributes(index: index, y: y, input: input))
+      y += heights[index]
+    }
+    itemsBottom = y
+    rebuildSupplementaryViews(input: input)
+  }
+
+  private func makeItemAttributes(
+    index: Int,
+    y: CGFloat,
+    input: TiebaRowListLayoutInput
+  ) -> UICollectionViewLayoutAttributes {
+    let attributes = UICollectionViewLayoutAttributes(
+      forCellWith: IndexPath(item: index, section: 0)
+    )
+    attributes.frame = CGRect(
+      x: input.horizontalInset,
+      y: y,
+      width: input.itemWidth,
+      height: input.heights[index]
+    )
+    return attributes
+  }
+
+  /// 页头在内容顶、页脚在最后一行之后；高为 0 则不挂对应 supplementary。
+  private func rebuildSupplementaryViews(input: TiebaRowListLayoutInput) {
+    headerAttributes = nil
+    footerAttributes = nil
     if input.headerHeight > 0 {
       let header = UICollectionViewLayoutAttributes(
         forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,

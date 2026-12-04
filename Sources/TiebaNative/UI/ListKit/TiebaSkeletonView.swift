@@ -45,12 +45,14 @@ enum TiebaSkeletonVariant: String {
 /// 卡片行几何（外边距/内距/头像/内容列/操作栏）**直接引用 TiebaFeedRowLayout**，
 /// 不在本文件另抄一套；这里只放骨架独有的圆角/间距/post 卡几何。
 private enum TiebaSkeletonMetrics {
-  /// 圆角：chip 8 / card 20 / cardLarge 24（Radius + RadiusStyle，连续曲率）
+  /// 圆角：chip 8 / card / cardLarge 24（连续曲率）。卡面与媒体圆角不在本文件
+  /// 另立数字：直接跟随信息流行几何（扁平档无卡面 0 圆角、卡片档 Radius.card）。
   static let chipRadius: CGFloat = 8
-  static let cardRadius: CGFloat = 20
+  /// 卡面圆角 = TiebaFeedRowLayout.cardRadius（扁平档 0 / 卡片档 Radius.card=16）。
+  static var cardRadius: CGFloat { TiebaFeedRowLayout.cardRadius }
   static let cardLargeRadius: CGFloat = 24
-  /// 媒体块圆角 = MediaPager 图片圆角（Radius.card - 4）
-  static let mediaRadius: CGFloat = cardRadius - 4
+  /// 媒体块圆角 = 信息流媒体圆角（扁平档 10 / 卡片档 concentric 推导）。
+  static var mediaRadius: CGFloat { TiebaFeedRowLayout.cardMediaCornerRadius }
   /// 列表行距（SkeletonList list gap = Spacing.md）
   static let listGap: CGFloat = 12
   static let gapSmall: CGFloat = 8
@@ -149,6 +151,12 @@ final class TiebaSkeletonBoneView: UIView {
     guard let image = context.makeImage() else { return nil }
     sweepImageCache[key] = image
     return image
+  }
+
+  /// 内存告警清理：共享渐变位图是按色缓存的自绘 CGImage，`TiebaAppBootstrap` 的
+  /// 内存告警处理在 D 队列上按需释放（下次骨架重建时按需重绘，代价可忽略）。
+  static func clearMemoryCache() {
+    sweepImageCache.removeAll(keepingCapacity: false)
   }
 
   init(radius: CGFloat) {

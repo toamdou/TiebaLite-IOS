@@ -293,6 +293,30 @@ public final class TiebaRowPageDriver {
     runPrepared(seq: seq, key: pageKey, prepare: prepare, land: land)
   }
 
+  /// 同页增量入口：**页键不变**，只把这一次的后台测量/落地交给驱动。首屏"先发一截、
+  /// 其余后台补齐"这一类**同页尾部追加**用它。
+  ///
+  /// 与 `publishPrepared(fresh:appendOnly:)` 的区别只有一件事：不做 fresh / appendOnly
+  /// 判定、绝不换页键（那条路要为主线程 O(行数) 的追加判据负责，这条路的追加语义由
+  /// 宿主的调用时机直接表达）。页键、宽度闸门、发布序号、回主双守卫四件事仍归驱动。
+  ///
+  /// `lastPrepared` 照常登记：宽度变化 / 缺页自愈时仍以**同页键**重推。宿主的闭包约定
+  /// 与 `publishPrepared` 相同（按当前数据源造整页、落地幂等），因此重推不会把行数改少。
+  public func appendPrepared(
+    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Void,
+    land: @escaping @MainActor (_ pageKey: String) -> Void
+  ) {
+    guard !pageKey.isEmpty else { return }
+    publishSeq += 1
+    let seq = publishSeq
+    // 两条发布路径互斥：同页增量也占住"最近一次发布"，避免宽度变化时回放到旧路径。
+    lastMakeRows = nil
+    lastOnLanded = nil
+    lastPrepared = (prepare, land)
+    guard lastWidth > 0 else { return }
+    runPrepared(seq: seq, key: pageKey, prepare: prepare, land: land)
+  }
+
   private func runPrepared(
     seq: Int,
     key: String,

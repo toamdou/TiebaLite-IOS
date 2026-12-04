@@ -19,7 +19,10 @@ final class TiebaFeedRowBadgeView: UIView {
     iconWidth = systemImage == nil ? 0 : 10
     super.init(frame: .zero)
     backgroundColor = backgroundless ? .clear : tiebaBadgeBackground
-    let font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+    // 等宽数字（Tabular Figures）：角标文本是计数/时长（"12"、"1:02"、"1.2万"），
+    // 数字宽度固定后数值增减时胶囊不会左右抽动；走 TiebaFont 统一封装（与表单/时间/计数同源）。
+    // 字号保持 11 精确档（角标是压在媒体上的小件，不跟 Dynamic Type 放大，避免盖住图片）。
+    let font = TiebaFont.monospacedDigit(size: 11, weight: .semibold)
     label.font = font
     label.textColor = .white
     if backgroundless {

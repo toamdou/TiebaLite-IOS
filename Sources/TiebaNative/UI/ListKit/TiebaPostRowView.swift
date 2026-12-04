@@ -284,12 +284,14 @@ final class TiebaPostRowView: UIView {
       let levelTint = model.levelColor ?? model.palette.text
       levelLabel.textColor = levelTint
       levelLabel.backgroundColor = levelTint.withAlphaComponent(0.12)
+      applyBadgeBorder(levelLabel, tint: levelTint)
     }
     lzLabel.isHidden = plan.lzFrame == nil
     if let frame = plan.lzFrame {
       lzLabel.frame = frame
       lzLabel.textColor = model.palette.primary
       lzLabel.backgroundColor = model.palette.primary.withAlphaComponent(0.12)
+      applyBadgeBorder(lzLabel, tint: model.palette.primary)
     }
     floorLabel.isHidden = plan.floorFrame == nil
     if let frame = plan.floorFrame {
@@ -298,6 +300,8 @@ final class TiebaPostRowView: UIView {
       floorLabel.text = "#\(model.post.floor)"
       floorLabel.textColor = .tertiaryLabel
       floorLabel.backgroundColor = .clear
+      floorLabel.layer.borderWidth = 0
+      floorLabel.layer.borderColor = nil
       floorLabel.font = TiebaPostRowLayout.floorFont
       floorLabel.accessibilityLabel = "第\(model.post.floor)楼"
     }
@@ -306,6 +310,7 @@ final class TiebaPostRowView: UIView {
       hotLabel.frame = frame
       hotLabel.textColor = .secondaryLabel
       hotLabel.backgroundColor = .tertiarySystemFill
+      applyBadgeBorder(hotLabel, tint: .secondaryLabel)
       hotLabel.accessibilityLabel = "高赞回复"
     }
 
@@ -476,6 +481,18 @@ final class TiebaPostRowView: UIView {
     cardView.layer.borderColor = UIColor.clear.cgColor
     cardView.layer.shadowOpacity = 0
     cardView.layer.shadowPath = nil
+  }
+
+  /// ROUND2 U2：徽标统一「圆角 + 1px 同色描边」令牌（TiebaPostRowLayout.badgeBorder*）。
+  /// 圆角在 buildSubviews 里一次设定（badgeRadius），这里只补描边；填充色仍由各分支给。
+  /// 只用一条线（不再叠外框），从根上避免「方框套方框」。主题切换时行会重配，
+  /// 但 layer 颜色是 CGColor 快照，所以描边色按当前 trait 显式解析一次。
+  private func applyBadgeBorder(_ label: UILabel, tint: UIColor) {
+    let scale = max(traitCollection.displayScale, 1)
+    label.layer.borderWidth = TiebaPostRowLayout.badgeBorderWidth(scale)
+    label.layer.borderColor = TiebaPostRowLayout.badgeBorderColor(tint)
+      .resolvedColor(with: traitCollection)
+      .cgColor
   }
 
   func prepareForReuse() {
