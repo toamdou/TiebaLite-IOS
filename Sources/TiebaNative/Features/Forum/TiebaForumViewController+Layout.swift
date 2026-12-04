@@ -208,8 +208,12 @@ extension TiebaForumViewController {
     for board in boardLists.values { board.content.palette = palette }
     pagingHeader?.applyPalette(palette)
     boardsBar.applyColors(chip: palette.base.chip, onChip: palette.base.onChip)
-    pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
-    pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
+    // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
+    if pagingBuilt {
+      pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
+      pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    }
     stateHeader?.applyPalette(palette)
   }
 

@@ -268,7 +268,7 @@ extension TiebaForumViewController {
         // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：三个桶一起摘，下面卡片补位。
         self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
           guard let self else { return }
-          for tab in 0..<3 {
+          for tab in buckets.indices {
             buckets[tab].removeAll { TiebaSimpleRowParser.string($0["id"]) == threadId }
             rowInputsVersion += 1
           }
@@ -352,7 +352,8 @@ extension TiebaForumViewController {
 
   /// 三桶 + 置顶行统一改（原 updateAllBuckets）。
   func applyLike(id: String, liked: Bool) {
-    for tab in 0..<3 {
+    // 桶数随服务端板块数变化（可能 <3）：按实际下标遍历，固定 0..<3 会越界崩溃。
+    for tab in buckets.indices {
       for index in buckets[tab].indices
       where TiebaSimpleRowParser.string(buckets[tab][index]["id"]) == id {
         buckets[tab][index]["hasAgree"] = liked
@@ -379,7 +380,7 @@ extension TiebaForumViewController {
       return
     }
     TiebaSceneHaptics.fire("action-success")
-    for tab in 0..<3 {
+    for tab in buckets.indices {
       buckets[tab].removeAll { TiebaSimpleRowParser.string($0["authorId"]) == uid }
       rowInputsVersion += 1
     }
