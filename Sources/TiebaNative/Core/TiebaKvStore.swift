@@ -36,18 +36,23 @@
 //
 // ⚠️ 导入在后台执行（2026-09-13 起）：首帧不再被「开库 + 建表 + 全量解码」
 //   阻塞。标记命中 / 旧文件不存在仍是同步快路径；确需全量解码时置
-//   legacyImportState = .running，后台完成 upsert。为不改变语义：
-//   - 写（set/remove/batchWrite/clear）在导入完成前排队等待——否则导入会按文件
-//     顺序把窗口内刚写的新值覆盖回旧值（旧实现靠"导入先于一切写"避免）；
-//   - lookup() 在导入未完成/失败时对缺失键报 .unavailable 而非 .missing，
-//     防止把"还没导进来"当成"确证为空"（purgeOrphanedSession 据此会删凭据）。
+//   legacyImportState = .running，后台完成 upsert。
+//   B5（2026-12，安全/并发收尾）：写路径**不再** unlock→DispatchGroup.wait→lock
+//   地等导入完成（导入慢时会把 @JS 同步调用卡在锁外等待上）。语义靠两条保证：
+//   - 导入窗口内的写（set/remove/batchWrite）把键登记进「覆盖键集合」，后台导入
+//     直接跳过这些键——旧值不会盖掉窗口内刚写的新值；
+//   - 导入窗口内的 clear 登记「抑制前缀/全量抑制」，导入跳过对应旧值——清空后
+//     旧数据不会复活（与原来"先等导入再清"的结果一致，但不再阻塞）。
+//   只有确实需要「导入已落库」的异步逻辑（prewarm）才 await 完成信号；
+//   lookup() 在导入未完成/失败时对缺失键报 .unavailable 而非 .missing，
+//   防止把"还没导进来"当成"确证为空"（purgeOrphanedSession 据此会删凭据）。
 //
 // 并发：SQLite 系统库是 serialized 线程模式，这里再用一把 NSLock 串行化
 // 「同一条连接上的语句执行」。@JS 同步成员在 JS 线程被调用，读是主键索引点查
 // （微秒级），不需要 MMKV 那样的 mmap 常驻。
-// （这里保留 NSLock + @unchecked Sendable：写路径的「等旧库导入完成」需要
-//   unlock → DispatchGroup.wait → 重新 lock，Mutex 的闭包模型表达不了这个
-//   释放-重入序列；见 22-接线报告的说明。）
+// （保留 NSLock + @unchecked Sendable：所有可变状态（连接句柄、失败标记、导入
+//   状态与覆盖键集合）都归 `lock` 保护；导入完成信号用 CheckedContinuation
+//   在锁外 resume，不需要 Mutex 的闭包模型。见 22-接线报告的说明。）
 //
 // 大值压缩（本次接线）：kv 值 ≥512 字节、且 gzip+base64 确实比原文更小时，
 // 存成 "\u{01}gz:" + base64(gzip(utf8))，读侧按前缀识别后解压。
@@ -105,6 +110,11 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 库文件：与 unifiedDb.ts 的 DB_NAME 一致。expo-sqlite 把相对库名解析到
   /// $(Documents)/SQLite/<name>（见其 pathUtils.createDatabasePath +
   /// defaultDatabaseDirectory），本文件必须落在同一个绝对路径上。
+  /// 安全审计 S4：库目录的 iCloud/iTunes 备份排除与库文件数据保护统一由
+  /// TiebaSQLiteCore.open（TiebaSQLite.swift）在建目录/开库时处理——本文件与
+  /// expo-sqlite 都走同一路径，避免两处各设一遍。旧 MMKV 文件在库目录之外
+  /// （Documents/mmkv），是导入成功后仍保留的历史遗留副本；本次收尾不删除、
+  /// 也不扩范围给它加备份排除（见 K2 报告「残留风险」）。
   private static let databaseDirectory = "SQLite"
   private static let databaseName = "tiebalite.db"
 
@@ -193,9 +203,17 @@ final class TiebaKvStore: @unchecked Sendable {
   }
 
   private var legacyImportState = LegacyImportState.idle
-  /// 后台导入完成信号：写操作在 running 期间 wait（等导入落库后再写，避免旧值
-  /// 覆盖新写）。DispatchGroup 用后即空，后续 wait 立即返回。
-  private let legacyImportGate = DispatchGroup()
+  /// [B5] 导入窗口内被写方动过的键：后台导入按文件顺序 apply 时跳过它们，
+  /// 否则旧 MMKV 里的旧值会把窗口内刚写的新值盖回去（原实现靠"写等导入"避免，
+  /// 但那种等法会在 @JS 线程上阻塞）。锁保护，导入完成后清空。
+  private var legacyImportOverrides: Set<String> = []
+  /// [B5] 导入窗口内发生过 clear：全清置 true，前缀清记前缀。导入跳过命中的旧值，
+  /// 保证"清空不复活"与原来"先等导入再清"的结果一致。
+  private var legacyImportSuppressedAll = false
+  private var legacyImportSuppressedPrefixes: [String] = []
+  /// [B5] 等导入完成的异步等待者（prewarm 等）。完成时在锁外 resume，
+  /// 恢复的调用方可能立刻再调本类接口，持锁 resume 会撞不可重入的 NSLock。
+  private var legacyImportWaiters: [CheckedContinuation<Void, Never>] = []
 
   private init() {}
 
@@ -241,11 +259,13 @@ final class TiebaKvStore: @unchecked Sendable {
   }
 
   /// 写一个键（upsert）。失败抛错。
+  /// [B5] 导入窗口内写完即登记覆盖键（见 legacyImportOverrides），不再等导入。
   func set(key: String, value: String) throws {
     lock.lock()
     defer { lock.unlock() }
     let db = try writableHandleLocked()
     try upsertLocked(db, key: key, value: value)
+    recordLegacyImportOverridesLocked([key])
   }
 
   /// 删一个键。删不存在的键是 no-op（与 MMKV remove 一致）。失败抛错。
@@ -254,6 +274,7 @@ final class TiebaKvStore: @unchecked Sendable {
     defer { lock.unlock() }
     let db = try writableHandleLocked()
     try deleteLocked(db, key: key)
+    recordLegacyImportOverridesLocked([key])
   }
 
   /// 全部键（含内部标记键，与 MMKV getAllKeys 同形）。前缀过滤/排序留在 JS
@@ -322,6 +343,8 @@ final class TiebaKvStore: @unchecked Sendable {
         }
       }
     }
+    // [B5] 提交成功后才登记：整批回滚时这些键并没有被窗口内写过，导入照常。
+    recordLegacyImportOverridesLocked(writes.map(\.key))
   }
 
   /// 清理。prefix == nil = 全清；否则只删该前缀的键。
@@ -332,7 +355,8 @@ final class TiebaKvStore: @unchecked Sendable {
   func clear(prefix: String?, preserveKeys: [String]) throws {
     lock.lock()
     defer { lock.unlock() }
-    // 先等导入完成再清：否则后台导入会把清掉的数据又写回来（清空复活）。
+    // [B5] 不再等导入完成（原来 unlock→wait→lock 会卡 @JS 线程）；改为在导入
+    // 窗口内登记「抑制」，由后台导入跳过被清掉的旧值（见 recordLegacyImportClearLocked）。
     let db = try writableHandleLocked()
     // 去重 + 过滤空串：key NOT IN 列表里有重复不影响语义，但绑定参数少一点好。
     var preserved = Set(preserveKeys.filter { !$0.isEmpty })
@@ -360,6 +384,10 @@ final class TiebaKvStore: @unchecked Sendable {
     guard sqlite3_step(statement) == SQLITE_DONE else {
       throw TiebaKvError.statementFailed(TiebaSQLiteCore.errorMessage(db))
     }
+    // [B5] DELETE 成功后才登记：失败会抛出，导入照常（没有"该清而未清"的假象）。
+    // 全清置 all、前缀清记前缀；导入侧的 apply 会跳过命中的旧条目——效果等价于
+    // 原来的"先等导入完成再清"，但不再让同步调用方阻塞在导入上。
+    recordLegacyImportClearLocked(prefix: prefix)
     // “清除全部数据”还必须清掉同库里的派生缓存；否则页面缓存/吧头像表会在
     // 用户明确清数据后继续提供旧内容（账号隔离挡不住同一账号的旧页面）。
     // 前缀清理（例如只清设置页偏好）不碰这些表。
@@ -524,16 +552,45 @@ final class TiebaKvStore: @unchecked Sendable {
     return db
   }
 
-  /// 写路径的公共前置：打开（首次打开会调度旧 MMKV 导入）→ 等导入落库 →
-  /// **重新取**句柄。
+  /// 后台预热队列：只承担「首次 open」这一类一次性建库工作（建表 + WAL 切换 +
+  /// 旧 MMKV 导入调度），不承载日常点查（日常调用点仍直接走本类的锁）。
+  private static let prewarmQueue = DispatchQueue(
+    label: "com.tiebalite.kv.prewarm",
+    qos: .utility
+  )
+
+  /// 后台预热：把「首次 open（建库/建表/WAL/旧数据导入）」从启动主线程挪到
+  /// 后台队列，await 返回时连接已就绪，主线程随后的点查不再触发开库。
   ///
-  /// 重新取这一步不是多余的：等导入要放锁，而导入事务回滚失败会作废连接
-  /// （见 inTransactionLocked），等待前拿到的指针此刻已经失效。重取时若连接
-  /// 已被摘除，openOrThrowLocked 会重开一条。调用方须已持 lock。
+  /// 原行为对照：旧实现第一次 `get()` 在主线程同步走 `openLocked`（sqlite3_open +
+  /// CREATE TABLE + PRAGMA journal_mode=WAL + 等旧 MMKV 导入），冷启动首帧后的
+  /// 首次偏好读会把这段 IO 全付在主线程上；现在由 TiebaAppBootstrap 在首帧后
+  /// 先 await 本方法，主线程只等一次异步跳转。库不可用时同样只是一次失败返回
+  /// （不设永久失败状态，后续调用照旧按 [B9] 重试）。
+  ///
+  /// [B5] 开库后如果调起了旧 MMKV 后台导入，这里再 await 导入落库：预热是异步的，
+  /// 等它不阻塞任何同步调用（原来每个写操作都要在锁里同步等）。
+  static func prewarm() async {
+    let store = shared
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      prewarmQueue.async {
+        // withLock（scoped）而不是 lock()/unlock()：NSLock.lock() 带 noasync 标注，
+        // 不能出现在异步上下文里（这里虽然只是包在同步队列块中，统一用 scoped API 更稳）。
+        store.lock.withLock {
+          _ = try? store.openOrThrowLocked()
+        }
+        continuation.resume()
+      }
+    }
+    await waitForLegacyImportIfNeeded()
+  }
+
+  /// 写路径的公共前置：打开库（首次打开会调度旧 MMKV 后台导入）并返回句柄。
+  /// [B5] 不再等导入完成：导入窗口内的新写由 legacyImportOverrides 保护，
+  /// 旧值不会覆盖新值（原来在这里 unlock→DispatchGroup.wait→lock，导入慢时
+  /// 直接卡住 @JS 同步调用方）。调用方须已持 lock。
   private func writableHandleLocked() throws -> OpaquePointer {
-    _ = try openOrThrowLocked()
-    waitForLegacyImportLocked()
-    return try openOrThrowLocked()
+    try openOrThrowLocked()
   }
 
   /// WAL：两条连接读写同一库时读不阻塞写。单条 PRAGMA，失败只记日志——
@@ -571,49 +628,105 @@ final class TiebaKvStore: @unchecked Sendable {
       return
     }
     legacyImportState = .running
-    legacyImportGate.enter()
     let mainFile = legacyMmkvURL
     let metaFile = URL(fileURLWithPath: mainFile.path + ".crc")
     Task.detached(priority: .utility) { [weak self] in
       guard let self else { return }
       // 解码（读盘 + CRC32）在锁外做；只有 upsert 事务持锁。
       let entries = LegacyMmkvFile.decode(mainFile: mainFile, metaFile: metaFile)
-      self.lock.withLock {
-        if let entries {
-          if let failure = self.applyLegacyEntriesLocked(entries) {
-            // 事务没提交（数据与标记都没落），保持旧文件原样，下次启动重试。
-            // failure 里已区分"回滚成功"与"回滚也失败、连接已作废"。
-            self.legacyImportState = .failed
-            Self.log.error("legacy mmkv import failed: \(failure, privacy: .public)")
-          } else {
-            Self.log.notice("imported \(entries.count, privacy: .public) legacy mmkv entries into kv table")
-            self.legacyImportState = .done
-          }
-        } else {
-          // ⚠️ 解析失败不写标记：下次启动再试，绝不把「没导成功」记成「已导入」。
-          Self.log.error("legacy mmkv decode failed; keeping files and retrying on next launch")
-          self.legacyImportState = .failed
-        }
+      // 用 scoped 的 withLock 而不是 lock()/unlock()：Swift 6 里 NSLock.lock() 被
+      // 标成 noasync，在 Task.detached 的异步上下文直接调会编译失败。
+      let waiters = self.lock.withLock {
+        self.finishLegacyImportLocked(entries: entries)
       }
-      self.legacyImportGate.leave()
+      // [B5] 锁外 resume：续体恢复后可能立刻回调本类接口，而 NSLock 不可重入。
+      for waiter in waiters { waiter.resume() }
     }
+  }
+
+  /// 导入任务收尾（调用方须已持 lock）：落状态、清覆盖/抑制登记、摘下等待者。
+  /// 返回的等待者必须由调用方在**锁外** resume。解码失败不写标记（下次启动重试）。
+  private func finishLegacyImportLocked(
+    entries: [(key: String, value: String?)]?
+  ) -> [CheckedContinuation<Void, Never>] {
+    if let entries {
+      if let failure = applyLegacyEntriesLocked(entries) {
+        // 事务没提交（数据与标记都没落），保持旧文件原样，下次启动重试。
+        // failure 里已区分"回滚成功"与"回滚也失败、连接已作废"。
+        legacyImportState = .failed
+        Self.log.error("legacy mmkv import failed: \(failure, privacy: .public)")
+      } else {
+        Self.log.notice("imported \(entries.count, privacy: .public) legacy mmkv entries into kv table")
+        legacyImportState = .done
+      }
+    } else {
+      // ⚠️ 解析失败不写标记：下次启动再试，绝不把「没导成功」记成「已导入」。
+      Self.log.error("legacy mmkv decode failed; keeping files and retrying on next launch")
+      legacyImportState = .failed
+    }
+    // 覆盖/抑制登记只在导入窗口内有意义：窗口结束（成功或失败）即清空。
+    // 失败时本进程不再重试（下次启动重来），旧的登记留着只会占内存。
+    legacyImportOverrides.removeAll()
+    legacyImportSuppressedAll = false
+    legacyImportSuppressedPrefixes.removeAll()
+    let waiters = legacyImportWaiters
+    legacyImportWaiters.removeAll()
+    return waiters
+  }
+
+  /// [B5] 导入窗口内的写登记（调用方须已持 lock）：后台导入 apply 时跳过这些键，
+  /// 旧 MMKV 里的旧值就不会盖掉窗口内刚写的新值。
+  private func recordLegacyImportOverridesLocked(_ keys: [String]) {
+    guard legacyImportState == .running, !keys.isEmpty else { return }
+    legacyImportOverrides.formUnion(keys)
+  }
+
+  /// [B5] 导入窗口内的 clear 登记（调用方须已持 lock，且 DELETE 已成功）：
+  /// 全清 = 所有旧值都不许再导；前缀清 = 该前缀的旧值不许导（清空复活防护）。
+  /// 效果等价于原来"先等导入完成再清"，但不再阻塞同步调用方。
+  private func recordLegacyImportClearLocked(prefix: String?) {
+    guard legacyImportState == .running else { return }
+    if let prefix {
+      legacyImportSuppressedPrefixes.append(prefix)
+    } else {
+      legacyImportSuppressedAll = true
+      legacyImportSuppressedPrefixes.removeAll()
+    }
+  }
+
+  /// 导入 apply 是否必须跳过该键（调用方须已持 lock，且处于导入事务内）。
+  private func shouldSkipLegacyEntryLocked(_ key: String) -> Bool {
+    if legacyImportSuppressedAll { return true }
+    if legacyImportOverrides.contains(key) { return true }
+    return legacyImportSuppressedPrefixes.contains { key.hasPrefix($0) }
   }
 
   /// 顺序敏感：MMKV 是 append-only 日志，同一个键可能先写后删（或反过来），
   /// 按文件顺序 apply 才与它的内存字典一致（后写覆盖先写）。调用方须已持 lock。
+  /// [B5] 导入窗口内被写方/清理动过的键跳过（见 legacyImportOverrides 与抑制登记），
+  /// 保证旧值不覆盖新值、已清数据不复活。
   /// 返回 nil = 成功；否则是失败描述（回滚失败时还带连接已作废的说明）。
   private func applyLegacyEntriesLocked(_ entries: [(key: String, value: String?)]) -> String? {
     guard let db = database else { return "database closed before import" }
+    var skipped = 0
+    for entry in entries where shouldSkipLegacyEntryLocked(entry.key) {
+      skipped += 1
+    }
     do {
       try inTransactionLocked(db) {
-        for entry in entries {
+        for entry in entries where !self.shouldSkipLegacyEntryLocked(entry.key) {
           if let value = entry.value {
             try self.upsertLocked(db, key: entry.key, value: value)
           } else {
             try self.deleteLocked(db, key: entry.key)
           }
         }
-        self.writeImportFlagLocked(db, count: entries.count, note: nil)
+        self.writeImportFlagLocked(db, count: entries.count, skipped: skipped, note: nil)
+      }
+      if skipped > 0 {
+        Self.log.notice(
+          "legacy mmkv import skipped \(skipped, privacy: .public) keys written during import"
+        )
       }
       return nil
     } catch {
@@ -622,9 +735,18 @@ final class TiebaKvStore: @unchecked Sendable {
   }
 
   /// 标记与数据同事务写入：要么「数据 + 已导入」一起可见，要么都不可见。
-  private func writeImportFlagLocked(_ db: OpaquePointer, count: Int, note: String?) {
+  /// [B5] skipped = 导入窗口内被写方覆盖/清理掉、主动跳过的条目数（只记账）。
+  private func writeImportFlagLocked(
+    _ db: OpaquePointer,
+    count: Int,
+    skipped: Int = 0,
+    note: String?
+  ) {
     let timestamp = Int(Date().timeIntervalSince1970 * 1000)
-    let noteSuffix = note.map { ",\"note\":\"\($0)\"" } ?? ""
+    var noteSuffix = note.map { ",\"note\":\"\($0)\"" } ?? ""
+    if skipped > 0 {
+      noteSuffix += ",\"skipped\":\(skipped)"
+    }
     let value = "{\"migratedAt\":\(timestamp),\"count\":\(count)\(noteSuffix)}"
     do {
       try upsertLocked(db, key: Self.legacyImportFlagKey, value: value)
@@ -635,15 +757,25 @@ final class TiebaKvStore: @unchecked Sendable {
     }
   }
 
-  /// 导入未完成时写操作必须等待（见文件头）。调用方须已持 lock；等待期间
-  /// 释放锁让后台导入跑完（DispatchGroup 一旦清空，后续 wait 立即返回）。
-  /// ⚠️ 等待期间连接可能被作废（见 inTransactionLocked），所以返回之后不能
-  /// 再用等待前拿到的句柄 —— 用 writableHandleLocked()，别直接调这里。
-  private func waitForLegacyImportLocked() {
-    while legacyImportState == .running {
-      lock.unlock()
-      legacyImportGate.wait()
-      lock.lock()
+  /// [B5] 异步等旧 MMKV 导入完成：原实现让每个写操作在锁内
+  /// unlock→DispatchGroup.wait→lock 地同步等，导入慢时把 @JS 调用方卡在锁外。
+  /// 现在只有确实要「导入已落库」的异步逻辑（prewarm）才 await 这里；
+  /// 不在导入中则立即返回，不占锁、不阻塞。
+  static func waitForLegacyImportIfNeeded() async {
+    let store = shared
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      // scoped 加锁：NSLock.lock() 是 noasync API，不能在异步函数体里直接调。
+      // 续体必须出锁后 resume（持锁 resume 会让恢复的调用方撞不可重入的 NSLock）。
+      let needsWait = store.lock.withLock { () -> Bool in
+        let running = store.legacyImportState == .running
+        if running {
+          store.legacyImportWaiters.append(continuation)
+        }
+        return running
+      }
+      if !needsWait {
+        continuation.resume()
+      }
     }
   }
 
@@ -677,7 +809,10 @@ final class TiebaKvStore: @unchecked Sendable {
     guard value.hasPrefix(compressedValuePrefix) else { return value }
     let payload = value.dropFirst(compressedValuePrefix.count)
     guard let compressed = Data(base64Encoded: String(payload)),
-          let raw = TiebaGZip.decompress(compressed),
+          // 安全审计 S8：解压必须给上限。kv 单值正常上限远小于 16 MiB（大值本来
+          // 才会进压缩分支，而压缩的意义就是让大值变小）；无上限时代恶意的
+          // / 损坏的 "\u{01}gz:" 值能把内存打爆（几百字节 → GB 级）。
+          let raw = TiebaGZip.decompress(compressed, sizeLimit: 16 * 1024 * 1024),
           let text = String(data: raw, encoding: .utf8) else {
       return nil
     }
