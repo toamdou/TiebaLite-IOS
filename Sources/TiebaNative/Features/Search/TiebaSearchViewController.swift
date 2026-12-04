@@ -167,6 +167,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    // 搜索栏必须留到 pop 动画结束：在 viewWillDisappear 里摘掉会让导航栏
+    // 在退出转场的第一帧就少一行（用户反馈「退出搜索页顶部栏闪一下」）。
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
     uninstallSearchBar()
   }
 

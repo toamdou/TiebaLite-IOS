@@ -397,6 +397,11 @@ public final class TiebaRouteHostViewController: UIViewController {
     child.didMove(toParent: self)
     self.content = content
     content.translatesAutoresizingMaskIntoConstraints = false
+    // 宿主底＝子页自己的底色：分组灰页面（我的/设置）与白底页面（帖子/吧）在
+    // push/pop 的第一帧就是正确颜色，不再出现「先白一下再变灰/变白」的闪屏。
+    if let pageColor = content.backgroundColor, pageColor != .clear {
+      root.backgroundColor = pageColor
+    }
     root.addSubview(content)
     // 左右让到安全区：iPad 侧边栏展开时系统把侧边栏宽度记进安全区，内容随之
     // 右移收窄、不被压在侧边栏下面（UIKit 文档对 overlap 形态的原文要求）。
@@ -410,6 +415,24 @@ public final class TiebaRouteHostViewController: UIViewController {
     view = root
     // 原生子页的标题/状态栏/trait 要用它自己的声明（子 VC 的 navigationItem 会被
     // 导航控制器忽略，必须由宿主落到自己的 navigationItem 上）。
+    syncNativeScreenChrome()
+  }
+
+  /// 搜索框重新挂栏的兜底点（关注页搜索栏缺失）。
+  ///
+  /// iOS 26/27 的大标题栏在**首次 layout 之后**才真正接管 navigationItem.searchController：
+  /// 只在 init / loadView 里同步一次时，被压栈、切 tab、或 sheet 栈复用时栏上可能没有
+  /// 搜索框。viewWillAppear 早于转场动画，幂等重同步一次即可把漏挂的搜索框补上，
+  /// 且此时转场尚未开始，不会在动画帧里改可见内容。
+  public override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    syncNativeScreenChrome()
+  }
+
+  /// 转场落定后再校一次（同一职责放在动画结束后，避免在转场中触发栏内 item 重建）。
+  /// syncNativeScreenChrome 全字段幂等（同实例不写入），重复调用无副作用。
+  public override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
     syncNativeScreenChrome()
   }
 
@@ -458,17 +481,54 @@ public final class TiebaRouteHostViewController: UIViewController {
     navigationItem.title =
       screen.screenTitle ?? TiebaRouteTable.entry(named: route.name)?.title ?? ""
     if let style = screen.preferredScreenStatusBarStyle { statusBarStyleOverride = style }
-    navigationItem.rightBarButtonItems = screen.screenRightBarItems
+    // 只在真的换了按钮对象时才写：同一份缓存 item 反复赋给 navigationItem 会让
+    // UIKit 重建 customView（头像重新 load）——用户反馈「从楼中楼退回帖子时栏内头像闪一下」。
+    let rightItems = screen.screenRightBarItems
+    if !barButtonItemsEqual(navigationItem.rightBarButtonItems, rightItems) {
+      navigationItem.rightBarButtonItems = rightItems
+    }
     // C3：根屏恢复系统可见导航栏后，原生搜索与居中 titleView 也属于「子页声明、
     // 宿主落地」的形态（navigationItem 同样是宿主的）。nil 即清除，避免宿主复用
     // 时残留上一屏的 titleView / 搜索框。
-    navigationItem.titleView = screen.screenTitleView
-    navigationItem.searchController = screen.screenSearchController
+    if navigationItem.titleView !== screen.screenTitleView {
+      navigationItem.titleView = screen.screenTitleView
+    }
+    if navigationItem.searchController !== screen.screenSearchController {
+      navigationItem.searchController = screen.screenSearchController
+    }
     // 系统默认值即 true；这里显式写一次，保证屏内旋屏/重进时行为一致（搜索框随滚动收起）。
     // 搜索页声明 false：搜索栏是本屏主体，不能被滚动卷走。
     navigationItem.hidesSearchBarWhenScrolling = screen.screenHidesSearchBarWhenScrolling
+    // iOS 26 起系统对栏内搜索框有了新的落位策略：`automatic` 会按栏形态/大标题/滚动
+    // 状态自行挑「整合态 / 居中式 / 折叠成按钮」，大标题根屏上最常见的结果就是
+    // **整条搜索框不出现**（用户反馈「关注页顶部搜索栏不见了」；本屏此前在 classic
+    // 栏下可见，问题随 e38279e「全局 prefersLargeTitles」出现）。
+    // 这里只声明 navigationItem 的落位（iOS 16+，不写任何 UINavigationBarAppearance）：
+    // 有搜索框的屏钉成 .stacked —— 搜索框独占栏下一整行、与大标题共存；没搜索框的屏
+    // 恢复 .automatic（避免宿主复用残留上一屏的落位声明）。
+    if #available(iOS 16.0, *) {
+      let placement: UINavigationItem.SearchBarPlacement =
+        navigationItem.searchController == nil ? .automatic : .stacked
+      if navigationItem.preferredSearchBarPlacement != placement {
+        navigationItem.preferredSearchBarPlacement = placement
+      }
+    }
     // nil = 保留系统返回箭头（只替换显式声明左侧按钮的屏，如登录页的 xmark）。
     if let left = screen.screenLeftBarItems { navigationItem.leftBarButtonItems = left }
+  }
+
+  /// 按「数量 + 每个 item 是否为同一实例」比较：同一实例＝UIKit 无需重建视图。
+  private func barButtonItemsEqual(
+    _ lhs: [UIBarButtonItem]?,
+    _ rhs: [UIBarButtonItem]?
+  ) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): return true
+    case let (l?, r?):
+      guard l.count == r.count else { return false }
+      return zip(l, r).allSatisfy { $0 === $1 }
+    default: return false
+    }
   }
 
   /// 主题变化 → 转给子页（含分段容器里的常驻子页，所以递归整棵子 VC 树）。
@@ -542,8 +602,18 @@ public final class TiebaRouteHostViewController: UIViewController {
       // 主滚动视图换人 = chrome 相关结构变化（骨架 → 列表、加载完成换数据）：
       // 标脏让重扫把顶/底边效果挂到新列表上。放在这里而不是靠滚动件挂载事件，
       // 是因为挂载事件只认"页面级"滚动视图（见 TiebaNavBarChrome 的收紧）。
-      TiebaChrome.markChromeDirty()
-      TiebaChrome.scheduleChromeTick()
+      // 转场（push/pop/交互式返回）期间不重算 chrome：重算会把栏的玻璃/边缘效果
+      // 重新贴一遍，转场快照与新层级之间就闪一下（用户反馈「进吧/进帖/开图或返回时闪」）。
+      // 等转场落定后再标脏，下一帧一次到位。
+      if let coordinator = transitionCoordinator {
+        coordinator.animate(alongsideTransition: nil) { _ in
+          TiebaChrome.markChromeDirty()
+          TiebaChrome.scheduleChromeTick()
+        }
+      } else {
+        TiebaChrome.markChromeDirty()
+        TiebaChrome.scheduleChromeTick()
+      }
     } else if !sv.scrollsToTop {
       // 唯一名额被后压的屏抢走后本屏重新可见（pop 回来）：收回给自己。
       normalizeScrollsToTop(primary: sv)

@@ -157,6 +157,10 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     actions.presenter = browser
     actions.attach(to: pillHost)
 
+    // 转场期间容器帧只许露出黑：浏览器自身视图恒为黑底（与 installPresentBackdrop
+    // 的黑底同一语义）。present/dismiss 的动画帧里若容器做 alpha/圆角补间，透出来的
+    // 始终是黑，而不是下层列表/帖子页——用户反馈的「开图、关图时页面闪一下」。
+    browser.view.backgroundColor = .black
     browser.present(from: host)
     // 防御：宿主已在转场中/被别的 present 抢占时 UIKit 会丢弃本次展示，
     // 此时不会有 viewDidDisappear 回调 → 静态会话永不释放（后续 present

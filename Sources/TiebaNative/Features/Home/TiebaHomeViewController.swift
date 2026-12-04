@@ -62,6 +62,9 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var screenLeftBarItems: [UIBarButtonItem]? { [avatarBarItem] }
   var screenRightBarItems: [UIBarButtonItem]? { [signBarItem, sortBarItem] }
   var screenSearchController: UISearchController? { searchController }
+  // 用户反馈「关注页顶栏搜索栏不见了」：搜索栏是本页的主入口，不随滚动收起
+  //（大标题可以收，但 searchBar 常驻，否则上滑一次就再也找不到）。
+  var screenHidesSearchBarWhenScrolling: Bool { false }
   // iOS 27 大标题：首页是 tab 根屏，进屏展开「关注」大标题、上滑收成小标题；
   // 头像/签到/排序/搜索仍是系统栏件，列表首行让位仍由系统安全区统一负责（见 +Layout）。
   var screenPrefersLargeTitle: Bool { true }
@@ -99,6 +102,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var isLoading = false
   var isUserRefresh = false
   var hasLoadedOnce = false
+  /// 返回本页时推迟到 viewDidAppear 再做的视觉刷新（转场期间不动可见内容，见 viewWillAppear）。
+  var pendingAppearanceRefresh = false
   /// 关注列表请求归属（审计 B8：切号残留）：uid 变了 ⇒ 旧账号的在途请求立即作废，
   /// 响应落地前再校验账号，旧账号列表不能覆写新账号的屏。
   /// 同一 uid 的在途请求仍只保留一次（沿用原 `guard !isLoading` 的语义）。
@@ -236,6 +241,26 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     // 每次出现现读偏好（设置页可能刚改过）与登录态。
     isSingleColumn = TiebaPreferenceSnapshot.bool("forumListSingle", default: true)
     updateLayoutMetrics()
+    // 返回闪（用户反馈「反向退出时页面会闪一下」）：pop/dismiss 转场进行中**不动可见
+    // 内容**。首屏还没有列表时立刻刷新（否则进屏是空的）；已有列表时把重载/换色/签到态
+    // 整体推迟到 viewDidAppear —— 转场期间背景与层级保持不动（任务 P0② 的统一原则）。
+    guard hasLoadedOnce else {
+      applyAppearanceRefresh()
+      return
+    }
+    pendingAppearanceRefresh = true
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    guard pendingAppearanceRefresh else { return }
+    pendingAppearanceRefresh = false
+    applyAppearanceRefresh()
+  }
+
+  /// 出现后的视觉重设（列表重载 / 登录态 / 签到按钮）：只在转场落定后调用，
+  /// 避免转场帧里整表重刷或顶栏换色造成闪屏。
+  private func applyAppearanceRefresh() {
     applyLoginState()
     // 跨天（昨天挂后台、今天回来）：强制重拉，别让昨天的勾号活到今天。
     let dayChanged = TiebaFollowedForums.today() != loadedDay

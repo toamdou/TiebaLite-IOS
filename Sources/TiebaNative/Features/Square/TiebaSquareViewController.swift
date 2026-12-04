@@ -20,6 +20,15 @@ final class TiebaSquareViewController: UIViewController {
   private let forums = TiebaSquareForumListViewController()
   private let rank = TiebaSignRankViewController()
   private var activeIndex = -1
+  /// 外层（动态页）页内头部占用的高度：本页分段要往下让，避免与 4 段控件重叠。
+  /// 值是「从 view 顶算起的绝对内白」，由 TiebaExploreViewController 下发。
+  var chromeTopInset: CGFloat = 0 {
+    didSet {
+      guard abs(oldValue - chromeTopInset) > 0.5 else { return }
+      applyChromeInset()
+    }
+  }
+  private var segmentedTopConstraint: NSLayoutConstraint?
 
   private var pages: [UIViewController] { [forums, rank] }
 
@@ -41,11 +50,13 @@ final class TiebaSquareViewController: UIViewController {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    let topConstraint = segmented.topAnchor.constraint(
+      equalTo: view.safeAreaLayoutGuide.topAnchor,
+      constant: TiebaExploreSurface.pageTopInset
+    )
+    segmentedTopConstraint = topConstraint
     NSLayoutConstraint.activate([
-      segmented.topAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.topAnchor,
-        constant: TiebaExploreSurface.pageTopInset
-      ),
+      topConstraint,
       segmented.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
       segmented.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
       container.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 10),
@@ -54,6 +65,17 @@ final class TiebaSquareViewController: UIViewController {
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     show(0)
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    applyChromeInset()
+  }
+
+  /// 外层头部高度（相对安全区顶）= chromeTopInset − safeAreaInsets.top，夹到 ≥0。
+  private func applyChromeInset() {
+    let extra = max(chromeTopInset - view.safeAreaInsets.top, 0)
+    segmentedTopConstraint?.constant = TiebaExploreSurface.pageTopInset + extra
   }
 
   /// 主题变化：容器底色 + 分段色 + 两个子页各自重刷。

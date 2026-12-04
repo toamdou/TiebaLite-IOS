@@ -725,7 +725,7 @@ extension TiebaNavigator: UINavigationControllerDelegate {
     animated: Bool
   ) {
     applyBarVisibility(shouldHideBar(in: viewController), to: navigationController)
-    syncTabChrome(for: navigationController)
+    syncTabChrome(for: navigationController, animated: animated)
   }
 
   public func navigationController(
@@ -736,7 +736,7 @@ extension TiebaNavigator: UINavigationControllerDelegate {
     // 转场落定后按**实际栈顶**再校一次：右滑中途松手（转场取消）时栈顶仍是原页，
     // willShow 已按目标页隐过栏，这里把栏还给仍在上面的那一屏。
     applyBarVisibility(shouldHideBar(in: viewController), to: navigationController)
-    syncTabChrome(for: navigationController)
+    syncTabChrome(for: navigationController, animated: animated)
     // 滚动视图的跟踪关联由各宿主 VC 自己在 viewDidLayoutSubviews 里做
     // （setContentScrollView 是子 VC 的职责，容器没有替它设的 API）。
     // 转场完成即重扫（原来监听未公开的 UINavigationControllerDidShowNotification，
@@ -773,7 +773,10 @@ extension TiebaNavigator: UINavigationControllerDelegate {
   /// 现在用系统 API：UIKit 自己会在转场与收纳动画里正确收起/还原整条栏。
   /// iOS 17 没有 setTabBarHidden：由 push 时的 `hidesBottomBarWhenPushed`
   /// 承担（经典底栏行为正确，见 pushRoute），这里不写任何视图状态。
-  private func syncTabChrome(for navigationController: UINavigationController) {
+  private func syncTabChrome(
+    for navigationController: UINavigationController,
+    animated: Bool
+  ) {
     guard let tabBar else { return }
     let atRoot = navigationController.viewControllers.count <= 1
     // 侧边栏只在"根屏 ↔ 二级页"翻转时动：它要记住用户当时的折叠状态。
@@ -793,7 +796,11 @@ extension TiebaNavigator: UINavigationControllerDelegate {
     // 底栏可见性：唯一一写（见上注释）。每次转场重写是幂等的——系统 API 自带
     // 状态比对，重复调用不会产生动画或布局抖动。
     if #available(iOS 18.0, *) {
-      tabBar.setTabBarHidden(!atRoot, animated: false)
+      // 底栏可见性跟着这次转场一起动（animated 传 UINavigationControllerDelegate 的
+      // animated）：以前固定 false 会在 push/pop 动画的第 0 帧把整条底栏瞬间藏/现，
+      // 底栏高度同时改掉列表的安全区 ⇒ 用户看到的「页面闪一下」（进吧/进帖/返回）。
+      // 这里只在 atRoot 翻转时调用一次，不会和转场动画重复叠加。
+      tabBar.setTabBarHidden(!atRoot, animated: animated)
     }
   }
 

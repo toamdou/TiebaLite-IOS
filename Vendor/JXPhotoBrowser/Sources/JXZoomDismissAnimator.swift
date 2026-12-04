@@ -99,13 +99,16 @@ open class JXZoomDismissAnimator: NSObject, UIViewControllerAnimatedTransitionin
             fromView.alpha = 0
         }) { _ in
             let completed = !ctx.transitionWasCancelled
-            zoomIV.removeFromSuperview()
             if completed {
+                // 先恢复列表缩略图、再撤临时图：反过来会有一帧「临时图已移除、
+                // 缩略图还没显示」的空档，看起来就是退出看图时闪一下白/黑。
                 fromVC.delegate?.photoBrowser(fromVC, setThumbnailHidden: false, at: pageIndex)
+                srcIV.isHidden = false
+                zoomIV.removeFromSuperview()
                 fromView.removeFromSuperview()
                 fromView.alpha = 1
-                srcIV.isHidden = false
             } else {
+                zoomIV.removeFromSuperview()
                 srcIV.isHidden = false
                 fromView.alpha = 1
                 fromVC.delegate?.photoBrowser(fromVC, setThumbnailHidden: true, at: pageIndex)
