@@ -424,6 +424,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     let levelId = Int(TiebaSimpleRowParser.double(cardSpec["levelId"]) ?? 0)
     let curScore = Int(TiebaSimpleRowParser.double(cardSpec["curScore"]) ?? 0)
     let levelupScore = Int(TiebaSimpleRowParser.double(cardSpec["levelupScore"]) ?? 0)
+    // F-A：服务端下发板块生效时，分段/排序/分类三行由吸顶板块栏接管，
+    // 页头只留吧名片（JXPagingView 的 pin section header 承载板块胶囊）。
+    let hidesBoardRows = TiebaSimpleRowParser.bool(spec["hideBoardRows"]) ?? false
 
     // 通栏平面：不再随更新重新铺阴影（style.txt：撤掉大阴影浮层）。
     card.backgroundColor = TiebaAccessibleColors.elevatedSurface
@@ -524,8 +527,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 数据驱动（刷新/切排序都会带 tab 回来）：直接同步系统控件选中项（不触发回调）。
     let selectedTab = max(0, min(tab, segment.numberOfSegments - 1))
     segment.selectedSegmentIndex = selectedTab
-    sortRow.isHidden = tab != 1
-    classifyRow.isHidden = tab != 2
+    segmentRow.isHidden = hidesBoardRows
+    sortRow.isHidden = hidesBoardRows || tab != 1
+    classifyRow.isHidden = hidesBoardRows || tab != 2
     if tab == 1 {
       let sortType = Int(TiebaSimpleRowParser.double(spec["sortType"]) ?? 0)
       var config = sortButton.configuration

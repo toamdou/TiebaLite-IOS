@@ -32,6 +32,20 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private var pages = [1, 1, 1]
   private var hasMores = [true, true, true]
   private var currentTab = 0
+
+  // ── F-A：服务端板块 + JXPagingView（吧头 + 吸顶板块栏 + 左右分页）──
+  /// 当前生效的板块序（首屏由 frs/page.nav_tab_info 解析；无 navTab 时回退三档）。
+  private var boards: [TiebaForumBoard] = TiebaForumBoards.fallback
+  private var boardsResolved = false
+  /// 吸顶板块胶囊栏（JXPagingView 的 pin section header）。
+  private let boardsBar = TiebaForumBoardsBarView(frame: .zero)
+  /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
+  private var pagingHeader: TiebaForumHeaderView?
+  private var pagingBuilt = false
+  private var lastPagingHeaderHeight = 0
+  private var boardLists: [Int: TiebaForumBoardListView] = [:]
+  private var currentPalette = TiebaChromePalette.listPalette()
+  private lazy var pagingView = JXPagingView(delegate: self, listContainerType: .scrollView)
   private var sortType = 0
   private var classifyId: String?
   private var classifies: [TiebaForumClassify] = []
@@ -39,18 +53,23 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private var likeMirror: [String: Bool] = [:]
   /// 吧默认排序只播种一次（进新吧会话）。
   private var didSeedSort = false
-  private var isLoading = false
+  private var loadingBoards: Set<Int> = []
+  private var isLoading: Bool { loadingBoards.contains(currentTab) }
   private var isLoadingMore = false
-  /// 在途（tab, page）集合：同一份请求不重复发（见 load 的开头守卫）。
+  /// 在途请求集合：同一份**语义**（tab/page/sort/classify）请求不重复发（见 load 的开头守卫）。
+  /// sort/classifyId 必须进键：切排序/切分类后同一 (tab, page) 已是另一份请求，
+  /// 只按 (tab, page) 去重会把新请求静默吞掉、旧请求随后按旧语义落地。
   private struct LoadKey: Hashable {
     let tab: Int
     let page: Int
+    let sort: Int
+    let classifyId: String?
   }
   private var inFlightLoads: Set<LoadKey> = []
   private var isUserRefresh = false
   private var loadSeq = 0
-  /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
-  private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "forum-\(forumName)")
+  /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。
+  private var drivers: [Int: TiebaRowPageDriver] = [:]
   private var recordedVisit = false
   private var lastScrollY: CGFloat = 0
   /// 上次已排预热的可见区间（滚动回调会高频重复同一段，用它收紧触发条件）。
@@ -91,8 +110,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       controller.applyPalette()
       // headerSpec 里含字号/行高测量，必须随 trait 重建；否则字号放大后
       // 列表头仍用旧高度，会压到导航栏/关注按钮上。
-      controller.list.headerSpec = controller.headerSpec()
-      controller.list.refreshHeaderForContentSizeChange()
+      controller.updateHeader()
       controller.stateHeader?.invalidateIntrinsicContentSize()
       controller.stateHeader?.setNeedsLayout()
       controller.view.setNeedsLayout()
@@ -100,13 +118,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       controller.publish(fresh: true)
     }
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
-    list.backgroundColor = .clear
-    list.isHidden = true
-    // 吧页列表去掉列内缩（style.txt：吧页通栏，与信息流 flat 卡片同一列）：
-    // 行宽 = 列表宽，页头/行/底栏共享同一条 16pt 内部栅格。
-    list.horizontalInset = 0
-    list.onListEvent = { [weak self] event in self?.handleListEvent(event) }
-    list.onScroll = { [weak self] scrollView in self?.handleScroll(scrollView) }
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     // 吧页骨架：thread 卡片（原 forum/[name].tsx SkeletonList count={6} variant="thread"）
@@ -129,10 +140,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     let headerWidth = stateHeaderHost.widthAnchor.constraint(equalToConstant: 0)
     stateHeaderWidth = headerWidth
     NSLayoutConstraint.activate([
-      list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      list.topAnchor.constraint(equalTo: view.topAnchor),
-      list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateHeaderHost.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       // 评审 H7：推入页的 view 从屏幕最顶开始（导航栏浮在上面），空态页头钉 view.topAnchor 会被
       // 状态栏 + 玻璃导航栏遮掉上半部（40pt 图标徽章 / 名称 / 简介），加载态宿主高度归 0 后骨架也从 y=0 起画。
@@ -156,7 +163,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     setupFab()
     applyPreferences()
     showState(.loading)
-    load(tab: 0, page: 1)
+    startBootstrap()
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -174,9 +181,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
-    // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
-    let columnWidth = list.bounds.width - list.horizontalInset * 2
-    driver.updateWidth(columnWidth)
+    // 行宽契约 = 列表宽 − 2×horizontalInset（吧页 horizontalInset=0，即 view 宽）。
+    let columnWidth = view.bounds.width
+    for driver in drivers.values { driver.updateWidth(columnWidth) }
+    if pagingBuilt, columnWidth > 0 {
+      let height = pagingHeaderHeight(forWidth: columnWidth)
+      if abs(lastPagingHeaderHeight - height) > 0.5 {
+        lastPagingHeaderHeight = height
+        pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
+      }
+    }
     if let stateHeader, columnWidth > 0 {
       if let stateHeaderWidth, abs(stateHeaderWidth.constant - columnWidth) > 0.5 {
         stateHeaderWidth.constant = columnWidth
@@ -195,8 +209,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyInsets() {
-    list.contentInsetTop = view.safeAreaInsets.top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 20
+    guard pagingBuilt else { return }
+    // 吧页通栏：pagingView 四边贴 view，安全区靠 mainTableView.contentInset 让出；
+    // 吸顶栏用 pinSectionHeaderVerticalOffset 钉在安全区下沿（玻璃导航栏之下）。
+    let top = max(0, view.safeAreaInsets.top)
+    pagingView.mainTableView.contentInset.top = top
+    pagingView.pinSectionHeaderVerticalOffset = Int(top.rounded())
+    for board in boardLists.values {
+      board.content.contentInsetTop = 0
+      board.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
+    }
   }
 
   /// 主色跟导航壳的主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
@@ -212,7 +234,13 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     palette.base.card = TiebaAccessibleColors.elevatedSurface
     palette.base.chip = .secondarySystemFill
     palette.base.onChip = TiebaAccessibleColors.metadata
-    list.palette = palette
+    currentPalette = palette
+    for board in boardLists.values { board.content.palette = palette }
+    pagingHeader?.applyPalette(palette)
+    boardsBar.applyColors(chip: palette.base.chip, onChip: palette.base.onChip)
+    pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
+    pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    stateHeader?.applyPalette(palette)
   }
 
   /// 页面级偏好（原生只读，见 docs/native-migration-plan.md「过渡期共享偏好」）。
@@ -230,7 +258,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       fabHidden = false
       setFabPresentation(scale: 1, animated: true, spring: true)
     }
-    list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+    let entrance = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+    for board in boardLists.values { board.content.entranceAnimationEnabled = entrance }
   }
 
   // MARK: - 顶栏
@@ -304,11 +333,26 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   // MARK: - 数据
 
-  /// tab → (sort_type, isGood, timeType)：热门/精品走吧默认列表 -1，最新用用户排序。
+  /// 板块 → (sort_type, isGood, timeType)。
+  /// 回退三档与改造前逐字一致：热门/精品走吧默认列表 -1，最新用用户排序；
+  /// 服务端板块用 endpoint 自带的 sortType（通用 tab 的排序来自 navTabInfo/sortMenu）。
   private func semantics(_ tab: Int) -> (sort: Int, isGood: Bool, timeType: String) {
-    let sort = tab == 0 || tab == 2 ? -1 : (sortType == 1 ? 1 : 0)
-    let timeType = tab == 0 ? "last" : (sortType == 1 ? "create" : "last")
-    return (sort, tab == 2, timeType)
+    guard boards.indices.contains(tab) else { return (-1, false, "last") }
+    switch boards[tab].endpoint {
+    case .frsPage(let sort, let isGood):
+      let timeType = boards[tab].kind == .hot ? "last" : (sortType == 1 ? "create" : "last")
+      return (Int(sort), isGood, timeType)
+    case .generalTab(_, _, _, _, let sort):
+      let effective = sortType == 1 ? 1 : Int(sort)
+      return (effective, false, effective == 1 ? "create" : "last")
+    }
+  }
+
+  /// 切排序/分类、或快速切回还没加载完的 tab：旧语义的在途请求若还挂在去重集合里，
+  /// 会把新语义请求静默挡掉（旧回包又会被新一次 load 的 loadSeq 自增作废 ⇒ 列表空转）。
+  /// 这里先把该 tab 的在途键摘掉，让新请求照发；旧回包是否落地仍只由 loadSeq 判断。
+  private func invalidateInFlight(tab: Int) {
+    inFlightLoads.removeAll { $0.tab == tab }
   }
 
   private func load(tab: Int, page: Int) {
@@ -316,37 +360,41 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       showState(.error("缺少吧名"))
       return
     }
-    // 同 (tab, page) 已有在途请求就别再发：连点刷新/切分段回来时原来会整串重发，
+    // 同语义已有在途请求就别再发：连点刷新/切分段回来时原来会整串重发，
     // 只有 loadSeq 在事后丢旧响应（网络与解析白做一遍）。旧响应仍由 loadSeq 兜底。
-    let loadKey = LoadKey(tab: tab, page: page)
+    // 切排序/分类走另一条语义键 ⇒ 新请求照发，旧的在途响应被这里的 loadSeq 自增作废
+    //（不再像旧实现那样被去重守卫静默丢弃、让旧语义结果占着列表）；切排序/分类/切 tab 的
+    // 入口还会先 invalidateInFlight(tab:) 摘掉旧语义键，快速来回切时也不会被旧键挡住。
+    guard boards.indices.contains(tab) else { return }
+    let semantics = semantics(tab)
+    let classify = boards[tab].supportsClassify ? classifyId : nil
+    let loadKey = LoadKey(tab: tab, page: page, sort: semantics.sort, classifyId: classify)
     guard !inFlightLoads.contains(loadKey) else {
-      list.endRefreshing()
+      boardLists[tab]?.endRefreshing()
       return
     }
     inFlightLoads.insert(loadKey)
     loadSeq += 1
     let seq = loadSeq
-    let semantics = semantics(tab)
-    if page == 1, buckets[tab].isEmpty, tab == currentTab {
-      isLoading = true
-      showState(.loading)
+    if page == 1, buckets[tab].isEmpty {
+      loadingBoards.insert(tab)
+      if tab == currentTab { boardLists[tab]?.content.footerState = .loading }
     }
     Task { @MainActor in
       defer {
         self.inFlightLoads.remove(loadKey)
+        self.loadingBoards.remove(tab)
         if seq == self.loadSeq {
-          self.isLoading = false
           self.isUserRefresh = false
-          self.list.endRefreshing()
+          self.boardLists[tab]?.endRefreshing()
         }
       }
       do {
-        let result = try await TiebaForumFeedAPI.page(
+        let result = try await TiebaForumBoardAPI.page(
+          board: self.boards[tab],
           forumName: self.forumName,
-          page: page,
-          sortType: semantics.sort,
-          isGood: semantics.isGood,
-          classifyId: tab == 2 ? self.classifyId : nil
+          forumId: self.card?.forumId ?? self.routeForumId,
+          page: page
         )
         guard seq == self.loadSeq else { return }
         self.apply(result, tab: tab, page: page, timeType: semantics.timeType)
@@ -388,13 +436,14 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
         sortType = 1
       }
     }
-    list.headerSpec = headerSpec()
+    updateHeader()
     refreshMoreMenu()
     if makeRows().isEmpty {
       publish(fresh: page == 1)
-      showState(.empty)
+      // 分页就绪后空态不再全屏盖住吧头/吸顶栏（板块可继续切）。
+      if !pagingBuilt { showState(.empty) }
     } else {
-      list.footerState = hasMores[tab] ? .more : .none
+      boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
       // 分页只看同页键重推（pageSeq 只在刷新/切 tab 的 fresh 发布里动），
       // 否则每次加载更多都换页键整页重测。
       publish(fresh: page == 1)
@@ -404,8 +453,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   private func loadMore() {
     guard !isLoading, !isLoadingMore, hasMores[currentTab], !buckets[currentTab].isEmpty else { return }
+    guard boards.indices.contains(currentTab) else { return }
     isLoadingMore = true
-    list.footerState = .loading
+    boardLists[currentTab]?.content.footerState = .loading
     let tab = currentTab
     let next = pages[tab] + 1
     // 与 load() 共用同一条代际：翻页在途时若发生下拉刷新/换排序（loadSeq 自增），
@@ -421,17 +471,15 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
         // 页脚是所有 tab 共享的：请求期间切了 tab 就别拿旧 tab 的结果覆写它
         //（会把有更多内容的新 tab 置成"没有更多了"，只剩触底自动加载）。
         if tab == self.currentTab, seq == self.loadSeq {
-          self.list.footerState = didFail ? .retry : (self.hasMores[tab] ? .more : .none)
+          self.boardLists[tab]?.content.footerState = didFail ? .retry : (self.hasMores[tab] ? .more : .none)
         }
       }
       do {
-        let semantics = self.semantics(tab)
-        let result = try await TiebaForumFeedAPI.page(
+        let result = try await TiebaForumBoardAPI.page(
+          board: self.boards[tab],
           forumName: self.forumName,
-          page: next,
-          sortType: semantics.sort,
-          isGood: semantics.isGood,
-          classifyId: tab == 2 ? self.classifyId : nil
+          forumId: self.card?.forumId ?? self.routeForumId,
+          page: next
         )
         guard tab == self.currentTab, seq == self.loadSeq else { return }
         self.apply(result, tab: tab, page: next, timeType: semantics.timeType)
@@ -448,7 +496,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   private func pinnedThreads() -> [[String: Any]] {
     var seen = Set<String>()
     var result: [[String: Any]] = []
-    for bucket in [buckets[1], buckets[0], buckets[2]] {
+    for bucket in buckets {
       for thread in bucket where TiebaSimpleRowParser.bool(thread["isTop"]) == true {
         let id = TiebaSimpleRowParser.string(thread["id"]) ?? ""
         guard !id.isEmpty, seen.insert(id).inserted else { continue }
@@ -545,7 +593,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 路径都只读缓存，不再在主线程重跑屏蔽表扫描 + 逐行字典拷贝
     //（style/perf 的「点击时主线程 makeRows」条目 → 预算从点击挪到发布）。
     let rows = makeRows()
-    driver.publish(fresh: fresh) { rows }
+    driver(for: currentTab).publish(fresh: fresh) { rows }
   }
 
   /// 点击/菜单/预热路径的行数据读取口：命中发布期写好的缓存就直接复用，
@@ -565,6 +613,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       "loggedIn": isLoggedIn,
       "sortType": sortType,
       "hasClassifies": !classifies.isEmpty,
+      // 分页就绪：分段/排序/分类三行由吸顶板块栏接管，吧头只留吧名片。
+      "hideBoardRows": pagingBuilt,
     ]
     if let card {
       var cardSpec: [String: Any] = [
@@ -594,14 +644,26 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 吧名片状态变化（关注/签到/等级）：只刷页头，不动列表行。
   private func updateHeader() {
     let spec = headerSpec()
-    list.headerSpec = spec
+    pagingHeader?.update(spec: spec)
     stateHeader?.update(spec: spec)
-    // 页头高可能随字段变化（会员数/等级文案），重新量一次。
+    // 页头高可能随字段变化（会员数/等级文案/等级徽章），重新量一次。
+    lastPagingHeaderHeight = -1
     view.setNeedsLayout()
     refreshMoreMenu()
   }
 
   // MARK: - 列表事件
+
+  /// 板块子页转发的事件：先把 currentTab 对齐到该子页（横滑落位后事件可能先于
+  /// didAppear 回调到达），再走同一套事件处理，避免两套实现。
+  private func handleListEvent(_ event: TiebaKindListEvent, boardIndex: Int) {
+    if boardIndex != currentTab, boards.indices.contains(boardIndex) {
+      currentTab = boardIndex
+      boardsBar.setSelected(boardIndex, animated: false)
+      updateHeader()
+    }
+    handleListEvent(event)
+  }
 
   private func handleListEvent(_ event: TiebaKindListEvent) {
     switch event {
@@ -669,11 +731,15 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       guard value != sortType else { return }
       sortType = value
       rowInputsVersion += 1
-      buckets[1] = []
-      pages[1] = 1
-      hasMores[1] = true
-      list.headerSpec = headerSpec()
-      load(tab: 1, page: 1)
+      let latestTab = boards.firstIndex { $0.kind == .latest } ?? 1
+      guard boards.indices.contains(latestTab) else { return }
+      buckets[latestTab] = []
+      pages[latestTab] = 1
+      hasMores[latestTab] = true
+      updateHeader()
+      // 旧排序的在途请求先作废，避免快速切回时旧键挡住新排序请求（审计 B3：取消而非静默丢弃）。
+      invalidateInFlight(tab: latestTab)
+      load(tab: latestTab, page: 1)
     case .clearClassify:
       setClassify(nil)
     case .classifyPicker:
@@ -681,20 +747,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
+  /// 旧的写死三档切换入口（页头 .segment）。动态板块模式下页头分段行已隐藏，
+  /// 这里只作为回退路径保留：直接转成板块切换。
   private func switchTab(_ tab: Int) {
-    guard tab >= 0, tab <= 2, tab != currentTab else { return }
-    currentTab = tab
-    lastWarmupRange = nil
-    rowInputsVersion += 1
-    list.headerSpec = headerSpec()
-    publish(fresh: true)
-    list.scrollToTop(animated: false)
-    if buckets[tab].isEmpty {
-      load(tab: tab, page: 1)
-    } else {
-      list.footerState = hasMores[tab] ? .more : .none
-      showList()
-    }
+    switchBoard(to: tab)
   }
 
   private func handleRowTap(index: Int, region: String, actionIndex: Int?) {
@@ -811,7 +867,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
         )
         TiebaSceneHaptics.fire("action-success")
         // 先折叠再删（原 JS collapsingId + 360ms 兜底）：三个桶一起摘，下面卡片补位。
-        list.collapseRowThen(atIndex: index) { [weak self] in
+        self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
           guard let self else { return }
           for tab in 0..<3 {
             buckets[tab].removeAll { TiebaSimpleRowParser.string($0["id"]) == threadId }
@@ -1088,12 +1144,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     guard id != classifyId else { return }
     TiebaSceneHaptics.fire("toggle")
     classifyId = id
-    buckets[2] = []
+    let goodTab = boards.firstIndex { $0.kind == .good } ?? 2
+    guard boards.indices.contains(goodTab) else { return }
+    buckets[goodTab] = []
     rowInputsVersion += 1
-    pages[2] = 1
-    hasMores[2] = true
-    list.headerSpec = headerSpec()
-    if currentTab == 2 { load(tab: 2, page: 1) }
+    pages[goodTab] = 1
+    hasMores[goodTab] = true
+    updateHeader()
+    // 旧分类的在途请求先作废，避免分类来回切时旧键挡住新分类请求（审计 B3：取消而非静默丢弃）。
+    invalidateInFlight(tab: goodTab)
+    if currentTab == goodTab { load(tab: goodTab, page: 1) }
   }
 
   private func openClassifyPicker() {
@@ -1113,6 +1173,12 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func showState(_ state: State) {
+    // 分页就绪后不再用全屏状态页盖住吧头/吸顶栏（否则板块切不了）：
+    // 失败落到当前板块页脚的「重试」，空态直接显示空列表。
+    if pagingBuilt {
+      if case .error = state { boardLists[currentTab]?.content.footerState = .retry }
+      return
+    }
     switch state {
     case .loading:
       stateView.applyListState(.loading)
@@ -1124,7 +1190,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       stateView.applyListState(.error(message))
     }
     stateView.isHidden = false
-    list.isHidden = true
     // 空态仍要看到吧名片/分段（旧页 ListHeaderComponent + EmptyState 同形）。
     if case .empty = state {
       installStateHeader()
@@ -1134,13 +1199,14 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func showList() {
-    // 行还没测量落地时不让位：整页测量在后台跑，数据到手 ≠ 行能画；提前让位就是
-    // 吧名片（列表头）先画出来、下面正文一片空白（用户报的现象）。
-    list.revealWhenReady { [weak self] in
-      self?.stateView.isHidden = true
-      self?.list.isHidden = false
-      self?.removeStateHeader()
+    if pagingBuilt {
+      stateView.isHidden = true
+      removeStateHeader()
+      pagingView.isHidden = false
+      boardsBar.isHidden = false
+      return
     }
+    stateView.isHidden = true
   }
 
   private func installStateHeader() {
@@ -1160,7 +1226,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       stateHeader = header
       view.setNeedsLayout()
     }
-    stateHeader?.applyPalette(list.palette)
+    stateHeader?.applyPalette(currentPalette)
     stateHeaderHost.isHidden = false
   }
 
@@ -1220,7 +1286,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     switch fabFunction {
     case "back_to_top":
       revealFabIfHidden()
-      list.scrollToTop(animated: true)
+      boardLists[currentTab]?.scrollToTop(animated: true)
     default:
       refreshFromFab()
     }
@@ -1228,7 +1294,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   /// FAB 刷新：回顶 + 重拉当前分段（原实现还伪造 -60 偏移强拉刷新控件，原生不必）。
   private func refreshFromFab() {
-    if lastScrollY > 1 { list.scrollToTop(animated: true) }
+    if lastScrollY > 1 { boardLists[currentTab]?.scrollToTop(animated: true) }
     revealFabIfHidden()
     animateRefreshGlyph()
     isUserRefresh = true
@@ -1373,6 +1439,224 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       )
     }
   }
+
+  // MARK: - F-A：板块分页（吧头 + 吸顶板块栏 + 左右分页）
+
+  /// 行页驱动：每个板块一份（滚动位置/页键/行缓存互相隔离）。
+  private func driver(for index: Int) -> TiebaRowPageDriver {
+    if let existing = drivers[index] { return existing }
+    let list = boardList(at: index).content
+    let driver = TiebaRowPageDriver(list: list, keyPrefix: "forum-\(forumName)-\(index)")
+    drivers[index] = driver
+    return driver
+  }
+
+  /// 取/建一个板块子页。JXPagingView 懒创建（第一次露出/点击）时也会走到这里；
+  /// 列表本体复用 TiebaKindListContentView，这里只做事件与生命周期转发。
+  @discardableResult
+  private func boardList(at index: Int) -> TiebaForumBoardListView {
+    if let existing = boardLists[index] { return existing }
+    let view = TiebaForumBoardListView(boardIndex: index)
+    view.content.horizontalInset = 0
+    view.content.palette = currentPalette
+    view.content.entranceAnimationEnabled =
+      TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+    view.onListEvent = { [weak self] boardIndex, event in
+      self?.handleListEvent(event, boardIndex: boardIndex)
+    }
+    view.onScroll = { [weak self] boardIndex, scrollView in
+      guard let self, boardIndex == self.currentTab else { return }
+      self.handleScroll(scrollView)
+    }
+    view.onOverscrollTop = { [weak self] boardIndex, scrollView in
+      self?.pullBackPagingHeader(from: scrollView, boardIndex: boardIndex)
+    }
+    view.onDidAppear = { [weak self] index in
+      self?.handleBoardDidAppear(index)
+    }
+    boardLists[index] = view
+    return view
+  }
+
+  /// 首屏：先拿服务端 navTab（frs/page rn=1），失败静默回退三档，然后安装分页。
+  private func startBootstrap() {
+    let forumName = self.forumName
+    Task { @MainActor in
+      var resolved: [TiebaForumBoard]?
+      do {
+        let snapshot = try await TiebaForumBoardAPI.bootstrap(forumName: forumName)
+        if !snapshot.boards.isEmpty {
+          resolved = snapshot.boards
+          if let card = snapshot.card { self.card = card }
+          if !snapshot.classifies.isEmpty { self.classifies = snapshot.classifies }
+        }
+      } catch {
+        // 无网络/接口异常：回退既有三档；板块列表自己的首屏请求会给出错误态。
+      }
+      self.installBoards(resolved ?? TiebaForumBoards.fallback, serverResolved: resolved != nil)
+      // 先定首屏板块再装分页器：defaultSelectedIndex 与 currentTab 对齐，
+      // 避免 JXPagingView 首次 reloadData 先建 0 号板块、再切默认板块发两次请求。
+      self.currentTab = self.defaultBoardIndex()
+      self.boardsBar.setSelected(self.currentTab, animated: false)
+      self.installPaging()
+      self.loadBoardIfNeeded(self.currentTab)
+    }
+  }
+
+  private func installBoards(_ newBoards: [TiebaForumBoard], serverResolved: Bool) {
+    guard !newBoards.isEmpty else { return }
+    boards = newBoards
+    boardsResolved = serverResolved
+    buckets = Array(repeating: [], count: newBoards.count)
+    pages = Array(repeating: 1, count: newBoards.count)
+    hasMores = Array(repeating: true, count: newBoards.count)
+    drivers.removeAll()
+    boardLists.removeAll()
+    currentTab = 0
+    boardsBar.setBoards(newBoards.map(\.title))
+  }
+
+  /// 首屏落在哪个板块：服务端 is_default 优先，否则第一档（改造前默认「热门」）。
+  private func defaultBoardIndex() -> Int {
+    if boardsResolved, let index = boards.firstIndex(where: { $0.isDefault }) { return index }
+    return 0
+  }
+
+  /// 安装 JXPagingView：吧头作 tableHeaderView，板块胶囊栏作 pin section header。
+  private func installPaging() {
+    guard !pagingBuilt else { return }
+    pagingBuilt = true
+    pagingView.translatesAutoresizingMaskIntoConstraints = false
+    view.insertSubview(pagingView, belowSubview: fab)
+    NSLayoutConstraint.activate([
+      pagingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      pagingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      pagingView.topAnchor.constraint(equalTo: view.topAnchor),
+      pagingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
+    pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    pagingView.mainTableView.showsVerticalScrollIndicator = false
+    // 吸顶栏回调：底部胶囊点按 → 程序化切页（与横滑共用同一入口）。
+    boardsBar.onSelect = { [weak self] index in
+      self?.switchBoard(to: index, animated: true)
+    }
+    let header = TiebaForumHeaderView(spec: headerSpec())
+    header.onAction = { [weak self] action, payload in
+      self?.handleHeaderAction(action, payload)
+    }
+    header.applyPalette(currentPalette)
+    pagingHeader = header
+    let width = max(view.bounds.width, 1)
+    lastPagingHeaderHeight = Int(ceil(header.headerHeight(forWidth: width)))
+    pagingView.defaultSelectedIndex = currentTab
+    pagingView.reloadData()
+    applyInsets()
+    applyPalette()
+    stateView.isHidden = true
+    removeStateHeader()
+    pagingView.isHidden = false
+    boardsBar.isHidden = false
+    view.setNeedsLayout()
+  }
+
+  private func pagingHeaderHeight(forWidth width: CGFloat) -> Int {
+    guard let pagingHeader else { return 0 }
+    return Int(ceil(pagingHeader.headerHeight(forWidth: width)))
+  }
+
+  /// 切板块：同步吸顶栏/页头，程序化横滑到目标子页；已加载过的板块保留数据与滚动位置。
+  private func switchBoard(to index: Int, animated: Bool) {
+    guard boards.indices.contains(index), pagingBuilt else { return }
+    let container = pagingView.listContainerView
+    if index != currentTab {
+      currentTab = index
+      lastWarmupRange = nil
+      rowInputsVersion += 1
+      _ = boardList(at: index)
+      container.didClickSelectedItem(at: index)
+      let width = container.scrollView.bounds.width
+      if width > 0 {
+        container.scrollView.setContentOffset(
+          CGPoint(x: CGFloat(index) * width, y: 0),
+          animated: animated
+        )
+      }
+      updateHeader()
+      boardsBar.setSelected(index, animated: animated)
+      // 切回「上次还没加载完」的板块时旧在途键会挡住新请求；先摘掉它（与旧切 tab 同口径）。
+      invalidateInFlight(tab: index)
+    } else {
+      boardsBar.setSelected(index, animated: false)
+    }
+    loadBoardIfNeeded(index)
+  }
+
+  /// 横滑落位（JXPagingListContainerView 回调 listDidAppear）：同步选中态并补首次加载。
+  private func handleBoardDidAppear(_ index: Int) {
+    guard pagingBuilt, boards.indices.contains(index) else { return }
+    if index != currentTab {
+      currentTab = index
+      lastWarmupRange = nil
+      rowInputsVersion += 1
+      _ = boardList(at: index)
+      updateHeader()
+      boardsBar.setSelected(index, animated: false)
+      invalidateInFlight(tab: index)
+    }
+    loadBoardIfNeeded(index)
+  }
+
+  private func loadBoardIfNeeded(_ index: Int) {
+    guard boards.indices.contains(index) else { return }
+    guard buckets[index].isEmpty, !loadingBoards.contains(index) else { return }
+    load(tab: index, page: 1)
+  }
+
+  /// 页头已收拢时，列表顶部继续下拉 → 把 mainTableView 同步回拉，恢复吧头。
+  /// JXPagingView 原生只处理「列表向下滚到页头收拢」，不处理反向展开。
+  private func pullBackPagingHeader(from scrollView: UIScrollView, boardIndex: Int) {
+    guard boardIndex == currentTab else { return }
+    let main = pagingView.mainTableView
+    let pull = -scrollView.contentOffset.y - scrollView.adjustedContentInset.top
+    guard pull > 1, main.contentOffset.y > 0 else { return }
+    let restored = max(0, main.contentOffset.y - pull)
+    main.contentOffset.y = restored
+    scrollView.contentOffset.y = -scrollView.adjustedContentInset.top
+  }
+
+}
+
+// MARK: - F-A：JXPagingView 代理
+
+extension TiebaForumViewController: JXPagingViewDelegate {
+  func tableHeaderViewHeight(in pagingView: JXPagingView) -> Int {
+    pagingHeaderHeight(forWidth: max(view.bounds.width, 1))
+  }
+
+  func tableHeaderView(in pagingView: JXPagingView) -> UIView {
+    pagingHeader ?? UIView()
+  }
+
+  func heightForPinSectionHeader(in pagingView: JXPagingView) -> Int {
+    Int(TiebaForumBoardsBarView.barHeight.rounded())
+  }
+
+  func viewForPinSectionHeader(in pagingView: JXPagingView) -> UIView {
+    boardsBar
+  }
+
+  func numberOfLists(in pagingView: JXPagingView) -> Int {
+    boards.count
+  }
+
+  func pagingView(_ pagingView: JXPagingView, initListAtIndex index: Int) -> JXPagingViewListViewDelegate {
+    boardList(at: index)
+  }
+
+  func pagingView(_ pagingView: JXPagingView, mainTableViewDidScroll scrollView: UIScrollView) {
+    // 页头收拢后主表停在 maxContentOffsetY，FAB 显隐/触顶回弹统一由子列表滚动驱动。
+  }
 }
 
 // MARK: - 精品分类选择 sheet（原 ClassifyPickerSheet：系统 insetGrouped 列表 + 勾选）
@@ -1401,11 +1685,12 @@ final class TiebaForumClassifySheetViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemBackground
+    // 与吧页一致：页面底统一 pageBackground（分类 sheet 只是换了个容器，不是另一套底色）。
+    view.backgroundColor = TiebaListAppearance.pageBackground
     title = "选择分类"
     table.dataSource = self
     table.delegate = self
-    table.backgroundColor = .systemBackground
+    table.backgroundColor = TiebaListAppearance.pageBackground
     table.separatorColor = .separator
     table.register(UITableViewCell.self, forCellReuseIdentifier: "classify")
     table.translatesAutoresizingMaskIntoConstraints = false
