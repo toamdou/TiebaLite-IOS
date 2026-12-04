@@ -1,38 +1,39 @@
-// 「我的」tab 根屏（旧实现）：紧凑用户卡（头像/昵称/简介/
-// 三等分等宽统计/登录 CTA）+ 分组列表（我的内容 / 设置）。数据：原生 KV 档案
-// 缓存 + 快照登录态，资料走 TiebaUserAPI.profile（落后端不阻塞卡片）。
+// 「我的」tab 根屏：顶部用户卡（头像/昵称/简介/三等分统计/登录 CTA）+ 设置页同款
+// 分组表单（我的内容 / 设置）。数据：原生 KV 档案缓存 + 快照登录态，资料走
+// TiebaUserAPI.profile（落后端不阻塞卡片）。
 //
-// 版式：头卡不再是列表外的 180pt 固定卡，而是列表第一个 Section 的唯一一行——
-// 整页只有一条 UITableView 滚动，头卡随内容一起走，首屏固定开销 ≈ 112pt
-//（56pt 头像 + 统计行 + 上下留白），不再是旧版 246pt。头卡材质就是系统分组白底
-//（.secondarySystemGroupedBackground），不铺液态玻璃、不叠任何硬编码渐变；
-// 强调色统一取 TiebaChromeTheme.current.tint（单屏唯一强调色）。
+// 版式（X5 视觉回归，与设置页同一套视觉体系）：
+// - 分组 = 系统 .insetGrouped；行 cell **直接复用设置页的 TiebaFormRowCell**
+//   （29pt squircle 图标 / 17pt 标题 / 自动行高 / 分隔线对齐文字 / disclosure），
+//   分组头 = groupedHeader + footnote，页面底色 .systemGroupedBackground。
+//   ⇒ 行高、内边距、字号、图标尺寸、分隔线、配色与设置页同源，不再手搓一份。
+// - 用户卡是列表的 tableHeaderView（随内容滚动，不再是导航栏下的固定卡）：
+//   材质 = .secondarySystemGroupedBackground 纯色 + 16pt 连续圆角，不铺液态
+//   玻璃、不叠任何硬编码渐变（旧版蓝色渐变已删）；卡片与分组卡同底色，
+//   靠 16pt 外边距 + 分组标题拉开层级。
+// - 强调色只来自 TiebaChromeTheme.current.tint（单屏单一强调色）。默认主题下
+//   行图标沿用旧版彩色（与设置页「默认主题=行图标五彩」规则一致）；其余主题
+//   全部收成主题强调色（TiebaSettingsForm.tintHex，同设置页 rowTint 规则）。
+// - 登录态：已登录显真头像/昵称/简介/统计，点卡进个人主页；未登录不显示假
+//   信息，只留登录引导 + 登录按钮（点按钮进登录页）。
 import UIKit
 
 final class TiebaMyViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   private enum Section: Int, CaseIterable {
-    /// 用户卡（第一个 Section 的唯一一行，随列表一起滚）。
-    case header
     case content
     case settings
   }
 
+  /// 行模型：id（路由键）+ 标题 + SF Symbol + 默认主题下的图标底色。
   private struct Row {
     let id: String
     let title: String
     let icon: String
-  }
-
-  /// 列表行高（紧凑档：系统标准 44pt 偏松，48-52 之间取 50）。
-  private static let rowHeight: CGFloat = 50
-  /// 行高随 Dynamic Type：固定 50 在 AX 大字号下会把 16pt 标题压裁（X5 走查）。
-  /// 口径 = max(50, 标题行高 + 上下 9pt 呼吸)，与 TiebaMyLinkCell 的居中约束一致。
-  private static var dynamicRowHeight: CGFloat {
-    max(rowHeight, ceil(TiebaSimpleText.font(size: 16, weight: .regular).lineHeight + 18))
+    let tintHex: String
   }
 
   private let tableView = UITableView(frame: .zero, style: .insetGrouped)
-  private let headerCell = TiebaMyHeaderCell()
+  private let headerView = TiebaMyHeaderView()
 
   // TiebaNativeScreen：iOS 27 大标题。我的页是 tab 根屏（标题取路由表「我的」），
   // 进屏展开大标题、上滑收起；表格全屏出血，顶部让位交给系统安全区自动处理。
@@ -40,8 +41,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private var contentRows: [Row] = []
   private let settingsRows: [Row] = [
-    Row(id: "settings", title: "设置", icon: "gearshape"),
-    Row(id: "about", title: "关于 贴吧Lite", icon: "info.circle"),
+    Row(id: "settings", title: "设置", icon: "gearshape", tintHex: "#8E8E93"),
+    Row(id: "about", title: "关于 贴吧Lite", icon: "info.circle", tintHex: "#5AC8FA"),
   ]
 
   private var account: TiebaAccountProfile?
@@ -50,13 +51,16 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   private var profileUid = ""
   private var isLoadingProfile = false
 
+  /// 表头卡片最近一次量高用的宽度（宽度/内容变化才重算，避免布局循环）。
+  private var measuredHeaderWidth: CGFloat = 0
+
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = .systemGroupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
     setupTableView()
-    // Dynamic Type 变化：行高/头卡统计行/头像列跟着重排（iOS 17 起用
-    // registerForTraitChanges；traitCollectionDidChange 已弃用）。
+    // Dynamic Type 变化：行高/头卡文字跟着重排（iOS 17 起用 registerForTraitChanges；
+    // traitCollectionDidChange 已弃用）。
     registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (self: Self, _: UITraitCollection) in
       self.applyDynamicType()
@@ -69,6 +73,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     TiebaUserAPI.refreshLoginSnapshot()
     // 每次出现现读账号（登录/登出/切号后回来即最新）；资料只在需要时拉。
     reload(force: false)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    layoutTableHeaderIfNeeded()
   }
 
   /// 底栏重复点击：重拉资料。
@@ -86,13 +95,16 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private func setupTableView() {
     tableView.translatesAutoresizingMaskIntoConstraints = false
-    tableView.backgroundColor = TiebaListAppearance.pageBackground
+    tableView.backgroundColor = .systemGroupedBackground
     tableView.dataSource = self
     tableView.delegate = self
-    tableView.rowHeight = Self.dynamicRowHeight
-    tableView.estimatedRowHeight = Self.rowHeight
-    tableView.register(TiebaMyLinkCell.self, forCellReuseIdentifier: TiebaMyLinkCell.reuseIdentifier)
-    headerCell.onTap = { [weak self] in self?.handleCardTap() }
+    // 与设置页（TiebaFormListView）同一套行度量：行高自动，44pt 起。
+    tableView.rowHeight = UITableView.automaticDimension
+    tableView.estimatedRowHeight = 44
+    tableView.sectionHeaderHeight = UITableView.automaticDimension
+    tableView.estimatedSectionHeaderHeight = 28
+    tableView.register(TiebaFormRowCell.self, forCellReuseIdentifier: TiebaFormRowCell.reuseID)
+    headerView.onTap = { [weak self] in self?.handleCardTap() }
     view.addSubview(tableView)
     NSLayoutConstraint.activate([
       tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -100,6 +112,25 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       tableView.topAnchor.constraint(equalTo: view.topAnchor),
       tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    layoutTableHeaderIfNeeded()
+  }
+
+  /// 用户卡 = tableHeaderView（随内容滚动）。高度由卡片 Auto Layout 量出，
+  /// 宽度/内容变化时重设 frame（tableHeaderView 不吃 Auto Layout，必须手量）。
+  private func layoutTableHeaderIfNeeded() {
+    let width = view.bounds.width
+    guard width > 0 else { return }
+    let height = headerView.fittingHeight(forWidth: width)
+    let current = headerView.frame
+    guard tableView.tableHeaderView !== headerView
+      || measuredHeaderWidth != width
+      || abs(current.height - height) > 0.5
+    else { return }
+    measuredHeaderWidth = width
+    headerView.frame = CGRect(x: 0, y: 0, width: width, height: height)
+    if tableView.tableHeaderView !== headerView {
+      tableView.tableHeaderView = headerView
+    }
   }
 
   // MARK: - 数据
@@ -167,11 +198,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     return nil
   }
 
-  /// Dynamic Type 变化后重算行高并整表重配（头卡走 automaticDimension，行高变了
-  /// 必须重开会话才量到新高度；reloadData 保留滚动位置）。
+  /// Dynamic Type 变化后重排头卡文字并整表重配（行高走自动量高，reloadData 即可）。
   private func applyDynamicType() {
-    tableView.rowHeight = Self.dynamicRowHeight
+    headerView.applyDynamicType()
     tableView.reloadData()
+    layoutTableHeaderIfNeeded()
   }
 
   private func applyAccount() {
@@ -180,7 +211,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     // 已登录且有 uid 才给「个人主页 / 我的帖子 / 关注的吧」三行（与旧表单一致）。
     contentRows = buildContentRows(loggedIn: loggedIn, uid: uid)
     let nameSource = Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) ?? "吧"
-    headerCell.configure(
+    headerView.configure(
       loggedIn: loggedIn,
       name: loggedIn ? (Self.firstNonEmpty(profile?.nameShow, account?.nameShow, account?.name) ?? "贴吧用户") : "登录百度账号",
       intro: loggedIn ? introText() : "登录后查看个人信息、签到、收藏",
@@ -190,6 +221,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       tint: TiebaChromeTheme.current.tint
     )
     tableView.reloadData()
+    layoutTableHeaderIfNeeded()
   }
 
   private func introText() -> String {
@@ -215,35 +247,64 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     var rows: [Row] = []
     if loggedIn, !uid.isEmpty {
       rows += [
-        Row(id: "profile", title: "个人主页", icon: "person"),
-        Row(id: "threads", title: "我的帖子", icon: "doc.text"),
-        Row(id: "forums", title: "关注的吧", icon: "square.grid.2x2"),
+        Row(id: "profile", title: "个人主页", icon: "person", tintHex: "#5856D6"),
+        Row(id: "threads", title: "我的帖子", icon: "doc.text", tintHex: "#FF9500"),
+        Row(id: "forums", title: "关注的吧", icon: "square.grid.2x2", tintHex: "#34C759"),
       ]
     }
     rows += [
-      Row(id: "history", title: "浏览历史", icon: "clock"),
-      Row(id: "threadstore", title: "我的收藏", icon: "bookmark"),
+      Row(id: "history", title: "浏览历史", icon: "clock", tintHex: "#FF9500"),
+      Row(id: "threadstore", title: "我的收藏", icon: "bookmark", tintHex: "#FF3B30"),
     ]
     return rows
   }
 
-  private func rows(in section: Section) -> [Row] {
-    switch section {
-    case .header: return []
+  private func rows(in section: Int) -> [Row] {
+    switch Section(rawValue: section) {
     case .content: return contentRows
     case .settings: return settingsRows
+    case nil: return []
     }
+  }
+
+  // MARK: - 行模型（设置页同源）
+
+  /// Row → 设置页行模型。默认主题保留旧版彩色图标，其余主题收成主题强调色。
+  private func formRow(for row: Row) -> TiebaFormRow {
+    let themeTintHex = TiebaSettingsForm.tintHex(dark: TiebaChromeTheme.current.dark)
+    return TiebaFormRow(
+      id: row.id,
+      kind: .link,
+      title: row.title,
+      subtitle: nil,
+      icon: row.icon,
+      iconTint: TiebaFormColor.resolve(themeTintHex ?? row.tintHex)
+    )
+  }
+
+  /// 设置页 cell 的配置上下文（我的页只出 .link 行，事件全走 didSelectRowAt）。
+  private var formCellContext: TiebaFormCellContext {
+    TiebaFormCellContext(
+      tint: TiebaChromeTheme.current.tint,
+      explicitTint: TiebaSettingsForm.tintHex(dark: TiebaChromeTheme.current.dark) != nil,
+      rowDisabled: false,
+      onToggle: { _ in },
+      onPick: { _ in },
+      onRowPress: {},
+      onMenuPick: { _ in },
+      onTextChange: { _ in },
+      onColorChange: { _ in },
+      onSlide: { _ in },
+      previewFont: { _ in TiebaSimpleText.uiFont(style: .body) }
+    )
   }
 
   // MARK: - 动作
 
   private func handleCardTap() {
+    guard TiebaUserAPI.isLoggedIn else { return }
     TiebaSceneHaptics.fire("press")
-    if TiebaUserAPI.isLoggedIn {
-      TiebaUserAPI.navigateToOwnProfile()
-    } else {
-      TiebaNavigator.shared.navigate(.login)
-    }
+    TiebaUserAPI.navigateToOwnProfile()
   }
 
   private func handleRowPress(_ id: String) {
@@ -272,76 +333,91 @@ extension TiebaMyViewController: UITableViewDataSource, UITableViewDelegate {
   }
 
   func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    guard let section = Section(rawValue: section) else { return 0 }
-    return section == .header ? 1 : rows(in: section).count
+    rows(in: section).count
   }
 
   func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    guard let section = Section(rawValue: indexPath.section) else { return UITableViewCell() }
-    if section == .header { return headerCell }
-    guard let cell = tableView.dequeueReusableCell(
-      withIdentifier: TiebaMyLinkCell.reuseIdentifier,
-      for: indexPath
-    ) as? TiebaMyLinkCell else { return UITableViewCell() }
-    let row = rows(in: section)[indexPath.row]
-    cell.configure(title: row.title, icon: row.icon, tint: TiebaChromeTheme.current.tint)
+    guard
+      let cell = tableView.dequeueReusableCell(
+        withIdentifier: TiebaFormRowCell.reuseID,
+        for: indexPath
+      ) as? TiebaFormRowCell
+    else { return UITableViewCell() }
+    let row = rows(in: indexPath.section)[indexPath.row]
+    cell.apply(formRow(for: row), context: formCellContext)
     return cell
   }
 
-  func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-    guard let section = Section(rawValue: indexPath.section) else { return Self.rowHeight }
-    return section == .header ? UITableView.automaticDimension : Self.dynamicRowHeight
+  /// 分组头与设置页同源：系统 groupedHeader + footnote 字号。
+  func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
+    let title: String
+    switch Section(rawValue: section) {
+    case .content: title = "我的内容"
+    case .settings: title = "设置"
+    case nil: return nil
+    }
+    let view = tableView.dequeueReusableHeaderFooterView(withIdentifier: "TiebaMySectionHeaderFooter")
+      ?? UITableViewHeaderFooterView(reuseIdentifier: "TiebaMySectionHeaderFooter")
+    var config = UIListContentConfiguration.groupedHeader()
+    config.text = title
+    config.textProperties.font = TiebaSimpleText.uiFont(style: .footnote)
+    view.contentConfiguration = config
+    return view
   }
 
-  func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-    switch Section(rawValue: section) {
-    case .content: return "我的内容"
-    case .settings: return "设置"
-    case .header, nil: return nil
-    }
+  func tableView(_ tableView: UITableView, heightForHeaderInSection section: Int) -> CGFloat {
+    UITableView.automaticDimension
+  }
+
+  func tableView(_ tableView: UITableView, estimatedHeightForHeaderInSection section: Int) -> CGFloat {
+    28
   }
 
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
-    guard let section = Section(rawValue: indexPath.section), section != .header else { return }
-    handleRowPress(rows(in: section)[indexPath.row].id)
+    handleRowPress(rows(in: indexPath.section)[indexPath.row].id)
   }
 }
 
-// MARK: - 用户卡（列表第一个 Section 的唯一一行）
+// MARK: - 用户卡（列表 tableHeaderView）
 
-/// 紧凑用户卡：56pt 头像 + 昵称/简介 + 三等分等宽统计（登录态）/ 登录 CTA（未登录）。
-/// 背景就是系统分组白，不铺玻璃/渐变；强调色只来自 tint（单屏唯一强调色）。
-private final class TiebaMyHeaderCell: UITableViewCell {
+/// 顶部用户卡：纯色 raised 卡片 + 16pt 连续圆角（不铺玻璃、不叠渐变）。
+/// 已登录：64pt 头像 + 昵称/简介 + 三等分等宽统计（关注/粉丝/帖子），点卡进个人主页。
+/// 未登录：头像占位 + 登录引导 + 登录按钮（点按钮进登录页，不显示假信息）。
+private final class TiebaMyHeaderView: UIView {
   var onTap: (() -> Void)?
 
-  private let avatar = TiebaForumAvatarView(size: 56)
+  private let card = UIView()
+  private let avatar = TiebaForumAvatarView(size: 64)
   private let avatarBox = UIView()
   private let avatarPlaceholder = UIView()
   private let avatarPlaceholderIcon = UIImageView()
   private let nameLabel = UILabel()
   private let introLabel = UILabel()
-  /// 统计行（等宽数字 + 小标签）：值 16 semibold monospacedDigit，标签 10。
-  /// 等宽数字满足「计数/时间用 tabular figures」的审美收口。
-  private lazy var statsRow = TiebaStatColumnsRow(
-    // 值 16 semibold + tabular figures：走 TiebaSimpleText（应用内界面字号×Dynamic
-    // Type）再换等宽数字，不再用裸 monoSystemFont（漏掉应用内字号倍率）。
-    valueFont: TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .semibold)),
-    labelFont: TiebaSimpleText.font(size: 10, weight: .regular),
-    separator: .fill(inset: 4)
-  )
-  /// 统计行最小高（AX 大字号下按值/标签实际行高放宽，避免行内文字被挤裁）。
-  private lazy var statsRowHeight = statsRow.heightAnchor.constraint(equalToConstant: 34)
   private let loginButton = UIButton(type: .system)
-  /// 横向：头像 + 文本列；纵向：该行 + 统计行 + 登录 CTA（隐藏即收起，不留白）。
   private let headerRow = UIStackView()
+  private let textColumn = UIStackView()
   private let contentStack = UIStackView()
+  private let cardTap = UITapGestureRecognizer()
 
-  override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-    super.init(style: style, reuseIdentifier: reuseIdentifier)
-    selectionStyle = .none
-    backgroundColor = .secondarySystemGroupedBackground
-    contentView.backgroundColor = .clear
+  /// 统计行（三列复合视图，字体随界面字号/动态字号重建）。
+  private var statsRow: TiebaStatColumnsRow?
+  private var statsHeight: NSLayoutConstraint?
+  private var statsValueFont: UIFont?
+  private var statsLabelFont: UIFont?
+
+  // 最近一次配置：Dynamic Type / 主题变化时原样重排（不重拉数据、不重建视图树）。
+  private var loggedIn = false
+  private var nameText = ""
+  private var introText = ""
+  private var avatarURLText = ""
+  private var avatarInitial = ""
+  private var statTexts: [String] = []
+  private var tint = UIColor.tintColor
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
     build()
   }
 
@@ -349,22 +425,23 @@ private final class TiebaMyHeaderCell: UITableViewCell {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private func build() {
-    nameLabel.font = TiebaSimpleText.font(size: 17, weight: .semibold)
-    nameLabel.adjustsFontForContentSizeCategory = true
-    nameLabel.textColor = .label
-    nameLabel.numberOfLines = 0
-    introLabel.font = TiebaSimpleText.font(size: 13, weight: .regular)
-    introLabel.adjustsFontForContentSizeCategory = true
-    introLabel.textColor = .secondaryLabel
-    introLabel.numberOfLines = 0
+    // 卡片：内容卡面 = 纯色 raised（与设置页分组卡同底色），圆角取设计系统 card 档。
+    card.translatesAutoresizingMaskIntoConstraints = false
+    card.backgroundColor = .secondarySystemGroupedBackground
+    card.layer.cornerRadius = TiebaDesignSystem.Radius.card
+    card.layer.cornerCurve = .continuous
+    card.clipsToBounds = true
 
-    // 头像容器：真头像与占位图同位同尺寸，只显示一个（列表行无真图时不塌高）。
+    // 头像：真头像与占位图同位同尺寸，只显示一个（未登录不给假头像）。
     avatar.translatesAutoresizingMaskIntoConstraints = false
     avatarPlaceholder.translatesAutoresizingMaskIntoConstraints = false
     avatarPlaceholder.backgroundColor = .secondarySystemFill
-    avatarPlaceholder.layer.cornerRadius = 28
+    avatarPlaceholder.layer.cornerRadius = 32
     avatarPlaceholder.clipsToBounds = true
-    avatarPlaceholderIcon.image = UIImage(systemName: "person.crop.circle")
+    avatarPlaceholderIcon.image = UIImage(
+      systemName: "person.crop.circle",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 26, weight: .regular)
+    )
     avatarPlaceholderIcon.tintColor = .tertiaryLabel
     avatarPlaceholderIcon.contentMode = .center
     avatarPlaceholderIcon.translatesAutoresizingMaskIntoConstraints = false
@@ -372,74 +449,93 @@ private final class TiebaMyHeaderCell: UITableViewCell {
     avatarBox.addSubview(avatar)
     avatarBox.addSubview(avatarPlaceholder)
     NSLayoutConstraint.activate([
-      avatarBox.widthAnchor.constraint(equalToConstant: 56),
-      avatarBox.heightAnchor.constraint(equalToConstant: 56),
+      avatarBox.widthAnchor.constraint(equalToConstant: 64),
+      avatarBox.heightAnchor.constraint(equalToConstant: 64),
+      avatar.widthAnchor.constraint(equalToConstant: 64),
+      avatar.heightAnchor.constraint(equalToConstant: 64),
       avatar.leadingAnchor.constraint(equalTo: avatarBox.leadingAnchor),
       avatar.topAnchor.constraint(equalTo: avatarBox.topAnchor),
-      avatar.widthAnchor.constraint(equalToConstant: 56),
-      avatar.heightAnchor.constraint(equalToConstant: 56),
+      avatarPlaceholder.widthAnchor.constraint(equalToConstant: 64),
+      avatarPlaceholder.heightAnchor.constraint(equalToConstant: 64),
       avatarPlaceholder.leadingAnchor.constraint(equalTo: avatarBox.leadingAnchor),
       avatarPlaceholder.topAnchor.constraint(equalTo: avatarBox.topAnchor),
-      avatarPlaceholder.widthAnchor.constraint(equalToConstant: 56),
-      avatarPlaceholder.heightAnchor.constraint(equalToConstant: 56),
       avatarPlaceholderIcon.centerXAnchor.constraint(equalTo: avatarPlaceholder.centerXAnchor),
       avatarPlaceholderIcon.centerYAnchor.constraint(equalTo: avatarPlaceholder.centerYAnchor),
     ])
 
-    var config = UIButton.Configuration.filled()
-    config.title = "立即登录"
-    config.image = UIImage(systemName: "person.crop.circle.badge.checkmark")
-    config.imagePadding = 6
-    config.cornerStyle = .capsule
-    config.baseForegroundColor = .white
-    config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
-    loginButton.configuration = config
-    loginButton.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
-    // M-B：登录按钮按压液态反馈（0.97 缩放；Reduce Motion / 高速滚动期由组件与闸门兜底）。
-    loginButton.addTarget(
-      self, action: #selector(handlePressDown(_:)), for: [.touchDown, .touchDragEnter])
-    loginButton.addTarget(
-      self,
-      action: #selector(handlePressUp(_:)),
-      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
-    )
-
-    let textColumn = UIStackView(arrangedSubviews: [nameLabel, introLabel])
+    // 文本列：昵称（标题级）+ 简介（footnote 次级灰，最多 2 行）。
+    nameLabel.numberOfLines = 1
+    nameLabel.textColor = .label
+    nameLabel.adjustsFontForContentSizeCategory = true
+    introLabel.numberOfLines = 2
+    introLabel.textColor = .secondaryLabel
+    introLabel.adjustsFontForContentSizeCategory = true
     textColumn.axis = .vertical
-    textColumn.spacing = 2
     textColumn.alignment = .fill
+    textColumn.spacing = TiebaDesignSystem.Space.xxs
+    textColumn.addArrangedSubview(nameLabel)
+    textColumn.addArrangedSubview(introLabel)
 
     headerRow.axis = .horizontal
-    // 文本列可折行（AX 大字号）：顶部对齐，头像贴着昵称首行，不再随文本变高居中漂移。
-    headerRow.alignment = .top
-    headerRow.spacing = 12
+    headerRow.alignment = .center
+    headerRow.spacing = TiebaDesignSystem.Space.m
     headerRow.addArrangedSubview(avatarBox)
     headerRow.addArrangedSubview(textColumn)
 
-    statsRowHeight.isActive = true
+    // 登录 CTA：filled capsule，底色 = 主题强调色（单屏唯一强调色）；仅未登录显示。
+    loginButton.addAction(
+      UIAction { _ in
+        TiebaSceneHaptics.fire("press")
+        TiebaNavigator.shared.navigate(.login)
+      },
+      for: .touchUpInside
+    )
+    // 44pt 触达下限用 999 优先级：未登录收起时由 stack 的隐藏约束接管，不产生冲突。
+    let buttonHeight = loginButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    buttonHeight.priority = UILayoutPriority(999)
 
     contentStack.axis = .vertical
-    contentStack.spacing = 4
     contentStack.alignment = .fill
+    contentStack.spacing = TiebaDesignSystem.Space.m
     contentStack.addArrangedSubview(headerRow)
-    contentStack.addArrangedSubview(statsRow)
     contentStack.addArrangedSubview(loginButton)
     contentStack.translatesAutoresizingMaskIntoConstraints = false
-    contentView.addSubview(contentStack)
+    headerRow.setContentHuggingPriority(.required, for: .vertical)
 
-    let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
-    contentView.addGestureRecognizer(tap)
+    card.addSubview(contentStack)
+    addSubview(card)
+
+    cardTap.addTarget(self, action: #selector(handleTap))
+    card.addGestureRecognizer(cardTap)
 
     NSLayoutConstraint.activate([
-      contentStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-      contentStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-      contentStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
-      contentStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+      buttonHeight,
+      card.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      card.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.s),
+      card.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+      contentStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      contentStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      contentStack.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
+      contentStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
     ])
   }
 
-  /// - Parameters:
-  ///   - stats: 统计值（已格式化），空 = 未登录（隐藏统计行、露登录 CTA）。
+  /// 卡片按给定宽度量高（tableHeaderView 不吃 Auto Layout，调用方重设 frame）。
+  func fittingHeight(forWidth width: CGFloat) -> CGFloat {
+    let size = systemLayoutSizeFitting(
+      CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    )
+    return max(ceil(size.height), 1)
+  }
+
+  /// Dynamic Type 变化：重建字号/统计行（数值保持不变）。
+  func applyDynamicType() {
+    apply()
+  }
+
   func configure(
     loggedIn: Bool,
     name: String,
@@ -449,124 +545,122 @@ private final class TiebaMyHeaderCell: UITableViewCell {
     stats: [String],
     tint: UIColor
   ) {
-    nameLabel.text = name
-    introLabel.text = intro
+    self.loggedIn = loggedIn
+    nameText = name
+    introText = intro
+    avatarURLText = avatarURL
+    avatarInitial = initial
+    statTexts = stats
+    self.tint = tint
+    apply()
+  }
+
+  private func apply() {
+    // 字号：昵称 heading 档（22 semibold），简介 footnote 档，统计值 headline（17）
+    // 等宽数字、标签 caption（12）——全部走 TiebaSimpleText（应用内界面字号 × Dynamic Type）。
+    nameLabel.font = TiebaSimpleText.uiFont(style: .title2, weight: .semibold)
+    introLabel.font = TiebaSimpleText.uiFont(style: .footnote)
+    nameLabel.text = nameText
+    introLabel.text = introText
+    introLabel.isHidden = introText.isEmpty
+
     avatar.isHidden = !loggedIn
     avatarPlaceholder.isHidden = loggedIn
     if loggedIn {
-      avatar.configure(url: avatarURL, initial: initial)
+      avatar.configure(url: avatarURLText, initial: avatarInitial)
     }
-    statsRow.isHidden = stats.isEmpty
-    // 统计行最小高按「值行高 + 标签行高 + 4」放宽（固定 34 只够默认字号）。
-    statsRowHeight.constant = max(34, ceil(intrinsicValueHeight + 4))
-    if !stats.isEmpty {
-      statsRow.setColumns(
-        values: stats,
+
+    refreshStatsRowIfNeeded()
+    setStatsVisible(loggedIn && !statTexts.isEmpty)
+    if loggedIn, statTexts.count >= 3 {
+      statsRow?.setColumns(
+        values: statTexts,
         labels: ["关注", "粉丝", "帖子"],
         valueColor: .label,
         labelColor: .secondaryLabel
       )
     }
+
     loginButton.isHidden = loggedIn
     var config = loginButton.configuration ?? UIButton.Configuration.filled()
+    config.title = "立即登录"
+    config.image = UIImage(systemName: "person.crop.circle.badge.checkmark")
+    config.imagePadding = 6
+    config.cornerStyle = .capsule
+    config.baseForegroundColor = .white
     config.baseBackgroundColor = tint
+    config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 20)
     loginButton.configuration = config
-    accessoryType = loggedIn ? .disclosureIndicator : .none
-    // 无障碍：整卡是自绘的（头像 + 昵称 + 简介 + 三列统计），合成一个可访问元素，
-    // VoiceOver 一次读全；角色 = 按钮（点卡 = 进个人主页 / 登录）。
-    isAccessibilityElement = true
-    accessibilityTraits = .button
-    if loggedIn {
-      var parts = [name]
-      if !intro.isEmpty { parts.append(intro) }
-      if stats.count >= 3 { parts.append("关注 \(stats[0])，粉丝 \(stats[1])，帖子 \(stats[2])") }
-      accessibilityLabel = parts.joined(separator: "，")
-      accessibilityHint = "打开个人主页"
+
+    // 点卡只在已登录时生效（未登录时登录按钮才是唯一入口，避免手势抢按钮）。
+    cardTap.isEnabled = loggedIn
+
+    applyAccessibility()
+    setNeedsLayout()
+  }
+
+  /// 统计行字体/高度随界面字号与 Dynamic Type 重建（行模型只读，重建最省心）。
+  private func refreshStatsRowIfNeeded() {
+    let valueFont = TiebaFont.tabular(TiebaSimpleText.uiFont(style: .headline))
+    let labelFont = TiebaSimpleText.uiFont(style: .caption1)
+    guard statsRow == nil || statsValueFont != valueFont || statsLabelFont != labelFont else {
+      return
+    }
+    statsValueFont = valueFont
+    statsLabelFont = labelFont
+    statsHeight?.isActive = false
+    if let old = statsRow {
+      contentStack.removeArrangedSubview(old)
+      old.removeFromSuperview()
+    }
+    let row = TiebaStatColumnsRow(
+      valueFont: valueFont,
+      labelFont: labelFont,
+      separator: .fill(inset: 4)
+    )
+    row.translatesAutoresizingMaskIntoConstraints = false
+    let height = max(48, ceil(valueFont.lineHeight + 2 + labelFont.lineHeight + 10))
+    let constraint = row.heightAnchor.constraint(equalToConstant: height)
+    contentStack.insertArrangedSubview(row, at: 1)
+    statsRow = row
+    statsHeight = constraint
+    constraint.isActive = false
+  }
+
+  /// 统计行显示/收起：先挂/摘高度约束再翻 isHidden，避免与 stack 隐藏约束冲突。
+  private func setStatsVisible(_ visible: Bool) {
+    guard let row = statsRow, let height = statsHeight else { return }
+    if visible {
+      row.isHidden = false
+      height.isActive = true
     } else {
-      accessibilityLabel = intro.isEmpty ? name : "\(name)，\(intro)"
-      accessibilityHint = "打开登录页"
+      height.isActive = false
+      row.isHidden = true
     }
   }
 
-  /// 统计行内容高度（值行高 + 2 + 标签行高），供 Dynamic Type 下放宽行高。
-  var intrinsicValueHeight: CGFloat {
-    let value = TiebaSimpleText.font(size: 16, weight: .semibold).lineHeight
-    let label = TiebaSimpleText.font(size: 10, weight: .regular).lineHeight
-    return ceil(value + 2 + label)
+  private func applyAccessibility() {
+    if loggedIn {
+      textColumn.isAccessibilityElement = false
+      card.isAccessibilityElement = true
+      card.accessibilityTraits = .button
+      var parts = [nameText]
+      if !introText.isEmpty { parts.append(introText) }
+      if statTexts.count >= 3 {
+        parts.append("关注 \(statTexts[0])，粉丝 \(statTexts[1])，帖子 \(statTexts[2])")
+      }
+      card.accessibilityLabel = parts.joined(separator: "，")
+      card.accessibilityHint = "打开个人主页"
+    } else {
+      card.isAccessibilityElement = false
+      card.accessibilityElements = [textColumn, loginButton]
+      textColumn.isAccessibilityElement = true
+      textColumn.accessibilityTraits = .staticText
+      textColumn.accessibilityLabel = introText.isEmpty ? nameText : "\(nameText)，\(introText)"
+    }
   }
 
   @objc private func handleTap() {
     onTap?()
-  }
-
-  @objc private func handlePressDown(_ control: UIControl) {
-    TiebaLiquidAnimation.press(
-      control, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
-  }
-
-  @objc private func handlePressUp(_ control: UIControl) {
-    TiebaLiquidAnimation.press(
-      control, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
-  }
-}
-
-// MARK: - 列表行（squircle 图标 + 标题 + disclosureIndicator）
-
-private final class TiebaMyLinkCell: UITableViewCell {
-  static let reuseIdentifier = "TiebaMyLinkCell"
-
-  private let iconContainer = UIView()
-  private let iconView = UIImageView()
-  private let titleLabel = UILabel()
-
-  override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
-    super.init(style: style, reuseIdentifier: reuseIdentifier)
-    accessoryType = .disclosureIndicator
-    backgroundColor = .secondarySystemGroupedBackground
-
-    // 图标底座 = 28pt squircle（micro 圆角档 6 → continuous 8，贴近系统图标底）。
-    iconContainer.translatesAutoresizingMaskIntoConstraints = false
-    iconContainer.layer.cornerRadius = 8
-    iconContainer.layer.cornerCurve = .continuous
-    iconContainer.clipsToBounds = true
-    iconView.translatesAutoresizingMaskIntoConstraints = false
-    iconView.contentMode = .scaleAspectFit
-    iconContainer.addSubview(iconView)
-
-    titleLabel.translatesAutoresizingMaskIntoConstraints = false
-    titleLabel.font = TiebaSimpleText.font(size: 16, weight: .regular)
-    titleLabel.adjustsFontForContentSizeCategory = true
-    titleLabel.textColor = .label
-    // AX 大字号下行高已随 Dynamic Type 放宽，标题也不许单行截断。
-    titleLabel.numberOfLines = 0
-
-    contentView.addSubview(iconContainer)
-    contentView.addSubview(titleLabel)
-    NSLayoutConstraint.activate([
-      iconContainer.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-      iconContainer.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-      iconContainer.widthAnchor.constraint(equalToConstant: 28),
-      iconContainer.heightAnchor.constraint(equalToConstant: 28),
-      iconView.centerXAnchor.constraint(equalTo: iconContainer.centerXAnchor),
-      iconView.centerYAnchor.constraint(equalTo: iconContainer.centerYAnchor),
-      iconView.widthAnchor.constraint(equalToConstant: 17),
-      iconView.heightAnchor.constraint(equalToConstant: 17),
-      titleLabel.leadingAnchor.constraint(equalTo: iconContainer.trailingAnchor, constant: 12),
-      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -8),
-      titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-    ])
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func configure(title: String, icon: String, tint: UIColor) {
-    titleLabel.text = title
-    iconView.image = UIImage(
-      systemName: icon,
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-    )
-    iconView.tintColor = tint
-    iconContainer.backgroundColor = tint.withAlphaComponent(0.12)
   }
 }
