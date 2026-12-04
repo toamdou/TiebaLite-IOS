@@ -1,0 +1,623 @@
+// TiebaLite — TiebaKindListContentView 分片：布局 / 几何失效 / 尺寸 / 滚动代理
+//
+// 由 TiebaKindListView.swift 按职责拆分；成员逐字搬运，行为不变。
+
+import os
+import UIKit
+import Nuke
+
+extension TiebaKindListContentView: UICollectionViewDelegate {
+
+  /// 在"不惊动 didScroll 回调"的前提下改滚动位置。
+  func withoutScrollCallbacks(_ body: () -> Void) {
+    let previous = ignoreDidScroll
+    ignoreDidScroll = true
+    body()
+    ignoreDidScroll = previous
+  }
+
+  /// 行左右内缩（= 旧实现 contentContainerStyle.paddingHorizontal）。声明值只是**下限**：
+  /// 容器宽超出 TiebaLayout.maxContentWidth 时多出的宽度平分到左右、整列居中；读回值即
+  /// 生效值（行宽契约 = 列表宽 − 2×本值，host 在布局趟读到的必须是新列宽）。
+  public var horizontalInset: CGFloat {
+    get { TiebaLayout.columnInset(for: bounds.width, minimum: declaredHorizontalInset) }
+    set {
+      guard newValue != declaredHorizontalInset else { return }
+      declaredHorizontalInset = newValue
+      // 列宽由 getter 现算、布局趟（makeGeometry）现取；合并后的失效仍早于当帧的
+      // CA commit，所以宿主在布局趟读到的必然是新列宽。
+      geometryInvalidations.invalidate()
+    }
+  }
+
+  /// 按当前几何失效布局（**入队**：同一 runloop 内的多处失效合并成一次）。行高/行数
+  /// 变化都走这里：布局是拉取式的（TiebaRowListLayout），下一次布局趟会用新的帧高数组
+  /// 重建**受影响的部分**，纯追加时前缀行的属性原样留用。
+  /// 旧实现是组合布局的 `.custom` 组帧=构建期快照，必须整只换 layout 对象（= 整页属性
+  /// 重建 + 可见 cell 全量重配，且正好落在"滚到底加载下一页"那一刻）。
+  /// 语义不变：强失效要的是"属性一定重建"，而合并后的那一次仍早于当帧 CA commit，
+  /// setPage 返回后的那一帧拿到的就是新几何。
+  func refreshGeometry() {
+    geometryInvalidations.invalidateAndRebuild()
+  }
+
+  /// 事务队真正执行的那一次（一次数据变更 = 一次）。强失效是弱失效的超集：
+  /// 同一批里出现过强请求就整批按强失效走。
+  func applyGeometryInvalidation(rebuild: Bool) {
+    geometryInvalidationCount += 1
+    performGeometryInvalidation(rebuild: rebuild)
+  }
+
+  /// 行级精准失效：只重测点名的行，其余行沿用帧高缓存里的旧高度；布局侧
+  /// （TiebaRowListLayout）按点名集合做局部重建 —— 点名行变高时只把**其后**的行 y 顺移。
+  ///
+  /// 精确路径要求「其余行高度逐位未变 + 行数/行宽/页头不变」，任一不满足都退化为整表
+  /// 强失效：宁可多算一遍，也不能让某一行顶着旧 y 错位。
+  func applyGeometryInvalidation(items: [IndexPath], rebuild: Bool) {
+    geometryInvalidationCount += 1
+    // 与整表路径同口径：几何变了，触底闸门要按新内容尺寸重算。
+    reachEndGateDirty = true
+    guard let layout = collectionView.collectionViewLayout as? TiebaRowListLayout,
+          currentPage != nil
+    else {
+      performGeometryInvalidation(rebuild: true)
+      return
+    }
+    let rowCount = min(itemCount, currentItemCount)
+    let validItems = items.filter { $0.section == 0 && $0.item >= 0 && $0.item < rowCount }
+    guard !validItems.isEmpty else {
+      performGeometryInvalidation(rebuild: rebuild)
+      return
+    }
+    if rebuild, !remeasureRowsForPreciseInvalidation(at: validItems) {
+      performGeometryInvalidation(rebuild: true)
+      return
+    }
+    // 锚点：被点名行若在视口上方且变高，整屏内容会位移，重建后要补回 contentOffset。
+    let anchor = scrollAnchorSnapshot()
+    let context = UICollectionViewLayoutInvalidationContext()
+    context.invalidateItems(at: validItems)
+    layout.invalidateLayout(with: context)
+    // UIKit 的布局是下一趟才 prepare；先手动 prepare 一趟，锚点补偿才能读到点名行变高
+    // 后的新 y（否则读到的是旧属性，delta 恒 0，补偿形同虚设）。
+    layout.prepare()
+    if let anchor {
+      restoreScrollAnchor(anchor)
+    }
+  }
+
+  /// 把点名行的**新高度**写回帧高缓存并置权威。返回 false = 精确路径不成立（没有可对照
+  /// 的帧高缓存 / 宽度不符 / 点名行无法同步实测）。
+  ///
+  /// 必须同步测量：紧接着的 `prepare()` 就会用缓存里的高度拼几何，缓存若还是旧高度，
+  /// 重建出来的仍是旧 frame —— 行级失效就白做了。
+  func remeasureRowsForPreciseInvalidation(at items: [IndexPath]) -> Bool {
+    guard let cache = frameHeightCache,
+          cache.pageKey == pageKey,
+          cache.width == itemWidth,
+          cache.heights.count == currentItemCount,
+          cache.authoritative.count == currentItemCount
+    else { return false }
+    var heights = cache.heights
+    var authoritative = cache.authoritative
+    for indexPath in Set(items).sorted() where indexPath.item < heights.count {
+      let row = frameHeight(at: indexPath.item, width: itemWidth, syncRemeasure: true)
+      guard row.authoritative else { return false }
+      heights[indexPath.item] = row.height
+      authoritative[indexPath.item] = true
+    }
+    frameHeightCache = (pageKey, itemWidth, heights, authoritative)
+    return true
+  }
+
+  /// 行级几何失效公共入口（perf P0-5 收尾：宿主"只更新个别行"时不必整页重建几何）。
+  ///
+  /// - Parameter rebuildHeights: true = 先按当前宽度重新实测这些行的高度再重建几何；
+  ///   false = 行高逐位未变、只让点名行重排/重配（弱失效）。
+  ///
+  /// 与其它几何失效同一条事务队：同一 runloop 内合并，滚动中顺延到停稳后执行。
+  public func invalidateRowGeometry(at indexPaths: [IndexPath], rebuildHeights: Bool = true) {
+    guard !indexPaths.isEmpty else { return }
+    if rebuildHeights {
+      geometryInvalidations.invalidateAndRebuild(itemsAt: indexPaths)
+    } else {
+      geometryInvalidations.invalidate(itemsAt: indexPaths)
+    }
+  }
+
+  /// 真正执行几何失效（整表；强失效是弱失效的超集）。
+  private func performGeometryInvalidation(rebuild: Bool) {
+    reachEndGateDirty = true
+    // 04-07：重建会重算**全部** frame。如果视口上方那几行（补测窗口是「可见 ±4」）的高度
+    // 被修正，`contentOffset` 不变就意味着可见内容整体上下位移 —— 用户看到的是「自己跳了一下」。
+    //
+    // 修法：重建前后各取一次「首个可见行的 minY」，把差值补进 contentOffset。
+    // 锚点行消失（被移除/换页）时退回「首个可见行」策略 —— 取不到就不动，宁可不动也不要乱动。
+    let anchor = rebuild ? scrollAnchorSnapshot() : nil
+    if rebuild, let layout = collectionView.collectionViewLayout as? TiebaRowListLayout {
+      layout.invalidateAndRebuild()
+    } else {
+      collectionView.collectionViewLayout.invalidateLayout()
+    }
+    if let anchor {
+      // UIKit 的 prepare 在下一布局趟才跑；不先手动 prepare，restoreScrollAnchor 读到的
+      // 仍是重建前的旧属性 —— delta 恒为 0，锚点补偿形同虚设。
+      collectionView.collectionViewLayout.prepare()
+      restoreScrollAnchor(anchor)
+    }
+  }
+
+  /// 视口锚点：重建前记下「首个可见行的下标 + 它当前的布局 y」。
+  ///
+  /// 为什么按下标而不是内容身份：`TiebaRowListLayout` 本身就是按下标算 frame 的，
+  /// 补偿量必须与**布局自己**的口径一致；跨页换键时 `pageKey` 已经变了，调用方本来
+  /// 也不该走到锚定分支（见 `setPage` 的整页 reload 路径）。
+  private func scrollAnchorSnapshot() -> (index: Int, minY: CGFloat)? {
+    guard collectionView.window != nil else { return nil }
+    let visible = collectionView.indexPathsForVisibleItems
+    guard let first = visible.min(by: { $0.item < $1.item }) else { return nil }
+    guard
+      let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(at: first)
+    else { return nil }
+    return (index: first.item, minY: attributes.frame.minY)
+  }
+
+  /// 重建后把锚点行拉回重建前的位置。
+  ///
+  /// `contentOffset` 的写入必须包在 `withoutScrollCallbacks` 里：否则会触发一次虚假
+  /// `didScroll`，下游（吸合/上拉加载/埋点）会把它当成用户滚动。
+  private func restoreScrollAnchor(_ anchor: (index: Int, minY: CGFloat)) {
+    guard collectionView.window != nil else { return }
+    guard anchor.index < collectionView.numberOfItems(inSection: 0) else { return }
+    guard
+      let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
+        at: IndexPath(item: anchor.index, section: 0)
+      )
+    else { return }
+    let delta = attributes.frame.minY - anchor.minY
+    // 半像素以内不动：浮点误差不该产生一次 contentOffset 写入。
+    guard abs(delta) > 0.5 else { return }
+    withoutScrollCallbacks {
+      collectionView.contentOffset.y += delta
+    }
+  }
+
+  public func scrollToTop(animated: Bool) {
+    withoutScrollCallbacks {
+      collectionView.setContentOffset(
+        CGPoint(x: 0, y: -collectionView.adjustedContentInset.top),
+        animated: animated
+      )
+    }
+  }
+
+  /// 是否已在顶部：回顶刷新据此判定"没有滚动动画可等"（否则刷新永不发生）。
+  var isAtTop: Bool {
+    collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
+  }
+
+  /// 触摸/拖拽/惯性窗口：主线程 TextKit 补测、几何失效、入场动画的让位口径。
+  /// **不再用于预取闸门**（P0-1：旧口径 dragging/decelerating 就 stopPrefetching，
+  /// 滚动期预取几乎永远执行不到，预取命中率归零）。
+  var isTouchInteractionActive: Bool {
+    collectionView.isDragging || collectionView.isDecelerating || collectionView.isTracking
+  }
+
+  /// 触摸/滚动窗口内不做几何重建：记下"停稳后要补"的标志。
+  func runOrDeferGeometryInvalidation(rebuild: Bool, _ action: () -> Void) {
+    if isTouchInteractionActive {
+      deferredGeometryInvalidationPending = true
+      deferredGeometryNeedsRebuild = deferredGeometryNeedsRebuild || rebuild
+      return
+    }
+    action()
+  }
+
+  func applyContentInset() {
+    // 顶部内白**必须是真实的 contentInset.top**（不是内容内白）：`UIRefreshControl`
+    // 的静止位挂在"内容顶"上方，而内容顶由 inset.top 决定——inset.top = 0 时内容顶
+    // 贴着滚动视图顶（屏幕最上沿），下拉刷新动画就出现在灵动岛那一带被压扁
+    //（用户 2026-09-17 报"应该在吧卡片上方"）。给了真实 inset 之后内容顶落在栏下，
+    // 刷新动画出现在卡片上方、也在栏下。
+    // 代价：下拉要拉过 inset 这一段才看得到 spinner（系统标准行为，Apple 自家列表同款）。
+    collectionView.contentInset = UIEdgeInsets(
+      top: max(contentInsetTop, 0),
+      left: 0,
+      bottom: contentInsetBottom,
+      right: 0
+    )
+  }
+
+  // MARK: 尺寸
+
+  /// 单行宽 = TiebaLayout.quantize(集合视图宽 − 2×horizontalInset)；内缩已含居中留白，
+  /// 故等价于 min(宽 − 2×声明内缩, maxContentWidth)。调用方推页时的 containerWidth 必须
+  /// 按**同一式**算（= 列表宽 − 2×horizontalInset；各度量族的宽度闸门靠它命中）。
+  var itemWidth: CGFloat {
+    TiebaLayout.quantize(max(collectionView.bounds.width - horizontalInset * 2, 0))
+  }
+
+  /// 行高：**只来自真实测量**（假高度兜底已全部删除）。三条路径依次是：
+  ///   ① 当前宽度已测 → 直接用；
+  ///   ② 内容在、只是没在新宽度下测过（内容键含宽度 ⇒ 换宽后必然如此）→ **同步补测**一次
+  ///      并写回内容键存储。这就是原来那两个假高度想绕过去的窗口，现在它不存在了；
+  ///   ③ 连源都不在（页记录/模型确实没有）→ 用这一行**上一次的真实高度**顶住这一帧，
+  ///      并触发缺页重推。一次都没测过的行走不到这里：页记录是测量完成后才发布的。
+  ///   ④ [N3] 源在、只是不在同步窗口内（换宽度后的不可见行）→ 同样用 rememberedHeights
+  ///      顶住，**不触发缺页重推**（数据没缺，只是还没按新宽度测）：等后台重推落地或滚进
+  ///      可见窗口时再实测。
+  ///
+  /// - Parameter syncRemeasure: 这一行是否允许当场同步补测（= 在可见窗口内，见
+  ///   syncRemeasureWindow）。换宽度后的首个布局趟只对窗口内补测，避免整页 TextKit 排版。
+  /// - Returns: 高度 + 该高度是否为"当前宽度下的实测值"（帧高缓存据此判断能否复用）。
+  private func frameHeight(
+    at index: Int, width: CGFloat, syncRemeasure: Bool
+  ) -> (height: CGFloat, authoritative: Bool) {
+    // 阶梯只写一遍；三族的差异（怎么取已测模型 / 怎么补测 / 缺页通知闸门）全在
+    // TiebaRowFamily 里（见 TiebaRowFamily.swift）。
+    let family = TiebaRowFamily(kind(at: index, pageKey: pageKey))
+    var height: CGFloat
+    var authoritative = true
+    if let measured = family.measuredHeight(in: self, at: index, width: width) {
+      height = measured
+    } else if syncRemeasure,
+      let remeasured = family.ensureHeight(in: self, at: index, width: width)
+    {
+      height = remeasured
+    } else if let remembered = rememberedHeights[index] {
+      authoritative = false
+      height = remembered
+    } else {
+      if family.notifiesOnMissing(in: self) { notifyPageDataMissing() }
+      authoritative = false
+      height = 0
+    }
+    if height > 0 {
+      rememberedHeights[index] = height
+    } else {
+      // 残留分支：连"上一次真实高度"都没有（这一行从未测过）。按上面的契约它不该出现
+      // （页记录是测量完成后才发布的）——这里仍然不编高度，但**不再 trap**：
+      // 默认构建就是 Debug（.bazelrc: build --compilation_mode=dbg），assertionFailure 在
+      // 那种包里会直接闪退，而触发条件（页记录/度量被整页 LRU 挤掉、宿主已离窗）恰好落在
+      // "看完帖子返回上一级"这一拍 —— 用户报的偶发闪退与它同形。改为一律记 os_log 错误：
+      // 开发期照样看得见（日志 + 0 高留白），但不再把用户的浏览打断；同分支上面的
+      // notifyPageDataMissing() 会让宿主重推一次自愈。
+      Self.log.error("frameHeight 无源：index=\(index, privacy: .public) kind=\(String(describing: self.kind(at: index, pageKey: self.pageKey)), privacy: .public) pageKey=\(self.pageKey, privacy: .public)")
+    }
+    // ItemSeparatorComponent 等价：行间距加在非末行（末行后不留空带）。
+    if index < itemCount - 1 {
+      height += separatorHeight
+    }
+    return (height, authoritative)
+  }
+
+  /// 同步补测窗口 = 可见行 ± 缓冲（N3）。可见 cell 为空（首帧还没有 cell）时取顶部一小段：
+  /// 那一趟正是"首屏要立刻画准"的时刻。
+  private func syncRemeasureWindow(count: Int) -> ClosedRange<Int> {
+    guard count > 0 else { return 0...0 }
+    let visible = collectionView.indexPathsForVisibleItems.map(\.item)
+    guard let low = visible.min(), let high = visible.max() else {
+      return 0...min(count - 1, 8)
+    }
+    let buffer = Self.syncRemeasureBuffer
+    return max(low - buffer, 0)...min(high + buffer, count - 1)
+  }
+
+  /// 整页帧高：按 (pageKey, itemWidth, 行数) 缓存 + 权威位图。
+  /// 纯追加只补尾部；滚动中绝不进主线程 TextKit 补测，并只重测可见窗口里不权威的槽位。
+  private func frameHeights(width: CGFloat, count: Int) -> [CGFloat] {
+    guard count > 0 else { return [] }
+    let window = syncRemeasureWindow(count: count)
+    let allowsSync = !isTouchInteractionActive
+
+    func markNonAuthoritativeVisible(_ authoritative: [Bool]) {
+      guard allowsSync == false else { return }
+      if window.contains(where: { $0 < authoritative.count && authoritative[$0] == false }) {
+        needsPostScrollVisibleRemeasure = true
+      }
+    }
+
+    if let cache = frameHeightCache,
+       cache.pageKey == pageKey,
+       cache.width == width,
+       cache.heights.count == count,
+       cache.authoritative.count == count
+    {
+      if allowsSync == false {
+        markNonAuthoritativeVisible(cache.authoritative)
+        return cache.heights
+      }
+      if window.allSatisfy({ cache.authoritative[$0] }) {
+        return cache.heights
+      }
+      var heights = cache.heights
+      var authoritative = cache.authoritative
+      for index in window where authoritative[index] == false {
+        let row = frameHeight(at: index, width: width, syncRemeasure: true)
+        heights[index] = row.height
+        authoritative[index] = row.authoritative
+      }
+      frameHeightCache = (pageKey, width, heights, authoritative)
+      return heights
+    }
+
+    var heights: [CGFloat] = []
+    var authoritative: [Bool] = []
+    var start = 0
+    if let cache = frameHeightCache,
+       cache.pageKey == pageKey,
+       cache.width == width,
+       cache.heights.count < count,
+       cache.authoritative.count == cache.heights.count
+    {
+      heights = cache.heights
+      authoritative = cache.authoritative
+      start = heights.count
+    }
+    heights.reserveCapacity(count)
+    authoritative.reserveCapacity(count)
+
+    if allowsSync, start > 0 {
+      for index in window where index < start && authoritative[index] == false {
+        let row = frameHeight(at: index, width: width, syncRemeasure: true)
+        heights[index] = row.height
+        authoritative[index] = row.authoritative
+      }
+    }
+
+    for index in start..<count {
+      let maySync = allowsSync && window.contains(index)
+      let row = frameHeight(at: index, width: width, syncRemeasure: maySync)
+      heights.append(row.height)
+      authoritative.append(row.authoritative)
+    }
+    frameHeightCache = (pageKey, width, heights, authoritative)
+    markNonAuthoritativeVisible(authoritative)
+    return heights
+  }
+
+  // MARK: 布局（拉取式 TiebaRowListLayout）
+
+  func makeLayout() -> TiebaRowListLayout {
+    let layout = TiebaRowListLayout()
+    // 几何来源是闭包（现取）而非快照：prepare 时读到的行数与数据源一致，追加后
+    // 只重建新增尾部的属性，前缀行留用。
+    layout.geometryProvider = { [weak self] in
+      guard let self else { return TiebaRowListLayoutInput() }
+      return self.makeGeometry()
+    }
+    return layout
+  }
+
+  /// 行数与数据源同源（`numberOfItems` 在无 section 时会抛，先判段数）。
+  private var currentItemCount: Int {
+    collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
+  }
+
+  private func makeGeometry() -> TiebaRowListLayoutInput {
+    let width = itemWidth
+    let count = currentItemCount
+    let containerWidth = collectionView.bounds.width
+    guard count > 0, width > 0, containerWidth > 0 else { return TiebaRowListLayoutInput() }
+    // 行宽来源与 itemWidth / frameHeight 完全同一处（collectionView.bounds.width）
+    // ——两边算法必须逐位一致，否则高度查询的宽度闸门拒绝命中：新宽度下查不到行高，
+    // 只有可见窗口能当场同步补测，窗口外先沿用上一次的真实高度（不再是假高度）。
+    var input = TiebaRowListLayoutInput()
+    input.heights = frameHeights(width: width, count: count)
+    input.itemWidth = width
+    input.horizontalInset = horizontalInset
+    input.containerWidth = containerWidth
+    // 页头在内容顶（随内容滚走，不吸附）；内白由滚动视图 contentInset.top 承担。
+    // 页头按内容列宽测量（与 TiebaRowListLayout 落帧的宽同源），画的宽度就是量的宽度。
+    input.headerHeight = headerTotalHeight(width: width)
+    input.footerHeight = TiebaKindFooterView.height(for: footerState)
+    return input
+  }
+
+  public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    guard ignoreDidScroll == false else { return }
+    lastScrollSampleTime = 0
+    lastScrollSampleOffsetY = scrollView.contentOffset.y
+    smoothedScrollVelocityY = 0
+    lastFlingEvaluationTime = 0
+    updateScrollGate(dragging: true, decelerating: false)
+    // P0-1：拖拽开始不再无条件 stopPrefetching —— 是否暂停交给高速甩动闸门
+    // （sampleScrollVelocity → setFlinging）。慢速跟手拖拽期仍允许 flush 预取。
+    onScrollEmitPending = false
+    deliverOnScroll(scrollView, force: true)
+    updateReachEnd()
+  }
+
+  public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard ignoreDidScroll == false else { return }
+    sampleScrollVelocity(scrollView)
+    updateScrollGateFromScrollView(scrollView)
+    updateReachEndDuringScroll(scrollView)
+    emitOnScrollThrottled(scrollView)
+    prewarmAheadDuringScroll(scrollView)
+  }
+
+  public func scrollViewWillEndDragging(
+    _ scrollView: UIScrollView,
+    withVelocity velocity: CGPoint,
+    targetContentOffset: UnsafeMutablePointer<CGPoint>
+  ) {
+    contentOffsetWillCommit?(scrollView, &targetContentOffset.pointee)
+    applyEdgeSnap(scrollView, target: &targetContentOffset.pointee)
+    setFlinging(abs(velocity.y) > Self.flingVelocityThreshold)
+  }
+
+  public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    if decelerate {
+      updateScrollGate(dragging: false, decelerating: true)
+    } else {
+      finishScrollInteraction()
+    }
+  }
+
+  public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    finishScrollInteraction()
+  }
+
+  public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+    finishScrollInteraction()
+    onScrollAnimationEnd?()
+  }
+
+  private func finishScrollInteraction() {
+    updateScrollGate(dragging: false, decelerating: false)
+    lastScrollSampleTime = 0
+    smoothedScrollVelocityY = 0
+    setFlinging(false)
+    if ignoreDidScroll == false {
+      deliverOnScroll(collectionView, force: true)
+      updateReachEnd()
+    }
+    if tiebaIsOnScreen {
+      prefetchVisibleWindow()
+    }
+    scheduleScrollSettleWork()
+  }
+
+  /// 松手落点的 8pt 边缘吸合。外部 contentOffsetWillCommit 先执行；这里只做
+  /// 顶部/底部的补充收口，不改变其可修改 target 的契约。
+  private func applyEdgeSnap(_ scrollView: UIScrollView, target: inout CGPoint) {
+    let top = -scrollView.adjustedContentInset.top
+    let bottom = max(
+      top,
+      scrollView.contentSize.height + scrollView.adjustedContentInset.bottom - scrollView.bounds.height
+    )
+    let snap: CGFloat = 8
+    if target.y >= top, target.y - top <= snap {
+      target.y = top
+      return
+    }
+    if target.y <= bottom, bottom - target.y <= snap {
+      target.y = bottom
+    }
+  }
+
+  private func sampleScrollVelocity(_ scrollView: UIScrollView) {
+    let now = CACurrentMediaTime()
+    let y = scrollView.contentOffset.y
+    if lastScrollSampleTime > 0 {
+      let dt = now - lastScrollSampleTime
+      if dt > 0.0001 {
+        let instant = (y - lastScrollSampleOffsetY) / CGFloat(dt)
+        smoothedScrollVelocityY = smoothedScrollVelocityY * 0.7 + instant * 0.3
+      }
+      let moving = scrollView.isDragging || scrollView.isDecelerating
+      let crossed = isFlinging == false
+        && abs(smoothedScrollVelocityY) > Self.flingVelocityThreshold
+      if now - lastFlingEvaluationTime >= 0.08 || crossed {
+        setFlinging(moving && abs(smoothedScrollVelocityY) > Self.flingVelocityThreshold)
+        lastFlingEvaluationTime = now
+      }
+    } else {
+      smoothedScrollVelocityY = 0
+    }
+    lastScrollSampleTime = now
+    lastScrollSampleOffsetY = y
+  }
+
+  private func updateScrollGateFromScrollView(_ scrollView: UIScrollView) {
+    let dragging = scrollView.isDragging
+    let decelerating = scrollView.isDecelerating
+    guard dragging != lastGateDragging || decelerating != lastGateDecelerating else { return }
+    updateScrollGate(dragging: dragging, decelerating: decelerating)
+  }
+
+  private func updateScrollGate(dragging: Bool, decelerating: Bool) {
+    guard dragging != lastGateDragging || decelerating != lastGateDecelerating else { return }
+    lastGateDragging = dragging
+    lastGateDecelerating = decelerating
+    TiebaFeedScrollGate.shared.update(isDragging: dragging, isDecelerating: decelerating)
+    // M-B ①：拖动/减速状态 + 已有的平滑速度一起喂给装饰闸门（手指仍按着时也能判高速）。
+    TiebaMotionWiring.updateScrollGate(
+      isDragging: dragging,
+      isDecelerating: decelerating,
+      velocityY: smoothedScrollVelocityY
+    )
+    // P0-1：不再在 dragging/decelerating 时停预取（旧行为让滚动期预取形同虚设）。
+    // 只有高速甩动才暂停/停止，见 isScrollInteractionActive 与 setFlinging。
+  }
+
+  private func setFlinging(_ value: Bool) {
+    guard value != isFlinging else { return }
+    isFlinging = value
+    // M-B ①：列表的甩动判定是唯一真源，同步给装饰动画闸门（骨架 shimmer / 数字滚轮等
+    // 在高速滚动期让位）。只做一次布尔转发，不在滚动回调里做任何布局/动画。
+    TiebaMotionWiring.setFlinging(value)
+    // 甩动期暂停**非可见预热**的位图烘焙调度（可见 cell 的烘焙不受影响；预热条目留在
+    // FIFO 队列里，停止甩动时 setFlinging(false) 立刻恢复）。与上面装饰闸门同源，
+    // 不另设第二套速度判据。
+    TiebaFeedBitmapBaker.shared.setFlingsPaused(value)
+    if value {
+      // 高速甩动：暂停在途预取，别让「预取 → 建任务/解码」的同步头段抢主线程；
+      // 闸门落下（setFlinging(false)）后立刻补一轮可见窗预取。
+      prefetcher.stopPrefetching()
+      return
+    }
+    prefetchVisibleWindow()
+  }
+
+  private func emitOnScrollThrottled(_ scrollView: UIScrollView) {
+    let now = CACurrentMediaTime()
+    if now - lastOnScrollEmitTime >= Self.onScrollMinimumInterval {
+      deliverOnScroll(scrollView, force: false)
+      return
+    }
+    onScrollEmitPending = true
+    scheduleOnScrollTrailing()
+  }
+
+  private func deliverOnScroll(_ scrollView: UIScrollView, force: Bool) {
+    guard ignoreDidScroll == false else {
+      onScrollEmitPending = false
+      return
+    }
+    guard force || onScrollEmitPending || lastOnScrollOffsetY != scrollView.contentOffset.y else {
+      return
+    }
+    onScrollEmitPending = false
+    lastOnScrollEmitTime = CACurrentMediaTime()
+    lastOnScrollOffsetY = scrollView.contentOffset.y
+    onScroll?(scrollView)
+  }
+
+  private func scheduleOnScrollTrailing() {
+    guard onScrollEmitScheduled == false else { return }
+    onScrollEmitScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.onScrollEmitScheduled = false
+      guard self.onScrollEmitPending, self.ignoreDidScroll == false else { return }
+      self.deliverOnScroll(self.collectionView, force: true)
+    }
+  }
+
+  private func scheduleScrollSettleWork() {
+    guard scrollSettleWorkScheduled == false else { return }
+    scrollSettleWorkScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.scrollSettleWorkScheduled = false
+      guard self.isTouchInteractionActive == false else { return }
+      if self.deferredGeometryInvalidationPending {
+        self.deferredGeometryInvalidationPending = false
+        let rebuild = self.deferredGeometryNeedsRebuild
+        self.deferredGeometryNeedsRebuild = false
+        if rebuild {
+          self.geometryInvalidations.invalidateAndRebuild()
+        } else {
+          self.geometryInvalidations.invalidate()
+        }
+      }
+      if self.needsPostScrollVisibleRemeasure {
+        self.needsPostScrollVisibleRemeasure = false
+        self.geometryInvalidations.invalidateAndRebuild()
+      }
+      self.schedulePrefetchFlush()
+    }
+  }
+}

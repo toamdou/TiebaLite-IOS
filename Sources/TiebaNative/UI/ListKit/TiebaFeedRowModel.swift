@@ -14,10 +14,10 @@ public nonisolated struct TiebaFeedRowMedia: Sendable {
   /// HEAD 探测（判定 GIF 角标）与查看器播放用。缺省 nil = 该图无独立动图档。
   public let animatedURL: URL?
   /// 原图档（originSrc）：查看器「查看原图」与长按「保存照片/分享照片」用原图
-  /// 字节（RN 版 PostImageContextMenu full = originSrc）。旧数据缺 originSrc
-  /// 时为 nil，消费方回落显示档（与 RN 的 `originSrc || src` 同语义）。
+  /// 字节（旧实现长按菜单的 full = originSrc）。旧数据缺 originSrc
+  /// 时为 nil，消费方回落显示档（与旧实现的 `originSrc || src` 同语义）。
   public let originURL: URL?
-  /// height/width > 2.4（MediaPager.tsx:121 LONG_IMAGE_RATIO，右下角「长图」徽标）。
+  /// height/width > 2.4（旧实现 121 LONG_IMAGE_RATIO，右下角「长图」徽标）。
   public let isLong: Bool
   /// 服务端「显示查看原图按钮」（show_original_btn）：查看器长按菜单据此出现
   /// 「查看原图」。
@@ -42,10 +42,10 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let index: Int
   // [R4-3] 原 `fingerprint: UInt64` 字段已删除：消费方为零（复用判据与差量走 TiebaRowDiff.Entry，缓存键用 Entry.Identity）。
   // 同源的 TiebaRowFingerprint 整个文件已删除（生产调用点为 0，见 TiebaRowDiff 文件头）。
-  /// 帖子 id（JS 下发）：行复用时区分"同一帖重配"与"换了另一帖"——计数跳动
-  /// 只在同一帖的计数变化时播（对齐 RN 的组件复用语义）。
+  /// 帖子 id（上层下发）：行复用时区分"同一帖重配"与"换了另一帖"——计数跳动
+  /// 只在同一帖的计数变化时播（对齐旧实现的组件复用语义）。
   public let threadId: String
-  /// 测量所用容器宽度（= JS 给行的显式宽度）。
+  /// 测量所用容器宽度（= 上层给行的显式宽度）。
   public let containerWidth: CGFloat
   /// 正文/媒体列的实际可用宽度（flush 档 = 整内容宽度，旧排版 = 头像右侧文本列宽）。
   /// 图片预取/展示的 fit 尺寸必须与它同源，否则缓存键不同、预取白做（见 TiebaKindListView 预取）。
@@ -53,25 +53,25 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   /// 应用内**正文级**字号倍率（设置→个性化→阅读字号→正文字号；缺省 1，
   /// 仅参与截断启发式，不参与字号）。
   public let fontScale: CGFloat
-  /// 整行高度（含卡片外 10pt 左右 / 4pt 上下边距）——JS 直接把它设为行高。
+  /// 整行高度（含卡片外 10pt 左右 / 4pt 上下边距）——上层直接把它设为行高。
   public let measuredHeight: CGFloat
 
-  // ── 头部（TweetCard.tsx:328-386）──
+  // ── 头部（旧实现 328-386）──
   public let avatarURL: URL?
   public let avatarInitial: String
   public let displayName: String
-  /// 「发帖于 3小时前」/「回复于 …」（JS 可用 timeText 键预解析；否则原生算）。
+  /// 「发帖于 3小时前」/「回复于 …」（上层可用 timeText 键预解析；否则原生算）。
   /// （「@原始用户名」不再单列：它与时间合成 metaAttributed，见下。）
   public let timeText: String?
   /// 「IP属地：xx」（设置 showIpLocation 默认开）。
   public let ipText: String?
   /// 名字行尾部的元信息 =「@昵称 + 时间」合成**一个** attributed（两段同为 15pt
   /// regular）：合成后每张卡少一个 label、少一次文本布局。两段之间的 4pt 空隙烘进
-  /// 前一段最后一个字符的 kern（= RN nameRow 的 gap），所以位置与"两个 label 各占
+  /// 前一段最后一个字符的 kern（= 旧实现 nameRow 的 gap），所以位置与"两个 label 各占
   /// 一段"逐像素一致；单行尾部截断。
   public let metaAttributed: NSAttributedString?
 
-  // ── 正文（TweetCard.tsx:407-450）──
+  // ── 正文（旧实现 407-450）──
   public let titleText: String
   /// 标题前缀（精品 →「精品 」）。颜色不写进测量期的串：绘制期按
   /// palette.warning 补（换主题即变，与 primary/liked 同机制）。
@@ -80,7 +80,11 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   ///（模型里那份 titleAttributed 是测量用占位，颜色/主题无关，见 makeRuns）。
   public let titleBadgeText: String?
   public let abstractText: String
-  /// 长文截断判据（TweetCard.tsx:221 weightedTextLength > 120/fontScale）。
+  /// 搜索关键词（行字典 `highlightQuery`）：非空时标题/摘要的命中处只改前景色
+  ///（不区分大小写；不改字体/行高 ⇒ 测量宽度不变，见 TiebaFeedRowLayout.highlighted）。
+  /// 未带该键的行完全走原路径。
+  let highlightQuery: String
+  /// 长文截断判据（旧实现 221 weightedTextLength > 120/fontScale）。
   public let isCollapsible: Bool
   public let showMoreText: String
   public let expanded: Bool
@@ -89,7 +93,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   /// 截断时摘要 4 行（COLLAPSE_LINES - 2）。
   public let abstractLineLimit: Int
 
-  // ── 媒体（MediaPager.tsx）──
+  // ── 媒体（旧实现）──
   public let media: [TiebaFeedRowMedia]
   public let videoPosterURL: URL?
   /// 单图/视频 poster 高度（测量时按宽高比钳制算好；含 1…520 与 260 兜底）。
@@ -102,39 +106,39 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let showsVideoPoster: Bool
   public let showsMedia: Bool
 
-  // ── 转发引用帖（TweetCard.tsx:470-488）──
+  // ── 转发引用帖（旧实现 470-488）──
   public let quoteForumText: String?
   public let quoteTitleText: String?
   public let quoteContentText: String?
   /// 引用卡可跳转的原帖 thread id（proto OriginThreadInfo.tid；缺失 = 点击退回整卡）。
   public let quoteThreadId: String?
 
-  // ── 吧名徽章（TweetCard.tsx ForumChip）──
+  // ── 吧名徽章（旧实现同形）──
   public let showsForumChip: Bool
   public let forumName: String
   public let forumAvatarURL: URL?
   public let forumChipInitial: String
 
-  // ── 操作栏（TweetCard.tsx:505-541）──
+  // ── 操作栏（旧实现 505-541）──
   public let showsActions: Bool
   public let replyText: String
   public let shareText: String
   public let likeText: String
   public let isLiked: Bool
-  /// 原始点赞数（zanNum）：计数跳动的判据（RN numPop 比较的是 count 数值，
+  /// 原始点赞数（zanNum）：计数跳动的判据（旧实现 numPop 比较的是 count 数值，
   /// 文案格式化后 1.0万→1.0万 的等值档位也要跳，故不能只比文案）。
   public let likeCount: Double
 
-  // ── 置顶横幅（TweetCard.tsx TopBanner；isTop 行整行走横幅）──
+  // ── 置顶横幅（旧实现 TopBanner；isTop 行整行走横幅）──
   public let isTopBanner: Bool
   public let bannerText: String
 
-  // ── 交互开关（JS 下发，原生不猜业务场景）──
-  /// 右上角「更多」菜单项（屏蔽/举报）：TweetCard closeMenuOptions 的取值子集
+  // ── 交互开关（上层下发，原生不猜业务场景）──
+  /// 右上角「更多」菜单项（屏蔽/举报）：旧实现 closeMenuOptions 的取值子集
   /// （dislike / block / copy-title）。空数组 = 该行不绘制菜单钮（与
-  /// TweetCard 未传 onMenuAction 时一致）；缺 key 同样为空。
+  /// 旧实现未传 onMenuAction 时一致）；缺 key 同样为空。
   public let menuOptions: [String]
-  /// 图片长按菜单（TweetCard imageContextMenu）：保存照片 / 分享照片。
+  /// 图片长按菜单（旧实现 imageContextMenu）：保存照片 / 分享照片。
   public let showsImageContextMenu: Bool
   /// 卡片长按菜单（本仓新增）：分享帖子 / 复制帖子内容 / 不感兴趣 / 屏蔽作者。
   /// **默认关**（与 imageContextMenu 缺省开不同）：四个动作全由页面侧执行，没接线的
@@ -159,6 +163,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     let geometry = TiebaFeedRowLayout.geometry(containerWidth: containerWidth, fontScale: fontScale)
     let fonts = geometry.fonts
     let lineHeights = geometry.lineHeights
+    let highlightQuery = TiebaRowDict.nonEmpty(raw["highlightQuery"]) ?? ""
     // issue #16 搜索卡：作者区拆两行（名字 / 时间·吧名），正文列与头像左对齐 ⇒
     // 正文可用宽度 = 整内容宽度（不再减头像列缩进）。开关两段式：行字典 `searchCard`
     // 标记「这是搜索卡」，偏好 `searchCardTwoLine` 决定是否启用新排版（默认开，
@@ -233,7 +238,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     let isTop = TiebaRowDict.bool(raw["isTop"]) == true
     let expanded = TiebaRowDict.bool(raw["expanded"]) == true
     let weighted = TiebaFeedRowParser.weightedTextLength(titleText, abstractText)
-    // 折叠候选 = JS 判据（显式 collapsible 或字数超阈值）。是否**真**可展开要到
+    // 折叠候选 = 上层判据（显式 collapsible 或字数超阈值）。是否**真**可展开要到
     // 折叠行数下量出截断才知道：只看字数会让阈值内的短卡也长出「显示更多」，
     // 点开没有任何被藏起来的文字（用户报的"点了没反应、按钮还消失了"）。
     let collapseCandidate = TiebaRowDict.bool(raw["collapsible"])
@@ -272,6 +277,10 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
       ))
       titleAttributed = composed
     }
+    // 搜索关键词高亮：只覆盖前景色（宽度不变）；测量与绘制共用这一份串。
+    if !highlightQuery.isEmpty {
+      titleAttributed = TiebaFeedRowLayout.highlighted(titleAttributed, query: highlightQuery)
+    }
     let titleMeasure = titleAttributed.map {
       TiebaRowText.measure($0, width: textWidth, maxLines: titleLineLimit)
     }
@@ -288,6 +297,9 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
         color: .secondaryLabel,
         lineHeight: lineHeights.abstract
       )
+    }
+    if !highlightQuery.isEmpty {
+      abstractAttributed = TiebaFeedRowLayout.highlighted(abstractAttributed, query: highlightQuery)
     }
     let abstractMeasure = abstractAttributed.map {
       TiebaRowText.measure($0, width: textWidth, maxLines: abstractLineLimit)
@@ -371,7 +383,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     } else if let first = media.first {
       singleMediaHeight = TiebaFeedRowLayout.singleMediaHeight(for: first, columnWidth: textWidth)
     } else if poster != nil {
-      // 视频 poster：MediaPager heightOf(0) 在无图时兜底 260（MULTI_MEDIA_HEIGHT）。
+      // 视频 poster：旧实现 heightOf(0) 在无图时兜底 260（MULTI_MEDIA_HEIGHT）。
       singleMediaHeight = TiebaFeedRowLayout.mediaFallbackHeight
     }
     let mediaHeight = gridHeight ?? stripHeight ?? singleMediaHeight
@@ -455,7 +467,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     }
 
     // ── 吧名徽章 ──
-    // 吧名/吧头像逐键兜底（search.ts 与 feed.ts 的 backfillForumAvatars）：
+    // 吧名/吧头像逐键兜底（旧实现 backfillForumAvatars，搜索与信息流共用）：
     // 只读 raw["forumName"] 会让「服务端把名字放 forum_name/forumInfo」或
     // 「只下发 forumId」的行整块徽章消失（搜索结果/动态等页实测）。
     let fallback = TiebaFeedRowFallback.resolve(raw)
@@ -653,6 +665,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.showsCardContextMenu = showsCardContextMenu
     self.geometry = geometry
     self.blocks = blocks
+    self.highlightQuery = highlightQuery
     self.titleAttributed = titleAttributed
     self.abstractAttributed = abstractAttributed
     self.quoteForumAttributed = quoteForumAttributed

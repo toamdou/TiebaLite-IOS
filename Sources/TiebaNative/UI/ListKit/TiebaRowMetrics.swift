@@ -146,7 +146,7 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     return rows.value(forKey: keys[index])
   }
 
-  /// 行视图查询（Fabric 只给 (pageKey, index) 两个 prop，不下发行宽）：取该页
+  /// 行视图查询（旧布局系统只给 (pageKey, index) 两个入参，不下发行宽）：取该页
   /// 最新一次 prepare 的宽度条目。列表侧高度/预取查询走显式宽度重载。
   public func feedRow(pageKey: String, index: Int) -> TiebaFeedRowModel? {
     guard let keys = newestIndex(pageKey: pageKey), keys.indices.contains(index) else { return nil }

@@ -1,0 +1,179 @@
+// TiebaPostRowView+Chrome.swift — 帖子行视图的 GIF 角标、内联媒体与指针悬停（拆分片）。
+//
+// 职责：GIF 探测/角标显隐（probeAndPlayGIF 及 make/hide/remove/revealGifBadge）、内联视频与 GIF 的
+// 媒体区布局（layoutMedia）、iPad 指针悬停交互装配。成员逐字搬自 TiebaPostRowView.swift（行为不变）；
+// 装配见 +Layout，配置见 +Configure，事件见 +Action。
+
+import AVFoundation
+import AVKit
+import UIKit
+import Nuke
+import NukeExtensions
+
+extension TiebaPostRowView {
+  /// E7 指针门前置：UIPointerInteraction 只对 iPad 有语义；iPhone 上不建交互对象，
+  /// 免得每行（含六七个控件）都挂一份永不生效的 delegate。
+  func installPointerInteractions() {
+    guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+    pointerInteractions.append(TiebaPointerInteraction(
+      view: likeControl,
+      customInteractionView: likeIcon,
+      style: .circle(nil)
+    ))
+    pointerInteractions.append(TiebaPointerInteraction(
+      view: disagreeControl,
+      customInteractionView: disagreeIcon,
+      style: .circle(nil)
+    ))
+    pointerInteractions.append(TiebaPointerInteraction(
+      view: subPostsControl,
+      customInteractionView: subPostsBox,
+      style: .default
+    ))
+    installHoverPointerInteractions(for: [menuButton])
+  }
+
+  func installHoverPointerInteractions(for controls: [UIView]) {
+    guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+    for control in controls {
+      pointerInteractions.append(TiebaPointerInteraction(view: control, style: .default))
+    }
+  }
+
+  /// - parameter candidates: GIF 判定候选链（动图档优先，见 TiebaPostRowText.gifProbeCandidates）。
+  ///   探测命中的那个 URL 就是**播放源**——判定与播放必须同源：改动前固定拿 animatedURL
+  ///   播放，而 animatedURL 在服务端没给动图档时会回落到显示档（对六成动图是静态 JPEG），
+  ///   于是"角标亮了却不动"。现在候选链里谁被判定为动图，就播谁。
+  func probeAndPlayGIF(
+    candidates: [URL?],
+    naturalPixelSize: CGSize,
+    view: TiebaGIFImageView,
+    model: TiebaPostRowModel
+  ) {
+    let probeKey = ObjectIdentifier(view)
+    let generation = (gifProbeGenerations[probeKey] ?? 0) + 1
+    gifProbeGenerations[probeKey] = generation
+    Task { [weak self, weak view] in
+      // E8：探测延后一拍（120ms）。每张图一次 HEAD 太贵：快速滚动中被复用掉的行
+      // 在延时后代次/模型都对不上，直接丢；只有停稳在屏幕上的图才真正发探测。
+      try? await Task.sleep(for: .milliseconds(120))
+      guard let self, self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
+      guard let playURL = await TiebaNuke.firstGIFURL(among: candidates) else { return }
+      // 身份判定用视图**强持有**的 model，不用 appliedModel（weak）：页缓存淘汰/整页重发
+      // 会让 weak 引用变 nil，于是"nil !== model"被误判成"这行已经换内容"，
+      // 探测结果被丢弃 → 角标不亮、动画不起播，且没有任何日志（本轮查到的静默路径之一）。
+      guard self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
+      guard let view else { return }
+      self.revealGifBadge(for: view)
+      guard self.model?.preferences.imageLoadType != "all_no" else { return }
+      let screenScale = view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 3
+      var target = view.bounds.size
+      if naturalPixelSize.width > 1, naturalPixelSize.height > 1 {
+        target.width = min(target.width, naturalPixelSize.width / screenScale)
+        target.height = min(target.height, naturalPixelSize.height / screenScale)
+      }
+      tiebaLoadGifImage(
+        playURL,
+        targetSize: target,
+        contentMode: .scaleAspectFill,
+        frameBufferSize: 8,
+        into: view,
+        isStale: { [weak self] in self?.model !== model }
+      )
+    }
+  }
+
+  /// GIF 角标：白字 + 细黑描边，不再使用行内 shadow（本任务只允许 hero/context/chrome 有 elevation）。
+  private func makeGifBadge() -> UILabel {
+    let badge = UILabel()
+    badge.attributedText = NSAttributedString(
+      string: "GIF",
+      attributes: [
+        .font: UIFont.systemFont(ofSize: 11, weight: .semibold),
+        .foregroundColor: UIColor.white,
+        .strokeColor: UIColor.black.withAlphaComponent(0.55),
+        .strokeWidth: -2,
+      ]
+    )
+    badge.textAlignment = .center
+    badge.isHidden = true
+    return badge
+  }
+
+  func hideGifBadges() {
+    for badge in self.gifBadges.values {
+      badge.isHidden = true
+    }
+  }
+
+  /// E7：复用复位时清空角标字典（隐藏 ≠ 释放；字典按 ObjectIdentifier 存，视图换行后
+  /// 旧 key 永远命中不到，label 会一直挂在旧图上累积）。
+  func removeGifBadges() {
+    for badge in self.gifBadges.values {
+      badge.removeFromSuperview()
+    }
+    self.gifBadges.removeAll(keepingCapacity: true)
+  }
+
+  /// GIF 角标挂到**该图自己**的右下角（[修复④a]：一图一标，挂在图上而不是行容器的坐标系里 ——
+  /// 这样复用/换行/多图都不会互相覆盖，也不需要再 bringSubviewToFront）。
+  ///
+  /// [E5 避让] 末图同时超限时右下角还压着「+N」角标（imageBadge 挂在 imageScrollView，
+  /// 与本角标坐标系不同），两者默认都钉右下 ⇒ 直接叠成一团。命中相交时把 GIF 角标
+  /// 挪到该图左上角：两个角标各占一角，信息都还在。
+  private func revealGifBadge(for view: TiebaGIFImageView) {
+    guard view.bounds.width > 1 else { return }
+    let key = ObjectIdentifier(view)
+    let badge: UILabel
+    if let existing = self.gifBadges[key] {
+      badge = existing
+    } else {
+      badge = self.makeGifBadge()
+      self.gifBadges[key] = badge
+      view.addSubview(badge)
+    }
+    badge.sizeToFit()
+    var origin = CGPoint(
+      x: view.bounds.width - 8 - badge.bounds.width,
+      y: view.bounds.height - 8 - badge.bounds.height
+    )
+    if !imageBadge.isHidden, let plusSuperview = imageBadge.superview {
+      let badgeRect = CGRect(origin: origin, size: badge.bounds.size)
+      let badgeRectInRow = view.convert(badgeRect, to: self)
+      let plusRectInRow = plusSuperview.convert(imageBadge.frame, to: self)
+      if plusRectInRow.intersects(badgeRectInRow) {
+        origin = CGPoint(x: 8, y: 8)
+      }
+    }
+    badge.frame = CGRect(origin: origin, size: badge.bounds.size)
+    badge.isHidden = false
+  }
+
+  func layoutMedia(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
+    if let video = model.video, let frame = plan.videoFrame {
+      if videoView == nil {
+        videoView = TiebaInlineVideoView()
+        addSubview(videoView!)
+      }
+      videoView?.isHidden = false
+      videoView?.frame = frame
+      videoView?.configure(video: video, preferences: model.preferences)
+      videoView?.applyPalette(model.palette)
+    } else if let videoView {
+      videoView.isHidden = true
+      videoView.stopPlayback()
+    }
+    if let audio = model.audio, let frame = plan.audioFrame {
+      if audioView == nil {
+        audioView = TiebaAudioPillView()
+        addSubview(audioView!)
+      }
+      audioView?.isHidden = false
+      audioView?.frame = frame
+      audioView?.configure(src: audio.src, duration: audio.duration, palette: model.palette)
+    } else if let audioView {
+      audioView.isHidden = true
+      audioView.stopPlayback()
+    }
+  }
+}

@@ -389,41 +389,45 @@ final class TiebaKindFooterView: UICollectionReusableView {
     self.onTap = onTap
     spinner.color = palette.base.primary
     let textColor = palette.base.textTertiary
-    // 药丸按钮只在“失败重试”这一态出现（用户口径：正常态不显示「加载更多」）。
-    label.isHidden = state == .more || state == .retry
-    button.isHidden = state != .retry
+    // 三态（.loading / .retry / .none，含 .empty）统一渲染：先整体复位——spinner 停、
+    // 文案清空并隐藏、药丸清空并隐藏——再由下面的 switch 只给当前态装上需要的东西。
+    // 这样任何一态都不会残留上一态的文案或按钮：失败只出重试药丸、加载中不叠文案、
+    // 终态不残留 spinner（复用同一只 footer 时尤其容易踩到）。
+    spinner.stopAnimating()
+    label.text = nil
+    label.attributedText = nil
+    label.isHidden = true
+    button.isHidden = true
+    button.configuration = nil
     switch state {
     case .loading:
       spinner.startAnimating()
+      label.isHidden = false
       label.attributedText = NSAttributedString(
         string: "加载中...",
         attributes: [.font: Self.textFont, .foregroundColor: textColor]
       )
     case .empty:
-      spinner.stopAnimating()
+      label.isHidden = false
       label.attributedText = NSAttributedString(
         string: "还没有人回复这个帖子",
         attributes: [.font: Self.textFont, .foregroundColor: textColor]
       )
     case .none:
-      spinner.stopAnimating()
+      label.isHidden = false
       label.attributedText = NSAttributedString(
         string: "没有更多了",
         attributes: [.font: Self.textFont, .foregroundColor: textColor]
       )
     case .more:
       // 正常态：页脚是 0 高、什么都不画（触底自动加载接管，见 TiebaKindFooterState 的注释）。
-      spinner.stopAnimating()
-      label.attributedText = nil
-      button.configuration = nil
+      break
     case .retry:
-      spinner.stopAnimating()
-      label.attributedText = nil
+      // 失败只出重试药丸：spinner 与文案保持复位后的隐藏，不叠「加载中/没有更多」。
+      button.isHidden = false
       button.configuration = TiebaKindFooterView.retryConfiguration(palette: palette)
     case .hidden:
-      spinner.stopAnimating()
-      label.attributedText = nil
-      button.configuration = nil
+      break
     }
   }
 

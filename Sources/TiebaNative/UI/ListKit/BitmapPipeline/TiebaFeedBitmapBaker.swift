@@ -25,6 +25,8 @@
 //     挤掉（被挤掉的等待者拿 nil，预取方只清在途标记、不持有像素）。预热只有在可见
 //     队列空了才开跑，且仍受 limitProvider 的并发上限约束。
 //   - 同一 key 先预热、后又被可见行列需要时**原地提权**到可见队列（不重烘两份）。
+//   - 甩动期另有「暂停非可见预热」闸门（setFlingsPaused(_:)，由 TiebaKindListView 的
+//     isFlinging 接线）：预热条目留在 FIFO 队列里不启动，可见档照常直通，恢复后继续。
 
 import UIKit
 
@@ -47,6 +49,8 @@ public final class TiebaFeedBitmapBaker: Sendable {
     public var prewarmEvicted = 0
     /// P0-3：先预热、后被可见行需要而原地提权的次数。
     public var prewarmPromoted = 0
+    /// 甩动暂停期间被闸门挡下的预热启动次数（诊断用：应只在 isFlinging 为真时增长）。
+    public var prewarmPauseSkips = 0
   }
 
   /// 一个等待者 = 一次提交（同一份 Job 可能被多处同时需要 → 在途去重后挂多个等待者）。
@@ -79,6 +83,9 @@ public final class TiebaFeedBitmapBaker: Sendable {
     var prewarmOrder: [TiebaFeedBitmapKey] = []
     /// 已经在绘制线程上的数量。
     var active = 0
+    /// 甩动闸门：true = 暂停「非可见预热」调度（条目保留在 prewarmOrder 里，FIFO 顺序不变）。
+    /// 只挡「启动」不挡「提交」：可见档（epoch > 0）永远直通。
+    var prewarmPaused = false
     var statistics = Statistics()
   }
 
@@ -188,6 +195,31 @@ public final class TiebaFeedBitmapBaker: Sendable {
     state.withLock { $0.statistics = Statistics() }
   }
 
+  // MARK: - 甩动闸门（P0-1 的调度侧）
+
+  /// 甩动（高速惯性滑行）期间暂停**非可见预热**的调度。
+  ///
+  /// 只挡「启动」，不挡「提交」，也不丢条目：
+  ///   - 预热条目继续进 `prewarmOrder`（FIFO 与深度上限 4 的既有语义不变），只是
+  ///     `drain()` 在暂停期间不再从队列里取——恢复后按原序接着跑；
+  ///   - 可见档（job.epoch > 0）**不受影响**：滚入视口的那几行永远优先拿到并发额度；
+  ///   - 已经开跑的预热不中断（像素仍可能被可见行提权复用，见 finish 的取消判据）。
+  ///
+  /// 接线点：TiebaKindListView.setFlinging(_:)（滚动结束 / 停止惯性时传 false 恢复）。
+  /// 必须与干净状态成对调用，否则预热会一直停在队列里（可见行不受影响，只是不预热）。
+  public func setFlingsPaused(_ paused: Bool) {
+    let cap = limitProvider()   // 先读闸门（别在自己的锁里取别的锁）
+    var starts: [TiebaFeedBitmapKey] = []
+    state.withLock { state in
+      guard state.prewarmPaused != paused else { return }
+      state.prewarmPaused = paused
+      guard !paused else { return }   // 暂停只置位：不在这里 drain，免得刚置位就放跑预热
+      // 恢复：立即按当下额度排空（此刻通常已停稳，limitProvider 回到常态并发）。
+      starts = Self.drain(&state, cap: cap)
+    }
+    for key in starts { start(key) }
+  }
+
   // MARK: - 调度
 
   /// 有空额度就从待跑队列取（调用方持锁）。**永远先消费可见档**：可见档 LIFO，
@@ -203,6 +235,12 @@ public final class TiebaFeedBitmapBaker: Sendable {
       }
       if next == nil {
         // 预热档：FIFO 取头；已被提权/移除的 key 直接跳过。
+        // 甩动闸门：暂停期间不启动预热（条目留在队列里，恢复后原序继续），
+        // 但要记一次「被挡下的启动」，否则验收时无法区分「没提交」与「被暂停」。
+        if state.prewarmPaused {
+          if !state.prewarmOrder.isEmpty { state.statistics.prewarmPauseSkips += 1 }
+          break
+        }
         while let key = state.prewarmOrder.first {
           state.prewarmOrder.removeFirst()
           guard let entry = state.entries[key], entry.tier == .prewarm else { continue }

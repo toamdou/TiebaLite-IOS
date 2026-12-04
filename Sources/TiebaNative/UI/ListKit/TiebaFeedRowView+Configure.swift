@@ -444,8 +444,8 @@ extension TiebaFeedRowView {
     let fonts = model.geometry.fonts.actionText
     let icons = ["bubble.left", "square.and.arrow.up", model.isLiked ? "heart.fill" : "heart"]
     let texts = [model.replyText, model.shareText, model.likeText]
-    // 计数跳动判据与 RN numPop 相同：同一帖（threadId 不变）的数值变化且新值
-    // > 0（首帧/换帖不播——RN 的 prevCountRef 初值即当前值、复用行重新挂载）。
+    // 计数跳动判据与旧实现 numPop 相同：同一帖（threadId 不变）的数值变化且新值
+    // > 0（首帧/换帖不播——旧实现的 prevCountRef 初值即当前值、复用行重新挂载）。
     let sameThread = lastRenderedThreadId != nil && lastRenderedThreadId == model.threadId
     let shouldBumpCount = sameThread
       && displayedLikeCount != nil
@@ -500,6 +500,11 @@ extension TiebaFeedRowView {
       color: .label,
       lineHeight: lineHeights.title
     ))
+    // 搜索关键词高亮必须在徽章重建之后补：本函数重建了整条标题串，会覆盖
+    // 模型侧预先套好的高亮；query 为空时 highlighted 原样返回（无行为变化）。
+    if !model.highlightQuery.isEmpty {
+      return TiebaFeedRowLayout.highlighted(composed, query: model.highlightQuery) ?? composed
+    }
     return composed
   }
 

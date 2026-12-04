@@ -218,7 +218,7 @@ enum TiebaPostRowText {
     case emoticon(name: String, src: String)
   }
 
-  /// 文本段拆包（#(名) / (#名) / [名]），未知名保留原文（richTextRuns.ts 同规则）。
+  /// 文本段拆包（#(名) / (#名) / [名]），未知名保留原文（与旧实现同规则）。
   /// 一次正则左到右取最左匹配，替代逐字符 prefix 扫描（大段文本 O(n²)）。
   static func splitEmoticons(_ text: String) -> [TextPart] {
     guard !text.isEmpty else { return [] }

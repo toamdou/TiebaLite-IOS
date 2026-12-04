@@ -22,7 +22,7 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     let width: CGFloat
   }
 
-  /// prepareRows 的入参快照盒（字典来自 JS 桥，投递后调用方不再触碰）。
+  /// prepareRows 的入参快照盒（字典来自上层，投递后调用方不再触碰）。
   private struct SendableRows: @unchecked Sendable {
     let rows: [[String: Any]]
   }
@@ -91,7 +91,7 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     }
   }
 
-  /// 同步整页测量（JS 的 AsyncFunction 后台队列调用；resolve 返回即可查）。
+  /// 同步整页测量（上层经后台队列调用；resolve 返回即可查）。
   public func prepareRowsBlocking(
     pageKey: String,
     rows: [[String: Any]],
@@ -197,7 +197,7 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
 
 /// 通用行视图：四变体共用一组子视图，按模型显示/摆放（绘制期零测量）。
 /// 交互：整行点击由列表 cell 上报（本批界面没有行内按钮/长按菜单，所以本视图
-/// 不挂任何手势）；无障碍整行一个 element（label 由 JS 下发）。
+/// 不挂任何手势）；无障碍整行一个 element（label 由上层下发）。
 public final class TiebaSimpleRowView: UIView {
   // MARK: 接口
 
@@ -212,10 +212,14 @@ public final class TiebaSimpleRowView: UIView {
   private var model: TiebaSimpleRowModel?
 
   /// 作者点击命中区（迁移前的行内子交互）：user/message 变体的头像框 + 昵称框。
-  /// message 行的两者在 RN 里都包在 AvatarPressable 里（MessageRow.tsx
-  /// messageAvatarPressable / messageNamePressable），点它们进作者主页、点其余
+  /// message 行的两者在旧实现里都包在头像/昵称两个可点容器里（消息行），
+  /// 点它们进作者主页、点其余
   /// 部分进帖子——命中区在 layoutSubviews 里落，列表按点判定后发对应 region。
   private var authorHitFrames: [CGRect] = []
+
+  /// 整行按压反馈闸门：只有可点的 user/message 变体参与。section/summary 没有
+  /// 点击行为，缩一下会给出"这行可点"的错误暗示（与 VoiceOver 的 .button 判定同源）。
+  private var isPressFeedbackEnabled = false
 
   /// 命中区域判定（point = 行视图坐标；列表侧 cell 传入）。
   /// 返回 "avatar"（作者点击区）或 "card"（整卡）。
@@ -231,6 +235,7 @@ public final class TiebaSimpleRowView: UIView {
     self.model = model
     resetContent()
     guard let model else {
+      isPressFeedbackEnabled = false
       isAccessibilityElement = false
       return
     }
@@ -241,8 +246,10 @@ public final class TiebaSimpleRowView: UIView {
     switch model.variant {
     case .user, .message:
       accessibilityTraits = .button
+      isPressFeedbackEnabled = true
     case .section, .summary:
       accessibilityTraits = []
+      isPressFeedbackEnabled = false
     }
     configure(with: model)
     setNeedsLayout()
@@ -251,12 +258,55 @@ public final class TiebaSimpleRowView: UIView {
   /// 复用前复位（取消在途图片请求、清文本、藏全部子视图、归位动画）。
   public func prepareForReuse() {
     model = nil
+    isPressFeedbackEnabled = false
     resetContent()
+    // 复位行视图自身的按压态：复用瞬间若手指仍按在旧行上，本视图会被换上新
+    // 模型，必须把 layer.transform 与在途的 tieba.liquid.press 动画一起清掉，
+    // 否则新行会短暂停在缩态（与 TiebaPostRowView 的 prepareForReuse 同款）。
+    TiebaMotionWiring.resetPressFeedback(self)
   }
 
   /// 首屏入场：参数与其余三族共用 TiebaEntrance。
   public func playEntranceAnimation(index: Int) {
     TiebaEntrance.play(on: self, index: index)
+  }
+
+  // MARK: 按压反馈（液态缩入 / 弹簧回弹）
+
+  /// 整行点击的按压反馈：按下缩到 0.97，松手/取消弹回。只动 layer.transform
+  /// （合成层），不改约束、不触发布局。双闸门：
+  /// · 是否可播 —— user/message 可点行（isPressFeedbackEnabled）；
+  /// · 是否动画 —— TiebaMotionWiring.isPressFeedbackAnimated（滚动/惯性期降级为
+  ///   立即到位，与其余按压控件同一闸门）+ TiebaLiquidAnimation 内部的 Reduce
+  ///   Motion 兜底（RM 下直接落终态，不播弹簧）。
+  /// 滚动开始时 UIKit 会补一个 touchesCancelled，所以上下滑不会把行留在缩态。
+  public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    super.touchesBegan(touches, with: event)
+    guard isPressFeedbackEnabled else { return }
+    TiebaLiquidAnimation.press(
+      self,
+      isPressed: true,
+      animated: TiebaMotionWiring.isPressFeedbackAnimated
+    )
+  }
+
+  public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    super.touchesEnded(touches, with: event)
+    releasePressFeedback()
+  }
+
+  public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    super.touchesCancelled(touches, with: event)
+    releasePressFeedback()
+  }
+
+  private func releasePressFeedback() {
+    guard isPressFeedbackEnabled else { return }
+    TiebaLiquidAnimation.press(
+      self,
+      isPressed: false,
+      animated: TiebaMotionWiring.isPressFeedbackAnimated
+    )
   }
 
   // MARK: 子视图
@@ -608,7 +658,7 @@ public final class TiebaSimpleRowView: UIView {
     avatarInitialLabel.layer.cornerRadius = avatar / 2
 
     // 未读红点：行内边距 12 + 头像 40 → 头像右缘 x=52，圆点 8×8 骑右上角
-    // （MessageRow.tsx unreadDot top 8 / left 48）。
+    // （旧实现 unreadDot top 8 / left 48）。
     let dotSide: CGFloat = 8
     unreadDotView.frame = CGRect(
       x: card.minX + model.paddingH + avatar - 4,
@@ -650,8 +700,7 @@ public final class TiebaSimpleRowView: UIView {
       y += model.bodyGap
       timeLabel.frame = CGRect(x: bodyX, y: y, width: bodyWidth, height: time.height)
     }
-    // 作者点击区 = 头像 + 昵称（MessageRow.tsx 的 messageAvatarPressable /
-    // messageNamePressable 两个 Pressable 的并集；点其余部分进帖子）。
+    // 作者点击区 = 头像 + 昵称（旧实现里两个可点容器的并集；点其余部分进帖子）。
     authorHitFrames = [avatarView.frame, titleLabel.frame]
   }
 

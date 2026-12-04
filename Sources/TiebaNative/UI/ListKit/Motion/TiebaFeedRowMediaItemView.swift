@@ -146,7 +146,7 @@ final class TiebaFeedRowMediaItemView: UIView {
     mediaIndex = contextMenuIndex
     self.onMenuAction = onMenuAction
     self.onPreviewCommit = onPreviewCommit
-    // 视频 poster 不进图片菜单（RN 的 MediaPager 同样只在图片上挂 contextMenu）。
+    // 视频 poster 不进图片菜单（旧媒体页同样只在图片上挂 contextMenu）。
     contextMenuEnabled = imageContextMenu && !isVideoPoster && media != nil
     fullURL = media?.url ?? media?.originURL
     pixelWidth = media?.width ?? 0
@@ -246,7 +246,7 @@ final class TiebaFeedRowMediaItemView: UIView {
       width: 40,
       height: 40
     )
-    // 长图/GIF 角标：右下角，两个同时存在时水平排开（RN 版固定同位会重叠）。
+    // 长图/GIF 角标：右下角，两个同时存在时水平排开（旧实现固定同位会重叠）。
     var right = bounds.maxX - 8
     if !gifBadge.isHidden {
       gifBadge.frame = CGRect(
@@ -271,9 +271,9 @@ final class TiebaFeedRowMediaItemView: UIView {
 // MARK: - 图片长按菜单（对齐 PostImageContextMenu：X 同款系统上下文菜单）
 
 /// 长按媒体格 → 系统上下文菜单（深色压暗 + 大图预览 + 菜单在预览下方）。
-/// 菜单项与 RN 的 POST_IMAGE_ACTIONS 逐字对齐（保存照片 / 分享照片）；动作
-/// 不在此执行——回传 JS 复用 PostImageContextMenu 的 savePhoto/sharePhoto
-/// （水印偏好在动作触发时现读，原生读不到 preferencesStore）。
+/// 菜单项与旧实现的 POST_IMAGE_ACTIONS 逐字对齐（保存照片 / 分享照片）；动作
+/// 不在此执行——回传上层复用图片长按链路的 savePhoto/sharePhoto
+/// （水印偏好在动作触发时现读，原生读不到旧实现的水印偏好存储）。
 extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction,
@@ -371,7 +371,7 @@ extension TiebaFeedRowMediaItemView: UIContextMenuInteractionDelegate {
     nil
   }
 
-  /// 菜单升起瞬间的「弹出大图」触觉（RN playImageLiftHaptic）。
+  /// 菜单升起瞬间的「弹出大图」触觉（旧实现 playImageLiftHaptic）。
   func contextMenuInteraction(
     _ interaction: UIContextMenuInteraction,
     willDisplayMenuFor configuration: UIContextMenuConfiguration,

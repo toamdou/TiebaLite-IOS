@@ -267,7 +267,7 @@ extension TiebaFeedRowView {
   /// ⚠️ 命中必须落在图上（可见矩形内）：图片带的视口是**整张卡的宽度**（首图左边
   /// 的 leadInset 与末图之后的余量都在视口里），取"离点最近的一格"会让点这些空白区
   /// 也进大图浏览（用户 2026-09-15 报"点第一张图左边的空白区直接进大图"）。空白区
-  /// 不命中 → 落回整卡点击（进帖），与旧 JS 每张图各自一个 Pressable 的行为一致。
+  /// 不命中 → 落回整卡点击（进帖），与旧实现每张图各自可点的行为一致。
   ///
   /// - Returns: `(index, rect)`；`index` 是 `model.media` 的下标（查看器
   ///   initialIndex 直接用），`rect` 是**与该图滚动视口相交后的可见部分**
@@ -275,7 +275,7 @@ extension TiebaFeedRowView {
   ///   nil = 模型缺失 / 无真实图片（视频 poster 行也走这里 → nil，列表侧
   ///   不得把 poster 当图片查看器输入）/ 点不在媒体区或不在任何一张图上。
   /// - Note: 纯只读几何查询，不触发交互、不发事件，不破坏 (pageKey, index)
-  ///   单 prop 契约（无新增 prop）。
+  ///   单入参契约（无新增入参）。
   public func mediaHit(atRowPoint point: CGPoint) -> (index: Int, rect: CGRect)? {
     guard let model, !model.isTopBanner, model.showsMedia, !model.media.isEmpty else { return nil }
     // ⚠️ 帧计划本身就是行坐标（cardRect 只给 cardView 的子视图用）：入点是行坐标、

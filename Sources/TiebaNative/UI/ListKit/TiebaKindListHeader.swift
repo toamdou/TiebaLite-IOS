@@ -45,11 +45,11 @@ public protocol TiebaKindListHeaderView: UIView {
 
 // MARK: - 工厂
 
-/// `header` prop 的 spec 字典 → 页头视图。spec["kind"] 决定形状：
+/// `header` 入参的 spec 字典 → 页头视图。spec["kind"] 决定形状：
 ///   · "topic" —— 话题页头（#话题# + 讨论数 + 简介 + 相关吧胶囊）
 ///   · "topicCentered" —— 话题数据缺失时的精简页头（居中标题）
 ///   · "forum" —— 吧页滚动头（吧名片 + 分段 + 排序/分类行）
-/// 未知 kind → nil（= 无页头；调用方 JS 侧类型已把它限死在联合类型里）。
+/// 未知 kind → nil（= 无页头；调用方上层类型已把它限死在联合类型里）。
 @MainActor
 public enum TiebaKindListHeaderFactory {
   public static func make(spec: [String: Any]) -> TiebaKindListHeaderView? {
@@ -106,14 +106,14 @@ final class TiebaKindListHeaderHostView: UICollectionReusableView {
 
 // MARK: - 话题页头
 
-/// 话题详情页头（topic/[id].tsx 的 listHeader 原生等价）：
+/// 话题详情页头（旧实现 listHeader 的原生等价）：
 ///   · 首行：40×40 圆角方框 + number 图标（warning）+ 24/800 话题名（≤2 行）
 ///     + 讨论数行（flame 13 error + 13/500 tabular-nums textSecondary）；
 ///   · 简介：14/20 textSecondary；
 ///   · 相关吧：13/600 标题 + 自适应换行胶囊（20 圆头像 + 13/500 吧名，半径 12，
 ///     底 surfaceSecondary，最大宽 180）；
 ///   · 底部 hairline（divider）。整块 padding 16（Spacing.lg）。
-/// 精简模式（topicCentered，原 simpleHeader 分支）：仅居中 20/700 标题。
+/// 精简模式（topicCentered，旧实现 simpleHeader 分支）：仅居中 20/700 标题。
 public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
   // MARK: 接口
 
@@ -231,11 +231,12 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
     hairlineView.backgroundColor = colors.divider
     hairlineView.isHidden = centered
 
-    // 胶囊视图按需增删（数量通常 0…8；上限外的直接丢弃——RN 也是全量渲染，
+    // 胶囊视图按需增删（数量通常 0…8；上限外的直接丢弃——旧实现也是全量渲染，
     // 但页头是有限集合，不做虚拟化）。
     while chipViews.count < forums.count {
       let chip = TiebaTopicForumChipView()
       chip.addTarget(self, action: #selector(handleChipTap(_:)), for: .touchUpInside)
+      wirePressFeedback(chip)
       addSubview(chip)
       chipViews.append(chip)
     }
@@ -255,6 +256,34 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
     TiebaSceneHaptics.fire("press")
     guard !chip.forumName.isEmpty else { return }
     onAction?(.topic(.forum(name: chip.forumName)), [:])
+  }
+
+  // MARK: - 液态按压反馈（相关吧胶囊）
+
+  /// 按下收窄、松手回弹（与 TiebaForumHeaderView 的药丸/分段同一范式）。
+  /// 胶囊是 UIControl，反馈落在控件自身的 layer.transform 上（合成层，不改布局）；
+  /// 事件面含拖出/取消，避免按压态残留。是否动画由 TiebaMotionWiring 的滚动闸门
+  /// 与 TiebaLiquidAnimation 内部的 Reduce Motion 兜底共同决定。
+  private func wirePressFeedback(_ control: UIControl) {
+    for event in [UIControl.Event.touchDown, .touchDragEnter] {
+      control.addTarget(self, action: #selector(handlePressDown(_:)), for: event)
+    }
+    for event in [
+      UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit,
+      .primaryActionTriggered,
+    ] {
+      control.addTarget(self, action: #selector(handlePressUp(_:)), for: event)
+    }
+  }
+
+  @objc private func handlePressDown(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+  }
+
+  @objc private func handlePressUp(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
   }
 
   deinit {
@@ -319,7 +348,7 @@ private final class TiebaTopicForumChipView: UIControl {
     layer.cornerCurve = .continuous
     clipsToBounds = true
 
-    // 占位块在下、头像图在上：图未到时露出占位（RN Avatar 的 person.2 兜底），
+    // 占位块在下、头像图在上：图未到时露出占位（旧实现的头像兜底图标），
     // 图命中即盖住——不需要加载回调，也不存"失败"状态。
     placeholderView.contentView.clipsToBounds = true
     placeholderIcon.contentMode = .scaleAspectFit
@@ -399,7 +428,7 @@ private final class TiebaTopicForumChipView: UIControl {
 
 // MARK: - 尺寸计划（测量与绘制的单一来源）
 
-/// 话题页头的帧计划（坐标 = 页头视图坐标；高度含底部 hairline，与 RN 的
+/// 话题页头的帧计划（坐标 = 页头视图坐标；高度含底部 hairline，与旧实现的
 /// border-box 一致）。
 struct TiebaTopicHeaderPlan {
   var totalHeight: CGFloat = 0
@@ -413,7 +442,7 @@ struct TiebaTopicHeaderPlan {
   var hairlineFrame: CGRect?
 }
 
-/// 页头几何常量（topic/[id].tsx styles 的逐项对应）。
+/// 页头几何常量（旧实现样式表的逐项对应）。
 @MainActor
 enum TiebaTopicHeaderLayout {
   static let padding: CGFloat = 16 // Spacing.lg
@@ -519,7 +548,7 @@ enum TiebaTopicHeaderLayout {
         let textWidth = TiebaSimpleText.singleLineWidth(forum.name, font: chipFont)
         let naturalWidth = chipPaddingH * 2 + chipAvatar + chipGap + textWidth
         let chipWidth = min(naturalWidth, chipMaxWidth)
-        // 换行判定与 RN flexWrap + gap 同几何：放不下就另起一行（首个不换）。
+        // 换行判定与旧实现 flexWrap + gap 同几何：放不下就另起一行（首个不换）。
         if x > padding, x + chipWidth > padding + contentWidth {
           x = padding
           y += chipHeight + relateGap
@@ -531,13 +560,13 @@ enum TiebaTopicHeaderLayout {
     }
 
     y += padding
-    // RN 的 borderBottomWidth 计入盒高（border-box）；页头高含这根 hairline。
+    // 旧实现的 borderBottomWidth 计入盒高（border-box）；页头高含这根 hairline。
     plan.hairlineFrame = CGRect(x: 0, y: max(y - hairline, 0), width: width, height: hairline)
     plan.totalHeight = y
     return plan
   }
 
-  /// 测量用 attributed（TiebaSimpleText：UIFontMetrics 缩放 + RN 显式 lineHeight
+  /// 测量用 attributed（TiebaSimpleText：UIFontMetrics 缩放 + 旧实现显式 lineHeight
   /// 语义；颜色不参与测量，绘制期由 label 自带）。
   private static func attributed(
     text: String,
@@ -582,15 +611,15 @@ struct TiebaTopicHeaderColors {
     divider = color("divider", palette.divider)
     warning = color("warning", palette.base.warning)
     // error 不在 TiebaFeedRowPalette/TiebaSimpleRowPalette 里（两套色板都没有
-    // 用到它）；colors.ts 的 error = #FF3B30 / #FF453A ≈ systemRed，缺失时用
-    // 系统红兜底（JS 侧恒下发 colors.error，兜底只对旧 JS 生效）。
+    // 用到它）；旧色板的 error = #FF3B30 / #FF453A ≈ systemRed，缺失时用
+    // 系统红兜底（上层恒下发 colors.error，兜底只对旧宿主生效）。
     error = color("error", .systemRed)
     chip = color("chip", palette.base.chip)
     surfaceSecondary = color("surfaceSecondary", palette.surfaceSecondary)
     primary = color("primary", palette.base.primary)
   }
 
-  /// 徽章底：topic/[id].tsx 的 isNight 两档（rgba(255,159,10,0.16) / rgba(255,149,0,0.12)）。
+  /// 徽章底：旧实现的 isNight 两档（rgba(255,159,10,0.16) / rgba(255,149,0,0.12)）。
   var iconBadgeBackground: UIColor {
     UIColor { traits in
       let night = traits.userInterfaceStyle == .dark

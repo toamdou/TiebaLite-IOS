@@ -13,7 +13,7 @@ import UIKit
 /// 一页的行种类表 + 每行在两族度量页里的下标（init 后不可变，跨线程只读）。
 public nonisolated final class TiebaKindRowPage: @unchecked Sendable {
   public let pageKey: String
-  /// 页内每行的种类（下标与 JS 推入的 rows 一一对应）。
+  /// 页内每行的种类（下标与上层推入的 rows 一一对应）。
   public let kinds: [TiebaKindRowKind]
   /// feed 行在 TiebaRowMetrics 页里的下标（= 这些行在**本页**里的页内下标，升序）。
   /// ⚠️ 是"页内位置"，不是 0…count-1：混合 kind 的页（浏览记录 = 分组标题 simple +

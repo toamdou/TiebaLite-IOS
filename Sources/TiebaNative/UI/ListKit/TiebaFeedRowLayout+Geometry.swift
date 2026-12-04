@@ -1,0 +1,76 @@
+// TiebaFeedRowLayout 纯几何辅助（S3 千行拆分：从 TiebaFeedRowLayout.swift 逐字搬出，纯搬运）。
+// 职责：一行绘制的几何量（Geometry）+ 文本列宽换算 + 首行基线偏移 + 单图/图片带/九宫格度量。
+// 全部为纯函数（无状态、无缓存），测量与绘制共用同一套口径。
+
+import UIKit
+
+extension TiebaFeedRowLayout {
+  /// 一行绘制所需的全部几何。测量与绘制各自调用一次，结果必须完全一致
+  ///（同一容器宽度 + 同一 fontScale → 纯函数）。
+  struct Geometry {
+    let containerWidth: CGFloat
+    let cardWidth: CGFloat
+    /// 卡片内容区宽（cardWidth - 左右 padding）。
+    let contentWidth: CGFloat
+    /// 文本列宽 W_c（= 内容区宽 - 头像缩进）：标题/摘要/引用/单图/图片带宽的单一来源。
+    let textColumnWidth: CGFloat
+    /// 图片带视口宽（= 卡片盒宽，贴卡片左右边）。
+    let stripViewportWidth: CGFloat
+    /// 图片带内容左内边距（首图对齐文本列）。
+    let stripLeadInset: CGFloat
+    let fontScale: CGFloat
+    let fonts: Fonts
+    let lineHeights: LineHeights
+  }
+
+  /// 文本可用宽度（唯一的宽度换算入口）。
+  static func textColumnWidth(containerWidth: CGFloat) -> CGFloat {
+    max(max(containerWidth - cardMarginH * 2, 0) - cardPaddingX * 2 - contentIndent, 0)
+  }
+
+  /// 固定行高 + 顶部对齐绘制时，单行文本的**基线**相对框顶的偏移。
+  ///
+  /// CoreText 把字形在行盒里垂直居中（行盒高 = lineHeight）：基线位置 =
+  /// 居中留白 + ascent。不同字号的 ascent/descent 不同，同框高下基线会差 1–2pt，
+  /// 于是「名字 17pt + 元信息 13pt」并排时元信息看起来偏高、不居中（issue #16 反馈
+  /// 「发帖于这行字没有与发帖人的名字中线居中对齐」）。让元信息按基线差值下移即可。
+  static func baselineOffsetFromTop(font: UIFont, lineHeight: CGFloat) -> CGFloat {
+    let glyphHeight = font.ascender - font.descender
+    return max((lineHeight - glyphHeight) / 2, 0) + font.ascender
+  }
+
+  /// 单图高度：round(clamp(W_c × h/w, 1, 520))（旧实现 heightOf）。
+  static func singleMediaHeight(for media: TiebaFeedRowMedia, columnWidth: CGFloat) -> CGFloat {
+    let ratio = media.height > 0 && media.width > 0 ? CGFloat(media.height / media.width) : 1
+    let width = columnWidth > 0 ? columnWidth : 300
+    return (min(max(width * max(ratio, 0.01), 1), mediaHeightMax)).rounded()
+  }
+
+  /// 多图带行高：round(clamp(min(W_c / rᵢ), 160, 340))（MultiImageStrip）。
+  static func stripHeight(for media: [TiebaFeedRowMedia], columnWidth: CGFloat) -> CGFloat {
+    let width = columnWidth > 0 ? columnWidth : 300
+    let natural = media.map { width / max($0.aspectRatio, 0.01) }
+    let base = natural.min() ?? mediaFallbackHeight
+    return min(max(base, stripHeightMin), stripHeightMax).rounded()
+  }
+
+  /// Issue #5 网格几何（动态页/吧页/帖子页同一套口径，见 TiebaPostRowPlan 的网格分支）：
+  /// 2 张并排 / 3–4 张四宫格 / 5 张以上六宫格，最多排 6 格，第 6 格挂 +N。
+  /// 格子恒为正方形：九宫格类排布的阅读预期是等大方块，按各图自身比例会排成锯齿。
+  ///
+  /// 高度与每格 frame 必须由**同一个函数**算出来（测量在后台、布局在主线程），
+  /// 各算各的就会出现「行高比内容矮 1pt」这类只在特定宽度复现的裂缝。
+  static func gridMetrics(
+    forCount count: Int,
+    columnWidth: CGFloat
+  ) -> (columns: Int, rows: Int, side: CGFloat, height: CGFloat) {
+    let cells = min(max(count, 1), TiebaPostRowLayout.gridMaxCells)
+    let columns = cells <= 2 ? cells : (cells <= 4 ? 2 : 3)
+    let rows = (cells + columns - 1) / columns
+    let spacing = TiebaPostRowLayout.gridSpacing
+    let width = columnWidth > 0 ? columnWidth : 300
+    let side = max((width - CGFloat(columns - 1) * spacing) / CGFloat(columns), 1)
+    let height = max(CGFloat(rows) * side + CGFloat(max(rows - 1, 0)) * spacing, 1)
+    return (columns, rows, side, height)
+  }
+}

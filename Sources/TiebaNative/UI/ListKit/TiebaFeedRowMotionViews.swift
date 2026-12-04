@@ -9,7 +9,7 @@ import NukeExtensions
 
 
 // 语义色板在 TiebaRowMetrics.swift 的 TiebaFeedRowPalette：默认值与本节旧
-// 静态常量逐一相同，JS 经 TiebaListView 的 themeColors prop 下发实际主题
+// 静态常量逐一相同，上层经 TiebaListView 的 themeColors 入参下发实际主题
 // （非默认主题的 primary/chip/onChip 由此生效；行视图不再是"只有默认蓝"）。
 
 // MARK: - 行内图片加载（Nuke 共享管线）
@@ -31,12 +31,12 @@ import NukeExtensions
   )
 }
 
-// MARK: - 弹簧动画工具（参数与 src/theme/springs.ts 逐值对齐）
+// MARK: - 弹簧动画工具（参数与旧实现逐值对齐）
 
-/// 动画令牌（Reanimated 的 damping/stiffness/mass 与 CASpringAnimation 是同一
+/// 动画令牌（旧实现的 damping/stiffness/mass 与 CASpringAnimation 是同一
 /// 套物理模型，可直接照搬；restDisplacement/restSpeed 默认 0.001 两处一致）。
-/// 引用点：TweetCard LikeButton（pop / numPop）与 CollapseRow。
-/// （EntranceRow 的时长/级联/位移已收进 TiebaEntrance，与其余三个行族共用一份。）
+/// 引用点：旧卡片的点赞（pop / numPop）与折叠。
+/// （首屏批次的时长/级联/位移已收进 TiebaEntrance，与其余三个行族共用一份。）
 // 访问级 private → internal（H10 拆分，Lead 裁决 B）：nonisolated 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，
 // 拆分后跨文件 private 不可见；只放宽这一处，其余成员访问级不动。
 nonisolated enum TiebaFeedRowMotion {
@@ -102,7 +102,7 @@ enum TiebaAnimatedProperty {
 
 /// 弹簧播放：模型值立即写终值（动画结束不回跳），presentation 由
 /// CASpringAnimation 从 from 推到 to；fillMode forwards + 保留到完成回调里移除，
-/// 保证回调只触发一次（RN 的 withSequence 语义）。
+/// 保证回调只触发一次（旧实现 withSequence 语义）。
 ///
 /// @MainActor：CALayer 动画是主线程状态，而且下面 `DispatchQueue.main.async`
 /// 的闭包被编译器按主 actor 闭包检查——非隔离函数里捕获 layer 会被判成
@@ -177,16 +177,16 @@ func tiebaPlaySpring(
 // 访问级 private → internal（H10 拆分，Lead 裁决 B）：enum 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，
 // 拆分后跨文件 private 不可见；只放宽这一处，其余成员访问级不动。
 enum TiebaFeedRowHapticIds {
-  /// 点赞蓄力连续播放器（hapticsRealtime.ts 的 likeCharge；档位读 hapticsRealtimeStyles）。
+  /// 点赞蓄力连续播放器（旧实现 likeCharge；档位读 hapticsRealtimeStyles）。
   static let likeCharge = "likeCharge"
-  /// JS CHARGE_INTENSITY / CHARGE_SHARPNESS。
+  /// 旧实现 CHARGE_INTENSITY / CHARGE_SHARPNESS 常量。
   static let chargeIntensity = 0.3
   static let chargeSharpness = 0.25
 }
 
 // MARK: - 深色小角标（长图 / GIF / 计数）
 
-/// 角标底色常量：RN 侧 MediaPager 的 rgba(0,0,0,0.55) 与 11pt semibold 白字，
+/// 角标底色常量：旧实现媒体页的 rgba(0,0,0,0.55) 与 11pt semibold 白字，
 /// 明暗主题同值（不随主题 token 走）。
 /// 共用方：Motion/TiebaFeedRowBadgeView.swift（角标底色）与 TiebaFeedRowView（信息流计数条）。
 // 访问级 private → internal（H10 拆分，Lead 裁决 B）：let 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，

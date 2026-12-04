@@ -56,6 +56,11 @@ public final class TiebaRowPageDriver {
   /// 已落地的最大序号：只有更新的发布才允许覆盖状态。
   private var landedSeq = 0
 
+  #if DEBUG
+  /// 复用统计是否已打印（每实例一次；见 TiebaRowLayoutReuseStats）。
+  private var didLogReuseStats = false
+  #endif
+
   /// 上次发布的整页行——每行带**内容指纹**（TiebaRowDiff.Entry）：判"追加"与算差量都读它，
   /// 旧行指纹因此只算一次、不重算。每屏一份、只留最近一页。
   /// 并发纪律与原来一致（唯一写点没变）：只在主线程写，且只在 publish 的回主闭包里、
@@ -96,6 +101,20 @@ public final class TiebaRowPageDriver {
       self?.republishCurrentPage()
     }
   }
+
+  #if DEBUG
+  /// 第一个拿到非空复用统计的成功落地打印一次（每实例一次；统计随即清零）。
+  ///
+  /// 首次落地时列表还没跑过一轮布局，统计是空的——所以这里不满足就先不打印、
+  /// 留给下一次落地（通常是翻页后），保证打出来的表一定含"首屏整表重建"记录。
+  /// 只读：不参与任何发布/落地决策。
+  private func logReuseStatsIfNeeded() {
+    guard !didLogReuseStats else { return }
+    guard let summary = TiebaRowLayoutReuseStats.takeSummary() else { return }
+    didLogReuseStats = true
+    print("[TiebaRowLayoutReuse] \(summary)")
+  }
+  #endif
 
   /// 用同一页键重推当前页：数据仍在宿主手里（`lastMakeRows` 读的就是宿主数据源），
   /// 代价只有一次后台整页测量。
@@ -249,6 +268,9 @@ public final class TiebaRowPageDriver {
       // 双重守卫：页键（换页整页重载）**+ 发布序号**（同键也要比 —— 追加/乐观点赞都不换键）。
       guard let self, self.pageKey == key, seq > self.landedSeq else { return }
       self.landedSeq = seq
+      #if DEBUG
+      self.logReuseStatsIfNeeded()
+      #endif
       self.lastRows = box.entries
       // [采用] 把**内容身份**随页一起交给列表：diffable 据此按内容增量更新，
       // 不再需要"同页重推就把可见行全部重配"（见 TiebaKindListView.setPage）。
@@ -334,6 +356,9 @@ public final class TiebaRowPageDriver {
       // 与字典路径同一套双守卫：晚到的旧页测量不得覆盖新页。
       guard let self, self.pageKey == key, seq > self.landedSeq else { return }
       self.landedSeq = seq
+      #if DEBUG
+      self.logReuseStatsIfNeeded()
+      #endif
       land(key)
     }
   }

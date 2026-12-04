@@ -14,8 +14,8 @@ extension TiebaFeedRowView {
   /// playCollapseAnimation 的 completion 驱动，不再需要外部约这时长。
   public static var collapseDuration: CFTimeInterval { TiebaFeedRowMotion.collapseDuration }
 
-  /// 不感兴趣折叠（CollapseRow）：280ms、EASE_OUT、opacity 1→0。
-  /// 数据移除仍由 completion 驱动（原 JS 的动画窗口后 360ms 兜底定时器已删）。
+  /// 不感兴趣折叠：280ms、EASE_OUT、opacity 1→0。
+  /// 数据移除仍由 completion 驱动（旧实现动画窗口后 360ms 兜底定时器已删）。
   ///
   /// **视觉高度与布局高度解耦**（TiebaApparentHeight）：动画只收**本视图的高度**
   /// （顶边不动、内容裁剪），列表给的布局高度在动画结束、数据真正移除之后才变。
@@ -97,13 +97,13 @@ extension TiebaFeedRowView {
 
   // MARK: - 交互（右上角菜单 / 操作栏按压反馈）
 
-  /// 右上角「更多」：与 RN 的 Alert.alert(title, nil, [菜单项…, 取消]) 同形态——
+  /// 右上角「更多」：与旧实现的三键 ActionSheet（标题 + 菜单项… + 取消）同形态——
   /// iOS 侧本就是 UIAlertController(.actionSheet)，这里直出同一控件。
-  /// 动作只回传 JS（不感兴趣面板/屏蔽/复制标题全在 FeedContent），原生不猜业务。
+  /// 动作只回传上层（不感兴趣面板/屏蔽/复制标题全在业务层），原生不猜业务。
   @objc func handleMenuButtonTap() {
     guard let model, !model.menuOptions.isEmpty,
           let host = TiebaTopViewController.find() else { return }
-    // RN 的 handleClosePress 在弹面板前触发 press 触觉（同款）。
+    // 旧实现在弹面板前触发 press 触觉（同款）。
     TiebaSceneHaptics.fire("press")
     let sheet = UIAlertController(
       title: model.titleText.isEmpty ? "帖子" : model.titleText,
@@ -122,7 +122,7 @@ extension TiebaFeedRowView {
     host.present(sheet, animated: true)
   }
 
-  /// 菜单项文案与 TweetCard.closeMenuOptions 的组装逻辑逐字对齐。
+  /// 菜单项文案与旧实现 closeMenuOptions 的组装逻辑逐字对齐。
   private static func menuTitle(for option: String) -> String {
     switch option {
     case "dislike": return "不感兴趣"
@@ -170,7 +170,7 @@ extension TiebaFeedRowView {
 
   /// 操作栏按压（UIControl 跟踪）：三键统一 0.45 透明度；点赞另外承担蓄力
   /// 触觉（延迟启动）与 heart 弹簧 pop（1→1.35→1）。动作语义不在这里发——
-  /// cell 的整卡点击照常命中 region=action，由 JS 定夺。
+  /// cell 的整卡点击照常命中 region=action，由上层定夺。
   @objc func handleActionTouchDown(_ control: UIControl) {
     control.alpha = 0.45
     guard control === actionItems[2] else { return }
@@ -184,7 +184,7 @@ extension TiebaFeedRowView {
     guard control === actionItems[2] else { return }
     cancelPendingLikeCharge()
     endLikeCharge()
-    // 松手强制回 1（RN onPressOut 的 MOMENTUM 写入）：不依赖序列自动续跑，
+    // 松手强制回 1（旧实现 onPressOut 的 MOMENTUM 写入）：不依赖序列自动续跑，
     // 否则点赞乐观更新引发的行重配可能让 pop 停在 1.35。
     springLikeIcon(to: 1, key: "tieba.likePopSettle")
   }
@@ -204,7 +204,7 @@ extension TiebaFeedRowView {
     likeChargeToken += 1
   }
 
-  /// 点赞蓄力（hapticsRealtime.ts 的 likeCharge）：按住期间低强度连续震，松手即停。
+  /// 点赞蓄力（旧实现 likeCharge）：按住期间低强度连续震，松手即停。
   /// 播放器与引擎复用全仓唯一的 TiebaHaptics（行内不再自建 CHHapticEngine）；
   /// 档位读设置页写入的 hapticsRealtimeStyles.likeCharge（off = 不播）。
   private func beginLikeCharge() {
@@ -237,7 +237,7 @@ extension TiebaFeedRowView {
   }
 
   /// 点赞 pop：1→1.35（damping 12 / stiffness 380 / mass 0.6）→ 1（MOMENTUM）。
-  /// Reduce Motion 直接跳过（RN LikeButton 的 reduceMotion 分支同语义）。
+  /// Reduce Motion 直接跳过（旧实现 reduceMotion 分支同语义）。
   private func playLikePop() {
     guard !UIAccessibility.isReduceMotionEnabled, let layer = likeIconPopLayer else { return }
     tiebaPlaySpring(
@@ -267,9 +267,9 @@ extension TiebaFeedRowView {
     )
   }
 
-  /// 计数跳动（RN numPop）：计数文案变化时 1→1.28→1（damping 11 / stiffness 320
-  /// / mass 0.5，回落用 MOMENTUM）。计数由 JS 的权威模型驱动，原生只在变化时补动画；
-  /// Reduce Motion 直接跳过（RN 同判据）。
+  /// 计数跳动（旧实现 numPop）：计数文案变化时 1→1.28→1（damping 11 / stiffness 320
+  /// / mass 0.5，回落用 MOMENTUM）。计数由上层权威模型驱动，原生只在变化时补动画；
+  /// Reduce Motion 直接跳过（旧实现同判据）。
   func playLikeCountBump() {
     guard !UIAccessibility.isReduceMotionEnabled, let layer = likeCountPopLayer else { return }
     tiebaPlaySpring(

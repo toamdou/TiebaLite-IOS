@@ -1,12 +1,12 @@
 // TiebaLite — 骨架屏（TiebaSkeletonView）
 //
-// 迁移前 src/components/ui/Skeleton.tsx 的 UIKit 重建：thread/post/card/row
+// 迁移前旧实现骨架组件的 UIKit 重建：thread/post/card/row
 // 四种变体逐值复刻其 StyleSheet 几何（「同形」原则——尺寸不对的骨架比没有
 // 更糟，真数据落地时页面会跳）；thread/post 行高由内容自然撑出，card/row 用
-// 真实行高（232/88）。**高光扫过**（原 JS 的呼吸 opacity 已换掉，见
+// 真实行高（232/88）。**高光扫过**（旧实现的呼吸 opacity 已换掉，见
 // TiebaSkeletonBoneView）：每格骨块自带一条斜向光带横掠，相邻格错开 0.12s
 // 连成一道光波；Reduce Motion 时静态，且只在骨架真正可见（窗口 + 未隐藏 +
-// 前台）时运行（JS 2026-09-12 发热审查的同款治理，避免后台空转）。
+// 前台）时运行（旧实现 2026-09-12 发热审查的同款治理，避免后台空转）。
 //
 // 占位色 = surfaceTertiary（systemGray5）。禁用 surfaceSecondary /
 // secondarySystemBackground —— 亮色下两者与页面背景同为 #F2F2F7，骨架块
@@ -16,9 +16,9 @@ import UIKit
 
 // MARK: - 变体
 
-/// 骨架形状（对齐 Skeleton.tsx 的 SkeletonVariant）。
+/// 骨架形状（对齐旧实现骨架组件的变体枚举）。
 enum TiebaSkeletonVariant: String {
-  /// 信息流卡片（TweetCard 同形，含媒体块，半数带图交替）
+  /// 信息流卡片（旧卡片同形，含媒体块，半数带图交替）
   case thread
   /// 楼层卡（PostCard 同形）
   case post
@@ -40,7 +40,7 @@ enum TiebaSkeletonVariant: String {
   }
 }
 
-// MARK: - 几何常量（Skeleton.tsx StyleSheet / TweetCard / PostCard 单一来源）
+// MARK: - 几何常量（旧实现骨架样式表 / 旧卡片 / 旧帖子卡单一来源）
 
 /// 卡片行几何（外边距/内距/头像/内容列/操作栏）**直接引用 TiebaFeedRowLayout**，
 /// 不在本文件另抄一套；这里只放骨架独有的圆角/间距/post 卡几何。
@@ -246,7 +246,7 @@ final class TiebaSkeletonBoneView: UIView {
 
 // MARK: - 单个骨架单元
 
-/// 单个骨架单元（对齐 Skeleton.tsx 的 SkeletonCell）。
+/// 单个骨架单元（对齐旧实现骨架组件的单元）。
 final class TiebaSkeletonCellView: UIView {
   let variant: TiebaSkeletonVariant
   /// 全部占位块（每块自带扫光；卡面/描边不在其中，不闪）。
@@ -367,7 +367,7 @@ final class TiebaSkeletonCellView: UIView {
     }
   }
 
-  // MARK: thread（TweetCard 同形）
+  // MARK: thread（旧卡片同形）
 
   private func buildThread(withMedia: Bool) {
     let surface = makeSurface(radius: TiebaSkeletonMetrics.cardRadius)
@@ -628,7 +628,7 @@ final class TiebaSkeletonCellView: UIView {
 
 // MARK: - 骨架列表
 
-/// 骨架列表（对齐 Skeleton.tsx 的 SkeletonList）：默认 8 格；
+/// 骨架列表（对齐旧实现骨架列表）：默认 8 格；
 /// thread/post 行高自然撑出，card/row 缺省 232/88。
 final class TiebaSkeletonList: UIView {
   /// 形状（换值即重建，供搜索页按 tab 切换 thread/row）。

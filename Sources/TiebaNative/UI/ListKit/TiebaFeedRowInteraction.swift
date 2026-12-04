@@ -1,14 +1,14 @@
-// TiebaLite RN — 信息流行在原生列表里的命中判定 / 查看器转场（共享实现）
+// TiebaLite — 信息流行在原生列表里的命中判定 / 查看器转场（共享实现）
 //
-// 来由（2026-09-13，LegendList 拆除第 4 批）：这套逻辑（tapRegion /
+// 来由（2026-09-13，旧列表组件拆除第 4 批）：这套逻辑（tapRegion /
 // browserContextTitle / presentPhotoBrowser 的 items+transition 构造 /
 // 揭示移位 revealPlan）原本是 TiebaListView 的 private 实现；那个列表拆除后
-// 本文件是**唯一来源**（纯函数 + 纯几何，无状态、无 Expo 依赖）。
+// 本文件是**唯一来源**（纯函数 + 纯几何，无状态、不依赖旧框架）。
 //
-// 语义逐条对齐 src/hooks/useViewerSourceReveal.ts：
+// 语义逐条对齐旧实现的查看器揭示逻辑：
 //   · 命中优先级：banner → avatar → chip → showMore → action → media → quote → card；
-//   · 图片点击由列表**原生直开**查看器（TiebaPhotoBrowser），不经 JS、不发 rowTap；
-//     视频 poster（无 media 数组）不上报图片命中 → 继续走 rowTap 给 JS；
+//   · 图片点击由列表**原生直开**查看器（TiebaPhotoBrowser），不经上层、不发 rowTap；
+//     视频 poster（无 media 数组）不上报图片命中 → 继续走 rowTap 给上层；
 //   · 揭示移位：源图被顶栏（safeAreaTop + NAV_BAR_H）或屏底遮挡时，先算出列表
 //     需要滚动的量与移位后的矩形；transition 用移位后矩形（退出飞回已就位处）。
 
@@ -33,7 +33,7 @@ struct TiebaFeedRowBrowserPlan {
 
 @MainActor
 enum TiebaFeedRowInteraction {
-  /// 顶栏遮挡判据的高度：对齐 src/constants/layout.ts 的 NAV_BAR_H（66）。
+  /// 顶栏遮挡判据的高度：对齐旧实现的 NAV_BAR_H（66）。
   static let revealNavBarHeight: CGFloat = 66
 
   /// 命中区域判定：具体区域先判，卡片兜底。媒体区只到这里（"media"），
@@ -165,7 +165,7 @@ enum TiebaFeedRowInteraction {
   /// 揭示移位计划：源图被顶栏（safeAreaTop + NAV_BAR_H）或屏底
   /// （safeAreaBottom + 16pt 内的安全区）遮挡时，算出列表需要滚动的量与
   /// 移位后的矩形；未遮挡 → scrollDelta = nil（不滚动，矩形原样）。
-  /// 几何与 useViewerSourceReveal.ts 的 guardTop/guardBottom 同源。
+  /// 几何与旧实现 guardTop/guardBottom 同源。
   static func revealPlan(
     for windowRect: CGRect,
     in window: UIWindow?,

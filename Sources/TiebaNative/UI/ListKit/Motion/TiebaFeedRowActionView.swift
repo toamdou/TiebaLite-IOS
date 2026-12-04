@@ -66,7 +66,7 @@ final class TiebaFeedRowActionView: UIControl {
     )
   }
 
-  /// 点赞 pop / 计数跳动的动画载体（RN 的两层 Animated.View）。
+  /// 点赞 pop / 计数跳动的动画载体（旧实现的两层动画视图）。
   var iconLayer: CALayer { iconView.layer }
   var labelLayer: CALayer { label.layer }
 }

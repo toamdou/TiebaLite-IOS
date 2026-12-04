@@ -1,12 +1,12 @@
-// TiebaLite RN — 信息流行视图（TiebaFeedRowView）
+// TiebaLite — 信息流行视图（TiebaFeedRowView）
 //
 // 设计（2026-09-12，与 TiebaRowMetrics 配套）：
-//   - Fabric/Yoga 不查自定义视图的 intrinsicContentSize，
-//     行高由 JS 从 TiebaRowMetrics 同步查得后显式下发；本视图只在给定 frame 内绘制。
+//   - 旧实现的布局系统不查自定义视图的 intrinsicContentSize，
+//     行高由上层从 TiebaRowMetrics 同步查得后显式下发；本视图只在给定 frame 内绘制。
 //   - 模型从 TiebaRowMetrics.shared.feedRow(pageKey:index:) 拉取（与测量同一实例，
-//     含预算好的 NSAttributedString），apply 只接收 pageKey/index 两个原始 prop ——
-//     零逐行数据编组、零 JSON.stringify。
-//   - recycleItems 开启：apply()/prepareForReuse() 必须完整复位（取消在途图片任务、
+//     含预算好的 NSAttributedString），apply 只接收 pageKey/index 两个原始入参 ——
+//     零逐行数据编组、零额外序列化。
+//   - 行回收复用开启：apply()/prepareForReuse() 必须完整复位（取消在途图片任务、
 //     清空 image/attributedText、横滑带归零、角标/状态复位），不能残留上一行内容。
 //     例外：同一行重配（点赞/展开/主题重刷 = 身份键相同）只重贴文案与计数，
 //     不取消在途图片、不归零图片带（否则每次计数变化都会全屏重发图片）。
@@ -14,28 +14,28 @@
 //   - 图片走 TiebaNuke.pipeline（Referer + 内存/磁盘缓存 + 同 URL 请求合并），
 //     按目标像素下采样。复用/换行用 cancelRequest(for:) 取消在途任务——任务
 //     关联在视图上，取消后回调不再投递，旧图不会贴到新行。
-//   - 动画只保留三处、全部短时且可打断：EntranceRow（首屏批次入场，220ms/35ms
-//     级联）、CollapseRow（不感兴趣折叠，280ms）、LikeButton（heart pop + 计数
-//     跳动，CASpringAnimation 承载 springs.ts 的同参弹簧）。全部 gate 在
+//   - 动画只保留三处、全部短时且可打断：首屏批次入场（220ms/35ms
+//     级联）、不感兴趣折叠（280ms）、点赞（heart pop + 计数
+//     跳动，CASpringAnimation 承载与旧实现同参的弹簧）。全部 gate 在
 //     UIAccessibility.isReduceMotionEnabled；图片仍无淡入。
 //
 // 交互区域（行内自管交互只有右上角菜单钮与图片长按菜单；其余区域的语义动作
-// 仍由 cell 的整卡点击按 model.plan 命中后上报 JS）：
+// 仍由 cell 的整卡点击按 model.plan 命中后上报上层）：
 //   - avatarFrame                      → 用户页
-//   - cardFrame 内除下方子区域         → 进帖子（现有 useFeedCardActions 路径）
+//   - cardFrame 内除下方子区域         → 进帖子（沿既有整卡动作路径）
 //   - mediaFrame / mediaItemFrames[i]  → 图片查看器（带序号 i）
-//   - 图片长按（UIContextMenuInteraction）→ 保存照片/分享照片（回传 JS 执行）；
+//   - 图片长按（UIContextMenuInteraction）→ 保存照片/分享照片（回传上层执行）；
 //     点长按预览 = 进大图（onMediaOpen 外传，列表侧复用点图查看器入口）
 //   - showMoreFrame                    → 长文展开（命中矩形 = 文本矩形外扩 6pt，
-//                                       等价 TweetCard 的 hitSlop；文本绘制用 showMoreTextFrame）
+//                                       等价旧实现的 hitSlop；文本绘制用 showMoreTextFrame）
 //   - chipFrame                        → 吧页
 //   - actionButtonFrames[0/1/2]        → 回复 / 分享 / 点赞（0.45 按压透明度；
 //                                        点赞另有蓄力触觉 + heart pop）
-//   - 卡片右上角 26×26 menuButtonFrame  → 不感兴趣/屏蔽作者/复制标题（回传 JS）
+//   - 卡片右上角 26×26 menuButtonFrame  → 不感兴趣/屏蔽作者/复制标题（回传上层）
 //   - 卡片长按（UIContextMenuInteraction，宿主 = 文字画布 textCanvas）→ 分享帖子 /
 //     复制帖子内容 / 不感兴趣 / 屏蔽作者（四项都经 onMenuAction 回传页面执行；
 //     图片格上的长按仍归图片菜单 —— 画布在命中链之外，同一行只有一套长按会成立）
-//   以上 frame 均可由 model.plan 直接取得（行坐标；内部常量与 TweetCard 对齐）。
+//   以上 frame 均可由 model.plan 直接取得（行坐标；内部常量与旧实现对齐）。
 //   图片带序号需要滚动内容坐标 → contentOffset 的换算（帧计划里没有偏移），
 //   由 `mediaHit(atRowPoint:)` 提供（只读几何；列表侧点击分发用它）。
 //   点是否落在菜单钮上由 `ownsInteraction(atRowPoint:)` 判定（cell 的整卡点击
@@ -72,12 +72,12 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     loadModel(pageKey: pageKey, index: index)
   }
 
-  /// 右上角「更多」菜单选中项（dislike / block / copy-title）：业务动作全在 JS
-  /// （不感兴趣面板 / 屏蔽作者 / 复制标题，见 FeedContent 的 rowMenuAction）。
+  /// 右上角「更多」菜单选中项（dislike / block / copy-title）：业务动作全在上层
+  /// （不感兴趣面板 / 屏蔽作者 / 复制标题，见业务层的 rowMenuAction）。
   public var onMenuAction: ((String) -> Void)?
 
   /// 图片长按菜单选中项（媒体序号, save-image / share-image）：保存/分享与
-  /// 水印都在 JS 侧现有链路执行（PostImageContextMenu 同款），原生只出菜单。
+  /// 水印都在上层现有链路执行（与旧实现同款），原生只出菜单。
   public var onMediaMenuAction: ((Int, String) -> Void)?
 
   /// 图片长按「点预览进大图」（媒体序号）：列表侧复用它走点图同款查看器入口
@@ -116,7 +116,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     setNeedsLayout()
   }
 
-  /// LegendList recycleItems 换行前的复位（协调者可在回收钩子显式调用；apply 内部也会调）。
+  /// 行回收复用换行前的复位（协调者可在回收钩子显式调用；apply 内部也会调）。
   public func prepareForReuse() {
     // 复用行可能跨越了外观档切换：先按当前档刷不透明声明。
     applyFlatSurface()
@@ -163,10 +163,10 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   private var styleRegistration: UITraitChangeRegistration?
   /// 已配置的 (pageKey#index)：主题重刷走 configure 但不能重置图片带滚动位置。
   var configuredIdentity: String?
-  /// 上次绘制的点赞数/帖子 id：同一帖计数变化时播跳动（RN numPop 的判据）。
+  /// 上次绘制的点赞数/帖子 id：同一帖计数变化时播跳动（旧实现 numPop 的判据）。
   var displayedLikeCount: Double?
   var lastRenderedThreadId: String?
-  /// 点赞 pop 的动画载体（图标 / 计数各自的 CALayer，与 RN 的两层 Animated.View 同构）。
+  /// 点赞 pop 的动画载体（图标 / 计数各自的 CALayer，与旧实现的两层动画视图同构）。
   var likeIconPopLayer: CALayer?
   var likeCountPopLayer: CALayer?
   /// 点赞蓄力触觉的延迟令牌：按压后 ~0.12s 才启动连续震（滑过按钮不震）；

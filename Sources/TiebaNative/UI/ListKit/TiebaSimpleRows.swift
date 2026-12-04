@@ -1,21 +1,21 @@
-// TiebaLite RN — 通用列表行（TiebaSimpleRows）
+// TiebaLite — 通用列表行（TiebaSimpleRows）
 //
-// 用途（2026-09-13，LegendList 拆除第 3 批）：把"非信息流卡片"的 RN 行
+// 用途（2026-09-13，旧列表组件拆除第 3 批）：把"非信息流卡片"的旧行
 // 搬到原生。这些界面（吧务团队 / 吧成员 / 粉丝关注 / 消息）原来用
-// LegendList + RN 行组件渲染，行形状与 TweetCard 无关，但结构高度同质：
+// 旧列表组件 + 旧行组件渲染，行形状与信息流卡片无关，但结构高度同质：
 // 头像 + 两行文本 + 尾随箭头 / 正文 + 时间 / 分组标题 / 说明卡。
 //
 // 设计：**变体驱动的单一测量 + 单一绘制**，不为每个界面各写一套行视图：
 //   - 变体（variant）：user（头像行）/ message（消息行）/ section（分组标题行）/
-//     summary（说明卡行）。JS 只推"信息"（文本、颜色、尺寸键），不推行级样式；
-//   - 几何默认值集中在各变体的 init 分支，注释逐项标出 RN 来源文件 + 字段。
-//     JS 只覆盖差异键（如 bawu 的 avatarSize 46 / paddingV 11），未覆盖走默认；
+//     summary（说明卡行）。上层只推"信息"（文本、颜色、尺寸键），不推行级样式；
+//   - 几何默认值集中在各变体的 init 分支，注释逐项标出旧实现来源 + 字段。
+//     上层只覆盖差异键（如吧务行的 avatarSize 46 / paddingV 11），未覆盖走默认；
 //   - 测量在后台串行队列整页一趟（与 TiebaRowMetrics 同一架构、同一套
 //     TextKit 调用），行视图绘制期零测量；测量结果按（pageKey, 0.5pt 量化宽）
 //     键控整页缓存 + LRU（maxPages = 8）。
 //
 // 与 TiebaRowMetrics 的关系：那边是信息流卡片（TiebaFeedRowModel）专用的
-// 700 行几何，行形状完全绑定 TweetCard；本文件是它的**同类并列实现**，
+// 700 行几何，行形状完全绑定旧卡片；本文件是它的**同类并列实现**，
 // 共享 TiebaFeedRowPalette（主题色板）与 TiebaRowText 的 TextKit 测量，但
 // attributed 串**不写前景色**——换主题时只重贴色，不重测（TiebaFeedRowModel
 // 把 .label 色写进了串，靠 refreshDynamicLayerColors 补救）。
@@ -35,12 +35,12 @@ import NukeExtensions
 
 // MARK: - 文本工具（与 typographyStyles 的显式 lineHeight 对齐）
 
-/// 字号 → UIFont.TextStyle 映射（RN 文本 allowFontScaling 默认开，原生用
+/// 字号 → UIFont.TextStyle 映射（旧实现文本 allowFontScaling 默认开，原生用
 /// UIFontMetrics 复刻；映射按字号就近取档，与 TiebaFeedRowLayout.Fonts 同法）。
 
 // MARK: - 变体与文本块
 
-/// 行变体（JS 的 rows[i].variant；未知值按 user 兜底）。
+/// 行变体（上层的 rows[i].variant；未知值按 user 兜底）。
 public nonisolated enum TiebaSimpleRowVariant: String, Sendable {
   /// 头像 + 标题（+ 等级徽章）+ 副标题 + 尾随箭头（粉丝关注 / 吧务成员）。
   case user
@@ -172,7 +172,7 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
   public let variant: TiebaSimpleRowVariant
   public let containerWidth: CGFloat
   public let measuredHeight: CGFloat
-  /// accessibilityLabel（整行朗读；JS 下发，缺省用标题/正文兜底）。
+  /// accessibilityLabel（整行朗读；上层下发，缺省用标题/正文兜底）。
   public let accessibilityLabel: String
 
   // ── 绘制期派生（纯算术）──
@@ -308,9 +308,9 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
     switch variant {
     // ───────────────────────── user ─────────────────────────
     case .user:
-      // 默认 = 粉丝/关注行（SocialTabList.tsx socialItem：padding Spacing.md 12 /
-      // RadiusStyle.card 20 / 头像 40 / gap 10 / 标题 14 semibold /
-      // 副标题 caption2 11）。
+      // 默认 = 粉丝/关注行（旧实现社交列表项：padding 12 /
+      // 圆角 20 / 头像 40 / gap 10 / 标题 14 semibold /
+      // 副标题样式 caption2 11）。
       let paddingH = number("paddingH", 12)
       let paddingV = number("paddingV", 12)
       let gap = number("gap", 10)
@@ -377,9 +377,9 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
         headerGap: 8
       ))
     case .message:
-      // 默认 = 消息行（MessageRow.tsx messageRow：padding Spacing.md 12 /
-      // marginBottom Spacing.sm 8 / RadiusStyle.card 20 / gap 10 / 头像 40 /
-      // messageBody gap 3 / messageHeader gap Spacing.sm 8）。
+      // 默认 = 消息行（旧实现消息行：padding 12 /
+      // marginBottom 8 / 圆角 20 / gap 10 / 头像 40 /
+      // 正文 gap 3 / 表头 gap 8）。
       let paddingH = number("paddingH", 12)
       let paddingV = number("paddingV", 12)
       let gap = number("gap", 10)
@@ -446,10 +446,10 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
         timeBlock: timeBlock
       ))
     case .section:
-      // 默认 = 分组标题（bawu.tsx roleHeader / members.tsx groupHeader：
-      // marginTop 18 / marginBottom Spacing.sm 8 / marginHorizontal Spacing.xxl 28 /
+      // 默认 = 分组标题（旧实现吧务页 roleHeader / 成员页 groupHeader：
+      // marginTop 18 / marginBottom 8 / marginHorizontal 28 /
       // 色条 4×14 圆角 2 / gap 7 / 标题 15 bold / 计数 chip 11 semibold
-      // paddingH 8 paddingV 2 圆角 8 底 surfaceSecondary）。
+      // paddingH 8 paddingV 2 圆角 8 底用次级背景色）。
       let marginH = number("marginH", 28)
       let topSpacing = number("marginTop", 18)
       let bottomMargin = number("marginBottom", 8)
@@ -499,9 +499,9 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
         countChipRadius: number("chipRadius", 8)
       ))
     case .summary:
-      // 默认 = 吧务说明卡（bawu.tsx summaryCard：marginHorizontal Spacing.lg 16 /
-      // marginBottom 6 / paddingH 14 / paddingV 13 / RadiusStyle.card 20 /
-      // gap Spacing.md 12 / 图标方框 40 圆角 12 / 标题 calloutBold 16/21 /
+      // 默认 = 吧务说明卡（旧实现吧务页 summaryCard：marginHorizontal 16 /
+      // marginBottom 6 / paddingH 14 / paddingV 13 / 圆角 20 /
+      // gap 12 / 图标方框 40 圆角 12 / 标题 calloutBold 16/21 /
       // 副标题 caption1 12/16 marginTop 2）。
       let marginH = number("marginH", 16)
       let paddingH = number("paddingH", 14)

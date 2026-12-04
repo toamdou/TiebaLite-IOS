@@ -1,4 +1,4 @@
-// 吧页滚动头（原 src/components/forum/{ForumTabHeader,ForumSortBar}.tsx 的原生等价）：
+// 吧页滚动头（旧实现页头双组件的原生等价）：
 // 吧名片卡片 + 热门/最新/精品分段 + 最新排序行 / 精品分类行，整体挂在列表的
 // top boundary 上随列表滚动。交互经 onAction 外传（动作 = TiebaForumHeaderAction，
 // 列表发 headerAction 事件；avatar 的测量矩形走 payload，见协议约定）。
@@ -369,6 +369,16 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     classifyRow.addArrangedSubview(classifyButton)
     root.addArrangedSubview(classifyRow)
 
+    // 液态按压反馈：药丸（关注/已关注/签到/分类）与分段在按下瞬间轻微收窄、松手回弹，
+    // 与动态流卡片/帖子行同一套（TiebaLiquidAnimation.press）；滚动惯性中不动
+    // （TiebaMotionWiring.isPressFeedbackAnimated 统一闸门）。
+    for control in [
+      followButton, followedChip, signButton, signedChip,
+      classifyChip, classifyButton, sortButton, segment,
+    ] {
+      wirePressFeedback(control)
+    }
+
     // 兜底吸收器：万一单元格高比内容自然高多出一点（测量口径/缓存不同步），
     // 这点高度落在这里（hugging 1 < 各行的 250），不会被栈分给排序行/等级行——
     // 那两行是 center 对齐的单子控件行，一被拉伸就是"控件上下对称的空白"。
@@ -644,6 +654,32 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
         != traitCollection.preferredContentSizeCategory {
       applyAccessibleLayout()
     }
+  }
+
+  // MARK: - 液态按压反馈（药丸 / 分段）
+
+  /// 按下收窄、松手回弹。药丸是实心胶囊、分段是系统控件，反馈直接落在控件自身；
+  /// 事件面与帖子行动作按钮一致（含拖出/取消，避免按压态残留）。
+  private func wirePressFeedback(_ control: UIControl) {
+    for event in [UIControl.Event.touchDown, .touchDragEnter] {
+      control.addTarget(self, action: #selector(handlePressDown(_:)), for: event)
+    }
+    for event in [
+      UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit,
+      .primaryActionTriggered,
+    ] {
+      control.addTarget(self, action: #selector(handlePressUp(_:)), for: event)
+    }
+  }
+
+  @objc private func handlePressDown(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+  }
+
+  @objc private func handlePressUp(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
   }
 
   /// 原生分段回调：用户切换选中项 → 上抛给页面（切 tab / 加载逻辑仍在 VC）。

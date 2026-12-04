@@ -2,7 +2,7 @@
 
 import UIKit
 
-/// 15 根柱（原 AudioSegment.tsx 的 AUDIO_WAVEFORM_BARS 同值），按进度着色。
+/// 15 根柱（旧实现 AUDIO_WAVEFORM_BARS 同值），按进度着色。
 /// 渲染算法移植自上游 submodules/AudioWaveformNode/Sources/AudioWaveformNode.swift:121-232。
 ///
 /// [性能 2026-12-03] 不再每一格进度都 `setNeedsDisplay()` 重走 `draw(_:)`：语音播放时

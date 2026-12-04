@@ -1,8 +1,8 @@
-// 帖子行模型 + 高度缓存（thread/[id] 原生页）：与 TiebaRowMetrics 同架构——
+// 帖子行模型 + 高度缓存（原生帖子页）：与 TiebaRowMetrics 同架构——
 // 原生 VC 在后台队列一次性测量整页，行视图按 (pageKey, index) 同步取模型。
 //
 // 行高只在这里算一次；TiebaPostRowView 只按 model.plan 摆 frame（测多少画多少）。
-// 页面数据是原生类型（TiebaThreadPost），不经过 JS 字典。
+// 页面数据是原生类型（TiebaThreadPost），不经过 JSON 字典。
 import UIKit
 import Nuke
 
@@ -12,7 +12,7 @@ import Nuke
 /// [精简] 评估结论：**本族保留整页键（pageKey），不改成内容键**（不是漏改）。
 ///   · 行内容的**身份在这里拿不到**：帖子行由调用方（TiebaThreadViewController 等）先建好
 ///     [TiebaPostRowModel] 再 prepare，本类看不到原始行字典，也没有 TiebaRowDiff 的 Entry
-///     （指纹算法只对 JS 行字典定义）。给 TiebaPostRowModel 现造一个「帧计划输入指纹」等于
+///     （指纹算法只对旧行字典定义）。给 TiebaPostRowModel 现造一个「帧计划输入指纹」等于
 ///     把测量输入重新枚举一遍，漏一个字段就是「内容换了却复用旧几何」的静默错画 —— 不值得赌。
 ///   · 帖子页是「一屏一页、整页重发」：同一条回复不会跨页重复出现，内容键本来也省不下多少重测。
 ///   · 它的淘汰窗口仍由在显页 pin + 缺页自愈（TiebaPostListPageController）覆盖。

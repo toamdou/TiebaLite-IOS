@@ -197,7 +197,7 @@ public nonisolated enum TiebaRowDiff {
       mixDictionary(dict, into: &mixer)
       return
     }
-    // JS 桥只送 String / NSNumber / NSNull / NSArray / NSDictionary，到不了这里。
+    // 反序列化结果只可能是 String / NSNumber / NSNull / NSArray / NSDictionary，到不了这里。
     // 真出现也**不混 description**（可能含地址 / 时区，跨进程不稳定），只混类型名。
     mixer.mix(Tag.other)
     mixer.mix(String(describing: type(of: value)))

@@ -24,7 +24,7 @@ enum TiebaContentUnavailable {
     var button = UIButton.Configuration.borderedProminent()
     button.title = "重试"
     config.button = button
-    // 原 JS Button 默认 haptic=true（ErrorState 的重试钮也走它）。
+    // 旧实现 Button 默认 haptic=true（错误态的重试钮也走它）。
     config.buttonProperties.primaryAction = UIAction { _ in
       TiebaSceneHaptics.fire("press")
       onRetry()

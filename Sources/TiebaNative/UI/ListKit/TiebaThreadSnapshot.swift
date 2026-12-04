@@ -1,4 +1,4 @@
-// 帖级快照（原 src/utils/threadSnapshot.ts）：列表→详情携带已知数据，帖子页首帧
+// 帖级快照（旧实现 threadSnapshot）：列表→详情携带已知数据，帖子页首帧
 // 显示"已知主贴区（标题/作者/摘要/首图）"，不等首包（iOS News 同款状态转场）。
 //
 // 原生语义 = 一次性交付：点卡片写入、帖子页首帧按同 id 消费一次即失效。不需要 TTL，
@@ -26,7 +26,7 @@ struct TiebaThreadSnapshot {
 }
 
 extension TiebaThreadSnapshot {
-  /// 信息流卡片行 → 快照（点卡片时写入；与 JS 的 setThreadSnapshot(thread) 同源）。
+  /// 信息流卡片行 → 快照（点卡片时写入；与旧实现 setThreadSnapshot(thread) 同源）。
   init(row: TiebaFeedRowModel) {
     self.init()
     id = row.threadId

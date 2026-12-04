@@ -4,11 +4,11 @@
 
 import UIKit
 
-// MARK: - 字典解析（JS 视图模型 → 行模型）
+// MARK: - 字典解析（Proto 直解后的行字典 → 行模型）
 
-/// 输入 = mapProtoThread / mapFeedThreadItems 的输出字典（helpers.ts），
-/// 键名与 src/types/index.ts ThreadInfo 一致。所有字段都可缺省，缺失走与
-/// TweetCard 相同的兜底值。通用取值/测量在 TiebaRowDict / TiebaRowText。
+/// 输入 = `TiebaFeedDirectDecoder` / `TiebaViewModelMapper.mapProtoThread` 产出的行字典；
+/// 键名与 `TiebaFeedRowModel` 的行字典契约一致。所有字段都可缺省，缺失走
+/// 行模型的兜底值。通用取值/测量在 TiebaRowDict / TiebaRowText。
 nonisolated enum TiebaFeedRowParser {
   static func dictionary(_ value: Any?) -> [String: Any]? {
     guard let value, !(value is NSNull) else { return nil }
@@ -20,7 +20,7 @@ nonisolated enum TiebaFeedRowParser {
     return value as? [Any]
   }
 
-  /// JS weightedTextLength（TweetCard.tsx:88）：CJK 记 1、其余记 0.5。
+  /// 旧实现 weightedTextLength（88）：CJK 记 1、其余记 0.5。
   static func weightedTextLength(_ parts: String?...) -> CGFloat {
     var total: CGFloat = 0
     for part in parts {
@@ -63,7 +63,7 @@ nonisolated enum TiebaFeedRowParser {
     return result
   }
 
-  /// 视频 poster（MediaPager 的 videoPoster 分支），仅图片数为 0 时绘制。
+  /// 视频 poster（旧媒体页的 videoPoster 分支），仅图片数为 0 时绘制。
   static func parseVideoPoster(_ raw: [String: Any]) -> URL? {
     guard let list = array(raw["mediaList"]) else { return nil }
     for element in list {
@@ -79,7 +79,7 @@ nonisolated enum TiebaFeedRowParser {
     return nil
   }
 
-  /// contentToText（src/utils/index.ts:17）：富文本 runs → 纯文本。
+  /// contentToText（旧实现 17）：富文本 runs → 纯文本。
   static func contentToText(_ value: Any?) -> String {
     if let string = value as? String { return string }
     guard let segments = array(value) else { return "" }

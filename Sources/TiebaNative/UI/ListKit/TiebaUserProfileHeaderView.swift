@@ -1,4 +1,4 @@
-// 用户主页滚动头（原 src/components/user/ProfileHeader.tsx + 页内分段栏）：
+// 用户主页滚动头（旧实现 ProfileHeader + 页内分段栏）：
 // 64 头像 + 名字/认证徽章 + @handle、关注/拉黑、简介、Meta 行（性别/UID 复制/
 // IP/吧龄）、统计行（关注/粉丝可点）、贴子·回复·关注的吧分段。
 //
@@ -474,7 +474,7 @@ private final class TiebaProfileStatView: UIControl {
 
   private let countLabel = TiebaAnimatedCountLabel(frame: .zero)
   private let titleLabel = UILabel()
-  private let valueFont = TiebaSimpleText.font(size: 16, weight: .bold)
+  private let valueFont = TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .bold))
   private let titleFont = TiebaSimpleText.font(size: 13, weight: .medium)
   private var valueSize = CGSize.zero
 

@@ -101,17 +101,17 @@ final class TiebaStateContentView: UIView {
   /// 按钮列（原 Button 们）
   var buttons: [TiebaStateButton] = [] { didSet { rebuildButtons() } }
 
-  /// 加载骨架（Skeleton.tsx 原生重建）：置变体后 loading 态（showsSpinner）
+  /// 加载骨架（旧实现原生重建）：置变体后 loading 态（showsSpinner）
   /// 显示同形骨架；空态/错误态/登录态（showsSpinner = false）不受影响。
   var skeletonVariant: TiebaSkeletonVariant? { didSet { rebuild() } }
-  /// 骨架单元数量（默认 8，同 JS SkeletonList）。
+  /// 骨架单元数量（默认 8，与旧实现一致）。
   var skeletonCount: Int = 8 {
     didSet {
       guard skeletonCount != oldValue else { return }
       skeletonView.count = skeletonCount
     }
   }
-  /// 骨架列表内边距（对应 JS 各页 SkeletonList 的 style padding）。
+  /// 骨架列表内边距（对应旧实现各页骨架列表的 style padding）。
   var skeletonInsets: UIEdgeInsets = .zero {
     didSet { skeletonView.contentInsets = skeletonInsets }
   }

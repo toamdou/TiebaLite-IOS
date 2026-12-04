@@ -90,7 +90,14 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     } else if !applyPreciseRebuild(input: input, pendingItems: pendingItems) {
       // 条件不成立（行数/行宽变了、点名外的行高也变了…）：退化为整表重建。
       // 宁可多算一遍，也不能让后续行沿用旧 y 造成错位。
+      #if DEBUG
+      TiebaRowLayoutReuseStats.recordPreciseFallback()
+      #endif
       applyFullRebuild(input: input, forceRebuild: false)
+    } else {
+      #if DEBUG
+      TiebaRowLayoutReuseStats.recordPreciseHit()
+      #endif
     }
   }
 
@@ -122,6 +129,15 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     } else {
       reuse = 0
     }
+    #if DEBUG
+    // 只读旁路：记录这一趟整表重建是否吃到前缀（以及失配原因），不影响下面的重建逻辑。
+    TiebaRowLayoutReuseStats.recordFullRebuild(
+      reuse: reuse,
+      missReason: reuse == 0
+        ? Self.prefixMissReason(previous: previous, input: input, attributeCount: itemAttributes.count)
+        : nil
+    )
+    #endif
     if reuse == 0 {
       itemAttributes = []
       itemsBottom = input.headerHeight
@@ -306,4 +322,22 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     }
     return true
   }
+
+  #if DEBUG
+  /// 整表重建失配原因（判据顺序与 `applyFullRebuild` 的纯追加 if 严格一致）。
+  /// 只在 `reuse == 0` 时调用，纯诊断用途，不参与任何布局决定。
+  private static func prefixMissReason(
+    previous: TiebaRowListLayoutInput,
+    input: TiebaRowListLayoutInput,
+    attributeCount: Int
+  ) -> TiebaRowLayoutReuseStats.MissReason {
+    if previous.heights.isEmpty { return .firstBuild }
+    if attributeCount != previous.heights.count { return .attributeCountMismatch }
+    if previous.heights.count >= input.heights.count { return .notAppend }
+    if previous.itemWidth != input.itemWidth { return .widthChanged }
+    if previous.horizontalInset != input.horizontalInset { return .insetChanged }
+    if previous.headerHeight != input.headerHeight { return .headerChanged }
+    return .prefixMismatch
+  }
+  #endif
 }
