@@ -1,6 +1,6 @@
-// 帖子详情数据访问（原 src/services/api/endpoints/thread.ts 的 pbPage）。
+// 帖子详情数据访问（pbPage 通道）。
 // 与 TiebaForumAPI 同一条 v12 proto 传输；本文件解码生成类型后直接产出**类型化**
-// 视图模型（原生页面不再需要 JSON 字典/描述符注册表，也就不再依赖 JS 的 protoInitialize）。
+// 视图模型（原生页面不再需要 JSON 字典/描述符注册表，也就不再依赖运行时初始化）。
 import Foundation
 import SwiftProtobuf
 
@@ -33,7 +33,7 @@ struct TiebaThreadImage: Sendable {
     width > 0 && height > 0 ? width / height : 1
   }
 
-  /// 竖长图（MediaPager.tsx:121 LONG_IMAGE_RATIO = 2.4）。
+  /// 竖长图（长宽比阈值 2.4）。
   var isTall: Bool {
     width > 0 && height > 0 && height / width > 2.4
   }
@@ -175,7 +175,7 @@ struct TiebaThreadPost: Sendable {
     }
   }
 
-  /// contentToText（src/utils/index.ts）：@ 段按服务端 text（自带前缀）补足，文本类段拼接，媒体段跳过。
+  /// 正文纯文本：@ 段按服务端 text（自带前缀）补足，文本类段拼接，媒体段跳过。
   var plainText: String {
     content.map { segment in
       switch segment {
@@ -392,7 +392,7 @@ enum TiebaThreadAPI {
       // 就是这三档（实测：热门档回的是按热度重排、不带楼层的列表）。
       request.r = Int32(sort.rawValue)
       request.lz = seeLz ? 1 : 0
-      // 与 JS encodePbPageRequest 的非零常量逐项一致（其余保持 proto 默认 0）。
+      // 服务端要求的非零常量（其余保持 proto 默认 0）。
       request.rn = 15
       request.withFloor = 1
       // 楼中楼预览只取前 3 条（见 post() 的 subPosts.prefix(3)）；原来拉 4 条
@@ -432,7 +432,7 @@ enum TiebaThreadAPI {
     return result
   }
 
-  /// 楼中楼（原 endpoints/thread.ts 的 pbFloor，cmd=302002）：floorPost = 目标
+  /// 楼中楼（pbFloor，cmd=302002）：floorPost = 目标
   /// 楼层本体（楼中楼页顶部父楼的权威来源），subPosts 按时间升序分页。
   static func floor(
     threadId: String,
@@ -453,7 +453,7 @@ enum TiebaThreadAPI {
       request.pid = Int64(postId) ?? 0
       request.pn = Int32(page)
       request.forumID = Int64(forumId) ?? 0
-      // 与 JS encodePbFloorRequest 的非零常量逐项一致（其余保持 proto 默认 0）。
+      // 服务端要求的非零常量（其余保持 proto 默认 0）。
       request.scrW = 1170
       request.scrH = 2532
       request.scrDip = 3
@@ -481,7 +481,7 @@ enum TiebaThreadAPI {
     return result
   }
 
-  // MARK: - 映射（语义对齐 JS thread.ts 的 pbPage 投影；本页直接读生成类型）
+  // MARK: - 映射（pbPage 投影；本页直接读生成类型）
 
   private static func makePage(
     _ data: Tieba_PbPage_PbPageResponseData,
@@ -581,8 +581,7 @@ enum TiebaThreadAPI {
     page: Int
   ) -> TiebaThreadFloorPage {
     var result = TiebaThreadFloorPage()
-    // 楼层本体：用户表不随本响应下发（与 JS mapProtoPosts([data.post]) 同路径，
-    // author 只从内嵌对象取）。
+    // 楼层本体：用户表不随本响应下发，author 只从内嵌对象取。
     if data.hasPost, data.post.id != 0 || !data.post.content.isEmpty {
       result.floorPost = post(data.post, threadId: threadId, users: [:])
     }
@@ -623,7 +622,7 @@ enum TiebaThreadAPI {
     return map
   }
 
-  /// IP 属地：服务端下发的是 ip_address(127)，ip(28) 多为空；JS 的兜底链同样先取
+  /// IP 属地：服务端下发的是 ip_address(127)，ip(28) 多为空；兜底链先取
   /// ipAddress 再落回 ip。
   private static func authorIp(_ author: Tieba_User) -> String {
     author.ipAddress.isEmpty ? author.ip : author.ipAddress

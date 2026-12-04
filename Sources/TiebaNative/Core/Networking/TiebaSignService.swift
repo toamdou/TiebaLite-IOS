@@ -1,4 +1,4 @@
-// 首页「一键签到」的原生实现（原 signStore/runSignBatch 的前台面）：
+// 首页「一键签到」的实现：
 // 官方批量 msign（与后台自动签到同一条通道）为主，失败/关闭官方接口时按吧串行
 // sign 兜底；结果走应用内 pill + 触觉，勾号回填关注列表。
 // 展示位二选一（设置）：灵动岛 Live Activity / 通知栏进度横幅。
@@ -11,7 +11,7 @@ import UserNotifications
 nonisolated enum TiebaSignAPI {
   static func msign(forumIds: [String], timeout: Double = 25) async throws -> [[String: Any]] {
     let snapshot = TiebaBackgroundSnapshot.shared
-    // 缺失会向 /c/s/login 续期（对齐原 JS requireTbs）。
+    // tbs 缺失会向 /c/s/login 续期。
     let tbs = try await TiebaSession.requireTbs()
     let response = try await TiebaNativeClient.shared.postForm(
       urlString: "https://c.tieba.baidu.com/c/c/forum/msign",
@@ -254,7 +254,7 @@ final class TiebaSignService {
             on: presenter
           )
         }
-        // 勾号回填 + 由调用方（页面）失效缓存重拉服务端 is_sign（JS 同款时序）。
+        // 勾号回填 + 由调用方（页面）失效缓存重拉服务端 is_sign。
         onFinished?()
       } catch {
         lastError = error.localizedDescription
@@ -385,7 +385,7 @@ final class TiebaSignService {
     }
   }
 
-  /// buildSignSnapshot（signSnapshot.ts）的原生同义实现（相位只有 signing/完成）。
+  /// 签到快照的状态机（相位只有 signing / 完成）。
   private func activityState(
     done: Int, total: Int, name: String, success: Int, fail: Int, exp: Int, signing: Bool
   ) -> [String: Any] {

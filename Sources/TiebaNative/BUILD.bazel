@@ -15,7 +15,15 @@ load("@rules_swift//swift:swift_library.bzl", "swift_library")
 package(default_visibility = ["//visibility:public"])
 
 # proto 描述符：随 app bundle 发布，启动时由 TiebaAppBootstrap 读入注册表。
-exports_files(["Proto/proto-descriptors.json"])
+exports_files([
+    "Proto/proto-descriptors.json",
+    # Tests/ 里直接编译 Foundation-only 的纯逻辑文件做回归测试（不引入 UIKit 依赖）。
+    "Core/TiebaURLQueryValue.swift",
+    "Core/TiebaEmoji.swift",
+    "Core/Tables/TiebaTransliteration.swift",
+    "Core/TiebaAdaptiveThrottle.swift",
+    "Core/TiebaPersistentStringHash.swift",
+])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────
 # 267 个 protoc 产物，只依赖 SwiftProtobuf，不依赖本仓任何代码（swiftc 单独编过：0 error）。

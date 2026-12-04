@@ -1,26 +1,26 @@
 // TiebaPreferenceSnapshot —— 原生偏好的类型化读/写门面（唯一落盘点）
 //
 // 为什么单独一份：偏好存在统一 SQLite 的 kv 表（TiebaKvStore），落盘格式沿用
-// 原 JS preferencesStore 的 preferencesPersistStorage（既有数据不做迁移），
-// 已经整体原生化的页面不新建任何 TS 层，直接按同一格式读写。
+// 旧实现偏好存储的持久化存储（既有数据不做迁移），
+// 已经整体原生化的页面不新建任何中间层，直接按同一格式读写。
 //
 // 纪律：
 //   - 原生页面**每次出现时现读**（不做订阅），永远拿到最新值——现读的代价由
 //     进程内读缓存承担（见 cache 注释），SQLite 点查不再落在行构造路径上；
 //   - 写只有 store 一条路径（落盘 + 更新缓存 + 广播 TiebaPreferenceChange），不手拼字面量。
 //
-// 落盘格式（与原 JS 逐字节一致，读写都用 JSONEncoder/JSONDecoder 保证）：
+// 落盘格式（与旧实现逐字节一致，读写都用 JSONEncoder/JSONDecoder 保证）：
 //   - 现行：每键一条 `tiebalite_preferences:<key>`，值是该键的 JSON 编码
 //     （布尔裸 `true`/`false`、字符串带引号、数字整型不带 `.0`）；
 //   - 旧版：整份 JSON 存在 `tiebalite_preferences`（{preferences:{…}} 或裸对象），
 //     现行 getItem 首次读取后拆成逐键并删除该键——这里保留同一条兼容读法。
 //
-// 读不到（键不存在/解析失败）→ nil / 调用方默认值：与 JS 的
-// sanitizePreferenceValue 同语义（坏值回滚默认，不猜、不抛）。
+// 读不到（键不存在/解析失败）→ nil / 调用方默认值：与旧实现的
+// 坏值清洗逻辑同语义（坏值回滚默认，不猜、不抛）。
 import Foundation
 
 enum TiebaPreferenceSnapshot {
-  /// preferencesStore 的 PREFERENCES_STORAGE_KEY（逐键存储 = 该键 + ":" + 偏好名）。
+  /// 旧实现偏好存储的持久化键（逐键存储 = 该键 + ":" + 偏好名）。
   private static let storageKey = "tiebalite_preferences"
   private static let keyPrefix = "tiebalite_preferences:"
 
@@ -61,7 +61,7 @@ enum TiebaPreferenceSnapshot {
   }
 
   /// 字符串偏好。值按 JSON 串解析；解析失败（历史坏值/裸串）回落原始串
-  /// ——与 JS parseStoredPreferenceValue 的语义一致。
+  /// ——与旧实现解析存储偏好的语义一致。
   static func string(_ key: String) -> String? {
     guard let raw = rawValue(key) else { return nil }
     if let data = raw.data(using: .utf8),
@@ -107,7 +107,7 @@ enum TiebaPreferenceSnapshot {
   }
 
   /// 写数字：JSONEncoder 的 Double 形态——整型值输出 `400`（不带 `.0`）、小数
-  /// 输出最短往返表示，与 JS JSON.stringify 逐字节一致（手写 numberLiteral 不再
+  /// 输出最短往返表示，与旧实现的 JSON 序列化逐字节一致（手写 numberLiteral 不再
   /// 参与写入；它只服务表单显示值）。非有限值 encode 抛错，不落坏字面量。
   static func write(_ key: String, number value: Double) throws {
     try store(key, JSONEncoder().encode(value))

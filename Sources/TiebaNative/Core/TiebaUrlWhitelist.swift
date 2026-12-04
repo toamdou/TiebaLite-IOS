@@ -88,7 +88,7 @@ public func tiebaParseUrl(url: String, wasConcealed: Bool) -> (string: String, c
 // 安全默认拒绝，宁可"点了没反应"也不静默唤起：
 //   - .open：百度系自家 App 深链，页面正常引导路径，直接打开；
 //   - .confirm：系统动作与常见三方 App 深链，先弹确认框展示真实 URL，用户点
-//     「打开」才唤起（旧包对这类链接是 Linking.openURL 直开、无确认）；
+//     「打开」才唤起（旧实现对这类链接直接打开、无确认）；
 //   - .deny：javascript:/data:/file:/about: 等伪协议与未列出的 scheme。
 //
 // 判定本身是纯函数，WebView 主线程与 TiebaLinkOpener 共用。

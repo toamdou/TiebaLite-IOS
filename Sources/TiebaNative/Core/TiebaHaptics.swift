@@ -1,8 +1,8 @@
 // 触觉引擎 + 场景映射表——直接吃 AHAP（Apple Haptic Audio Pattern）字典。
 //
 // 场景表就是 AHAP 字典，经 CHHapticPattern(dictionary:) 原生解析。旧版有一层
-// "事件/参数曲线中间表示"把表逐条重建成 CHHapticEvent——那是 JS 桥时代的产物
-//（表在 JS，过桥要编解码），JS 已不存在，转译层随之删除。
+// "事件/参数曲线中间表示"把表逐条重建成 CHHapticEvent——那是旧跨层实现的产物
+//（表在旧实现侧，跨层要编解码），该实现已删除，转译层随之删除。
 //
 // 线程：所有操作收束到主线程（CHHapticEngine / UIFeedbackGenerator 都该在主线程用）。
 // 状态类型 TiebaHapticState 标了 @MainActor：主线程纪律由编译器守，不需要锁，
@@ -15,7 +15,7 @@ import CoreHaptics
 import Foundation
 import UIKit
 
-/// 场景条目：与 JS hapticsMap 的 HapticEntry 同构。impact/selection/notification
+/// 场景条目：与旧实现场景表的条目结构同构。impact/selection/notification
 /// 目前没有场景在用（11 个场景全是 pattern），但契约里有这几个分支，保留实现
 /// ——将来加"任务成功用系统 success 通知"这类场景时无需再动引擎层。
 enum TiebaHapticSceneEntry {
@@ -25,7 +25,7 @@ enum TiebaHapticSceneEntry {
   case notification(String)
 }
 
-/// AHAP 字典构造。时间参数仍按**毫秒**书写（与旧 JS 契约一致），进字典时 /1000
+/// AHAP 字典构造。时间参数仍按**毫秒**书写（与旧实现契约一致），进字典时 /1000
 /// 转秒；强度/锋利度就是 AHAP 参数原值，不再经中间表示。
 ///
 /// 两级结构：`event(...)` 出**事件本体**（EventType/Time/EventParameters），
@@ -53,7 +53,7 @@ private enum Ahap {
   /// Event 文档："Indicates the beginning of a haptic event definition"）。直接放
   /// 事件本体，CHHapticPattern(dictionary:) 抛 -4814 InvalidPatternDictionary，
   /// 而 playPattern 把错误吞掉 ⇒ **整张场景表静默失效、全 App 一处都不振**
-  /// （2026-09-17 实测确证；旧 JS 走 tickle 的类型化 events 接口，原生改手写
+  /// （2026-09-17 实测确证；旧实现走 tickle 的类型化 events 接口，原生改手写
   /// AHAP 字典时丢了这层包装，属迁移期丢的能力）。
   static func pattern(_ events: [[CHHapticPattern.Key: Any]]) -> [CHHapticPattern.Key: Any] {
     [.version: 1.0, .pattern: events.map { body in [CHHapticPattern.Key.event: body] }]
@@ -102,7 +102,7 @@ enum TiebaHapticState {
   /// （见 rebuildEngine）。
   static var patternPlayers: [String: CHHapticAdvancedPatternPlayer] = [:]
   static var continuousPlayers: [String: CHHapticAdvancedPatternPlayer] = [:]
-  /// 连续播放器构造参数：引擎重建后按此恢复（旧包同名机制，点赞蓄力跨前后台不丢）。
+  /// 连续播放器构造参数：引擎重建后按此恢复（旧实现同名机制，点赞蓄力跨前后台不丢）。
   static var continuousConfigs: [String: (intensity: Double, sharpness: Double)] = [:]
 }
 
@@ -156,7 +156,7 @@ enum TiebaHaptics {
   }
 
   /// 场景触觉：style/waveform 是用户覆盖档位（null=默认）。映射表与解析
-  /// 规则完整搬自 JS hapticsMap.resolveHapticEntry，参数不许"顺手优化"。
+  /// 规则完整搬自旧实现的场景解析逻辑，参数不许"顺手优化"。
   static func fireScene(scene: String, style: String?, waveform: String?) {
     onMain {
       guard isEnabled else { return }
@@ -187,8 +187,8 @@ enum TiebaHaptics {
 
   // MARK: - 引擎生命周期
 
-  /// 预热引擎（App 回前台 / 总开关打开时调用）。原生 observer 与 JS 生命周期
-  /// 都会调：已预热则直接返回——重复 rebuild 会停掉刚建好的引擎并清空播放器缓存。
+  /// 预热引擎（App 回前台 / 总开关打开时调用）。原生 observer 与旧实现的
+  /// 生命周期回调都会调：已预热则直接返回——重复 rebuild 会停掉刚建好的引擎并清空播放器缓存。
   static func warmUp() {
     onMain {
       guard TiebaHapticState.engine == nil else { return }
@@ -211,8 +211,8 @@ enum TiebaHaptics {
     initialSharpness: Double
   ) {
     onMain {
-      // 与旧包一致：创建不门控总开关，只落配置；引擎未就绪时等预热时恢复
-      // （JS 侧 rtCreatePlayer 同样不门控，纪律是"stop 一定不门控、create/start
+      // 与旧实现一致：创建不门控总开关，只落配置；引擎未就绪时等预热时恢复
+      // （旧实现的 rtCreatePlayer 同样不门控，纪律是"stop 一定不门控、create/start
       // 不制造半空手势"）。
       TiebaHapticState.continuousConfigs[playerId] = (
         intensity: initialIntensity,
@@ -241,7 +241,7 @@ enum TiebaHaptics {
     }
   }
 
-  // MARK: - 场景映射表（替 JS HAPTICS_MAP）
+  // MARK: - 场景映射表（替旧实现的 HAPTICS_MAP）
 
   /// AHAP 字典的键类型不是 Sendable（值是 Any），但两张表**静态初始化时一次性
   /// 建好、此后只读**（没有任何注册/追加路径），与 TiebaRouteTable.entries 同一条
@@ -291,7 +291,7 @@ enum TiebaHaptics {
     ])),
   ]
 
-  /// 波形预设（替 JS WAVEFORM_PRESETS）：纯瞬态组合，替换内置波形后仍会被
+  /// 波形预设（替旧实现的 WAVEFORM_PRESETS）：纯瞬态组合，替换内置波形后仍会被
   /// 力度档位缩放叠加（与内置波形走同一条缩放路径）。
   nonisolated(unsafe) private static let waveformTable: [String: [CHHapticPattern.Key: Any]] = [
     // 只振一下：单次清脆轻点（用户诉求「选择只震动一次」的通用解）
@@ -314,8 +314,8 @@ enum TiebaHaptics {
   /// 力度档位 → 全事件 intensity 缩放系数（上限钳在 1）。
   private static let styleScale: [String: Double] = ["light": 0.6, "medium": 0.8, "heavy": 1]
 
-  /// 解析场景 → 最终条目；nil = 静音（用户选 off）。规则逐条对齐 JS
-  /// resolveHapticEntry：
+  /// 解析场景 → 最终条目；nil = 静音（用户选 off）。规则逐条对齐旧实现的
+  /// 场景解析逻辑：
   ///   1. 波形覆盖只作用于 pattern，且先于力度缩放（波形替换 events，
   ///      力度再在当前 events 上叠加）。
   ///   2. default / 未知档位 / 旧档位 rigid·soft（对 AHAP 模式无意义）→ 内置
@@ -347,8 +347,8 @@ enum TiebaHaptics {
   }
 
   /// 力度档位缩放：只动 intensity（sharpness 不变），下限 0.05/上限 1
-  /// ——与 JS scaleIntensity 逐字一致。值取 NSNumber 读法：表里写 0.7 或 1
-  /// 都能命中（Double / Int 字面量都桥接成 NSNumber）。
+  /// ——与旧实现的力度缩放规则逐字一致。值取 NSNumber 读法：表里写 0.7 或 1
+  /// 都能命中（Double / Int 字面量都会自动转成 NSNumber）。
   private static func scalingIntensity(
     _ pattern: [CHHapticPattern.Key: Any],
     factor: Double
@@ -378,24 +378,24 @@ enum TiebaHaptics {
 
   // MARK: - 引擎实现
 
-  /// 创建并启动引擎（幂等：已有引擎先停重建，与旧包 createAndStartHapticEngine
-  /// 一致）。重建后 pattern 缓存清空、连续播放器按配置恢复。
+  /// 创建并启动引擎（幂等：已有引擎先停重建，与旧实现的引擎重建
+  /// 行为一致）。重建后 pattern 缓存清空、连续播放器按配置恢复。
   @MainActor
   private static func rebuildEngine() {
     let state = TiebaHapticState.self
     state.engine?.stop(completionHandler: nil)
     state.engine = nil
     // 播放器绑定在旧引擎上：不清缓存会复用"死播放器"，start 静默失败
-    // ——旧包重建引擎时只恢复连续播放器、pattern 缓存留着，重启后场景触觉
+    // ——旧实现重建引擎时只恢复连续播放器、pattern 缓存留着，重启后场景触觉
     // 全哑；这里一并清掉（迁移时修掉的包内缺陷）。
     state.patternPlayers.removeAll()
     state.continuousPlayers.removeAll()
     guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
     guard let engine = try? CHHapticEngine() else { return }
-    // 只播触觉、不播音频：降低触觉延迟（旧包同设置）。
+    // 只播触觉、不播音频：降低触觉延迟（旧实现同设置）。
     engine.playsHapticsOnly = true
     // 系统打断/引擎复位后 CoreHaptics 要求显式重启：不重启则此后全静音，
-    // 直到下次前后台切换（旧包靠 resetHandler 自恢复，保留该行为）。
+    // 直到下次前后台切换（旧实现靠系统回调自恢复，保留该行为）。
     // 回调线程由系统决定：重建碰的是 @MainActor 状态，统一经 onMain 收束。
     engine.resetHandler = {
       onMain { TiebaHaptics.rebuildEngine() }
@@ -445,7 +445,7 @@ enum TiebaHaptics {
     }
     let state = TiebaHapticState.self
     // 懒建：预热（AppState active）与首个触觉之间存在竞态，引擎没起来时
-    // 就地补建，避免"启动后第一次按压没振"（旧包在引擎未初始化时静默丢弃）。
+    // 就地补建，避免"启动后第一次按压没振"（旧实现在引擎未初始化时静默丢弃）。
     if state.engine == nil {
       rebuildEngine()
     }
@@ -462,7 +462,7 @@ enum TiebaHaptics {
       state.patternPlayers[key] = player
       try player.start(atTime: CHHapticTimeImmediate)
     } catch {
-      // 触觉尽力而为：设备不支持/引擎异常时不影响 UI（旧包同样是 catch + 忽略）。
+      // 触觉尽力而为：设备不支持/引擎异常时不影响 UI（旧实现同样是 catch + 忽略）。
     }
   }
 
@@ -491,7 +491,7 @@ enum TiebaHaptics {
     return value
   }
 
-  /// 建一个 30 秒连续底噪播放器（旧包 duration: 30000——CoreHaptics 单位是秒，
+  /// 建一个 30 秒连续底噪播放器（旧实现 duration: 30000——CoreHaptics 单位是秒，
   /// 即 8 小时余；点赞蓄力靠 stop 收尾，不靠时长自然结束）。
   @MainActor
   private static func createContinuousPlayerNow(
@@ -518,7 +518,7 @@ enum TiebaHaptics {
       let pattern = try CHHapticPattern(events: [event], parameters: [])
       state.continuousPlayers[playerId] = try engine.makeAdvancedPlayer(with: pattern)
     } catch {
-      // 尽力而为（旧包同：创建失败只打日志）。
+      // 尽力而为（旧实现同：创建失败只打日志）。
     }
   }
 
@@ -567,7 +567,7 @@ enum TiebaHaptics {
     case "success": feedbackType = .success
     case "warning": feedbackType = .warning
     case "error": feedbackType = .error
-    default: return // 未知通知类型不反馈（TS 枚举约束内不会发生）
+    default: return // 未知通知类型不反馈（枚举约束内不会发生）
     }
     guard let host = feedbackHostView else { return }
     // iOS 17.5+ 绑 view；17.0–17.4 用经典 init()（同样先 prepare 再触发）。

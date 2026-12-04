@@ -1,6 +1,6 @@
 import Foundation
 
-/// 本地状态读写：JS 桥的后台快照入口 + UserDefaults/JSON/数值辅助。
+/// 本地状态读写：后台快照入口 + UserDefaults/JSON/数值辅助。
 /// 辅助方法被 +Notifications/+AutoSign 共用，故为 internal（原 private 只在
 /// 单文件内可见，拆文件后必须放宽）。
 extension TiebaBackgroundSync {

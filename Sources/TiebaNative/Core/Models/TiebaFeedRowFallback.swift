@@ -1,7 +1,7 @@
 import UIKit
 
-/// 吧名/吧头像回填（原 search.ts 的 `forum_name ?? forumInfo?.forum_name` +
-/// feed.ts:97-118 backfillForumAvatars 的唯一落点）：各页行字典的吧名键位不同、
+/// 吧名/吧头像回填（旧实现搜索页的 `forum_name ?? forumInfo?.forum_name` +
+/// backfillForumAvatars 的唯一落点）：各页行字典的吧名键位不同、
 /// 服务端 personalized/动态流恒不下发吧头像，缺名会让度量判据
 /// （showForumPill && !forumName.isEmpty）把整块徽章判为不渲染。
 /// 头像回填只读全站缓存 KV（forum_avatars_v1，无网络副作用），已有值不覆盖。

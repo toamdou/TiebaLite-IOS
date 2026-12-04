@@ -1,4 +1,4 @@
-// 话题详情（原 src/services/api/endpoints/misc.ts 的 topicDetail）：tieba.baidu.com 的
+// 话题详情：tieba.baidu.com 的
 // web JSON 端点（无 common params / 无签名，仅 Cookie 认证），行字典由
 // TiebaViewModelMapper.mapProtoThread 生成 —— 与 info 流卡片同一份映射。
 import Foundation
@@ -15,7 +15,7 @@ struct TiebaTopicDetail {
   var desc: String?
 
   var forums: [Forum] = []
-  /// 行视图模型（mapProtoThread 输出，视图键名与 src/types ThreadInfo 一致）。
+  /// 行视图模型（mapProtoThread 输出，视图键名与信息流行字典契约一致）。
   var threads: [[String: Any]] = []
   /// 与旧页同判据：本页条数 >= 10（rn）即认为还有下一页。
   var hasMore = false
@@ -47,7 +47,7 @@ enum TiebaTopicAPI {
     )
     detail.forums = forums(from: data, info: info)
 
-    // relate_thread.thread_list 优先；话题页不做 ala_info 广告过滤（与旧 Kotlin/JS 一致）。
+    // relate_thread.thread_list 优先；话题页不做 ala_info 广告过滤（与旧客户端一致）。
     let relate = data["relate_thread"] as? [String: Any]
     let rawThreads = (relate?["thread_list"] as? [Any]) ?? (data["thread_list"] as? [Any]) ?? []
     for item in rawThreads {
@@ -88,7 +88,7 @@ enum TiebaTopicAPI {
 
   // MARK: - 传输
 
-  /// web 通道：common headers + auth cookie（与 JS tiebaWebClient 的 web variant 同值）。
+  /// web 通道：common headers + auth cookie（与 App 内 web 请求头同值）。
   private static func webGET(path: String, query: [String: String]) async throws -> [String: Any] {
     var components = URLComponents()
     components.scheme = "https"

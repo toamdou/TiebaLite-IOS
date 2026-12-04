@@ -14,9 +14,9 @@ import UIKit
 ///   读者既在主 actor（VC 装视图），也在后台测量队列（骨架屏/行模型的底色）⇒ 用
 ///   TiebaMutex 快照而不是 actor 隔离：读是加锁取值，跨隔离域直接可读。
 public struct TiebaChromeTheme: Sendable {
-  /// 底栏选中态 / 强调色（原 colors.primary）
+  /// 底栏选中态 / 强调色（与旧实现主色同值）
   public var tint: UIColor
-  /// 导航栏返回箭头与按钮色（原 headerTint：默认 colors.text，可被"工具栏
+  /// 导航栏返回箭头与按钮色（旧实现的标题栏着色：默认 text 色，可被"工具栏
   /// 使用主色调"改成 primary）
   public var navTint: UIColor
   public var background: UIColor

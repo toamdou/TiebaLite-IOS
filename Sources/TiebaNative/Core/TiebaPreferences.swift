@@ -5,7 +5,7 @@ enum TiebaPreferences {
   private static let storagePrefix = "tiebalite_preferences"
   private static let log = Logger(subsystem: "com.tiebalite.app", category: "preferences")
 
-  // MARK: - 读（缺失/坏值 → fallback，与 JS sanitizePreferenceValue 同语义）
+  // MARK: - 读（缺失/坏值 → fallback，与旧实现的坏值清洗逻辑同语义）
 
   static func bool(_ key: String, default fallback: Bool) -> Bool {
     TiebaPreferenceSnapshot.bool(key, default: fallback)
@@ -19,7 +19,7 @@ enum TiebaPreferences {
     TiebaPreferenceSnapshot.string(key) ?? fallback
   }
 
-  /// 枚举键白名单兜底：历史脏值不得进入选择器当前值（原 safePick 防线）。
+  /// 枚举键白名单兜底：历史脏值不得进入选择器当前值（旧实现的选取兜底）。
   static func string(_ key: String, allowed: [String], default fallback: String) -> String {
     let value = TiebaPreferenceSnapshot.string(key) ?? fallback
     return allowed.contains(value) ? value : fallback
@@ -48,7 +48,7 @@ enum TiebaPreferences {
     TiebaPreferenceSnapshot.invalidateCache()
   }
 
-  /// 数字偏好的**显示值**（picker 行 value，把偏好填回表单）：JS JSON.stringify
+  /// 数字偏好的**显示值**（picker 行 value，把偏好填回表单）：旧实现的 JSON 序列化
   /// 的数字形态，整数不带 ".0"（1 而非 1.0）。写入路径不再经过它——落盘由
   /// TiebaPreferenceSnapshot.write(number:) 直出同形字节；保留是因为
   /// TiebaFormPageController / 设置页（文件外）仍在用它填显示值。

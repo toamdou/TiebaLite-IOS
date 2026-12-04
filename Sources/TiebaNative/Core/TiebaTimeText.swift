@@ -3,10 +3,10 @@ import Foundation
 /// 全仓**唯一**的时间文案实现。
 ///
 /// 收敛前有 4 份相对时间实现（`TiebaRowParser` / `TiebaPostTimeText` / `TiebaSearchAPI` /
-/// `TiebaTimeLabel`），其中搜索列表那份漏了「昨天 HH:mm」分支，与 JS utils relativeTime 不一致：
-/// 同一条帖子在信息流里显示「昨天 14:03」、在搜索结果里显示「1天前」。这里按 JS 语义统一。
+/// `TiebaTimeLabel`），其中搜索列表那份漏了「昨天 HH:mm」分支，与旧实现的相对时间实现不一致：
+/// 同一条帖子在信息流里显示「昨天 14:03」、在搜索结果里显示「1天前」。这里按旧实现语义统一。
 enum TiebaTimeText {
-  /// JS utils relativeTime（src/utils/index.ts:59）逐分支等价。
+  /// 与旧实现的相对时间实现逐分支等价。
   static func relative(ms: Double) -> String {
     guard ms >= 946_684_800_000 else { return "" }
     let diff = max(0, Date().timeIntervalSince1970 * 1000 - ms)
@@ -22,7 +22,7 @@ enum TiebaTimeText {
     return TiebaDateFormats.fixed("yyyy-MM-dd").string(from: then)
   }
 
-  /// JS utils absoluteTime（src/utils/index.ts:81）。
+  /// 与旧实现的绝对时间实现等价。
   static func absolute(ms: Double) -> String {
     guard ms >= 946_684_800_000 else { return "" }
     return TiebaDateFormats.fixed("yyyy-MM-dd HH:mm").string(from: Date(timeIntervalSince1970: ms / 1000))

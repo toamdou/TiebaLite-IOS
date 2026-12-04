@@ -20,14 +20,14 @@ nonisolated enum TiebaSimpleRowParser {
     TiebaRowDict.bool(value)
   }
 
-  /// portrait 尾部 "?" 后的加密段裁剪（原 JS cleanPortrait）。
+  /// portrait 尾部 "?" 后的加密段裁剪（与旧实现的头像清理逻辑一致）。
   static func cleanPortrait(_ raw: String) -> String {
     guard let index = raw.firstIndex(of: "?") else { return raw }
     return String(raw[raw.startIndex..<index])
   }
 
   /// 头像 URL：完整 URL / 本地 URI 直通，portrait id 拼 himg 前缀
-  /// （src/utils/index.ts getAvatarUrl；实现在 TiebaRowDict）。
+  /// （旧实现的头像 URL 生成；实现在 TiebaRowDict）。
   static func avatarURL(_ portrait: String) -> URL? {
     TiebaRowDict.avatarURL(portrait)
   }

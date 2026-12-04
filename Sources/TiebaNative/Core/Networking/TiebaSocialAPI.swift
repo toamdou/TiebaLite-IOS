@@ -1,6 +1,5 @@
-// 社交域数据访问（原 src/services/api/endpoints/social.ts 的黑名单 / 解除 /
-// 屏蔽吧三个调用）。签名 JSON 通道（tiebac + common params + sign + st 参数）
-// 与 JS client.ts 的 signed 变体逐参数一致；屏蔽吧优先走 proto（cmd=309692），
+// 社交域数据访问：黑名单 / 解除 / 屏蔽吧。签名 JSON 通道（tiebac +
+// common params + sign + st 参数）；屏蔽吧优先走 proto（cmd=309692），
 // proto 失败或空结果时落 JSON form。
 import Foundation
 
@@ -54,9 +53,9 @@ enum TiebaSocialAPI {
     _ = try await signedPost(path: "/c/c/user/userMuteDel", fields: ["mute_user": uid])
   }
 
-  // MARK: - 资料修改 / 头像上传（原 user.ts profileModify + social.ts uploadPortrait）
+  // MARK: - 资料修改 / 头像上传
 
-  /// 个人信息修改（与 JS profileModify 同字段：intro/sex/nick_name/stoken）。
+  /// 个人信息修改（字段：intro/sex/nick_name/stoken）。
   static func modifyProfile(intro: String, sex: Int, nickName: String) async throws {
     _ = try await signedPost(
       path: "/c/c/profile/modify",
@@ -223,7 +222,7 @@ enum TiebaSocialAPI {
   // MARK: - 签名 JSON 通道
 
   /// 签名 JSON 通道（tiebac）。非 private：TiebaFeedAPI 的不感兴趣上报复用同一份
-  /// common params / sign / st 参数（与 JS 的 apiPost 签名链同值）。
+  /// common params / sign / st 参数（签名链与表单通道同值）。
   static func signedPost(path: String, fields: [String: String]) async throws -> [String: Any] {
     var params = commonParams()
     params.merge(stParams()) { _, new in new }
@@ -262,7 +261,7 @@ enum TiebaSocialAPI {
     return object
   }
 
-  /// 原 JS buildCommonParams（_client_version 22.6.5.1 一组，与 proto 通道的
+  /// 公共参数（_client_version 22.6.5.1 一组，与 proto 通道的
   /// 12.64.1.1 不同）——服务端对旧版本号回 110001。
   private static func commonParams() -> [String: String] {
     let now = Int(Date().timeIntervalSince1970 * 1000)
@@ -310,7 +309,7 @@ enum TiebaSocialAPI {
     return params
   }
 
-  /// 原 JS buildStParams：100..850 的随机 stTime（100..120 段全空）。
+  /// 签名 st 参数：100..850 的随机 stTime（100..120 段全空）。
   private static func stParams() -> [String: String] {
     let number = Int.random(in: 100...850)
     if number <= 120 { return ["stErrorNums": "0"] }
@@ -324,7 +323,7 @@ enum TiebaSocialAPI {
     ]
   }
 
-  /// 原 JS getTiebaError：proto error.error_code / error_code|errno|err_code，以及
+  /// 错误判定：proto error.error_code / error_code|errno|err_code，以及
   /// 顶层 code（0/1 视为成功）。
   private static func assertNoError(_ object: [String: Any]) throws {
     let protoError = object["error"] as? [String: Any]

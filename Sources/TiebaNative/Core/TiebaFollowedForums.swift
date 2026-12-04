@@ -1,6 +1,6 @@
-// 已关注吧列表（原 src/services/forumFollowed.ts）：forumGuide web 表单分页
+// 已关注吧列表（旧实现同名模块）：forumGuide web 表单分页
 // （有界并发 4）、内存 5min / 磁盘 24h 双层缓存、关注/取关后失效。原生页与
-// 后台快照共用同一份列表；缓存键与形状与 JS 一致（过渡期两边可互读）。
+// 后台快照共用同一份列表；缓存键与形状与旧实现一致（过渡期两边可互读）。
 import Foundation
 import os
 
@@ -41,7 +41,7 @@ enum TiebaFollowedForums {
   private static let lock = NSLock()
   nonisolated(unsafe) private static var memory: CacheEntry?
   nonisolated(unsafe) private static var inflight: Task<[TiebaForumInfo], Error>?
-  /// 本会话内已签到的吧：服务端列表 is_sign 滞后时不让勾号回退（JS 同款合并）。
+  /// 本会话内已签到的吧：服务端列表 is_sign 滞后时不让勾号回退（旧实现同款合并）。
   /// **按天作用域**：进程跨天活着（后台挂一夜）时，昨天的集合会让今天的服务端列表
   /// 全被标成已签到 —— 一键签到于是回"今天所有关注的吧都已签到过了"（用户 2026-09-15 报）。
   nonisolated(unsafe) private static var sessionSigned: Set<String> = []
@@ -109,7 +109,7 @@ enum TiebaFollowedForums {
       memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: merged, day: dayKey())
     }
     writeDiskCache(merged)
-    // 后台自动签到按 uid 的 forumIds 工作，列表刷新即同步（原 setBackgroundForums）。
+    // 后台自动签到按 uid 的 forumIds 工作，列表刷新即同步（由旧的设置页入口同步）。
     // ⚠️ 必须 persist：后台任务可能由冷进程启动，只改内存 = 拿到旧列表。
     TiebaBackgroundSnapshot.shared.forumIds = merged.map(\.forumId)
     TiebaBackgroundSnapshot.shared.forumNames = merged.map(\.forumName)
@@ -161,9 +161,9 @@ enum TiebaFollowedForums {
     lock.withLock { memory.map(\.forums) }
   }
 
-  /// 取关（原 unfavolike）：写接口，需 tbs。
+  /// 取关（旧实现的取关入口）：写接口，需 tbs。
   static func unfollow(forumId: String, forumName: String) async throws {
-    // 缺失会向 /c/s/login 续期（对齐原 JS requireTbs；原实现只抛错 ⇒ 冷启动后取关必失败）
+    // 缺失会向 /c/s/login 续期（对齐旧的 tbs 校验；原实现只抛错 ⇒ 冷启动后取关必失败）
     let tbs = try await TiebaSession.requireTbs()
     let response = try await TiebaNativeClient.shared.postForm(
       urlString: "https://c.tieba.baidu.com/c/c/forum/unfavolike",
@@ -280,7 +280,7 @@ enum TiebaFollowedForums {
     return list.compactMap(mapForumInfo)
   }
 
-  /// mapForumInfo（helpers.ts）：snake_case / camelCase 双读；实现统一在 TiebaJSON。
+  /// mapForumInfo（旧实现的字段映射）：snake_case / camelCase 双读；实现统一在 TiebaJSON。
   private static func mapForumInfo(_ item: [String: Any]) -> TiebaForumInfo? {
     var forum = TiebaForumInfo()
     forum.forumId = TiebaJSON.string(item, "forum_id", "forumId", "fid") ?? ""
@@ -311,7 +311,7 @@ enum TiebaFollowedForums {
     }
   }
 
-  // MARK: - 磁盘缓存（与 JS 同一键、同一形状）
+  // MARK: - 磁盘缓存（与旧实现同一键、同一形状）
 
   private static func readDiskCache() -> (expiresAt: Date, forums: [TiebaForumInfo], day: String)? {
     guard let raw = TiebaKvStore.shared.get(key: diskKey),

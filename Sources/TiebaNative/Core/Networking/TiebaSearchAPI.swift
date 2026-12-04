@@ -1,4 +1,4 @@
-// 搜索数据访问（原 src/services/api/endpoints/search.ts + 搜索专用 web 通道）：
+// 搜索数据访问（搜索专用 web 通道）：
 // 三个 /mo/q/search/* 端点（贴/吧/人）与吧内搜索（混合接口 + fname 限定）。
 // 行字典直接产出列表行（kind=feed / kind=simple），搜索历史走统一 SQLite。
 import Foundation
@@ -115,7 +115,7 @@ enum TiebaSearchAPI {
       guard !id.isEmpty else { return nil }
       var hit = ThreadHit()
       hit.id = id
-      hit.row = threadRow(item)
+      hit.row = threadRow(item, keyword: keyword)
       return hit.row.isEmpty ? nil : hit
     }
     let hasMore = (TiebaSimpleRowParser.double(data["has_more"] ?? data["hasMore"]) ?? 0) == 1
@@ -218,13 +218,13 @@ enum TiebaSearchAPI {
 
   // MARK: - 行字典
 
-  /// 贴结果 → 信息流行（原 SearchResultList.searchThreadToThreadInfo 的投影）。
-  private static func threadRow(_ item: [String: Any]) -> [String: Any] {
+  /// 贴结果 → 信息流行（旧实现搜索结果列表的投影）。
+  private static func threadRow(_ item: [String: Any], keyword: String) -> [String: Any] {
     let user = item["user"] as? [String: Any] ?? [:]
     let mainPost = item["main_post"] as? [String: Any] ?? item["mainPost"] as? [String: Any] ?? [:]
     let media = array(item["media"]) ?? array(mainPost["media"]) ?? []
     let createSeconds = TiebaSimpleRowParser.double(item["modified_time"] ?? item["modifiedTime"] ?? item["time"]) ?? 0
-    // 原 search.ts：forum_name ?? forumInfo.forum_name；头像 forum_info.avatar
+    // 吧名兜底：forum_name → forumInfo.forum_name；头像 forum_info.avatar
     // ?? forumInfo.avatar（逐键兜底，不能整体取一个字典）。缺名会让左下角
     // 吧徽章整块不渲染（用户反馈）。
     let forumInfoSnake = item["forum_info"] as? [String: Any]
@@ -240,7 +240,7 @@ enum TiebaSearchAPI {
     if forumAvatar.isEmpty, !forumName.isEmpty,
       let key = TiebaForumAvatarCache.key(forumId: "", forumName: forumName)
     {
-      // 原 SearchResultList：服务端不带头像时按吧名读全站吧头像 KV 缓存
+      // 旧实现的搜索结果列表：服务端不带头像时按吧名读全站吧头像 KV 缓存
       //（forum_avatars_v1，只读；搜索帖 forumId 恒空 → n:<吧名> 键）。
       forumAvatar = TiebaForumAvatarCache.shared.cached(key: key)
     }
@@ -306,16 +306,21 @@ enum TiebaSearchAPI {
     var options = TiebaFeedRowBuilder.Options.current()
     options.imageContextMenu = true
     // 搜索结果也走「不感兴趣」三件套（面板 + 上报 + 折叠退场），与动态流同一套菜单项；
-    // 原 JS 搜索卡没渲染 × 按钮，属用户新增要求。
+    // 搜索卡渲染 ×（不感兴趣）按钮，属用户新增要求。
     options.closeMenuOptions = ["dislike", "block", "copy-title"]
     var row = TiebaFeedRowBuilder.make(thread: thread, options: options)
     // issue #16：搜索卡标记 —— 行排版据此走「两行作者区 + 正文与头像左对齐」。
     // 是否生效由偏好 searchCardTwoLine 决定（默认开；关掉即回旧版单行头部）。
     row["searchCard"] = true
+    // 关键词高亮（只影响渲染层）：行模型据此给标题/摘要命中处上色；网络结构与
+    // 分页缓存键（本已按 keyword 分桶）都不变。
+    if !keyword.isEmpty {
+      row["highlightQuery"] = keyword
+    }
     return row
   }
 
-  /// 吧结果 → 通用行（原 SearchForumCard：padding 14 / 头像 44 / 标题
+  /// 吧结果 → 通用行（旧实现的吧结果卡片：padding 14 / 头像 44 / 标题
   /// calloutBold 16-21 / 副标题 footnote 13-18 / 卡内 gap 3，距屏水平 10）。
   /// user 变体默认（粉丝关注行）是 40 头像 + 14/11 字号，必须逐项覆盖。
   private static func forumRow(_ item: [String: Any]) -> [String: Any] {
@@ -356,7 +361,7 @@ enum TiebaSearchAPI {
     ]
   }
 
-  /// 人结果 → 通用行（原 SearchUserCard：同横排卡 / 头像 44 / 昵称
+  /// 人结果 → 通用行（旧实现的用户结果卡片：同横排卡 / 头像 44 / 昵称
   /// calloutBold 16-21 / 简介 footnote 13-18（HTML 去标签）/ 粉丝 caption1，
   /// 卡内 gap 2；fansNum = 0 不显示粉丝行）。
   private static func userRow(_ item: [String: Any]) -> [String: Any] {
@@ -486,7 +491,7 @@ enum TiebaSearchAPI {
     return object
   }
 
-  /// 搜索通道的唯一副作用：服务端回吐 BAIDUID 时落 KV（首次请求不带，与 JS 同）。
+  /// 搜索通道的唯一副作用：服务端回吐 BAIDUID 时落 KV（首次请求不带）。
   private static func captureBaiduId(_ setCookies: [String]) {
     for cookie in setCookies {
       guard let range = cookie.range(of: "BAIDUID=", options: .caseInsensitive) else { continue }
@@ -509,7 +514,7 @@ enum TiebaSearchAPI {
     return nil
   }
 
-  /// 搜索摘要里的 HTML 去标签（JS htmlToText 的轻量等价：块级标签留空格 + 实体解码）。
+  /// 搜索摘要里的 HTML 去标签：块级标签留空格 + 实体解码。
   static func htmlToText(_ html: String) -> String {
     guard html.contains("<") else { return collapse(html) }
     var text = html
@@ -538,7 +543,7 @@ enum TiebaSearchAPI {
   }
 }
 
-/// 搜索历史（统一 SQLite 的 search_history 表，与 JS 仓储同一份数据/同键空间）。
+/// 搜索历史（统一 SQLite 的 search_history 表，与旧版本共用同一份数据/同键空间）。
 enum TiebaSearchHistory {
   struct Item {
     var keyword = ""
@@ -565,7 +570,7 @@ enum TiebaSearchHistory {
         + " ORDER BY timestamp DESC, id DESC",
       params: [["v": forumId ?? ""]]
     ) else {
-      // 表尚未建（JS 迁移未跑过）：补建，不改动已有数据。
+      // 表尚未建（历史迁移未跑过）：补建，不改动已有数据。
       try? TiebaSQLite.shared.exec(database: database, sql: schema)
       return []
     }
@@ -589,7 +594,7 @@ enum TiebaSearchHistory {
     var errorDescription: String? { detail }
   }
 
-  /// 落一条：同 scope 下去重 → 插入 → 只保留最近 limit 条（与 JS 三语句同序）。
+  /// 落一条：同 scope 下去重 → 插入 → 只保留最近 limit 条。
   ///
   /// 原行为对照：旧实现是「begin → DELETE 去重 → INSERT → DELETE 截断 → commit，
   /// 失败 rollback」+ 提交后再 load()——三条事务语句各自抢一次连接锁，别的线程的
@@ -642,7 +647,7 @@ enum TiebaSearchHistory {
         return historyItems(db, scope: scope, limit: limit)
       }
     } catch {
-      // 表/索引尚未建（JS 迁移未跑过）：旧实现回滚后由 load() 补建 schema 返回 []；
+      // 表/索引尚未建（历史迁移未跑过）：旧实现回滚后由 load() 补建 schema 返回 []；
       // 这里同样补建一次 schema 再读，语义等价且不在调用线程上同步等库。
       await ensureSchema()
       return await loadAsync(forumId: forumId, limit: limit)
@@ -670,7 +675,7 @@ enum TiebaSearchHistory {
     }
   }
 
-  /// 补建表/索引（原 load 里 `try? exec(schema)` 的等价物，换成 IO 队列上的短事务）。
+  /// 补建表/索引（旧实现加载时建表的等价物，换成 IO 队列上的短事务）。
   private static func ensureSchema() async {
     _ = try? await TiebaSQLite.shared.writeAsync(database: database) { db in
       _ = TiebaSQLiteCore.executeScript(db, schema)

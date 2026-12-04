@@ -1,12 +1,12 @@
-// TiebaSQLite —— 系统 libsqlite3 的异步查询门面（替代 expo-sqlite）
+// TiebaSQLite —— 系统 libsqlite3 的异步查询门面（替代旧实现的 SQLite 门面）
 //
 // 存储裁决：**不新增存储路径**。全 App 只有一个库文件
 // $(Documents)/SQLite/tiebalite.db（与 TiebaKvStore 同一个绝对路径）：
 //   - kv 表（偏好/账号元数据/屏蔽列表）由 TiebaKvStore 走它自己的连接同步读写；
 //   - search_history / visit_history（关系型查询）由本文件走第二条连接。
 // 这两张关系表的 schema 由本文件自愈（建连接时 CREATE IF NOT EXISTS + 旧表
-// 缺列 ALTER，与迁移前 unifiedDb.createSchemaAsync 同形），不依赖 JS 迁移动过库。
-// 两条连接到同一个文件，与迁移前（TiebaKvStore + expo-sqlite）的连接数完全一致
+// 缺列 ALTER，与旧实现的建表语句同形），不依赖旧实现的迁移动过库。
+// 两条连接到同一个文件，与迁移前（TiebaKvStore + 旧 SQLite 连接）的连接数完全一致
 // ——没有第三个存储系统、没有第二个文件。第三方扩展没有共享句柄的入口
 //（TiebaKvStore.database 是 private，本文件不越权改它），故沿用"多连接到同库"的
 // 既有形态，靠三件事避免打脸（与 TiebaKvStore 文件头 a/b/c 同款）：
@@ -14,23 +14,23 @@
 //   b. 各自 best-effort 打开 WAL（任一连接成功即对库文件生效）；
 //   c. 本文件所有写都是短事务（显式事务只在 withTransaction 期间持有）。
 //
-// 为什么需要这层门面：unifiedDb.ts 的 getDbAsync() 被 searchHistory.ts /
-// visitHistory.ts 当 expo SQLiteDatabase 用（runAsync / getAllAsync /
-// getFirstAsync / execAsync / withTransactionAsync）。这里把同名同签名的
-// 方法在原生实现，那两个消费方零改动——SQL 文本、参数顺序、事务边界全部照旧。
+// 为什么需要这层门面：旧实现的 getDbAsync() 被搜索历史/浏览历史两处当
+// SQLiteDatabase 用（runAsync / getAllAsync / getFirstAsync / execAsync /
+// withTransactionAsync）。这里把同名同签名的接口在原生实现，两个消费方零改动
+// ——SQL 文本、参数顺序、事务边界全部照旧。
 //
-// SQLite 原语逐条对齐 expo-sqlite 的可观察行为：
+// SQLite 原语逐条对齐旧实现的可观察行为：
 //   - 参数绑定：text 用 SQLITE_TRANSIENT（Swift C 串生命周期只到语句执行完）、
 //     整数值的 number 绑 int64（日期毫秒），非整数绑 double，null/缺失绑 NULL；
-//   - 列值：text → String、integer/real → Double（JS 里都是 number）、null →
+//   - 列值：text → String、integer/real → Double（数字统一为 Double）、null →
 //     NSNull；blob 本仓零消费（历史/偏好全是文本与数字），返回 NSNull；
 //   - 事务：BEGIN IMMEDIATE（与 TiebaKvStore 一致，立刻拿写锁排队），
-//     commit/rollback 由 JS 的 withTransaction 驱动；嵌套靠深度计数收敛；
+//     commit/rollback 由事务包装器驱动；嵌套靠深度计数收敛；
 //   - execAsync：多语句串行执行、丢弃结果行（PRAGMA journal_mode=WAL 这类
 //     语句也是靠它执行的）。
 //
-// 线程：全部入口是 1.0 AsyncFunction（整段在 expo.modules.AsyncFunctionQueue
-// 上跑，不占 JS 线程），连接由一把 NSLock 串行化语句执行；SQLite 自身是
+// 线程：全部入口跑在异步任务队列上（不占调用线程），
+// 连接由一把 NSLock 串行化语句执行；SQLite 自身是
 // serialized 线程模式（FULLMUTEX）。
 import Foundation
 import SQLite3
@@ -51,7 +51,7 @@ enum TiebaSQLiteError: LocalizedError {
 }
 
 /// 连接 + 事务深度。句柄只在本类型的锁内使用。
-private final class TiebaSQLiteConnection {
+final class TiebaSQLiteConnection {
   let handle: OpaquePointer
   var transactionDepth = 0
 
@@ -64,7 +64,7 @@ private final class TiebaSQLiteConnection {
 /// 锁内只出现值类型——这条设计早于 TiebaMutex shim（当时用标准库 Mutex，闭包结果要求
 /// sending，捕获非 Sendable 的 Any 字典会被 region-isolation 拒绝；`-typecheck` 看不到
 /// 这类诊断）。shim 只放宽约束，不改这个更安全的写法。
-private enum SQLiteBindValue: Sendable {
+enum SQLiteBindValue: Sendable {
   case null
   case text(String)
   case integer(Int64)
@@ -78,8 +78,8 @@ private enum SQLiteBindValue: Sendable {
     if let data = raw as? Data { return .blob(data) }
     if let text = raw as? String { return .text(text) }
     if let number = raw as? NSNumber {
-      // JS 里所有数字都是 Double；整数值（时间戳毫秒）绑 int64，其余绑 double，
-      // 与列亲和性配合得到与 expo-sqlite 相同的落盘类型。
+      // NSNumber 数字统一按 Double 读；整数值（时间戳毫秒）绑 int64，其余绑 double，
+      // 与列亲和性配合得到与旧实现相同的落盘类型。
       let value = number.doubleValue
       if value.rounded() == value, abs(value) < 9_007_199_254_740_992 {
         return .integer(Int64(value))
@@ -91,7 +91,7 @@ private enum SQLiteBindValue: Sendable {
 }
 
 /// 列值（真 Sendable 值）。同上：锁内只产生它，出了锁再装箱成 `Any`。
-private enum SQLiteColumnValue: Sendable {
+enum SQLiteColumnValue: Sendable {
   case null
   case text(String)
   case real(Double)
@@ -206,10 +206,10 @@ enum TiebaSQLiteCore {
   /// 开库档位。两条连接打开同一个库文件，但用途不同，PRAGMA 组因此不同；
   /// 具体语句集中在 open 里的 applyPragmas，调用方只选档位、不写 PRAGMA。
   enum Profile {
-    /// 同步 KV（TiebaKvStore）。在 JS 线程被同步调用、只跑单条语句的短事务，
+    /// 同步 KV（TiebaKvStore）。在调用线程被同步调用、只跑单条语句的短事务，
     /// 存的多是偏好/账号元数据/可重建的缓存 —— 所以 `synchronous=NORMAL`
     /// （WAL 的标准搭配）：app 崩溃仍一致，只有掉电可能丢最后一笔提交，
-    /// 省掉每次 COMMIT 的 fsync。这与"JS 线程上等 fsync"的代价直接相关。
+    /// 省掉每次 COMMIT 的 fsync。这与"调用线程上等 fsync"的代价直接相关。
     case keyValueStore
     /// 关系表连接（search_history / visit_history）与迁移连接。历史记录是用户
     /// 可见且删了就没了的数据，schema 变更更不能半途而废 —— 所以和 KV 同档：
@@ -217,7 +217,7 @@ enum TiebaSQLiteCore {
     /// 已提交数据不丢」（WAL 的 fsync 落在 commit 之后的 checkpoint，事务已进
     /// WAL），**唯一会丢的是「已 COMMIT 但系统掉电」的最后一笔提交**；历史记录
     /// 丢最后一笔的代价可接受，换来的是每次 COMMIT 不再等一次 fsync。
-    /// 写入都走 AsyncFunction/IO 队列，不在 JS 线程同步热路径上。
+    /// 写入都走异步任务/IO 队列，不在调用线程的同步热路径上。
     case relational
     /// 页面缓存独立库（Caches/page_cache.db）。缓存丢了能重建、写入量大（每次
     /// 进帖/翻页都写一页 protobuf），所以和 KV 同档：WAL + `synchronous=NORMAL`，
@@ -270,7 +270,7 @@ enum TiebaSQLiteCore {
       throw TiebaSQLiteCoreError.open(detail: detail, systemErrno: systemErrno)
     }
     // 与另一条连接撞锁时等待而不是立刻失败；上限 1s：极端情况下对方的同步
-    // 事务可能正占着 JS 线程，等太久等于把 UI 卡住。
+    // 事务可能正占着调用线程，等太久等于把 UI 卡住。
     sqlite3_busy_timeout(handle, 1000)
     applyPragmas(handle, profile: profile)
     // WAL 集中在这里设（理由见函数注释）：放在 applyPragmas 之后、任何 schema
@@ -307,13 +307,13 @@ enum TiebaSQLiteCore {
   private static func applyPragmas(_ db: OpaquePointer, profile: Profile) {
     switch profile {
     case .keyValueStore:
-      // 唯一降档的地方。理由见 Profile.keyValueStore：KV 在 JS 线程同步调用，
+      // 唯一降档的地方。理由见 Profile.keyValueStore：KV 在调用线程同步调用，
       // 每次 COMMIT 都 fsync 会直接变成掉帧。
       _ = executeScript(db, "PRAGMA synchronous = NORMAL;")
     case .relational:
       // 从 FULL 降到 NORMAL（WAL 的标准搭配，理由见 Profile.relational）：
       // 事务已写进 WAL、app 崩溃仍一致，只有系统掉电可能丢最后一笔已提交写入。
-      // 主库同时被 JS 的同步写与关系表写共用，每次 COMMIT 的 fsync 是写延迟的
+      // 主库同时被同步写与关系表写共用，每次 COMMIT 的 fsync 是写延迟的
       // 主要来源之一；降到 NORMAL 后写延迟与 KV 档位一致。
       _ = executeScript(db, "PRAGMA synchronous = NORMAL;")
     case .cache:
@@ -400,372 +400,6 @@ enum TiebaSQLiteCore {
   }
 }
 
-enum TiebaDatabaseMigrationError: LocalizedError {
-  case unknownVersion(Int)
-  case failed(version: Int, detail: String)
-
-  var errorDescription: String? {
-    switch self {
-    case .unknownVersion(let version):
-      return "Unknown database schema migration version: \(version)"
-    case .failed(let version, let detail):
-      return "Database migration v\(version) failed: \(detail)"
-    }
-  }
-}
-
-/// 统一 SQLite schema 版本与迁移注册表。
-///
-/// 规则：
-/// - PRAGMA user_version 是唯一版本号，所有连接（KV / 关系表 / 页面缓存）共享；
-/// - 迁移只能追加、必须幂等；新版本只允许在事务成功后才推进 user_version；
-/// - 首次从旧版本升级前用 sqlite3_backup 做一致性备份（WAL 中的已提交页也包含）；
-/// - 备份失败不阻断纯 append-only DDL，但会记录 error；迁移失败则 ROLLBACK 并抛错，
-///   旧表/旧数据保持原样，下次启动重试。
-enum TiebaDatabaseSchema {
-  static let currentVersion = 3
-  static let mainDatabaseName = TiebaSQLite.mainDatabase
-  static let pageCacheTable = "tieba_page_cache"
-  static let forumAvatarTable = "tieba_forum_avatar_cache"
-  /// 页面缓存库文件名（Caches/page_cache.db，独立于主库；schema 由连接自建）。
-  static let pageCacheDatabaseName = "page_cache.db"
-
-  /// 页面缓存表 schema：主库迁移（迁移前的老数据）与独立页面缓存库共用同一份。
-  static let pageCacheSchema = """
-    CREATE TABLE IF NOT EXISTS \(pageCacheTable) (
-      cache_key TEXT PRIMARY KEY NOT NULL,
-      kind TEXT NOT NULL,
-      account_key TEXT NOT NULL,
-      page_key TEXT NOT NULL,
-      payload BLOB NOT NULL,
-      fetched_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL,
-      last_access_at INTEGER NOT NULL,
-      byte_count INTEGER NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_scope_fresh
-      ON \(pageCacheTable)(page_key, account_key, fetched_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_account_kind_access
-      ON \(pageCacheTable)(account_key, kind, last_access_at DESC);
-    CREATE INDEX IF NOT EXISTS idx_tieba_page_cache_expiry
-      ON \(pageCacheTable)(expires_at);
-    """
-
-  private static let migrationGate = TiebaMutex<Bool>(false)
-  private static let migrationLaunchGate = TiebaMutex<Bool>(false)
-  /// 新缓存表可用性：迁移完成前所有 page cache/avatar table 调用直接 miss。
-  /// 登录态 KV/关注缓存走旧表，不需要等这个标记，所以升级不会挡住首屏内容。
-  private static let cacheSchemaReady = TiebaMutex<Bool>(false)
-  private static let log = Logger(subsystem: "com.tiebalite.app", category: "sqlite-migration")
-
-  static var isCacheSchemaReady: Bool {
-    cacheSchemaReady.withLock { $0 }
-  }
-
-  /// 已是最新版本时无需等后台迁移；open 路径只付一次 PRAGMA 点查。
-  static func markCacheSchemaReadyIfCurrent(handle db: OpaquePointer) {
-    guard let version = try? userVersion(db), version >= currentVersion else { return }
-    cacheSchemaReady.withLock { $0 = true }
-  }
-
-  private static var mainDatabasePath: String {
-    FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("SQLite", isDirectory: true)
-      .appendingPathComponent(mainDatabaseName)
-      .path
-  }
-
-  /// 覆盖安装后的数据库升级入口：调用即返回，迁移在 utility 队列执行。
-  /// 不把迁移放进 open()，避免首个 KV 读（登录态/关注列表）被 DDL/备份阻塞。
-  static func startBackgroundMigration() {
-    let shouldStart = migrationLaunchGate.withLock { started -> Bool in
-      guard started == false else { return false }
-      started = true
-      return true
-    }
-    guard shouldStart else { return }
-    Task.detached(priority: .utility) {
-      let path = mainDatabasePath
-      // 重试上限仍是 3 次；间隔指数退避（250ms 起、翻倍、封顶 8s）并加 ±20% 抖动。
-      // 抖动不是装饰：KV 连接与这条迁移连接打的是同一个库文件，固定间隔会让
-      // "撞锁 → 同时重试 → 再次撞锁"变成共振，退避+抖动把两次尝试错开。
-      // 取消检查放在每轮开头；sleep 用 `try await` 让 CancellationError 正常
-      // 传播（以前是 `try?`，连取消一起吞掉，任务被取消后还会继续睡、继续开库）。
-      var attempt = 0
-      var delayMilliseconds = 250.0
-      while attempt < 3 {
-        if Task.isCancelled { return }
-        do {
-          // 迁移连接与关系表连接同档（耐久优先）：它要写 schema 与 user_version，
-          // 不值得为省 fsync 冒"改了一半"的风险；也不在 JS 同步热路径上。
-          let handle = try TiebaSQLiteCore.open(path: path, profile: .relational)
-          defer { sqlite3_close_v2(handle) }
-          sqlite3_busy_timeout(handle, 3000)
-          _ = TiebaSQLiteCore.executeScript(handle, "PRAGMA journal_mode = WAL;")
-          try migrateIfNeeded(handle: handle, path: path)
-          cacheSchemaReady.withLock { $0 = true }
-          log.notice("database schema ready at v\(currentVersion, privacy: .public)")
-          return
-        } catch {
-          attempt += 1
-          if attempt >= 3 {
-            log.error("background schema migration failed after retries: \(error.localizedDescription, privacy: .public)")
-            return
-          }
-          let jittered = delayMilliseconds * Double.random(in: 0.8...1.2)
-          try await Task.sleep(for: .milliseconds(jittered))
-          delayMilliseconds = min(delayMilliseconds * 2, 8000)
-        }
-      }
-    }
-  }
-
-  static let visitHistoryColumns: [(name: String, definition: String)] = [
-    ("type", "TEXT NOT NULL DEFAULT ''"),
-    ("thread_id", "TEXT NOT NULL DEFAULT ''"),
-    ("forum_id", "TEXT NOT NULL DEFAULT ''"),
-    ("forum_name", "TEXT NOT NULL DEFAULT ''"),
-    ("avatar", "TEXT NOT NULL DEFAULT ''"),
-    ("title", "TEXT NOT NULL DEFAULT ''"),
-    ("author_name", "TEXT NOT NULL DEFAULT ''"),
-    ("author_portrait", "TEXT NOT NULL DEFAULT ''"),
-    ("timestamp", "INTEGER NOT NULL DEFAULT 0"),
-  ]
-
-  static func migrateIfNeeded(handle db: OpaquePointer, path: String) throws {
-    try migrationGate.withLock { _ in
-      let fromVersion = try userVersion(db)
-      guard fromVersion < currentVersion else { return }
-      if try hasUserTables(db) {
-        do {
-          try backupBeforeMigration(db: db, path: path, fromVersion: fromVersion)
-        } catch {
-          log.error("database backup before migration failed: \(error.localizedDescription, privacy: .public)")
-        }
-      }
-
-      if let failure = TiebaSQLiteCore.executeScript(db, "BEGIN IMMEDIATE;") {
-        throw TiebaDatabaseMigrationError.failed(version: fromVersion, detail: failure)
-      }
-      var version = fromVersion
-      do {
-        while version < currentVersion {
-          let next = version + 1
-          try applyMigration(version: next, db: db)
-          if let failure = TiebaSQLiteCore.executeScript(db, "PRAGMA user_version = \(next);") {
-            throw TiebaDatabaseMigrationError.failed(version: next, detail: failure)
-          }
-          version = next
-        }
-        if let failure = TiebaSQLiteCore.executeScript(db, "COMMIT;") {
-          throw TiebaDatabaseMigrationError.failed(version: currentVersion, detail: failure)
-        }
-        log.notice("database migrated from v\(fromVersion, privacy: .public) to v\(currentVersion, privacy: .public)")
-      } catch {
-        _ = TiebaSQLiteCore.executeScript(db, "ROLLBACK;")
-        if let migrationError = error as? TiebaDatabaseMigrationError {
-          throw migrationError
-        }
-        throw TiebaDatabaseMigrationError.failed(
-          version: version + 1,
-          detail: error.localizedDescription
-        )
-      }
-    }
-  }
-
-  private static func applyMigration(version: Int, db: OpaquePointer) throws {
-    switch version {
-    case 1:
-      try migrateBaseline(db)
-    case 2:
-      try migratePageCache(db)
-    case 3:
-      try migrateForumAvatarCache(db)
-    default:
-      throw TiebaDatabaseMigrationError.unknownVersion(version)
-    }
-  }
-
-  private static func migrateBaseline(_ db: OpaquePointer) throws {
-    let sql = """
-      CREATE TABLE IF NOT EXISTS kv (
-        key TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS search_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        forum_id TEXT NOT NULL DEFAULT '',
-        keyword TEXT NOT NULL,
-        timestamp INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_search_history_scope_time
-        ON search_history(forum_id, timestamp DESC, id DESC);
-      CREATE TABLE IF NOT EXISTS visit_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        type TEXT NOT NULL,
-        thread_id TEXT NOT NULL DEFAULT '',
-        forum_id TEXT NOT NULL DEFAULT '',
-        forum_name TEXT NOT NULL DEFAULT '',
-        avatar TEXT NOT NULL DEFAULT '',
-        title TEXT NOT NULL DEFAULT '',
-        author_name TEXT NOT NULL DEFAULT '',
-        author_portrait TEXT NOT NULL DEFAULT '',
-        timestamp INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_visit_history_type_time
-        ON visit_history(type, timestamp DESC, id DESC);
-      """
-    try execute(db, sql, version: 1)
-    try ensureColumns(db, table: "visit_history", columns: visitHistoryColumns, version: 1)
-  }
-
-  private static func migratePageCache(_ db: OpaquePointer) throws {
-    try execute(db, pageCacheSchema, version: 2)
-  }
-
-  private static func migrateForumAvatarCache(_ db: OpaquePointer) throws {
-    let sql = """
-      CREATE TABLE IF NOT EXISTS \(forumAvatarTable) (
-        cache_key TEXT PRIMARY KEY NOT NULL,
-        avatar TEXT NOT NULL,
-        fetched_at INTEGER NOT NULL,
-        last_access_at INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_tieba_forum_avatar_access
-        ON \(forumAvatarTable)(last_access_at DESC);
-      """
-    try execute(db, sql, version: 3)
-  }
-
-  private static func execute(_ db: OpaquePointer, _ sql: String, version: Int) throws {
-    if let failure = TiebaSQLiteCore.executeScript(db, sql) {
-      throw TiebaDatabaseMigrationError.failed(version: version, detail: failure)
-    }
-  }
-
-  private static func ensureColumns(
-    _ db: OpaquePointer,
-    table: String,
-    columns: [(name: String, definition: String)],
-    version: Int
-  ) throws {
-    let existing = Set(try columnNames(db, table: table))
-    for column in columns where existing.contains(column.name) == false {
-      try execute(
-        db,
-        "ALTER TABLE \(table) ADD COLUMN \(column.name) \(column.definition);",
-        version: version
-      )
-    }
-  }
-
-  private static func columnNames(_ db: OpaquePointer, table: String) throws -> [String] {
-    guard let statement = TiebaSQLiteCore.prepare(db, "PRAGMA table_info(\(table));") else {
-      throw TiebaDatabaseMigrationError.failed(version: currentVersion, detail: TiebaSQLiteCore.errorMessage(db))
-    }
-    defer { sqlite3_finalize(statement) }
-    var names: [String] = []
-    while true {
-      let step = sqlite3_step(statement)
-      if step == SQLITE_ROW {
-        if let text = TiebaSQLiteCore.columnString(statement, 1) {
-          names.append(text)
-        }
-      } else if step == SQLITE_DONE {
-        return names
-      } else {
-        throw TiebaDatabaseMigrationError.failed(version: currentVersion, detail: TiebaSQLiteCore.errorMessage(db))
-      }
-    }
-  }
-
-  private static func userVersion(_ db: OpaquePointer) throws -> Int {
-    guard let statement = TiebaSQLiteCore.prepare(db, "PRAGMA user_version;") else {
-      throw TiebaDatabaseMigrationError.failed(version: 0, detail: TiebaSQLiteCore.errorMessage(db))
-    }
-    defer { sqlite3_finalize(statement) }
-    guard sqlite3_step(statement) == SQLITE_ROW else {
-      throw TiebaDatabaseMigrationError.failed(version: 0, detail: TiebaSQLiteCore.errorMessage(db))
-    }
-    return Int(sqlite3_column_int64(statement, 0))
-  }
-
-  private static func hasUserTables(_ db: OpaquePointer) throws -> Bool {
-    guard let statement = TiebaSQLiteCore.prepare(
-      db,
-      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1;"
-    ) else {
-      throw TiebaDatabaseMigrationError.failed(version: currentVersion, detail: TiebaSQLiteCore.errorMessage(db))
-    }
-    defer { sqlite3_finalize(statement) }
-    return sqlite3_step(statement) == SQLITE_ROW
-  }
-
-  /// 用户显式“清除全部数据”时删除迁移备份（备份同样包含登录/历史等用户数据）。
-  static func removeMigrationBackups(forDatabasePath path: String) {
-    let directory = URL(fileURLWithPath: path).deletingLastPathComponent()
-      .appendingPathComponent("Backups", isDirectory: true)
-    guard let files = try? FileManager.default.contentsOfDirectory(
-      at: directory,
-      includingPropertiesForKeys: nil
-    ) else { return }
-    for file in files where file.lastPathComponent.hasPrefix("tiebalite-before-v") {
-      try? FileManager.default.removeItem(at: file)
-    }
-  }
-
-  private static func backupBeforeMigration(
-    db: OpaquePointer,
-    path: String,
-    fromVersion: Int
-  ) throws {
-    let sourceURL = URL(fileURLWithPath: path)
-    let backupDirectory = sourceURL.deletingLastPathComponent()
-      .appendingPathComponent("Backups", isDirectory: true)
-    try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-    let destinationURL = backupDirectory
-      .appendingPathComponent("tiebalite-before-v\(currentVersion)-from-v\(fromVersion).db")
-    if FileManager.default.fileExists(atPath: destinationURL.path) {
-      try FileManager.default.removeItem(at: destinationURL)
-    }
-
-    var destination: OpaquePointer?
-    // 安全审计 S4：迁移备份同样是整库明文副本（含登录态 KV），新文件按本设备
-    // 首次解锁后可读写保护；目录已排除备份（见 markDatabaseDirectoryExcludedFromBackupIfNeeded）。
-    let flags = SQLITE_OPEN_READWRITE
-      | SQLITE_OPEN_CREATE
-      | SQLITE_OPEN_FULLMUTEX
-      | SQLITE_OPEN_FILEPROTECTION_COMPLETEUNTILFIRSTUSERAUTHENTICATION
-    guard sqlite3_open_v2(destinationURL.path, &destination, flags, nil) == SQLITE_OK,
-          let destination else {
-      if let destination { sqlite3_close_v2(destination) }
-      throw TiebaDatabaseMigrationError.failed(
-        version: fromVersion,
-        detail: "backup open failed: \(TiebaSQLiteCore.errorMessage(db))"
-      )
-    }
-    defer { sqlite3_close_v2(destination) }
-    guard let backup = sqlite3_backup_init(destination, "main", db, "main") else {
-      throw TiebaDatabaseMigrationError.failed(
-        version: fromVersion,
-        detail: "backup init failed: \(TiebaSQLiteCore.errorMessage(destination))"
-      )
-    }
-    let step = sqlite3_backup_step(backup, -1)
-    let finish = sqlite3_backup_finish(backup)
-    guard step == SQLITE_DONE, finish == SQLITE_OK else {
-      throw TiebaDatabaseMigrationError.failed(
-        version: fromVersion,
-        detail: "backup step=\(step) finish=\(finish)"
-      )
-    }
-    log.notice(
-      "database migration backup: \(destinationURL.lastPathComponent, privacy: .public)"
-    )
-  }
-}
-
 /// 同步查询门面。并发：全部可变状态（连接表）由 Mutex 保护——真并发安全，
 /// 不需要 @unchecked Sendable 的人工声明（连接里的 transactionDepth 也是可变的，
 /// 所以整张表一起串行化，而不是只锁字典本身）。
@@ -773,7 +407,7 @@ final class TiebaSQLite: Sendable {
   static let shared = TiebaSQLite()
 
   /// 页面缓存独立实例（Caches/page_cache.db）：自己的连接、自己的库文件。
-  /// 与主库物理隔离——主库那条连接在 JS 线程上跑同步写事务，
+  /// 与主库物理隔离——主库那条连接在调用线程上跑同步写事务，
   /// 页面缓存的写入/查询不该和它抢同一把库锁，也不该把它的事务时长拖长。
   static let pageCache = TiebaSQLite(cacheDirectory: FileManager.default.urls(
     for: .cachesDirectory,
@@ -784,9 +418,9 @@ final class TiebaSQLite: Sendable {
   private static let databaseDirectory = "SQLite"
   static let mainDatabase = "tiebalite.db"
 
-  /// 关系型表 schema，与迁移前 unifiedDb.createSchemaAsync 的 visit_history /
-  /// search_history 两段逐字一致。老版本设备上的 tiebalite.db 可能只有 kv 表
-  ///（JS 建表没跑过 / 库被重建），所以每次建连接都补一次，查表不再 no such table。
+  /// 关系型表 schema，与旧实现迁移前的 visit_history / search_history 两段逐字
+  /// 一致。老版本设备上的 tiebalite.db 可能只有 kv 表（旧实现建表没跑过 / 库被
+  /// 重建），所以每次建连接都补一次，查表不再 no such table。
   private static let relationalSchema = """
     CREATE TABLE IF NOT EXISTS search_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -813,20 +447,20 @@ final class TiebaSQLite: Sendable {
     """
 
   /// 库名 → 连接。
-  private let connections = TiebaMutex<[String: TiebaSQLiteConnection]>([:])
+  let connections = TiebaMutex<[String: TiebaSQLiteConnection]>([:])
   /// 实例的库目录与连接档位（主库 Documents/SQLite + WAL/NORMAL；页面缓存 Caches + WAL/NORMAL）。
   private let databaseDirectoryURL: URL
   private let profile: TiebaSQLiteCore.Profile
   /// 异步入口省略 `database:` 时的默认库（shared = 主库，pageCache = 页面缓存库）。
-  private let primaryDatabaseName: String
+  let primaryDatabaseName: String
 
   /// 异步读/写/入队的串行队列（每个实例一条）。所有异步工作都排在这一条队列上，
   /// 天然保持"先发起先执行"的顺序；真正的语句互斥仍由 connections 锁保证。
   /// 用 `.utility`：异步入口面向后台数据，不该和主线程抢 QoS。
-  private let ioQueue = DispatchQueue(label: "com.tiebalite.sqlite.io", qos: .utility)
+  let ioQueue = DispatchQueue(label: "com.tiebalite.sqlite.io", qos: .utility)
 
   #if DEBUG
-  private static let asyncLog = Logger(subsystem: "com.tiebalite.app", category: "sqlite-async")
+  static let asyncLog = Logger(subsystem: "com.tiebalite.app", category: "sqlite-async")
   #endif
 
   private init() {
@@ -952,7 +586,7 @@ final class TiebaSQLite: Sendable {
     return row.map { $0.mapValues(\.anyValue) }
   }
 
-  // MARK: - 事务（JS 的 withTransactionAsync 驱动）
+  // MARK: - 事务（由事务包装器驱动）
 
   func begin(database: String) throws {
     try connections.withLock { table in
@@ -969,7 +603,7 @@ final class TiebaSQLite: Sendable {
         try executeTransactionControlLocked(connection.handle, sql: "BEGIN IMMEDIATE;")
       } else {
         // 嵌套：SQLite 没有嵌套事务，深度计数让内层退化成"参与外层事务"
-        //（expo-sqlite 的 withTransactionAsync 也是这个语义）。
+        //（旧实现的 withTransactionAsync 也是这个语义）。
         try executeTransactionControlLocked(connection.handle, sql: "SAVEPOINT tieba_nested;")
       }
       connection.transactionDepth += 1
@@ -1007,164 +641,6 @@ final class TiebaSQLite: Sendable {
     }
   }
 
-  // MARK: - 异步入口（主线程不阻塞）
-  //
-  // 为什么要有这一层：`TiebaHomeViewController.readRecentForums` 这类"页面渲染前
-  // 顺手读一下本地库"的调用点，之前是在主线程上同步 `query`——主库那条连接同时被
-  // JS 线程的同步写事务占用时，主线程最多要等 busy_timeout（1s），
-  // 一帧直接掉光。这里把"取连接 + 执行"整体挪到串行 IO 队列，主线程只 await。
-  //
-  // 并发语义（与既有同步 API 完全一致，不新增第二套锁）：
-  //   - 所有异步工作排在本实例的 ioQueue 上，语句执行仍由 connections 锁串行化；
-  //   - `writeAsync` 在**同一把锁内**完成 BEGIN → body → COMMIT，事务期间别的线程
-  //     的语句进不来——这是旧 begin/commit 三段式做不到的（旧写法里别线程的 SQL
-  //     会挤进事务中间，事务回滚时被一起带走）。同步的 `transaction(database:)`
-  //     是给旧调用点迁移用的同款实现。
-  //   - body 只在执行期间持有句柄，不要把它带出闭包；body 里不要回调本实例的
-  //     同步 API（NSLock 不可重入，会死锁）。
-
-  /// 异步读：在串行 IO 队列上取连接执行 body，结果回到调用方。
-  /// 不额外开事务（单条读语句自带隐式事务）；要一致快照就放进 `writeAsync`。
-  func readAsync<T: Sendable>(
-    database: String? = nil,
-    _ body: @escaping @Sendable (OpaquePointer) throws -> T
-  ) async throws -> T {
-    let name = database ?? primaryDatabaseName
-    return try await withCheckedThrowingContinuation { continuation in
-      ioQueue.async {
-        do {
-          let result = try self.withConnectionLocked(name) { db in
-            try body(db)
-          }
-          continuation.resume(returning: result)
-        } catch {
-          continuation.resume(throwing: error)
-        }
-      }
-    }
-  }
-
-  /// 异步写事务：BEGIN IMMEDIATE → body → COMMIT，body 抛错整批 ROLLBACK。
-  /// 事务期间 connections 锁一直被持有（单写多读的既有串行语义不变）。
-  func writeAsync<T: Sendable>(
-    database: String? = nil,
-    _ body: @escaping @Sendable (OpaquePointer) throws -> T
-  ) async throws -> T {
-    let name = database ?? primaryDatabaseName
-    return try await withCheckedThrowingContinuation { continuation in
-      ioQueue.async {
-        do {
-          let result = try self.withTransactionLocked(name) { db in
-            try body(db)
-          }
-          continuation.resume(returning: result)
-        } catch {
-          continuation.resume(throwing: error)
-        }
-      }
-    }
-  }
-
-  /// 异步写入队：不等结果、按调用顺序串行执行。给"可丢"的写用（页面缓存回写这类：
-  /// 失败等价于缓存 miss，不影响业务正确性），主线程/异步上下文都能调，不阻塞。
-  func enqueue(
-    database: String? = nil,
-    _ body: @escaping @Sendable (OpaquePointer) throws -> Void
-  ) {
-    let name = database ?? primaryDatabaseName
-    ioQueue.async {
-      do {
-        try self.withTransactionLocked(name) { db in
-          try body(db)
-        }
-      } catch {
-        // 缓存写失败只丢一次命中，不向上抛（调用方全是 fire-and-forget 路径）。
-        #if DEBUG
-        Self.asyncLog.error("async enqueue failed: \(String(describing: error), privacy: .public)")
-        #endif
-      }
-    }
-  }
-
-  /// 同步事务（闭包持有锁的版本）：给旧 begin/commit/rollback 三段式调用点迁移用。
-  /// 语义与 `writeAsync` 相同，只是不换队列——调用方须保证不在主线程调用。
-  func transaction<T>(database: String, _ body: (OpaquePointer) throws -> T) throws -> T {
-    try withTransactionLocked(database) { db in
-      try body(db)
-    }
-  }
-
-  /// 锁内取连接并执行。取连接 6 行必须内联（把 table 以 inout 传给助手会触发
-  /// region-isolation，见 exec 的注释），这里把整段抽出来，body 只拿句柄。
-  private func withConnectionLocked<T>(
-    _ database: String,
-    _ body: (OpaquePointer) throws -> T
-  ) throws -> T {
-    try connections.withLock { table in
-      let connection: TiebaSQLiteConnection
-      if let cached = table[database] {
-        connection = cached
-      } else {
-        let created = try openLocked(database)
-        table[database] = created
-        connection = created
-      }
-      return try body(connection.handle)
-    }
-  }
-
-  /// 锁内完整事务（同步核心，异步入口与同步 transaction 共用）。
-  private func withTransactionLocked<T>(
-    _ database: String,
-    _ body: (OpaquePointer) throws -> T
-  ) throws -> T {
-    try connections.withLock { table in
-      let connection: TiebaSQLiteConnection
-      if let cached = table[database] {
-        connection = cached
-      } else {
-        let created = try openLocked(database)
-        table[database] = created
-        connection = created
-      }
-      // 与 begin() 同款：最外层 BEGIN IMMEDIATE，嵌套退化成保存点。
-      let startingDepth = connection.transactionDepth
-      let isOutermost = startingDepth == 0
-      try executeTransactionControlLocked(
-        connection.handle,
-        sql: isOutermost ? "BEGIN IMMEDIATE;" : "SAVEPOINT tieba_nested;"
-      )
-      connection.transactionDepth = startingDepth + 1
-      do {
-        let result = try body(connection.handle)
-        connection.transactionDepth = startingDepth
-        if isOutermost {
-          try executeTransactionControlLocked(connection.handle, sql: "COMMIT;")
-        } else {
-          try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
-        }
-        return result
-      } catch {
-        // body 抛错或 COMMIT/RELEASE 抛错：整批回滚，深度收敛回事务开始前。
-        connection.transactionDepth = startingDepth
-        do {
-          if isOutermost {
-            try executeTransactionControlLocked(connection.handle, sql: "ROLLBACK;")
-          } else {
-            try executeTransactionControlLocked(connection.handle, sql: "ROLLBACK TO tieba_nested;")
-            try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
-          }
-        } catch {
-          // 回滚自己失败 ⇒ 连接状态不可信：摘掉并关闭，下次访问重开干净连接。
-          // 原始错误照抛（与 rollback() 同款，不吞）。
-          table.removeValue(forKey: database)
-          Self.closeHandleLocked(connection.handle)
-        }
-        throw error
-      }
-    }
-  }
-
   /// 关闭连接（遗留库迁移读完就关，回收句柄）。
   func close(database: String) {
     connections.withLock { table in
@@ -1193,7 +669,7 @@ final class TiebaSQLite: Sendable {
 
   /// 打开一条新连接（WAL + schema 自愈）。**不碰连接表**：登记由调用方在
   /// Mutex 闭包内完成（见 public API 里的注释）。
-  private func openLocked(_ database: String) throws -> TiebaSQLiteConnection {
+  func openLocked(_ database: String) throws -> TiebaSQLiteConnection {
     let handle: OpaquePointer
     do {
       handle = try TiebaSQLiteCore.open(
@@ -1269,125 +745,5 @@ final class TiebaSQLite: Sendable {
         throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
       }
     }
-  }
-
-  // MARK: - SQLite 原语（调用方须已持有 lock）
-
-  /// 借一条可复用语句（连接语句缓存）；调用方用完必须 `prepared.recycle()`，
-  /// **不要**再 `sqlite3_finalize`——语句属缓存，finalize 会留下野指针。
-  private func prepareLocked(_ db: OpaquePointer, sql: String) throws -> TiebaCachedStatement {
-    guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
-      throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
-    }
-    return prepared
-  }
-
-  /// 关闭连接的唯一入口（本实例内）：先摘掉语句缓存并 finalize 全部语句，
-  /// 再关句柄。顺序不能反——语句句柄内嵌指向连接对象，连接先关就是
-  /// use-after-free；而 `sqlite3_close_v2` 遇到未 finalize 的语句不会报错，
-  /// 只是把关闭推迟、句柄继续存活（漏关也看不出来）。所有关闭路径都走这里。
-  private static func closeHandleLocked(_ db: OpaquePointer) {
-    TiebaStatementCaches.uninstall(for: db)
-    sqlite3_close_v2(db)
-  }
-
-  /// 事务控制语句（BEGIN/COMMIT/ROLLBACK/SAVEPOINT/RELEASE）走语句缓存：
-  /// 每个写事务都会执行，没必要每次重新做词法分析 + 编译；这些语句只返回
-  /// SQLITE_DONE、也不需要 bind，失败时把 sqlite3_errmsg 原样抛给调用方。
-  private func executeTransactionControlLocked(_ db: OpaquePointer, sql: String) throws {
-    guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else {
-      throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
-    }
-    defer { prepared.recycle() }
-    guard sqlite3_step(prepared.statement) == SQLITE_DONE else {
-      throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
-    }
-  }
-
-  /// 多语句串行执行（execAsync 语义：分号切分的整段脚本，丢弃结果行）。
-  /// withCString 保证游标指向的缓冲区在整个循环期间有效（sqlite3_prepare_v2
-  /// 会把游标推到下一条语句，不能用临时的 NSString.utf8String）。
-  private func execLocked(_ db: OpaquePointer, sql: String) throws {
-    try sql.withCString { cString in
-      var cursor: UnsafePointer<CChar>? = cString
-      while let current = cursor, current.pointee != 0 {
-        var statement: OpaquePointer?
-        let status = sqlite3_prepare_v2(db, current, -1, &statement, &cursor)
-        guard status == SQLITE_OK else {
-          if let statement { sqlite3_finalize(statement) }
-          throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
-        }
-        guard let statement else { continue }  // 空语句/注释：游标已前移
-        defer { sqlite3_finalize(statement) }
-        let step = sqlite3_step(statement)
-        guard step == SQLITE_DONE || step == SQLITE_ROW else {
-          throw TiebaSQLiteError.statementFailed(Self.errorMessage(db))
-        }
-      }
-    }
-  }
-
-  private func bindLocked(_ statement: OpaquePointer, values: [SQLiteBindValue]) {
-    for (offset, value) in values.enumerated() {
-      let index = Int32(offset + 1)
-      switch value {
-      case .null:
-        sqlite3_bind_null(statement, index)
-      case .text(let text):
-        TiebaSQLiteCore.bind(statement, index, text)
-      case .integer(let number):
-        sqlite3_bind_int64(statement, index, number)
-      case .double(let number):
-        sqlite3_bind_double(statement, index, number)
-      case .blob(let data):
-        data.withUnsafeBytes { raw in
-          _ = sqlite3_bind_blob(
-            statement,
-            index,
-            raw.baseAddress,
-            Int32(raw.count),
-            TiebaSQLiteCore.transient()
-          )
-        }
-      }
-    }
-  }
-
-  /// 一行 → 字典（列名 → SQLiteColumnValue，出锁时才装箱成 String / Double / NSNull）。
-  private static func rowDictionary(_ statement: OpaquePointer) -> [String: SQLiteColumnValue] {
-    var row: [String: SQLiteColumnValue] = [:]
-    for index in 0..<sqlite3_column_count(statement) {
-      guard let namePointer = sqlite3_column_name(statement, index) else { continue }
-      let name = String(cString: namePointer)
-      switch sqlite3_column_type(statement, index) {
-      case SQLITE_INTEGER, SQLITE_FLOAT:
-        row[name] = .real(sqlite3_column_double(statement, index))
-      case SQLITE_TEXT:
-        // column_bytes 而不是 cString：值里出现 NUL 时不被截断（core 内同款）。
-        // 旧实现里 columnString 返回 nil 会装箱成 NSNull，这里保持同一语义。
-        if let text = TiebaSQLiteCore.columnString(statement, index) {
-          row[name] = .text(text)
-        } else {
-          row[name] = .null
-        }
-      case SQLITE_BLOB:
-        let count = Int(sqlite3_column_bytes(statement, index))
-        if count == 0 {
-          row[name] = .blob(Data())
-        } else if let bytes = sqlite3_column_blob(statement, index) {
-          row[name] = .blob(Data(bytes: bytes, count: count))
-        } else {
-          row[name] = .null
-        }
-      default:
-        // BLOB / NULL：本仓无 blob 列，统一给 NSNull（null 语义）。
-        row[name] = .null
-      }
-    }
-    return row
-  }
-
-  private static func errorMessage(_ db: OpaquePointer) -> String {
-    TiebaSQLiteCore.errorMessage(db)
   }
 }

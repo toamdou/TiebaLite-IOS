@@ -1,7 +1,7 @@
 import ActivityKit
 import Foundation
 
-/// start 的完整载荷投影：模块侧 AsyncFunction 收到的是自由字典 [String: Any]
+/// start 的完整载荷投影：异步入口收到的是自由字典 [String: Any]
 /// （非 Sendable），而管理器在主 actor——跨域前先在调用队列把字典归一成值类型，
 /// 字典一个字段都不进主 actor（否则 Swift 6 判 sending 'state'）。
 struct TiebaLiveActivityPayload: Sendable {
@@ -22,7 +22,7 @@ struct TiebaLiveActivityAlert: Sendable {
   let body: String
 }
 
-/// Live Activity 结束时的撤除策略。原 JS 侧传 "immediate"/"default" 字符串，
+/// Live Activity 结束时的撤除策略。旧实现传 "immediate"/"default" 字符串，
 /// 字符串在类型上无处可查（写错的串静默落成 .default），这里封闭成枚举。
 enum TiebaLiveActivityDismissalPolicy: Sendable {
   /// 立刻从锁屏与通知中心撤掉（中断残留清理用）。

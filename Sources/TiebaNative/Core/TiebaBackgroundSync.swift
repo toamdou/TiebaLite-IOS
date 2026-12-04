@@ -48,7 +48,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
   func registerNotificationPoll(minutes: Double) throws {
     // BGTaskScheduler 仅真机可用：模拟器上访问即抛 "not available on this
     // platform"（每次启动红屏，2026-09-09 模拟器实测）。模拟器静默跳过——
-    // 后台调度本就是真机能力，JS 侧注册语义保持成功。
+    // 后台调度本就是真机能力，注册语义保持成功。
     #if targetEnvironment(simulator)
     return
     #endif
@@ -56,7 +56,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     let request = BGAppRefreshTaskRequest(identifier: Self.notificationTaskIdentifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: minutes * 60)
     // 如实上抛 + 日志化：系统只允许 ~10 个挂起 BGTask，超出时 submit 抛错，
-    // 旧实现 try? 吞掉后 JS 侧无声无息（后台提醒悄悄失效）。
+    // 旧实现吞掉错误后调用方无声无息（后台提醒悄悄失效）。
     // ⚠️ 保留 submit(_:)：async 替代 submitTaskRequest(_:) 是 iOS 27+（BGTaskScheduler.h:142-146），
     // 部署底线 26.0 必须走 26 可用的同步形；换 async 要连调用方一起 async，未做。
     do {
@@ -105,7 +105,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     // 模拟器守卫：同注册路径（BGTaskScheduler 真机专属，模拟器上访问即抛错）。
     #if !targetEnvironment(simulator)
     // 只取消本模块登记的两个 identifier：cancelAllTaskRequests() 会把其它子系统
-    // （expo-* 扩展等）登记的请求一并清掉，"清除全部数据"不该越界动它们。
+    // （旧扩展等）登记的请求一并清掉，"清除全部数据"不该越界动它们。
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.notificationTaskIdentifier)
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.autoSignTaskIdentifier)
     #endif
@@ -249,7 +249,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     do {
       try registerNotificationPoll(minutes: minutes)
     } catch {
-      // 吞掉会让"后台提醒失效"无声无息（旧实现 try? 的教训，见注册路径注释）。
+      // 吞掉会让"后台提醒失效"无声无息（旧实现吞错后的教训，见注册路径注释）。
       Self.log.error("reschedule notification poll failed: \(error.localizedDescription, privacy: .public)")
     }
   }

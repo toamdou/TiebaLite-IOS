@@ -1,6 +1,6 @@
-// 吧详情 / 吧规 / 吧务团队的原生数据访问（原 src/services/api/endpoints/forum.ts 的三个调用）。
-// proto 解码走生成类型（不经 protos.json 描述符注册表），Cookie 与公共参数从原生
-// 快照/KV 现读（与 JS buildCookieHeader / buildProtoCommonRequest 同值）。
+// 吧详情 / 吧规 / 吧务团队的数据访问。
+// proto 解码走生成类型（不经描述符注册表），Cookie 与公共参数从原生
+// 快照/KV 现读（与客户端身份参数同值）。
 import Foundation
 import SwiftProtobuf
 
@@ -232,7 +232,7 @@ enum TiebaForumAPI {
     return result
   }
 
-  // MARK: - 吧成员 / 等级排行（原 social.ts getMemberUsers/getRankUsers + forum.ts getMemberInfo）
+  // MARK: - 吧成员 / 等级排行
 
   /// 成员段数据：proto 会员信息为主；proto 为空/失败时由调用方落 web 兜底
   ///（getMemberUsers 的 HTML 解析产物没有 uid，点击不跳转）。
@@ -340,7 +340,7 @@ enum TiebaForumAPI {
     return parseMemberUsersHtml(html)
   }
 
-  /// 等级排行（/f/like/furank，HTML 解析；空页 = 到底，原 JS 同判据）。
+  /// 等级排行（/f/like/furank，HTML 解析；空页 = 到底）。
   static func rankUsers(forumName: String, pn: Int) async throws -> [TiebaForumRankUser] {
     let html = try await webGETText(
       path: "/f/like/furank",
@@ -375,7 +375,7 @@ enum TiebaForumAPI {
     return items
   }
 
-  /// 原 JS 正则 /drl_item_vip|bg_lv(\d+)|<td[^>]*>([^<]+)<\/td>/g 的逐匹配状态机
+  /// 逐匹配状态机（等价正则 /drl_item_vip|bg_lv(\d+)|<td[^>]*>([^<]+)<\/td>/g）
   ///（vip 标记看命中点前 40 个 UTF-16 单元，td 文本是待配对的用户名）。
   private static func parseRankUsersHtml(_ html: String) -> [TiebaForumRankUser] {
     let text = html as NSString
@@ -410,7 +410,7 @@ enum TiebaForumAPI {
 
   /// v12 proto：multipart（stoken + data 部件，无签名字段），解成生成类型。
   /// 非 private：TiebaSocialAPI 的 proto 通道（cmd=309692）复用同一条传输。
-  /// extraHeaders：逐请求附加头（frsPage 的 forum_name，原 JS buildProtoTransportParts 同形）。
+  /// extraHeaders：逐请求附加头（如 frsPage 的 forum_name）。
   static func protoPost<R: SwiftProtobuf.Message>(
     path: String,
     cmd: String,
@@ -537,7 +537,7 @@ enum TiebaForumAPI {
     throw TiebaForumAPIError.api(code: error.errorCode, message: error.errorMsg)
   }
 
-  // MARK: - 请求身份（与 JS buildProtoCommonRequest / buildCookieHeader 同值）
+  // MARK: - 请求身份（公共参数 / Cookie 头）
 
   private static let v12UserAgent =
     "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/135.0.0.0 Mobile Safari/537.36 tieba/12.64.1.1"
@@ -550,7 +550,7 @@ enum TiebaForumAPI {
   ///    thread_list，20.0 起归零）。
   /// 所以版本号按调用方给，不再是单一全局常量。HTTP UA 不参与门控。
   private static let clientVersion = "22.9.1.0"
-  /// frsPage 专用：被证实能拿到 thread_list 的版本（JS 期一路沿用的值）。
+  /// frsPage 专用：被证实能拿到 thread_list 的客户端版本（沿用历史取值）。
   static let forumListClientVersion = "12.64.1.1"
   private static let deviceModel = "SM-G9910"
 
@@ -604,7 +604,7 @@ enum TiebaForumAPI {
     return common
   }
 
-  /// 与 JS buildCookieHeader / buildProtoCommonRequest 同值；非 private 供
+  /// 公共参数 / Cookie 头；非 private 供
   /// TiebaSocialAPI 的签名 JSON 通道复用同一份身份参数。
   /// 复用静态 formatter：commonRequest 每请求都调，新建 DateFormatter 的
   /// locale/calendar 解析是热路径上的纯浪费。
@@ -635,7 +635,7 @@ enum TiebaForumAPI {
     return value
   }
 
-  /// JS 在启动时把 cuid 写进 KV（wappc_<毫秒>_<随机>）；读不到时按同一形态生成
+  /// cuid 由客户端生成后写进 KV（wappc_<毫秒>_<随机>）；读不到时按同一形态生成
   /// 并缓存，避免每次请求换一个指纹。非 private：TiebaSocialAPI 复用。
   static func cuidValue() -> String {
     identityLock.lock()
@@ -671,13 +671,13 @@ enum TiebaForumAPI {
 extension TiebaForumAPI {
   /// 吧页列表一页的强类型解码（perf.txt「上游列表 6 段式 JSON 解码」）。
   ///
-  /// 旧链路：`FrsPageResponse` → `jsonUTF8Bytes()`（整包序列化）→ `JSONSerialization`
-  /// （整包反序列化）→ 描述符递归归一化（`TiebaProtoRegistry` 每字段加锁）→ JS 形状
-  /// 字典 → `TiebaViewModelMapper.mapProtoThread` 再逐条 bridge。每页 45/90 条线程都
+  /// 旧实现：`FrsPageResponse` → `jsonUTF8Bytes()`（整包序列化）→ `JSONSerialization`
+  /// （整包反序列化）→ 描述符递归归一化（`TiebaProtoRegistry` 每字段加锁）→ 无类型
+  /// 字典 → `TiebaViewModelMapper.mapProtoThread` 再逐条转换。每页 45/90 条线程都
   /// 要付一次整包 JSON 编解码 + 反射。这里直接遍历生成类型构造行字典，只保留
   /// ListKit 需要的 `[String: Any]` 行协议，不再经过 JSON/反射/Mapper。
   ///
-  /// 返回值键与 `TiebaViewModelMapper.mapResponse(mapper: "frsPage")` 完全一致
+  /// 返回值键与 frsPage 行契约完全一致
   /// （threads / hasMore / forum / rawIsLike / rawUserLevel / goodClassify /
   /// navTabInfo），调用方无需感知映射层已换成强类型直解。
   static func decodeFrsPageList(
@@ -697,7 +697,7 @@ extension TiebaForumAPI {
         message: response.error.errorMsg
       )
     }
-    // 空 data 与 JS `if (!data) throw` 同语义。
+    // 空 data 即无效响应（服务端未下发业务体）。
     guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
     let payload = response.data
     let forum: Tieba_FrsPage_ForumInfo? = payload.hasForum ? payload.forum : nil
@@ -712,7 +712,7 @@ extension TiebaForumAPI {
     var threads: [[String: Any]] = []
     threads.reserveCapacity(payload.threadList.count)
     for thread in payload.threadList {
-      // 广告/直播卡（ala_info）剔除，与 JS `!t.isAd` 过滤同语义。
+      // 广告/直播卡（ala_info）剔除。
       guard !thread.hasAlaInfo else { continue }
       threads.append(threadRow(thread, forum: forum, forumName: forumName, userMap: userMap))
     }
@@ -731,7 +731,7 @@ extension TiebaForumAPI {
     if let forum, page == 1 {
       out["forum"] = forumDetail(forum, anti: payload.hasAnti ? payload.anti : nil, forumName: forumName)
       // rawIsLike / rawUserLevel 只用于「服务端没给关注态/等级」时读关注缓存兜底；
-      // proto3 的 0 等同字段缺失（旧 JSON 链路里 0 会被省略），所以 0 不产出。
+      // proto3 的 0 等同字段缺失（旧的整包 JSON 中转里 0 会被省略），所以 0 不产出。
       if forum.isLike != 0 { out["rawIsLike"] = forum.isLike == 1 }
       if forum.userLevel != 0 { out["rawUserLevel"] = NSNumber(value: forum.userLevel) }
     } else {
@@ -746,7 +746,7 @@ extension TiebaForumAPI {
     return out
   }
 
-  /// 吧名片数据（仅 page==1 且服务端下发 forum 时产出；键与 mapFrsPageData 一致）。
+  /// 吧名片数据（仅 page==1 且服务端下发 forum 时产出；键与该行契约一致）。
   private static func forumDetail(
     _ forum: Tieba_FrsPage_ForumInfo,
     anti: Tieba_Anti?,
@@ -771,7 +771,7 @@ extension TiebaForumAPI {
         "isSignIn": user.isSignIn == 1,
         "contSignNum": NSNumber(value: user.contSignNum),
         "userSignRank": NSNumber(value: user.userSignRank),
-        // 生成类型无 sign_bonus_point 字段：旧链路也只会读到 0，保持一致。
+        // 生成类型无 sign_bonus_point 字段：旧实现也只会读到 0，保持一致。
         "signBonusPoint": NSNumber(value: 0),
       ] as [String: Any]
     }
@@ -820,7 +820,7 @@ extension TiebaForumAPI {
     } else {
       out["forumId"] = ""
     }
-    // 与旧 mapProtoThread 的 coalesce(rd.forumName, fname, 请求 kw) 顺序一致：
+    // 与 mapProtoThread 的吧名兜底顺序一致：
     // 帖子自带的吧名优先，其次页头吧名，最后回退请求参数。
     if !thread.forumName.isEmpty {
       out["forumName"] = thread.forumName
@@ -858,7 +858,7 @@ extension TiebaForumAPI {
     out["createTime"] = millis(Double(thread.createTime))
     out["isTop"] = thread.isTop == 1
     out["isGood"] = thread.isGood == 1
-    // ThreadInfo 无 isVideo 字段；旧 JSON 链路同样只能从 videoInfo 判定。
+    // ThreadInfo 无 isVideo 字段；旧的整包 JSON 中转同样只能从 videoInfo 判定。
     out["isVideo"] = thread.hasVideoInfo
     let mediaList = mediaRows(thread.media)
     out["mediaList"] = mediaList
@@ -875,7 +875,7 @@ extension TiebaForumAPI {
     out["isShareThread"] = thread.isShareThread == 1
     if thread.hasOriginThreadInfo {
       let origin = thread.originThreadInfo
-      // content 保持旧链路的数组形状（[PbContent] → 字典数组），引用卡解析逻辑不变。
+      // content 保持旧实现的数组形状（[PbContent] → 字典数组），引用卡解析逻辑不变。
       let content: [[String: Any]] = origin.content.map { segment in
         [
           "type": NSNumber(value: segment.type),
@@ -899,7 +899,7 @@ extension TiebaForumAPI {
     var rows: [[String: Any]] = []
     rows.reserveCapacity(medias.count)
     for media in medias {
-      // proto Media.type 是 int32（JSON 里是数字），旧链路 `type == "video"` 永不命中。
+      // proto Media.type 是 int32（JSON 里是数字），历史实现 `type == "video"` 永不命中。
       let src = httpsURL(firstNonEmpty(media.bigPic, media.srcPic, media.originPic))
       guard !src.isEmpty else { continue }
       var row: [String: Any] = ["type": "image", "src": src]
@@ -918,7 +918,7 @@ extension TiebaForumAPI {
     return rows
   }
 
-  /// 旧链路 toHttpsImgUrl 的等价实现（只改 http:// 与 // 前缀）。
+  /// 旧实现图片地址升级的等价实现（只改 http:// 与 // 前缀）。
   private static func httpsURL(_ value: String) -> String {
     if value.hasPrefix("http://") {
       return "https://" + value.dropFirst("http://".count)
@@ -929,7 +929,7 @@ extension TiebaForumAPI {
     return value
   }
 
-  /// 旧链路 toMillis：毫秒级时间戳原样，秒级 *1000。
+  /// 旧实现时间戳换算：毫秒级时间戳原样，秒级 *1000。
   private static func millis(_ value: Double) -> NSNumber {
     guard value.isFinite, value > 0 else { return NSNumber(value: 0) }
     return NSNumber(value: value >= 100_000_000_000 ? value : value * 1000)

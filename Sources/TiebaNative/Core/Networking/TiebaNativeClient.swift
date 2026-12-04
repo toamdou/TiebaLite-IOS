@@ -50,12 +50,11 @@ enum TiebaSigner {
     return md5Hex(raw + secret).lowercased()
   }
 
-  /// 参数签名：与前台 src/services/api/sign.ts 的 signParams 逐字节一致——
-  /// **无分隔符**拼接（key1=value1key2=value2…）。2026-08-27 JS 侧已修
-  /// （join('&') 与服务端不符恒错，登录 110001 根因；Python 参考实现对照
-  /// 验证）；原生此函数当时漏修，导致后台 BGTask（c/s/msg 通知轮询、
-  /// c/c/forum/msign 自动签到）全部带错签名：服务端 HTTP 200 + error_code
-  /// 静默拒绝、无日志（2026-08-31 核实修复）。
+  /// 参数签名：按 key 升序无分隔符拼接（key1=value1key2=value2…）后做 md5。
+  /// 历史上这里曾误用 "&" 分隔（与服务端不符恒错，登录 110001 的根因；
+  /// 已用参考实现对照验证）；原生实现曾漏修同一处，导致后台 BGTask
+  /// （c/s/msg 通知轮询、c/c/forum/msign 自动签到）全部带错签名：
+  /// 服务端 HTTP 200 + error_code 静默拒绝、无日志（2026-08-31 核实修复）。
   static func signParams(_ params: [String: String], secret: String = secret) -> String {
     let sorted = params.sorted { $0.key < $1.key }
     let raw = sorted.map { "\($0.key)=\($0.value)" }.joined()
@@ -174,8 +173,8 @@ final class TiebaNativeClient: Sendable {
     request.timeoutInterval = timeout
     request.httpBody = body
     request.setValue("multipart/form-data; boundary=\(TiebaSigner.boundary)", forHTTPHeaderField: "Content-Type")
-    // URLSession transparently decompresses gzip responses when advertised.
-    // Headers passed in from JS may override this (e.g. "gzip, deflate").
+    // URLSession 在请求声明 Accept-Encoding 时透明解压 gzip 响应。
+    // 调用方传入的头可能覆盖默认值（例如 "gzip, deflate"）。
     apply(headers, to: &request)
     return try await TiebaHttpClient.shared.sendData(request)
   }

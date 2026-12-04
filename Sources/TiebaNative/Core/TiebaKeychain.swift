@@ -1,25 +1,25 @@
-// TiebaKeychain —— Keychain 单值存取（替代 expo-secure-store）
+// TiebaKeychain —— Keychain 单值存取（替代旧实现的安全存储）
 //
-// ⚠️ 这个文件的键路径必须与 expo-secure-store **逐字节兼容**：消费方
-// （AuthSecureStorage 的 BDUSS/STOKEN/COOKIE/tbs/zid）在旧包里写的都是这个
+// ⚠️ 这个文件的键路径必须与旧实现 **逐字节兼容**：消费方
+// （旧安全凭据存储的 BDUSS/STOKEN/COOKIE/tbs/zid）在旧实现里写的都是这个
 // 布局，改成"更干净"的 service/account 组合 = 全量凭据失联 = 用户被登出。
-// 逐项对照 expo-secure-store/ios/SecureStoreModule.swift（2026-09-13 核对）：
+// 逐项对照旧实现的安全存储模块（2026-09-13 核对）：
 //   - kSecClass = kSecClassGenericPassword；
-//   - kSecAttrService = options.keychainService ?? "app"，且**按认证需求加后缀**：
-//     set/get(requireAuthentication: false) → "app:no-auth"、true → "app:auth"、
-//     不带参（legacy）→ "app"。本仓从不传 requireAuthentication，全部走
-//     "app:no-auth"；读按 no-auth → auth → legacy 顺序回退（兼容旧包历史上
+//   - kSecAttrService = 传入的 service 名 ?? "app"，且**按认证需求加后缀**：
+//     认证需求 false → "app:no-auth"、true → "app:auth"、
+//     不带参（legacy）→ "app"。本仓从不传认证需求参数，全部走
+//     "app:no-auth"；读按 no-auth → auth → legacy 顺序回退（兼容旧实现历史上
 //     可能写过的另外两个 service）；
 //   - kSecAttrAccount 与 kSecAttrGeneric = key 的 UTF-8 字节（Data，不是 String）；
 //   - kSecAttrAccessible = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-//     （AuthSecureStorage 的 SECURE_STORE_OPTIONS 唯一取值）。它决定两件事：
+//     （旧安全凭据存储的安全级别选项唯一取值）。它决定两件事：
 //     锁屏后仍可读（后台任务要读凭据）、不随 iCloud/换机备份迁移——用户重装
 //     同机时条目仍在（ThisDeviceOnly 只管备份迁移，不管 App 卸载）；
 //   - 写 = SecItemAdd，errSecDuplicateItem → SecItemUpdate（同 service）；
-//   - 删 = 三个 service 变体全删（含 legacy），错误忽略（旧包 delete 不抛）。
-//   - key 校验：trim 后为空 → 抛（旧包 InvalidKeyException）。
+//   - 删 = 三个 service 变体全删（含 legacy），错误忽略（旧实现删除不抛）。
+//   - key 校验：trim 后为空 → 抛（旧实现的非法键错误）。
 //
-// 不搬 expo 的 `requireAuthentication` / `authenticationPrompt`（kSecAttrAccessControl、
+// 不搬旧实现的认证需求 / 认证提示参数（kSecAttrAccessControl、
 // 每次读弹面容）：全仓零调用，且会让"后台任务读凭据"失效——不是本仓要的语义。
 import Foundation
 import Security
@@ -39,7 +39,7 @@ enum TiebaKeychainError: LocalizedError {
 }
 
 enum TiebaKeychain {
-  /// expo 的默认 service 与三种变体（见文件头）。
+  /// 旧实现的默认 service 与三种变体（见文件头）。
   private static let baseService = "app"
   private static let noAuthService = "app:no-auth"
   private static let authService = "app:auth"
@@ -65,7 +65,7 @@ enum TiebaKeychain {
 
   private static let cache = TiebaMutex(CacheState())
 
-  /// 读一个键；不存在 → nil。读序 no-auth → auth → legacy（兼容旧包写入面）。
+  /// 读一个键；不存在 → nil。读序 no-auth → auth → legacy（兼容旧实现写入面）。
   static func get(key: String) -> String? {
     let trimmed = key.trimmingCharacters(in: .whitespaces)
     guard !trimmed.isEmpty else { return nil }
@@ -106,7 +106,7 @@ enum TiebaKeychain {
     let query = baseQuery(service: noAuthService, key: key)
     var addQuery = query
     addQuery[kSecValueData as String] = valueData
-    // 可访问性档位（本仓唯一使用、也是旧包唯一写入的一档）直接内联 SDK 常量：
+    // 可访问性档位（本仓唯一使用、也是旧实现唯一写入的一档）直接内联 SDK 常量：
     // 它是只读的 C 全局 let，在 nonisolated 上下文读取是安全的；反过来存成
     // static let 会因为 CFString 非 Sendable 报错——所以这里既不需要
     // nonisolated(unsafe)，也不需要多一个存储属性。
@@ -130,7 +130,7 @@ enum TiebaKeychain {
     }
   }
 
-  /// 删一个键（三个 service 变体都删；不存在是 no-op，不抛——与旧包 delete 同）。
+  /// 删一个键（三个 service 变体都删；不存在是 no-op，不抛——与旧实现的删除行为相同）。
   /// 缓存同步记成未命中：删除是本进程的权威动作，之后再读不必再问 Security。
   static func delete(key: String) {
     let trimmed = key.trimmingCharacters(in: .whitespaces)

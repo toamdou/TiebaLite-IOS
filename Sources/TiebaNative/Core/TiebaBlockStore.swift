@@ -3,9 +3,9 @@ import os
 
 private let blockLog = Logger(subsystem: "com.tiebalite.app", category: "block-store")
 
-/// 本地屏蔽项（原 src/utils/BlockManager.ts 的落盘格式：统一 SQLite kv 表的
+/// 本地屏蔽项（沿用旧实现的落盘格式：统一 SQLite kv 表的
 /// 逐项键 `@tiebalite:blocked_word:<id>` / `@tiebalite:blocked_user:<uid>`，
-/// 值为 JSON；旧版数组键在读取时一次性迁移，与 JS readBlockedItems 同语义）。
+/// 值为 JSON；旧版数组键在读取时一次性迁移，与旧实现的屏蔽项读取逻辑同语义）。
 struct TiebaBlockedWord: Codable, Equatable {
   var id: String
   var keyword: String

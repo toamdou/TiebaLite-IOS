@@ -1,11 +1,11 @@
-// 原生会话层：替 JS 的 authStore / AuthService / AuthSQLiteStorage / AuthSecureStorage
-// 的登录态面（login / logout / 切号 / 删号 / tbs 续期 / 账号列表）。
+// 原生会话层：替旧实现的状态层 / 认证服务 / SQLite 凭据存储 /
+// 安全凭据存储的登录态面（login / logout / 切号 / 删号 / tbs 续期 / 账号列表）。
 //
-// ⚠️ 落盘必须与 JS 逐字节兼容（否则已登录用户会"掉登录"）：
+// ⚠️ 落盘必须与旧实现逐字节兼容（否则已登录用户会"掉登录"）：
 //   - Keychain：tiebalite.account.<uid>.{bduss,stoken,cookie,tbs,zid} 与
 //     tiebalite.active.{bduss,stoken,cookie,tbs,zid}（TiebaKeychain 的键布局）；
 //   - KV（SQLite）：@tiebalite:{active_id,account_list,account:<uid>,current_meta}，
-//     账号 JSON 与 JS redact(account) 同形（无凭据字段）。
+//     账号 JSON 与旧实现脱敏后的账号对象同形（无凭据字段）。
 import Foundation
 import os
 
@@ -55,7 +55,7 @@ enum TiebaSessionError: LocalizedError {
 }
 
 enum TiebaSession {
-  /// 登录态变化（登录/切号/登出/删号）。原生消费方可观察；JS 侧内存态不随之更新。
+  /// 登录态变化（登录/切号/登出/删号）。原生消费方可观察；旧实现的内存态不随之更新。
   static let didChangeNotification = Notification.Name("TiebaSessionDidChange")
 
   private static let activeIdKey = "@tiebalite:active_id"
@@ -82,7 +82,7 @@ enum TiebaSession {
   /// 自动失效重读，避免缓存给出过期 uid。
   private static let activeUidCache = TiebaMutex<ActiveUidCacheEntry?>(nil)
 
-  /// 活跃账号 uid：KV 的 active_id 优先，缺失回落后台快照（JS 同判据）。
+  /// 活跃账号 uid：KV 的 active_id 优先，缺失回落后台快照（旧实现同判据）。
   static var activeUid: String {
     let snapshotUid = TiebaBackgroundSnapshot.shared.uid
     if let cached = activeUidCache.withLock({ $0 }), cached.snapshotUid == snapshotUid {
@@ -101,7 +101,7 @@ enum TiebaSession {
 
   // MARK: - 账号读取
 
-  /// 账号列表（KV 元数据，无凭据字段；顺序即 JS account_list 的顺序）。
+  /// 账号列表（KV 元数据，无凭据字段；顺序即旧实现账号列表键的顺序）。
   static func accounts() -> [TiebaAccount] {
     guard let raw = TiebaKvStore.shared.get(key: accountListKey),
       let list = TiebaJSON.list(from: raw)
@@ -223,7 +223,7 @@ enum TiebaSession {
     }
   }
 
-  // MARK: - 激活序列（JS activateAccount 的原生等价）
+  // MARK: - 激活序列（旧实现激活账号流程的原生等价）
 
   /// 登录/切号单点入口：Cookie 先行（可失败则中止且零持久化副作用），
   /// 再写 Keychain + KV、原生后台快照、冷启动档案缓存。
@@ -322,7 +322,7 @@ enum TiebaSession {
     TiebaBackgroundSnapshot.shared.updateTbs(tbs)
   }
 
-  // MARK: - 登录 wire（对齐 aiotieba /c/s/login；原 JS fetchAccountLogin）
+  // MARK: - 登录 wire（对齐 aiotieba /c/s/login；原登录接口）
 
   /// 用 BDUSS 换取账号信息（uid/name/portrait + anti.tbs）。
   static func fetchLoginAccount(bduss: String) async throws -> TiebaAccount {
@@ -408,7 +408,7 @@ enum TiebaSession {
     return account
   }
 
-  // MARK: - 持久化（JS saveAccountSync / deleteAccountSync 同形）
+  // MARK: - 持久化（旧实现保存 / 删除账号的落盘形态一致）
 
   /// 凭据 + 元数据全量落盘。任何一步失败都抛出 → activate 整体失败（111）。
   ///
@@ -510,7 +510,7 @@ enum TiebaSession {
     if let existing, let text = TiebaJSON.stringify(existing.filter { TiebaJSON.string($0, "uid") != uid }) {
       writes.append((accountListKey, text))
     }
-    // 删的是当前账号：活跃凭据与 current_meta 一并清（JS clearAllAuthSync）。
+    // 删的是当前账号：活跃凭据与 current_meta 一并清（旧实现清空全部登录态）。
     let isActive = (TiebaKvStore.shared.get(key: activeIdKey) ?? "") == uid
     if isActive {
       writes.append((activeIdKey, nil))
@@ -534,7 +534,7 @@ enum TiebaSession {
 
   // MARK: - Cookie / 快照
 
-  /// Cookie 同步（JS setNativeCookies 同形：只写 Foundation 存储；WK 存储在
+  /// Cookie 同步（旧实现写入原生 cookie 的行为相同：只写 Foundation 存储；WK 存储在
   /// 打开 WebView 前由该页自己灌——见 TiebaWebViewController.load）。
   private static func syncCookies(_ account: TiebaAccount) async throws {
     var entries: [String: String] = [:]
@@ -563,7 +563,7 @@ enum TiebaSession {
 
   private static func saveSnapshot(_ account: TiebaAccount) {
     let snapshot = TiebaBackgroundSnapshot.shared
-    // 冷启动未 load 时先取回持久化的 clientId（JS syncBackgroundSnapshot 的 payload 同键）。
+    // 冷启动未 load 时先取回持久化的 clientId（旧实现后台快照的载荷同键）。
     if snapshot.bduss.isEmpty { snapshot.load() }
     // [B6] 一次锁内整体替换 + 整份落盘：原实现逐字段赋值（每个 setter 各拿一次锁），
     // 并发读方（BGTask / 请求参数组装）可能看到「新 BDUSS + 旧 uid」的半新半旧快照。

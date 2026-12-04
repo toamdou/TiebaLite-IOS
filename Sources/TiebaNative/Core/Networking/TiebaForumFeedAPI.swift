@@ -1,10 +1,9 @@
-// 吧页数据（原 src/stores/forumStore.ts 的数据段 + src/services/api/endpoints/forum.ts
-// 的 likeForum / unfavolike / sign）。frsPage 走 v12 proto，解码后交给既有
-// TiebaViewModelMapper 的 frsPage 纯投影（行字典 = mapProtoThread，与信息流卡片同一契约）；
-// 关注/签到走签名 JSON 表单通道（TiebaNativeClient.postForm，与 JS apiPost 同参数）。
+// 吧页数据（吧信息 / 帖子列表 / 关注 / 签到）。frsPage 走 v12 proto，解码后
+// 逐条构造成行字典（TiebaViewModelMapper.mapProtoThread，与信息流卡片同一契约）；
+// 关注/签到走签名 JSON 表单通道（TiebaNativeClient.postForm）。
 import Foundation
 
-/// 吧名片数据（mapFrsPageData 的 forum 字典 → 类型化）。
+/// 吧名片数据（forum 字典 → 类型化）。
 struct TiebaForumCard {
   var forumId = ""
   var name = ""
@@ -207,7 +206,7 @@ enum TiebaForumFeedAPI {
       request.kw = encodedKw
       request.pn = Int32(page)
       // rn = 服务端**最多**返回多少楼；rnNeed = 至少需要多少（官方客户端 90/30，
-      // JS 也是逐字照搬）。首屏只需要铺满一屏（~6 条）+ 一段滚动缓冲，90 对首屏
+      // 沿用同一组取值）。首屏只需要铺满一屏（~6 条）+ 一段滚动缓冲，90 对首屏
       // 是纯浪费（多传输 + 多解码，弱网下直接反映在"进吧要等"）——所以第 1 页
       // 砍到 45，翻页仍是 90（深度滚动不多发请求）。
       // rnNeed 不动：响应缺 page 字段时 hasMore 的兜底判据是 threads.count >= 20，
@@ -243,7 +242,7 @@ enum TiebaForumFeedAPI {
     let started = DispatchTime.now().uptimeNanoseconds
     let box = try await Task.detached(priority: .userInitiated) { () throws -> PageCacheBox in
       // 热路径：生成类型直解（不再 jsonUTF8Bytes → JSONSerialization → 反射归一化 → Mapper）。
-      // 行协议不变，仍是 [String: Any] 交给 ListKit；返回结构对齐旧 mapResponse。
+      // 行协议不变，仍是 [String: Any] 交给 ListKit；返回结构对齐旧语义。
       let mapped = try TiebaForumAPI.decodeFrsPageList(
         data: data,
         page: page,
@@ -327,7 +326,7 @@ enum TiebaForumFeedAPI {
       fields: fields,
       requestId: "native-forum-sign"
     )
-    // 顶层 1101（今日已签到）在原 JS 里被响应拦截器抛成 TiebaApiError(code 1101)，
+    // 顶层 1101（今日已签到）历史上被统一错误层抛出（TiebaApiError code 1101），
     // 页面按"已签到"消费——这里等价归一为 SignResult（isSuccess=false + errorCode=1101）。
     let topError = TiebaViewModelMapper.getTiebaError(body)
     if let topError, Int(topError.code) == 1101 {
@@ -342,7 +341,7 @@ enum TiebaForumFeedAPI {
     if let topError { throw topError }
     let raw = body["data"] as? [String: Any] ?? [:]
     let parsed = signFields(in: raw)
-    // 内层 error_code 由 getTiebaError 判定（isSuccess = 无错误，与 JS 同式）。
+    // 内层 error_code 由 getTiebaError 判定（isSuccess = 无错误）。
     let innerError = TiebaViewModelMapper.getTiebaError(raw)
     return TiebaForumSignResult(
       isSuccess: innerError == nil,
@@ -352,7 +351,7 @@ enum TiebaForumFeedAPI {
     )
   }
 
-  /// `raw.exp ?? user_info.sign_bonus_point`（JS 双读，否则"经验+0"）。
+  /// `raw.exp ?? user_info.sign_bonus_point`（双键兜底，否则"经验+0"）。
   private static func signFields(in raw: [String: Any]) -> (exp: Int, errorMessage: String) {
     let userInfo = (raw["user_info"] ?? raw["userInfo"]) as? [String: Any] ?? [:]
     let exp = TiebaSimpleRowParser.double(raw["exp"])
@@ -362,9 +361,9 @@ enum TiebaForumFeedAPI {
     return (Int(exp), message)
   }
 
-  // MARK: - 已关注吧缓存兜底（forumStore.mergeFollowedForumFallback 同规则）
+  // MARK: - 已关注吧缓存兜底
 
-  /// JS forumFollowed 把关注列表写进同一 KV 表（followed_forums_cache_v1，TTL 24h）。
+  /// 关注列表写进同一 KV 表（followed_forums_cache_v1，TTL 24h）。
   /// 只补服务端没下发的字段：is_like 缺失 → 视为已关注；等级缺失 → 补等级；
   /// 签到态取并集。绝不覆盖服务端明确给出的 0。
   private static func applyFollowedCacheFallback(
@@ -427,7 +426,7 @@ enum TiebaForumFeedAPI {
     return card
   }
 
-  /// 签名 JSON 表单（与 JS apiPost 的 common params + sign 同形）。
+  /// 签名 JSON 表单（common params + sign）。
   private static func postForm(
     path: String,
     fields: [String: String],
@@ -443,7 +442,7 @@ enum TiebaForumFeedAPI {
     )
   }
 
-  /// encodeURIComponent 等价集合（unreserved + JS 不转义的 `!*'()`）。
+  /// URL 编码等价集合（unreserved + 不转义的 `!*'()`）。
   private static func urlEncoded(_ value: String) -> String {
     let allowed = CharacterSet(
       charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"

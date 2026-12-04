@@ -3,7 +3,7 @@ import UIKit
 import UserNotifications
 import os
 
-/// 前台消息轮询（原 src/services/NotificationPoller.ts 的原生等价物）。
+/// 前台消息轮询（旧实现轮询器的原生等价物）。
 ///
 /// 工作体直接复用 TiebaBackgroundSync.performNotificationSync()——与
 /// BGAppRefreshTask 走同一份逻辑、同一份 uid 基线，这里只补「回前台触发一次」
@@ -45,7 +45,7 @@ final class TiebaForegroundNotifier {
   private func syncBackgroundRegistration() {
     guard TiebaSession.isLoggedIn else {
       TiebaBackgroundSync.shared.cancelNotificationSync()
-      // 原 JS clearNotificationBaseline(previousUid)：清基线，重新登录后
+      // 旧实现的 clearNotificationBaseline(previousUid)：清基线，重新登录后
       // 登出期间的增量才会再提醒一次（同 uid 再登录时基线不会残留）。
       if !lastKnownUid.isEmpty {
         TiebaBackgroundSync.shared.clearNotificationCounts(uid: lastKnownUid)
@@ -92,7 +92,7 @@ final class TiebaForegroundNotifier {
     }
   }
 
-  /// 未读数 → 消息 tab 角标（原 JS 由 notificationStore 订阅下发；原生侧
+  /// 未读数 → 消息 tab 角标（旧实现由 notificationStore 订阅下发；原生侧
   /// 消息页自己的 markSeen 也写同一处）。
   private func refreshTabBadge() {
     let uid = TiebaBackgroundSnapshot.shared.uid

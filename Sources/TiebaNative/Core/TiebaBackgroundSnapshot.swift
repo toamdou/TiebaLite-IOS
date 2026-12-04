@@ -2,7 +2,7 @@ import Foundation
 import Security
 import os
 
-/// 后台快照（BDUSS/STOKEN/签到目标等）：JS 桥线程写入、BGTask 与请求组装线程
+/// 后台快照（BDUSS/STOKEN/签到目标等）：任意调用线程写入、BGTask 与请求组装线程
 /// 读取，按设计跨线程。
 ///
 /// 2026-09-12（并发审查）：此前字段是裸 `var`，读方可能读到写了一半的字段组合
@@ -102,7 +102,7 @@ final class TiebaBackgroundSnapshot: Sendable {
 
   /// 把当前内存快照写回 Keychain。给"只改了字段"的调用方用
   /// （如 TiebaFollowedForums 刷新关注列表后同步 forumIds/forumNames
-  /// ——后台自动签到按它工作；原 JS setBackgroundForums→syncBackgroundSnapshot）。
+  /// ——后台自动签到按它工作；由旧的设置页入口同步进快照）。
   func persist() {
     persistLock.withLock { _ in
       writeCurrentSnapshotLocked()

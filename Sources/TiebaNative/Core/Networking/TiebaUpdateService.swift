@@ -1,41 +1,38 @@
-// TiebaUpdateService —— 「检查更新」的原生实现（原 src/services/update/releaseService.ts
-// + src/stores/updateStore.ts 的页面侧子集）
+// TiebaUpdateService —— 「检查更新」的实现（数据源：GitHub Releases）
 //
 // 数据源：GitHub Releases 的 latest API（唯一来源）。限流/网络失败直接抛错，
 // 不做 atom feed 兜底（2026-09-13 审查：手写 XML/正则/HTML 反转义的降级链与
-// "拒绝一切兜底"冲突，已删）。地址是本应用的 toamdou/TiebaLite-IOS ——
-// 与本应用（RN-Swift）的仓库不同名，是既有事实，不要改。
+// "拒绝一切兜底"冲突，已删）。仓库地址是 toamdou/TiebaLite-IOS ——
+// 与本应用仓库不同名，是既有事实，不要改。
 //
-// 安全约束（发请求前一律校验，与 JS assertAllowedReleaseUrl 同义）：
+// 安全约束（发请求前一律校验）：
 // 只允许 https；host 必须命中白名单（GitHub）——白名单之外的 host 一律拒绝
 // （内网/本机地址天然不在白名单，不再单独识别）。错误文案逐字保留
 // （会出现在"检查失败：…"里）。
 //
-// 与 JS 的差异（本文件刻意保留的取舍）：
-//   - 网络失败文案：JS 走 RN fetch，抛的是 "Network request failed"；这里把
-//     URLError 也归一成同一句（用户可见文案不变），其余错误用原样描述。
-//   - JSON 解析失败：JS 的 SyntaxError 细节（"JSON Parse error: …"）不复刻，
-//     统一 "JSON Parse error"（GitHub 返回非 JSON 才会出现，属罕见路径）。
-//   - 版本号来源：JS 是 TiebaPlatform.appVersion() || APP_VERSION（常量）；
-//     这里直接读 Info.plist 的 CFBundleShortVersionString（同一字段，
-//     与旧的 TiebaSystemUI.TiebaAppInfo 同源；后者已在本轮零调用方清理中删除，
+// 刻意保留的取舍：
+//   - 网络失败文案统一 "Network request failed"（URLError 也归一成同一句，
+//     用户可见文案不变），其余错误用原样描述。
+//   - JSON 解析失败统一 "JSON Parse error"（GitHub 返回非 JSON 才会出现，
+//     属罕见路径）。
+//   - 版本号来源直接读 Info.plist 的 CFBundleShortVersionString（与旧的
+//     TiebaSystemUI.TiebaAppInfo 同源；后者已在本轮零调用方清理中删除，
 //     全仓只剩这一处版本读取），空串回落 "1.0.0"。
 //     ⚠️ 刻意不抽公共 helper：本文件要保持"可裸 swiftc 单测"的零依赖。
 //
 // 线程：TiebaReleaseAPI 全是 nonisolated（网络与解析在协作线程池）；
-// TiebaUpdateService 是 @MainActor 的页面状态容器（原 zustand updateStore 的
-// 页面侧状态：status / release / hasUpdate / currentVersion / error）。
+// TiebaUpdateService 是 @MainActor 的页面状态容器
+//（status / release / hasUpdate / currentVersion / error）。
 import Foundation
 
-/// 跨桥/网络错误的统一载体：errorDescription 即界面展示文案（与 JS 侧
-/// `e instanceof Error ? e.message` 同义）。
+/// 网络/解析错误的统一载体：errorDescription 即界面展示文案。
 struct TiebaUpdateError: LocalizedError {
   let message: String
 
   var errorDescription: String? { message }
 }
 
-/// 最新 Release（原 releaseService 的 ReleaseInfo，字段一一对应）。
+/// 最新 Release（字段与服务端 JSON 一一对应）。
 struct TiebaReleaseInfo: Sendable {
   /// tag 去掉前缀 v 的版本号
   var version: String
@@ -49,7 +46,7 @@ struct TiebaReleaseInfo: Sendable {
   var prerelease: Bool
 }
 
-/// 页面状态（原 updateStore 的 status 联合类型）。
+/// 页面状态（检查流程四态）。
 enum TiebaUpdateStatus: String, Sendable {
   case idle
   case checking
@@ -67,13 +64,13 @@ enum TiebaReleaseAPI {
   static let releasesPage = "https://github.com/toamdou/TiebaLite-IOS/releases"
 
   private static let allowedHosts: Set<String> = ["api.github.com", "github.com", "www.github.com"]
-  /// APP_VERSION（src/constants/app.ts）同值：读不到构建版本时的回落常量。
+  /// 读不到构建版本时的回落常量。
   private static let fallbackAppVersion = "1.0.0"
 
   // MARK: 版本号
 
   /// 当前应用版本（Info.plist CFBundleShortVersionString → CFBundleVersion →
-  /// 常量），去掉前缀 v——与 JS currentAppVersion() 同一条链。
+  /// 常量），去掉前缀 v。
   static func currentVersion() -> String {
     let info = Bundle.main.infoDictionary
     var raw = (info?["CFBundleShortVersionString"] as? String) ?? ""
@@ -99,7 +96,7 @@ enum TiebaReleaseAPI {
     return String(value.dropFirst())
   }
 
-  /// JS `v.split(/[.+\-]/).map(parseInt)`：无数字前缀的段记 0。
+  /// 版本号分段（按 . + - 切分）：无数字前缀的段记 0。
   private static func versionSegments(_ value: String) -> [Int] {
     stripLeadingV(value).components(separatedBy: CharacterSet(charactersIn: ".+-")).map { part in
       var digits = ""
@@ -128,7 +125,7 @@ enum TiebaReleaseAPI {
       throw TiebaUpdateError(message: "JSON Parse error")
     }
     let tag = json["tag_name"] as? String ?? ""
-    let rawName = jsString(json["name"])
+    let rawName = stringValue(json["name"])
     guard let rawPageURL = json["html_url"] as? String else {
       throw TiebaUpdateError(message: "Release 缺少 html_url")
     }
@@ -144,7 +141,7 @@ enum TiebaReleaseAPI {
     )
   }
 
-  /// URLSession 出口：URLError 归一成 RN fetch 的网络失败文案（"Network request
+  /// URLSession 出口：URLError 归一成固定的网络失败文案（"Network request
   /// failed"）——这是用户唯一能看到的网络错误字符串，必须与迁移前逐字一致。
   private static func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     do {
@@ -158,10 +155,10 @@ enum TiebaReleaseAPI {
     }
   }
 
-  // MARK: URL 校验（原 releaseService.assertAllowedReleaseUrl）
+  // MARK: URL 校验（旧实现的发布链接校验）
 
   /// 校验 URL 可安全访问（https + GitHub 白名单），返回规范化 URL。
-  /// 判序与 JS 逐条一致：解析失败 → 协议非 https → host 缺失 → 白名单。
+  /// 判序固定：解析失败 → 协议非 https → host 缺失 → 白名单。
   /// 白名单外一律拒绝——本机/内网地址天然不在白名单，不再单独识别。
   static func assertAllowed(_ raw: String) throws -> URL {
     guard let components = URLComponents(string: raw), let scheme = components.scheme, !scheme.isEmpty else {
@@ -182,8 +179,8 @@ enum TiebaReleaseAPI {
 
   // MARK: 文本处理
 
-  /// JS `String(x ?? '')`：字符串原样，数字走十进制文本，其余空串。
-  private static func jsString(_ value: Any?) -> String {
+  /// 字符串化：字符串原样，数字走十进制文本，其余空串。
+  private static func stringValue(_ value: Any?) -> String {
     if let text = value as? String { return text }
     if let number = value as? NSNumber { return number.stringValue }
     return ""
@@ -192,13 +189,11 @@ enum TiebaReleaseAPI {
 
 // MARK: - 页面状态容器
 
-/// 原 src/stores/updateStore.ts 的**页面侧**状态（唯一消费方 settings/about 已原生）。
-/// 保留为单例：与 zustand store 语义一致——离开页面再回来时，上一次的检查结果还在
-/// （旧页面读的就是同一个 store 实例）。
+/// 关于页「检查更新」的**页面侧**状态（唯一消费方 settings/about）。
+/// 保留为单例：离开页面再回来时，上一次的检查结果还在。
 ///
-/// ⚠️ updateStore.ts 本身**没有删**：src/navigation/useAppBootstrap.ts 还用它做
-/// "启动时自动检测更新"（maybeAutoCheck）。本类只覆盖关于页手动检查这条链；
-/// 启动自动检测的原生接法（本类已有全部状态，只差一个启动调用点）是后续任务。
+/// ⚠️ 本类只覆盖关于页手动检查这条链；"启动时自动检测更新"的接法
+/// （本类已有全部状态，只差一个启动调用点）是后续任务。
 @MainActor
 final class TiebaUpdateService {
   static let shared = TiebaUpdateService()
@@ -206,7 +201,7 @@ final class TiebaUpdateService {
   private(set) var status: TiebaUpdateStatus = .idle
   private(set) var release: TiebaReleaseInfo?
   private(set) var hasUpdate = false
-  /// 当前应用版本（检查时快照，供界面显示）——原 updateStore.currentVersion
+  /// 当前应用版本（检查时快照，供界面显示）
   private(set) var currentVersion = TiebaReleaseAPI.currentVersion()
   private(set) var error: String?
 
@@ -214,7 +209,7 @@ final class TiebaUpdateService {
 
   private init() {}
 
-  /// 订阅状态变化（原 zustand store 的 subscribe；关于页与结果弹窗各一份）。
+  /// 订阅状态变化（关于页与结果弹窗各一份）。
   func addObserver(_ block: @escaping () -> Void) -> UUID {
     let token = UUID()
     observers[token] = block
@@ -225,8 +220,8 @@ final class TiebaUpdateService {
     observers.removeValue(forKey: token)
   }
 
-  /// 检查更新（重复点击时直接返回，与 updateStore.check 的 `status === 'checking'`
-  /// 早退同义——调用方仍然会弹结果弹窗，即"正在检查更新…"那一态）。
+  /// 检查更新（重复点击时直接返回，正在检查时早退——调用方仍然会弹结果弹窗，
+  /// 即"正在检查更新…"那一态）。
   func check() async {
     guard status != .checking else { return }
     let snapshotVersion = TiebaReleaseAPI.currentVersion()

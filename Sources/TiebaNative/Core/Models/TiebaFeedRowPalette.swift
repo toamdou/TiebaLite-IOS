@@ -14,7 +14,7 @@ public nonisolated struct TiebaFeedRowPalette: @unchecked Sendable, Equatable {
   public var warning: UIColor
   public var placeholder: UIColor
   public var avatarFallback: UIColor
-  /// 应用是否深色（媒体占位底色等由它派生，对齐 MediaPager 的 isDark 分支）。
+  /// 应用是否深色（媒体占位底色等由它派生，对齐旧实现的 isDark 分支）。
   public var isNight: Bool
 
   public static let `default` = TiebaFeedRowPalette(
@@ -61,7 +61,7 @@ public nonisolated struct TiebaFeedRowPalette: @unchecked Sendable, Equatable {
     isNight: false
   )
 
-  /// JS 主题字典 → 调色板；缺失/解析失败的键保留默认值（旧 JS 不下发时
+  /// 主题字典 → 调色板；缺失/解析失败的键保留默认值（旧实现不下发时
   /// 行为与迁移前完全一致）。
   public init(dict: [String: Any]) {
     var palette = TiebaFeedRowPalette.default

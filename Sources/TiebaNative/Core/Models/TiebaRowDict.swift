@@ -1,6 +1,6 @@
 import UIKit
 
-/// 行字典取值（JS 桥字典的宽容读取 + 头像/URL 规整）：TiebaFeedRowParser 与
+/// 行字典取值（旧实现字典的宽容读取 + 头像/URL 规整）：TiebaFeedRowParser 与
 /// TiebaSimpleRowParser 都转发到这里，规则只有这一份。
 nonisolated enum TiebaRowDict {
   static func string(_ value: Any?) -> String? {
@@ -119,7 +119,7 @@ nonisolated enum TiebaRowDict {
     return URL(string: encoded)
   }
 
-  /// getAvatarUrl（src/utils/index.ts:115）：完整 URL 直通；本地 URI 直通；
+  /// 头像 URL 生成（旧实现的工具逻辑，已内联）：完整 URL 直通；本地 URI 直通；
   /// portrait id 拼 himg.bdimg.com 前缀。
   static func avatarURL(_ portrait: String) -> URL? {
     guard !portrait.isEmpty else { return nil }

@@ -1,0 +1,17 @@
+load("@rules_swift//swift:swift_test.bzl", "swift_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# 极小回归网：只编译 Foundation-only 的纯逻辑文件，不牵入 UIKit / 网络 / SQLite。
+swift_test(
+    name = "core_logic_tests",
+    srcs = [
+        "CoreLogicTests.swift",
+        "//Sources/TiebaNative:Core/TiebaURLQueryValue.swift",
+        "//Sources/TiebaNative:Core/TiebaEmoji.swift",
+        "//Sources/TiebaNative:Core/Tables/TiebaTransliteration.swift",
+        "//Sources/TiebaNative:Core/TiebaAdaptiveThrottle.swift",
+        "//Sources/TiebaNative:Core/TiebaPersistentStringHash.swift",
+    ],
+    features = ["swift.enable_v6"],
+)

@@ -552,7 +552,7 @@ final class TiebaHttpClient: @unchecked Sendable {
     return 0.25
   }
 
-  /// host 白名单（全仓唯一一份）：url 可能来自 JS 注入的请求描述，不设门禁
+  /// host 白名单（全仓唯一一份）：url 可能来自外部传入的请求描述，不设门禁
   /// 就能把带 Cookie 的请求改道第三方；白名单外一律 fail closed，仅放行
   /// *baidu.com 与 loopback 调试地址。
   private static func isAllowedHost(_ url: URL) -> Bool {

@@ -1,7 +1,7 @@
 // 最近访问吧（Home 顶部「最近访问」胶囊）的 Core 侧异步读取。
 //
 // 由来（P3-2）：首页原实现在 viewWillAppear 里同步 query 主库（探针 + 明细 + 头像 KV 的
-// JSON 解析都在主线程）——主库被 JS 的 synchronous=FULL 事务占用时，主线程最多等
+// JSON 解析都在主线程）——主库被旧的同步写事务（synchronous=FULL）占用时，主线程最多等
 // busy_timeout（1s），一帧直接掉光。这里把这段逻辑从页面里抽成 Core 的可复用 API：
 //   · SQL 走 TiebaSQLite 的串行 IO 队列（readAsync），主线程不碰库、不持锁；
 //   · 装箱 + 头像回填在调用方 await 之后执行，结果通过 completion 回到主线程；
@@ -26,11 +26,11 @@ struct TiebaRecentForum: Sendable, Equatable {
 enum TiebaRecentForumStore {
   private static let log = Logger(subsystem: "com.tiebalite.app", category: "recent-forums")
 
-  /// 头像 KV 键与旧实现一致（JS 侧写的全站吧头像缓存，只读）。
+  /// 头像 KV 键与旧实现一致（旧实现写的全站吧头像缓存，只读）。
   private static let avatarCacheKey = "forum_avatars_v1"
   /// SQL 取数上限：与旧 `readRecentForums` 的 LIMIT 60 一致（去重后最多 60 条候选）。
   static let maxCandidates = 60
-  /// 页面默认展示条数（旧实现 `break` 在 20 条时退出）。
+  /// 页面默认展示条数（旧实现循环在 20 条时退出）。
   static let defaultLimit = 20
 
   private struct Cache {
@@ -133,7 +133,7 @@ enum TiebaRecentForumStore {
     }
   }
 
-  /// 全站吧头像磁盘缓存（JS 写的同一份 KV，只读）：原文相同直接复用解析结果
+  /// 全站吧头像磁盘缓存（旧实现写的同一份 KV，只读）：原文相同直接复用解析结果
   /// （比较字符串 ≪ 解 JSON）。TiebaKvStore 内部有锁，可在 IO 队列上安全调用。
   private static func avatarMapIfNeeded() -> [String: String] {
     guard let raw = TiebaKvStore.shared.get(key: avatarCacheKey) else { return [:] }

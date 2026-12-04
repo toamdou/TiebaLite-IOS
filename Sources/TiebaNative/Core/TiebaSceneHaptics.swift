@@ -6,10 +6,10 @@
 //   原生 VC → TiebaSceneHaptics.fire("press") → 用户覆盖档位（内存表）
 //            → TiebaHaptics.fireScene(scene:style:waveform:)
 //
-// 语义（原 JS hapticForScene(scene) 逐条对齐）：
+// 语义（旧实现的场景触觉分派逐条对齐）：
 //   - 表在原生，调用方只传"场景名 + 两个用户覆盖档位"；
 //   - 覆盖档位从偏好读（hapticsSceneStyles / hapticsWaveforms，JSON 字符串，
-//     坏 JSON/未知键一律忽略 → nil = 用内置映射，与 JS 的 getSceneOverrides 同款）；
+//     坏 JSON/未知键一律忽略 → nil = 用内置映射，与旧实现的 getSceneOverrides 同款）；
 //     偏好写入经 TiebaPreferenceChange 广播，订阅回调里重读，fire 只查内存表。
 //   - 总开关（hapticFeedback）的真相源在 TiebaHaptics 引擎层，fireScene 内部
 //     已判（TiebaHaptics.isEnabled），本文件不复制第二道闸。
@@ -17,7 +17,7 @@ import Foundation
 
 @MainActor
 enum TiebaSceneHaptics {
-  /// 播放某场景的触觉（scene 名与 JS HapticsScene 逐字一致：press / toggle / …）。
+  /// 播放某场景的触觉（scene 名与旧实现的场景枚举逐字一致：press / toggle / …）。
   static func fire(_ scene: String) {
     loadIfNeeded()
     TiebaHaptics.fireScene(
@@ -40,7 +40,7 @@ enum TiebaSceneHaptics {
 
   static func shutdown() { TiebaHaptics.shutdown() }
 
-  /// 「长按弹出大图」实时触觉（原 theme/hapticsRealtime.playImageLiftHaptic）：
+  /// 「长按弹出大图」实时触觉（旧实现的实时触觉入口）：
   /// 长按升起动画开始时单次柔和瞬态，强度随 hapticsRealtimeStyles 档位缩放。
   static func playImageLift() {
     loadIfNeeded()

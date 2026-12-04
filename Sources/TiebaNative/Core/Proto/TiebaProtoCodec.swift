@@ -30,8 +30,8 @@ struct TiebaProtoField {
   /// proto3 JSON 键（ToJsonName，与 SwiftProtobuf 输出对齐）：
   /// "_abstract" → "Abstract"、"thread_info" → "threadInfo"，普通驼峰名恒等。
   /// 解码反查表按此构建——前导下划线/snake_case 字段的 JSON 键既不等于
-  /// protos.json name 也不等于 protoName，不建表会归一化透传导致 JS 读
-  /// canonical 名落空（信息流摘要空白的根因；_clientType 同族）。
+  /// 描述符里的 name 也不等于 protoName，不建表会归一化透传导致按 canonical
+  /// 名取值的消费方落空（信息流摘要空白的根因；_clientType 同族）。
   static func toJsonName(_ input: String) -> String {
     var result = ""
     var capitalizeNext = false
@@ -72,11 +72,11 @@ struct TiebaProtoMessage {
   let fieldByAnyName: [String: TiebaProtoField]
 }
 
-/// protos.json 描述符注册表（2026-08-29 角色变化）：
+/// proto-descriptors.json 描述符注册表（2026-08-29 角色变化）：
 /// wire 解码/编码已由 SwiftProtobuf 生成代码接管（原 TiebaSwiftProtoCodec 编解码层
 /// 已随 Core/Proto/TiebaSwiftProtoCodec.swift 在 2026-12 死代码清理中删除），
 /// 本注册表仅保留描述符模型，供解码输出的 int64 归一化按 schema
-/// 还原旧解码器的输出形状（数字），JS 映射层零改动。
+/// 还原数字形状，映射层无需感知 int64 的字符串/数字差异。
 /// （enum 归一化层已删除：描述符无任何 enum 节点、生成代码无 SwiftProtobuf.Enum，
 /// SwiftProtobuf JSON 对真实 schema 永远不会输出枚举值名——该分支不可达。）
 /// 并发契约：描述符表在 `shared` 的静态初始化里**一次性建完**，之后只读；
@@ -125,7 +125,7 @@ final class TiebaProtoRegistry: @unchecked Sendable {
     _ = TiebaProtoRegistry.shared
   }
 
-  /// 描述符随 app bundle 发布（单一真源，不再由 JS 注入）。读不到就是构建坏了，
+  /// 描述符随 app bundle 发布（单一真源，不依赖运行时注入）。读不到就是构建坏了，
   /// 大声失败——不能让映射层在空注册表上静默产出错误数据。
   /// 只在 `shared` 的 static let 初始化里调用一次（此时尚未发布，单线程）。
   private func loadBundledDescriptors() {

@@ -3,22 +3,22 @@ import Nuke
 import NukeExtensions
 
 /// 通用行色板 = 信息流色板（card/text/textSecondary/textTertiary/primary/
-/// avatarFallback/isNight…）+ colors.ts 里本批行用到的额外 token。
-/// 默认值 = 应用默认亮/暗语义色（与 colors.ts 的 light/dark 表逐值相同）；
-/// JS 经 themeColors 下发实际主题后非默认主题的 primary/divider 等生效。
+/// avatarFallback/isNight…）+ 旧实现色板里本批行用到的额外 token。
+/// 默认值 = 应用默认亮/暗语义色（与旧实现色板的 light/dark 表逐值相同）；
+/// 主题字典下发实际主题后非默认主题的 primary/divider 等生效。
 public nonisolated struct TiebaSimpleRowPalette: @unchecked Sendable, Equatable {
   public var base: TiebaFeedRowPalette
-  /// colors.divider：吧务成员行 0.5pt 描边。
+  /// 主题字典 "divider" 键：吧务成员行 0.5pt 描边。
   public var divider: UIColor
-  /// colors.groupFill：吧务说明卡底色。
+  /// 主题字典 "groupFill" 键：吧务说明卡底色。
   public var groupFill: UIColor
-  /// colors.surfaceSecondary：计数 chip 底 / 头像占位底。
+  /// 主题字典 "surfaceSecondary" 键：计数 chip 底 / 头像占位底。
   public var surfaceSecondary: UIColor
-  /// colors.textDisabled：消息时间行 / 吧务尾随箭头。
+  /// 主题字典 "textDisabled" 键：消息时间行 / 吧务尾随箭头。
   public var textDisabled: UIColor
-  /// colors.success：消息"赞"类型图标色。
+  /// 主题字典 "success" 键：消息"赞"类型图标色。
   public var success: UIColor
-  /// colors.textOnPrimary：头像首字母色（Avatar.tsx:117）。
+  /// 主题字典 "textOnPrimary" 键：头像首字母色（旧实现头像组件）。
   public var textOnPrimary: UIColor
 
   public static let `default` = TiebaSimpleRowPalette(
@@ -34,7 +34,7 @@ public nonisolated struct TiebaSimpleRowPalette: @unchecked Sendable, Equatable 
     textOnPrimary: .white
   )
 
-  /// JS 主题字典 → 色板；缺失/解析失败的键保留默认值（旧 JS 不下发时行为与
+  /// 主题字典 → 色板；缺失/解析失败的键保留默认值（旧实现不下发时行为与
   /// 迁移前完全一致）。与 TiebaFeedRowPalette.init(dict:) 同款容错。
   public init(dict: [String: Any]) {
     var palette = TiebaSimpleRowPalette.default

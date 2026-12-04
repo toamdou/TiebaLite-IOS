@@ -59,7 +59,7 @@ public struct TiebaLiveActivityKitAttributes: ActivityAttributes, Sendable {
 
 extension TiebaLiveActivityKitAttributes.ContentState {
   /// 自由字典 → 值类型（原 TiebaLiveActivityManager.makeState 的语义，原样搬移）。
-  /// 必须存在于非隔离上下文：模块侧 AsyncFunction 收到 [String: Any]（非 Sendable），
+  /// 必须存在于非隔离上下文：异步入口收到 [String: Any]（非 Sendable），
   /// 要在跨到主 actor 之前先归一，否则 Swift 6 报 "sending 'state'"。
   init(raw: [String: Any]) {
     self.init(

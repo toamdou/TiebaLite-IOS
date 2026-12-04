@@ -1,23 +1,23 @@
-// 本地通知中心（UNUserNotificationCenter）——替代 expo-notifications。
+// 本地通知中心（UNUserNotificationCenter）——替代旧实现的通知能力。
 //
 // 为什么整包替换：本仓只用到五件事——权限查询/请求、投递本地通知（立即/定时）、
-// 角标、前台展示策略、点击通知深链。expo-notifications 为这五件事引入了推送注册
+// 角标、前台展示策略、点击通知深链。旧实现为这五件事引入了推送注册
 // （APNs）/分类/服务端注册/Android 渠道等完整链路，而本仓 enablePush=false、
 // 无任何分类或 action（grep categoryIdentifier/actionIdentifier 零命中）。
 //
 // 投递只有一个入口 deliver(...)：后台轮询、签到提醒、签到进度三处调用点不再各写
 // 一份 UNMutableNotificationContent；角标同样只有 setBadge(_:) 一个出口。
 //
-// 前台展示策略（原 JS setNotificationHandler）必须在原生做：willPresent 是唯一
-// 能在 App 前台决定 banner/list/sound/badge 的位置；JS 侧 handler 是 expo 自己
-// 的桥（且要求 3 秒内响应，超时系统直接丢弃通知）。sign_progress（签到进度）
+// 前台展示策略（旧实现的通知展示回调）必须在原生做：willPresent 是唯一
+// 能在 App 前台决定 banner/list/sound/badge 的位置；旧实现的 handler 还要经一层
+// 转接（且要求 3 秒内响应，超时系统直接丢弃通知）。sign_progress（签到进度）
 // 保持"只刷通知中心列表、不弹横幅、不响铃、不动角标"——原特例逐字段保留。
 //
 // 点击通知 → 深链：didReceive 直接进 TiebaNavigator.open(url:)（原生路由表是
-// 唯一一份解析），不再走 JS 的 addNotificationResponseReceivedListener +
+// 唯一一份解析），不再走旧实现的 addNotificationResponseReceivedListener +
 // navOpenDeepLink 往返。冷启动时导航壳尚未挂载（didFinishLaunching 早于 scene
 // 连接），此时把 URL 暂存，等 window 变 key（= install 完成）再冲刷——这正是
-// expo 用 pendingResponses 干的事，只是这里不绕 JS。
+// 旧实现用 pendingResponses 干的事，只是这里不再跨层。
 //
 // 并发契约：delegate 回调在 UNUserNotificationCenter 的私有队列，暂存/冲刷用锁；
 // 派发（open）必在 main。Swift 6 下以 @unchecked Sendable 声明这套访问纪律。
@@ -44,7 +44,7 @@ public final class TiebaNotificationCenter: NSObject, UNUserNotificationCenterDe
 
   // MARK: - 装配
 
-  /// 启动期（didFinishLaunching，早于 JS 与任何本地通知投递）接管 delegate。
+  /// 启动期（didFinishLaunching，早于旧实现启动与任何本地通知投递）接管 delegate。
   /// 这是"冷启动点通知"唯一可达的窗口：didReceive 在 scene 连接前后即可能回调，
   /// 晚设 delegate 会把响应整个丢掉。
   func install() {
@@ -53,7 +53,7 @@ public final class TiebaNotificationCenter: NSObject, UNUserNotificationCenterDe
 
   // MARK: - UNUserNotificationCenterDelegate
 
-  /// 前台展示策略（原 JS setNotificationHandler 的原生等价物）。
+  /// 前台展示策略（旧实现通知展示回调的原生等价物）。
   /// sign_progress 只进列表：签到进行中每完成一个吧就一条横幅会盖住签到页，
   /// 用户明确要求"进度不打扰、结束后 toast 汇报"。
   public func userNotificationCenter(
@@ -170,13 +170,13 @@ public final class TiebaNotificationCenter: NSObject, UNUserNotificationCenterDe
   // MARK: - 权限
 
   /// 当前授权状态。调用方直接按 UNAuthorizationStatus 分支（granted/provisional/
-  /// ephemeral 都算"允许投递"，与原 allowsNotifications 的判定一致）。
+  /// ephemeral 都算"允许投递"，与旧实现的允许投递判定一致）。
   func permissionStatus() async -> UNAuthorizationStatus {
     let settings = await UNUserNotificationCenter.current().notificationSettings()
     return settings.authorizationStatus
   }
 
-  /// 请求权限（alert+badge+sound，与原 requestPermissionsAsync 的 ios 选项一致）。
+  /// 请求权限（alert+badge+sound，与旧实现请求权限的 iOS 选项一致）。
   /// 返回请求后的**真实状态**而不是本次 granted：临时授权（provisional）只有
   /// settings 里才看得出来，只看请求结果会把"静默推送授权"误判成拒绝。
   func requestPermission() async -> UNAuthorizationStatus {

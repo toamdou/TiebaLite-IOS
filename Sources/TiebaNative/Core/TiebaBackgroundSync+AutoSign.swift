@@ -91,7 +91,7 @@ extension TiebaBackgroundSync {
   // Auto-sign coordination state (day-scoped, uid-namespaced)
 
   // getLastAutoSignSummary / clearAutoSignSummary 已于 2026-08-25 删除：
-  // 全仓零引用（JS 侧从未接桥，前台签到走自己的协调状态），保留
+  // 全仓零引用（旧实现侧从未接入，前台签到走自己的协调状态），保留
   // saveLastAutoSignSummary / clearBackgroundSnapshot 的写路径。
   private func dayKey(_ date: Date = Date()) -> String {
     autoSignDayFormatter.string(from: date)

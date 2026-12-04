@@ -1,6 +1,6 @@
-// 账号与用户资料的原生数据访问：资料走 proto cmd=303012（与 JS protoProfile 同
-// 请求形状）；账号昵称/头像/计数从原生 KV 的档案缓存现读（AuthSecureStorage 的
-// 无凭据缓存，与 JS 同一份键），登录态看后台快照的 BDUSS。
+// 账号与用户资料的数据访问：资料走 proto cmd=303012（固定请求形状）；
+// 账号昵称/头像/计数从原生 KV 的档案缓存现读（旧安全凭据存储的
+// 无凭据缓存，与旧版本同一份键），登录态看后台快照的 BDUSS。
 import Foundation
 import SwiftProtobuf
 import UIKit
@@ -26,7 +26,7 @@ struct TiebaAccountProfile {
   }
 }
 
-/// 用户资料（proto 应答里的字段子集；旧 JS 的 user/statue 两段压平到这里）。
+/// 用户资料（proto 应答里的字段子集；user/statue 两段压平到这里）。
 struct TiebaUserProfile {
   var name = ""
   var nameShow = ""
@@ -49,7 +49,7 @@ enum TiebaUserAPI {
 
   static var uid: String { TiebaBackgroundSnapshot.shared.uid }
 
-  /// 冷启动快照由 JS bootstrap 写入（同步落 Keychain）——原生页先到时补读一次，
+  /// 冷启动快照由启动引导写入（同步落 Keychain）——原生页先到时补读一次，
   /// 否则首屏会闪"未登录"（后台任务路径同样在开跑前 load，见 TiebaBackgroundSync）。
   static func refreshLoginSnapshot() {
     guard TiebaBackgroundSnapshot.shared.bduss.isEmpty else { return }

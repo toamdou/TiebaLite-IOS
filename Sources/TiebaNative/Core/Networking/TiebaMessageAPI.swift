@@ -1,4 +1,4 @@
-// 消息中心数据访问（原 src/services/api/endpoints/messages.ts + notificationStore）：
+// 消息中心数据访问：
 // /c/s/msg 计数 + replyme / atme / agreeme 三类列表（signed 通道，pn 从 0 起）。
 // 行字典 = TiebaSimpleRows 的 message 变体（键名与旧 MessageRow 同源）。
 import Foundation
@@ -111,7 +111,7 @@ enum TiebaMessageAPI {
     return (list.map { mapItem($0, tab: tab) }, hasMore(response))
   }
 
-  /// 页面出现时把当前计数写成通知基线（原 resetNotificationBaseline：避免
+  /// 页面出现时把当前计数写成通知基线（旧实现的重置基线：避免
   /// 已读过的增量再次提醒）+ 同步应用角标。
   static func markSeen(counts: TiebaNotificationCounts) {
     let uid = TiebaBackgroundSnapshot.shared.uid
@@ -135,7 +135,7 @@ enum TiebaMessageAPI {
         }
       }
     }
-    // 原生后台轮询的基线也要同写（JS 侧同款：setNotificationCounts），否则后台
+    // 后台轮询的基线也要同写（与前台共用同一份计数快照），否则后台
     // 任务会用旧基线把刚看过的增量再提醒一次。
     TiebaBackgroundSync.shared.setNotificationCounts(
       uid: uid,
@@ -192,7 +192,7 @@ enum TiebaMessageAPI {
     }
   }
 
-  /// mapMessageItem（messages.ts）：replyer 子对象优先，unread 是未读权威。
+  /// 消息项映射：replyer 子对象优先，unread 是未读权威。
   private static func mapItem(_ raw: [String: Any], tab: TiebaMessageTab) -> TiebaMessageItem {
     var item = TiebaMessageItem()
     item.tab = tab
