@@ -190,3 +190,241 @@ enum TiebaMotionSpec {
         static let settleMaxDuration: TimeInterval = 0.2
     }
 }
+
+// MARK: - M-A 微动效：四档弹簧 + Reduce Motion 统一入口（2026-12；既有成员一行未改）
+//
+// 📚 这一段是「微动效唯一真源」：微动效（点按反馈、数字滚动、状态胶囊、装饰性入场）只从这里取弹簧、
+//   只从这里判断 Reduce Motion —— 页面里不许再出现「裸 UIView.animate 时长 + 自己判
+//   UIAccessibility.isReduceMotionEnabled」的组合（每个页面写一遍必然写歪）。
+//
+// 四档弹簧（`springDuration/bounce` 是 SwiftUI `Spring(duration:bounce:)` 口径；
+//   `1/555.027/47.118` 这类是 CASpringAnimation 物理口径，两者可互转，见 SpringParameters）：
+//   · `.snappy`  —— 0.20s / bounce 0.0：点按反馈、数字跳动、小面板入场（"快到看不见时长"）；
+//   · `.fluid`   —— iOS 26 系统弹簧 1 / 555.027 / 47.118（ζ=1 临界）：页面级入场、顶部状态胶囊；
+//   · `.playful` —— 0.34s / bounce 0.24：收藏成功、空态插画这类"值得高兴一下"的强调；
+//   · Press 档   —— liftOn 1.36 / 568 / 39.7、liftOff 2.0 / 460 / 21.8：玻璃"被捏"的形变
+//     （动的是 sublayerTransform，入口 TiebaLiquidAnimation，故不放进 SpringTier）。
+//
+// 一行调用（Reduce Motion **自动**兜底：位移/缩放立即落定，只剩 0.15s 纯淡入淡出）：
+//   TiebaMotionSpec.snappy { card.transform = .identity; card.alpha = 1 }
+//   TiebaMotionSpec.fluid  { pill.transform = .identity; pill.alpha = 1 }
+//   TiebaMotionSpec.playful(motion: { checkmark.transform = .identity },
+//                           fade:   { checkmark.alpha = 1 })   // 精确版：RM 下 scale 不播、只淡入
+// CALayer 场景（数字滚轮、手写 layer 动画）用 `springParameters(for:)` + `TiebaLayerMotion`（UI/Motion）。
+extension TiebaMotionSpec {
+    /// 四档弹簧里的前三档（Press 档是形变，见下方 liquidPress*）。
+    enum SpringTier: Sendable {
+        case snappy
+        case fluid
+        case playful
+    }
+
+    /// 弹簧物理参数（CASpringAnimation 语义）+ 由它派生的手感指标。
+    ///
+    /// 为什么还要一个 struct：`.snappy` / `.playful` 的对外口径是 (duration, bounce)，
+    /// 而 CALayer 显式动画只吃 mass/stiffness/damping。同一份手感必须有**唯一**物理表示，
+    /// 否则数字滚轮、状态胶囊各自抄一套数字，调档时就会漂移。
+    struct SpringParameters: Sendable, Equatable {
+        let mass: CGFloat
+        let stiffness: CGFloat
+        let damping: CGFloat
+        let initialVelocity: CGFloat
+
+        init(mass: CGFloat, stiffness: CGFloat, damping: CGFloat, initialVelocity: CGFloat = 0) {
+            self.mass = mass
+            self.stiffness = stiffness
+            self.damping = damping
+            self.initialVelocity = initialVelocity
+        }
+
+        /// 把 SwiftUI 口径的 (perceptualDuration, bounce) 反解成物理三参数：
+        /// ω0 = 2π / duration；ζ = 1 - bounce；mass 归一到 1 → stiffness = ω0²，damping = 2ζω0。
+        /// 手感对照：bounce 0 = 临界阻尼（完全不过冲）；0.24 = 落定前明显弹一下。
+        static func from(duration: TimeInterval, bounce: CGFloat) -> SpringParameters {
+            let clampedDuration = max(0.05, CGFloat(duration))
+            let omega0 = 2 * CGFloat.pi / clampedDuration
+            let dampingRatio = min(1, max(0, 1 - bounce))
+            return SpringParameters(
+                mass: 1,
+                stiffness: omega0 * omega0,
+                damping: 2 * dampingRatio * omega0,
+                initialVelocity: 0
+            )
+        }
+
+        /// 阻尼比 ζ：<1 会过冲（弹），=1 临界（刚好不过冲），>1 过阻尼（重而稳）。
+        var dampingRatio: CGFloat { damping / (2 * (stiffness * mass).squareRoot()) }
+
+        /// 固有频率 ω0（rad/s）：越大越快。
+        var naturalFrequency: CGFloat { (stiffness / mass).squareRoot() }
+
+        /// 这颗弹簧自己走完（到肉眼静止）需要的时长 —— CA 的 duration 必须用它：
+        /// 随便填一个时长会让整段弹簧变快/变慢（归一化速度系数 ≠ 1，见 Spring 注释）。
+        var settlingDuration: TimeInterval {
+            let animation = CASpringAnimation(keyPath: "transform")
+            animation.mass = mass
+            animation.stiffness = stiffness
+            animation.damping = damping
+            animation.initialVelocity = initialVelocity
+            return animation.settlingDuration
+        }
+
+        /// 同一颗弹簧的 UIKit 版参数（UIViewPropertyAnimator 用）。
+        /// `@MainActor`：UISpringTimingParameters 是 UIKit 类型（主 actor 隔离）。
+        @MainActor
+        var timingParameters: UISpringTimingParameters {
+            UISpringTimingParameters(
+                mass: mass,
+                stiffness: stiffness,
+                damping: damping,
+                initialVelocity: CGVector(dx: 0, dy: initialVelocity)
+            )
+        }
+    }
+
+    // MARK: 参数表（唯一取值来源）
+
+    /// Snappy：`springDuration 0.20 / bounce 0` —— 对照 SwiftUI `.snappy`（response 0.2、dampingFraction 1）。
+    /// 手感："按下去就到"；0.2 是"看得见但几乎感觉不到时长"的那一档，比微反馈档 0.12 略从容。
+    /// 调用方：UI/Components/TiebaAnimatedCountLabel.swift（数字滚轮）、UI/Components/TiebaStatusPill.swift（收起）。
+    static let snappyDuration: TimeInterval = 0.20
+    static let snappyBounce: CGFloat = 0.0
+
+    /// Playful：`0.34 / bounce 0.24` —— 落定前会明显弹一下（ζ ≈ 0.76）。
+    /// 只在"成功的情绪"上用：收藏成功、签到成功、空态插画入场。日常交互别用，会显得轻浮。
+    static let playfulDuration: TimeInterval = 0.34
+    static let playfulBounce: CGFloat = 0.24
+
+    /// Fluid：iOS 26 系统弹簧（上游 UIKitUtils.m:70-72），**直接复用既有 Spring.ios26* 常量**，不复制数字。
+    /// 手感：ζ = 1.000 临界、ω0 = 23.56；起步快、收尾干净、完全不过冲 —— "系统在跑"的那条曲线。
+    /// 调用方：页面级入场、顶部状态胶囊（TiebaStatusPill）。
+    static let fluidSpring = SpringParameters(
+        mass: Spring.ios26Mass,
+        stiffness: Spring.ios26Stiffness,
+        damping: Spring.ios26Damping,
+        initialVelocity: 0
+    )
+
+    /// Snappy / Playful 的物理表示（CA 场景用）：与 (duration, bounce) 是同一颗弹簧的两种写法。
+    static let snappySpring = SpringParameters.from(duration: snappyDuration, bounce: snappyBounce)
+    static let playfulSpring = SpringParameters.from(duration: playfulDuration, bounce: playfulBounce)
+
+    /// LiquidPress 按下（liftOn）/ 回弹（liftOff）—— 玻璃"被捏"的形变参数。
+    /// 上游：UI/Gestures/TiebaGlassTouchEffect.Parameters.liftOn / liftOff（1.36/568/39.7、2.0/460/21.8）。
+    /// 手感：按下 ζ ≈ 0.71（按得动、回弹轻）；回弹 ζ ≈ 0.36 且 ω0 更大 —— 松手那一下"弹回来"更明显。
+    /// 注意：这一档动的是 sublayerTransform（形变），不是 view.transform —— 入口在 TiebaLiquidAnimation。
+    static let liquidPressLiftOn = SpringParameters(mass: 1.36, stiffness: 568.0, damping: 39.7)
+    static let liquidPressLiftOff = SpringParameters(mass: 2.0, stiffness: 460.0, damping: 21.8)
+
+    /// 某一档的物理表示（文档 / 测试 / CA 场景的统一入口）。
+    static func springParameters(for tier: SpringTier) -> SpringParameters {
+        switch tier {
+        case .snappy: return snappySpring
+        case .fluid: return fluidSpring
+        case .playful: return playfulSpring
+        }
+    }
+
+    // MARK: 统一入口（内建 Reduce Motion 兜底）
+
+    /// `.snappy` 一行封装（混合位移与透明度的场景；RM 下整段收敛成 0.15s 淡入淡出）。
+    @MainActor
+    static func snappy(_ animations: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
+        animate(.snappy, animations: animations, completion: completion)
+    }
+
+    /// `.fluid` 一行封装（iOS 26 系统曲线，物理弹簧 = same as 系统动画）。
+    @MainActor
+    static func fluid(_ animations: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
+        animate(.fluid, animations: animations, completion: completion)
+    }
+
+    /// `.playful` 一行封装（有情绪的强调，只在"成功/惊喜"时刻用）。
+    @MainActor
+    static func playful(_ animations: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
+        animate(.playful, animations: animations, completion: completion)
+    }
+
+    /// 统一入口（闭包混着位移与透明度）：正常模式按档位跑弹簧；
+    /// Reduce Motion 下**整段**压缩成 0.15s easeInOut —— 没有弹簧、没有过冲，也没有长距离运动。
+    /// 需要"RM 下位移完全不播、只淡入"时改用 `animate(_:motion:fade:completion:)`（新组件优先用它）。
+    @MainActor
+    static func animate(_ tier: SpringTier, animations: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
+        guard !TiebaReduceMotion.isEnabled else {
+            TiebaReduceMotion.crossfade(animations: animations, completion: completion)
+            return
+        }
+        run(tier, animations, completion)
+    }
+
+    /// 精确版：把一次动效拆成「位移/缩放」与「透明度」两组闭包。
+    /// Reduce Motion 下 motion 立即提交（零运动）、只有 fade 走 0.15s；正常模式两组同拍走弹簧。
+    /// 这是"RM 下一点位移都不出现、但仍然优雅淡入"的唯一干净写法，新组件优先用它。
+    @MainActor
+    static func animate(
+        _ tier: SpringTier,
+        motion: @escaping () -> Void,
+        fade: @escaping () -> Void,
+        completion: ((Bool) -> Void)? = nil
+    ) {
+        guard !TiebaReduceMotion.isEnabled else {
+            UIView.performWithoutAnimation { motion() }
+            TiebaReduceMotion.crossfade(animations: fade, completion: completion)
+            return
+        }
+        run(tier, {
+            motion()
+            fade()
+        }, completion)
+    }
+
+    /// 真正跑弹簧（调用方已排除 Reduce Motion）。
+    @MainActor
+    private static func run(_ tier: SpringTier, _ animations: @escaping () -> Void, _ completion: ((Bool) -> Void)?) {
+        switch tier {
+        case .snappy:
+            runClosureSpring(duration: snappyDuration, bounce: snappyBounce, animations, completion)
+        case .playful:
+            runClosureSpring(duration: playfulDuration, bounce: playfulBounce, animations, completion)
+        case .fluid:
+            // 物理弹簧：duration 必须等于这颗弹簧自己的 settlingDuration，否则曲线会被归一化变快/变慢。
+            let animator = UIViewPropertyAnimator(
+                duration: fluidSpring.settlingDuration,
+                timingParameters: fluidSpring.timingParameters
+            )
+            animator.addAnimations(animations)
+            let token = ObjectIdentifier(animator)
+            runningFluidAnimators[token] = animator
+            animator.addCompletion { _ in
+                MainActor.assumeIsolated {
+                    _ = runningFluidAnimators.removeValue(forKey: token)
+                }
+                completion?(true)
+            }
+            animator.startAnimation()
+        }
+    }
+
+    /// UIKit 闭包弹簧：bounce 换算成 `usingSpringWithDamping`（bounce 0 → 1.0 临界阻尼）。
+    @MainActor
+    private static func runClosureSpring(
+        duration: TimeInterval,
+        bounce: CGFloat,
+        _ animations: @escaping () -> Void,
+        _ completion: ((Bool) -> Void)?
+    ) {
+        UIView.animate(
+            withDuration: duration,
+            delay: 0,
+            usingSpringWithDamping: min(1, max(0.05, 1 - bounce)),
+            initialSpringVelocity: 0,
+            options: [.beginFromCurrentState, .allowUserInteraction],
+            animations: animations,
+            completion: completion
+        )
+    }
+
+    /// 正在跑的 fluid animator（UIViewPropertyAnimator 需要强引用，避免 fire-and-forget 被提前释放）。
+    @MainActor
+    private static var runningFluidAnimators: [ObjectIdentifier: UIViewPropertyAnimator] = [:]
+}
