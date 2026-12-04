@@ -33,7 +33,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.isHidden = true
     stateView.onButtonPress = { [weak self] id in
@@ -130,7 +130,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
 
   /// 主题切换：根背景 + 空态深浅色跟着主题走（系统分段控件材质由系统自动适配）。
   func screenThemeDidChange() {
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
   }
 
@@ -226,10 +226,13 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     if #available(iOS 26.0, *) {
       let control = UISegmentedControl(items: titles)
       control.selectedSegmentIndex = 0
+      // 无障碍：titleView 分段没可见标题兜底，VoiceOver 读「消息分类，回复」。
+      control.accessibilityLabel = "消息分类"
       control.addTarget(self, action: #selector(handleSegmentValueChanged), for: .valueChanged)
       return control
     }
     let legacy = TiebaTabSelector(items: titles)
+    legacy.accessibilityLabel = "消息分类"
     legacy.select(0, animated: false)
     legacy.onSelect = { [weak self] index in self?.handleSegmentSelect(index) }
     return legacy

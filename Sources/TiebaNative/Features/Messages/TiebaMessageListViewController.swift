@@ -17,6 +17,13 @@ final class TiebaMessageListViewController: UIViewController {
   private var isLoading = false
   private var isLoadingMore = false
   private var isUserRefresh = false
+  /// B2：首屏在飞时收到的 reload（下拉刷新/tab 重按/陈旧补拉）合并成一次补拉，
+  /// 由在飞首屏收尾后重入；旧实现在 `reload()` 里先无条件 `pn = 0`，而 `load()`
+  /// 又因 `isLoading` 早退，于是「加载中下拉刷新」把游标永久改坏（且回滚不回来）。
+  private var reloadRequested = false
+  /// B2：首屏代际。翻页请求捕获发起时代际，首屏重置/刷新后旧代结果整包丢弃，
+  /// 避免旧页拼到新首屏后面、并把下一页号从 0 推进成 1（与 B3 同一套代际守卫）。
+  private var listGeneration = 0
   private var lastLoadedAt = Date.distantPast
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "msg-\(category.rawValue)")
@@ -141,15 +148,25 @@ final class TiebaMessageListViewController: UIViewController {
 
   private func load() {
     guard !isLoading else {
+      // 首屏在飞：只登记一次待补拉（多次刷新合并成一次），绝不在此时改游标。
+      reloadRequested = true
       list.endRefreshing()
       return
     }
     // 未登录由容器整屏接管（列表不在层级里），这里只兜底不发请求。
     guard TiebaUserAPI.isLoggedIn else {
+      reloadRequested = false
       list.endRefreshing()
       return
     }
+    // B2：游标重置只发生在「真正开始首屏请求」这条路径上（旧实现在 reload() 里
+    // 提前改 pn/hasMore，请求早退或与在飞请求交错时就留下坏游标）。
+    pn = 0
+    hasMore = true
     isLoading = true
+    reloadRequested = false
+    listGeneration &+= 1
+    let generation = listGeneration
     if items.isEmpty { showState(.loading) }
     let target = pn
     Task { @MainActor in
@@ -157,9 +174,11 @@ final class TiebaMessageListViewController: UIViewController {
         isLoading = false
         isUserRefresh = false
         list.endRefreshing()
+        if reloadRequested { load() }
       }
       do {
         let result = try await TiebaMessageAPI.list(tab: category, pn: target)
+        guard generation == listGeneration else { return }
         items = result.items
         hasMore = result.hasMore
         pn = target + 1
@@ -185,8 +204,8 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func reload() {
-    pn = 0
-    hasMore = true
+    // 只登记意图；游标重置与代际推进在 load() 里（真正发请求时才做）。
+    reloadRequested = true
     load()
   }
 
@@ -194,14 +213,22 @@ final class TiebaMessageListViewController: UIViewController {
     guard hasMore, !isLoading, !isLoadingMore, pn > 0 else { return }
     isLoadingMore = true
     list.footerState = .loading
+    let target = pn
+    let generation = listGeneration
     Task { @MainActor in
       defer {
         isLoadingMore = false
-        list.footerState = hasMore ? .more : .none
+        // 首屏在翻页期间换代（reload/刷新）时，footer 归新首屏收尾，旧代不写。
+        if generation == listGeneration {
+          list.footerState = hasMore ? .more : .none
+        }
       }
       do {
-        let result = try await TiebaMessageAPI.list(tab: category, pn: pn)
-        pn += 1
+        let result = try await TiebaMessageAPI.list(tab: category, pn: target)
+        // 旧页在首屏换代后才回来：整包丢弃，不改 pn、不 append（否则旧页会被
+        // 拼到新首屏后面，下一页号也会错位）。
+        guard generation == listGeneration else { return }
+        pn = target + 1
         hasMore = result.hasMore
         items.append(contentsOf: result.items)
         applyFilter()

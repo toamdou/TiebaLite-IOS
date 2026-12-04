@@ -40,6 +40,15 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     ("贴子", "threads"), ("回复", "replies"), ("关注的吧", "forums"),
   ]
 
+  /// 页面级栅格：内容列只保留**一层** 16pt 内缩（列表 horizontalInset 归零，
+  /// 16pt 由行内 paddingH 统一产出，页头/骨架沿同一栅格，不再叠成 20/22pt）。
+  private enum Metrics {
+    /// 资料卡上方留白 = 8 + 4 = 12（Space 令牌组合，与旧版视觉同值）。
+    static let headerTopGap: CGFloat = TiebaDesignSystem.Space.s + TiebaDesignSystem.Space.xs
+    /// 内容列左右内缩：全页唯一一层。
+    static let contentInsetH: CGFloat = TiebaDesignSystem.Space.m
+  }
+
   init(uid: String, tab: String) {
     self.uid = uid
     self.activeTab = ["threads", "replies", "forums"].contains(tab) ? tab : "threads"
@@ -76,7 +85,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+      pill.bottomAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+        constant: -TiebaDesignSystem.Space.l
+      ),
       pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
     ])
     reload()
@@ -85,7 +97,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
-    // 行宽契约 = 列表宽 − 2×horizontalInset（吧 tab 的 list 有 10pt 内缩）。
+    // 行宽契约 = 列表宽 − 2×horizontalInset（列表内缩恒 0，宽度直接用 list 宽）。
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
   }
 
@@ -95,12 +107,16 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func applyInsets() {
-    // 顶部让位 = 状态栏 + 导航栏 + 12（资料卡自身留白，与旧页同值）。
-    list.contentInsetTop = view.safeAreaInsets.top + 12
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
-    // 骨架同起点；左右 16（原 skeletonWrap paddingHorizontal Spacing.lg）
+    // 顶部让位 = 状态栏 + 导航栏 + 资料卡上方留白。
+    let top = view.safeAreaInsets.top + Metrics.headerTopGap
+    list.contentInsetTop = top
+    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l
+    // 骨架与真实行同栅格：左右各一层 16pt（Space.m），不再与行内 padding 叠第二层。
     skeletonView.contentInsets = UIEdgeInsets(
-      top: view.safeAreaInsets.top + 12, left: 16, bottom: 24, right: 16
+      top: top,
+      left: Metrics.contentInsetH,
+      bottom: TiebaDesignSystem.Space.l,
+      right: Metrics.contentInsetH
     )
   }
 
@@ -171,14 +187,17 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       guard seq == loadSeq, tab == activeTab else { return }
       if reset {
         rows = result.rows
+        rowItems = result.items
         page = 1
         expandedKeys.removeAll()
       } else {
         rows.append(contentsOf: result.rows)
+        // 与 rows 严格同序同步追加：rowItems 曾是「整表替换」，翻到第 2 页后
+        // 前半段行的点击索引会错位/越界（旧页被新页 items 顶掉）。
+        rowItems.append(contentsOf: result.items)
         page = targetPage
       }
       hasMore = result.hasMore
-      rowItems = result.items
       // 吧头像补齐（userPost 不下发吧头像）：命中先写回行，未命中异步拉取后重推。
       if tab != "forums" {
         fillCachedForumAvatars()
@@ -311,15 +330,15 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       "subtitle": forum.levelName,
       "subtitleSize": 11,
       "subtitleWeight": 400,
-      "subtitleMarginTop": 2,
+      "subtitleMarginTop": Double(TiebaDesignSystem.Space.xxs),
       "chevron": true,
-      // 内层不再设 marginH：吧 tab 的列表已 list.horizontalInset = 10，
-      // 行内再给 10 会叠成 20pt 双重缩进（解析器默认 marginH = 0）。
-      "marginV": 4,
-      "paddingH": 12,
+      // 单层缩进：列表 horizontalInset 恒 0，16pt 只由 paddingH 产出一层；
+      // 行卡圆角/间距沿统一令牌（16 / 4 / 8），不再用 20/10 这类散值。
+      "marginV": Double(TiebaDesignSystem.Space.xs),
+      "paddingH": Double(Metrics.contentInsetH),
       "paddingV": 12,
-      "gap": 10,
-      "radius": 20,
+      "gap": Double(TiebaDesignSystem.Space.s),
+      "radius": Double(TiebaDesignSystem.Radius.card),
     ]
     row.merge(TiebaRowTheme.colors()) { _, new in new }
     return row
@@ -328,8 +347,9 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   // MARK: - 发布
 
   private func publish(fresh: Bool) {
-    // 吧 tab 的列表有 10pt 左右内缩：先落内缩再量宽（行宽契约 = 宽 − 2×内缩）。
-    list.horizontalInset = activeTab == "forums" ? 10 : 0
+    // 双缩进根因：这里曾给「关注的吧」再叠 10pt 列表内缩，行内 paddingH 又是一层，
+    // 内容列比页头多缩 22pt。现在列表内缩恒 0，16pt 只由行内 paddingH 产出一层。
+    list.horizontalInset = 0
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
     driver.publish(fresh: fresh) { [weak self] () -> [[String: Any]] in
       guard let self else { return [] }

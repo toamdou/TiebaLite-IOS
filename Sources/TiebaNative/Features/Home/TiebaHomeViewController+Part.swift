@@ -446,6 +446,26 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
   private let toggleButton = UIButton(type: .system)
   private let pillsScroll = UIScrollView()
   private let pillsStack = UIStackView()
+  /// 行高随 Dynamic Type：默认字号 28 / 30（与旧版逐像素一致），AX 按 13pt 实际
+  /// 行高放宽；否则标题/胶囊会被死高度裁半截（AX5 下 13pt 行高接近 34pt）。
+  private lazy var toggleHeightConstraint = toggleButton.heightAnchor.constraint(equalToConstant: 28)
+  private lazy var pillsHeightConstraint = pillsScroll.heightAnchor.constraint(equalToConstant: 30)
+  private var pillHeightConstraints: [NSLayoutConstraint] = []
+
+  private static func titleLineHeight() -> CGFloat {
+    ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight)
+  }
+
+  private static func pillRowHeight() -> CGFloat {
+    max(30, ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight + 14))
+  }
+
+  /// Section Header 高度（flow layout 代理消费）：默认字号下 28 / 62，AX 随字号放大。
+  static func height(expanded: Bool) -> CGFloat {
+    let titleRow = max(28, ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight + 12.5))
+    guard expanded else { return titleRow }
+    return max(62, ceil(titleRow + pillRowHeight() + 4))
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -470,6 +490,9 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
     }
     toggleButton.configuration = toggle
     toggleButton.addAction(UIAction { [weak self] _ in self?.onToggle?() }, for: .touchUpInside)
+    // 无障碍：按钮是纯图标 + 动态标题，补 label/trait（VoiceOver 读"展开/收起最近访问"）。
+    toggleButton.accessibilityLabel = "展开最近访问"
+    toggleButton.accessibilityTraits = .button
     toggleButton.translatesAutoresizingMaskIntoConstraints = false
     addSubview(toggleButton)
 
@@ -489,17 +512,23 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
       titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
       toggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
       toggleButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-      toggleButton.heightAnchor.constraint(equalToConstant: 28),
+      toggleHeightConstraint,
       titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -4),
       pillsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
       pillsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
       pillsScroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
-      pillsScroll.heightAnchor.constraint(equalToConstant: 30),
+      pillsHeightConstraint,
       pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),
       pillsStack.trailingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.trailingAnchor),
       pillsStack.topAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.topAnchor),
       pillsStack.bottomAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.bottomAnchor),
     ])
+    applyContentSizeMetrics()
+    // Dynamic Type 变化：行高约束就地重算（列表由页面统一 invalidateLayout 触发）。
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: Self, _: UITraitCollection) in
+      view.applyContentSizeMetrics()
+    }
   }
 
   @available(*, unavailable)
@@ -511,15 +540,30 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
     toggle.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
     toggle.title = expanded ? "收起" : "展开"
     toggleButton.configuration = toggle
+    toggleButton.accessibilityLabel = expanded ? "收起最近访问" : "展开最近访问"
     pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    pillHeightConstraints.removeAll()
+    let pillHeight = Self.pillRowHeight()
     for forum in recentForums {
       let pill = TiebaHistoryPill()
       pill.configure(name: forum.forumName, avatar: forum.avatar)
       pill.addAction(UIAction { [weak self] _ in
         self?.onOpenForum?(forum.forumName)
       }, for: .touchUpInside)
-      pill.heightAnchor.constraint(equalToConstant: 30).isActive = true
+      let pillHeightConstraint = pill.heightAnchor.constraint(equalToConstant: pillHeight)
+      pillHeightConstraint.isActive = true
+      pillHeightConstraints.append(pillHeightConstraint)
       pillsStack.addArrangedSubview(pill)
+    }
+    applyContentSizeMetrics()
+  }
+
+  /// 按当前字号重算标题行/药丸行高度（含已生成的胶囊高度约束）。
+  private func applyContentSizeMetrics() {
+    toggleHeightConstraint.constant = max(28, ceil(Self.titleLineHeight() + 12))
+    pillsHeightConstraint.constant = Self.pillRowHeight()
+    for constraint in pillHeightConstraints {
+      constraint.constant = Self.pillRowHeight()
     }
     setNeedsLayout()
   }

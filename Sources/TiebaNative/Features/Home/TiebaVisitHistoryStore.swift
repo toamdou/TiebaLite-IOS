@@ -5,6 +5,7 @@
 // 旧版独立库 tiebalite_visit_history.db 一次性并进来（原 JS 的
 // migrateLegacySqliteTablesAsync）：老设备不并库 = 历史读不到，搬完删旧库防"清空复活"。
 import Foundation
+import SQLite3
 import os
 
 struct TiebaHistoryEntry {
@@ -56,7 +57,9 @@ enum TiebaVisitHistoryStore {
   /// 缺表/缺列（老设备遗留库）按"没有记录"返回：页面给空态而非整屏加载失败。
   static func list(type: String) async throws -> [TiebaHistoryEntry] {
     try await Task.detached(priority: .userInitiated) { () -> [TiebaHistoryEntry] in
-      migrateLegacyDatabaseIfNeeded()
+      // 原行为对照：旧实现同步并库；现在读旧库/合并各自换到 TiebaSQLite 的 IO 队列，
+      // 这一步仍发生在 list 的后台任务里（不占主线程），结果等价。
+      await migrateLegacyDatabaseIfNeeded()
       let rows: [[String: Any]]
       do {
         // 按类过滤 + LIMIT：历史只增不减，全表 SELECT 会随使用无限变慢（117）。
@@ -154,69 +157,131 @@ enum TiebaVisitHistoryStore {
 
   // MARK: - 旧版独立库并库（一次性；原 JS migrateLegacySqliteTablesAsync）
 
+  /// 旧库一行（只保留并库用得到的列；Sendable：要带进 writeAsync 的 @Sendable 闭包）。
+  private struct LegacyVisitRow: Sendable {
+    var type = "thread"
+    var threadId = ""
+    var forumId = ""
+    var forumName = ""
+    var avatar = ""
+    var title = ""
+    var authorName = ""
+    var authorPortrait = ""
+    var timestamp: Double = 0
+  }
+
+  /// 并库事务失败（把 SQLite 错误文本带出来只为日志；旧实现也是只记日志）。
+  private struct LegacyMergeError: LocalizedError, Sendable {
+    var detail: String
+    var errorDescription: String? { detail }
+  }
+
   /// 把 tiebalite_visit_history.db 的行并进统一库，成功即删旧库——不删则
   /// "清空历史"后下次启动旧行复活。失败只记日志不重试（下次启动再试）。
-  private static func migrateLegacyDatabaseIfNeeded() {
-    migrationLock.withLock {
-      guard !migrationAttempted else { return }
+  ///
+  /// 原行为对照：旧实现是「query 读旧库 → begin → 逐行 queryFirst/run → commit，
+  /// 失败 rollback」——begin/commit 与每行的语句各自抢一次连接锁，别的线程的 SQL
+  /// 会插进事务中间、回滚时被一起带走。现在读旧库走 readAsync、合并走一次
+  /// writeAsync 单事务：整个「读-改-写」期间持同一把锁，行级「同键跳过」判断与
+  /// 落库字段逐列不变（旧表缺失的列仍按空串/0 落库）。
+  private static func migrateLegacyDatabaseIfNeeded() async {
+    let shouldRun = migrationLock.withLock { () -> Bool in
+      guard !migrationAttempted else { return false }
       migrationAttempted = true
-      guard TiebaSQLite.shared.databaseExists(named: legacyDatabase) else { return }
-      do {
-        let rows = try TiebaSQLite.shared.query(
-          database: legacyDatabase,
-          sql: "SELECT * FROM visit_history ORDER BY timestamp DESC, id DESC",
-          params: []
-        )
-        if !rows.isEmpty {
-          try TiebaSQLite.shared.begin(database: TiebaSQLite.mainDatabase)
-          do {
-            for row in rows { try mergeLegacyRow(row) }
-            try TiebaSQLite.shared.commit(database: TiebaSQLite.mainDatabase)
-          } catch {
-            try? TiebaSQLite.shared.rollback(database: TiebaSQLite.mainDatabase)
-            throw error
+      return true
+    }
+    guard shouldRun, TiebaSQLite.shared.databaseExists(named: legacyDatabase) else { return }
+    do {
+      let rows = try await TiebaSQLite.shared.readAsync(database: legacyDatabase) { db -> [LegacyVisitRow] in
+        var rows: [LegacyVisitRow] = []
+        guard let statement = TiebaSQLiteCore.prepare(
+          db,
+          "SELECT * FROM visit_history ORDER BY timestamp DESC, id DESC"
+        ) else { return rows }
+        defer { sqlite3_finalize(statement) }
+        let columnCount = sqlite3_column_count(statement)
+        while sqlite3_step(statement) == SQLITE_ROW {
+          // SELECT * 的列名在旧表上可能缺列：缺的键按空串/0 落库（与原 query 同口径）。
+          var values: [String: String] = [:]
+          var timestamp: Double = 0
+          for index in 0..<columnCount {
+            let name = String(cString: sqlite3_column_name(statement, index))
+            switch sqlite3_column_type(statement, index) {
+            case SQLITE_INTEGER, SQLITE_FLOAT, SQLITE_TEXT:
+              if name == "timestamp" {
+                timestamp = sqlite3_column_double(statement, index)
+              } else {
+                values[name] = TiebaSQLiteCore.columnString(statement, index) ?? ""
+              }
+            default:
+              break
+            }
           }
+          rows.append(LegacyVisitRow(
+            type: values["type"] == "forum" ? "forum" : "thread",
+            threadId: values["thread_id"] ?? "",
+            forumId: values["forum_id"] ?? "",
+            forumName: values["forum_name"] ?? "",
+            avatar: values["avatar"] ?? "",
+            title: values["title"] ?? "",
+            authorName: values["author_name"] ?? "",
+            authorPortrait: values["author_portrait"] ?? "",
+            timestamp: timestamp
+          ))
         }
-        try? TiebaSQLite.shared.deleteDatabase(named: legacyDatabase)
-      } catch {
-        log.error("legacy visit history merge failed: \(error.localizedDescription, privacy: .public)")
+        return rows
       }
+      if !rows.isEmpty {
+        try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+          for row in rows { try mergeLegacyRowLocked(row, db: db) }
+        }
+      }
+      try? TiebaSQLite.shared.deleteDatabase(named: legacyDatabase)
+    } catch {
+      log.error("legacy visit history merge failed: \(error.localizedDescription, privacy: .public)")
     }
   }
 
   /// 单行并库：统一库已有同键（type + 帖 id / 吧名）就跳过，旧行不得覆盖或
   /// 降级新记录；旧表可能没有的列在 SELECT * 里缺失 → 按空串落库。
-  private static func mergeLegacyRow(_ row: [String: Any]) throws {
-    let type = text(row["type"]) == "forum" ? "forum" : "thread"
-    let keyColumn = type == "forum" ? "forum_name" : "thread_id"
-    let keyValue = text(row[keyColumn])
+  ///
+  /// 原行为对照：原来是 queryFirst + run 两条独立语句（各抢一次锁），现在在同一
+  /// writeAsync 事务的句柄上 prepare/step/execute，判断条件、插入列序、取值不变。
+  private static func mergeLegacyRowLocked(_ row: LegacyVisitRow, db: OpaquePointer) throws {
+    let keyColumn = row.type == "forum" ? "forum_name" : "thread_id"
+    let keyValue = row.type == "forum" ? row.forumName : row.threadId
     if !keyValue.isEmpty {
-      let existing = try? TiebaSQLite.shared.queryFirst(
-        database: TiebaSQLite.mainDatabase,
-        sql: "SELECT id FROM visit_history WHERE type = ? AND \(keyColumn) = ? LIMIT 1",
-        params: [["v": type], ["v": keyValue]]
-      )
-      if existing != nil { return }
+      if let statement = TiebaSQLiteCore.prepare(
+        db,
+        "SELECT id FROM visit_history WHERE type = ? AND \(keyColumn) = ? LIMIT 1"
+      ) {
+        defer { sqlite3_finalize(statement) }
+        TiebaSQLiteCore.bind(statement, 1, row.type)
+        TiebaSQLiteCore.bind(statement, 2, keyValue)
+        if sqlite3_step(statement) == SQLITE_ROW { return }
+      }
     }
-    _ = try TiebaSQLite.shared.run(
-      database: TiebaSQLite.mainDatabase,
-      sql: """
+    if let detail = TiebaSQLiteCore.execute(
+      db,
+      """
         INSERT INTO visit_history (
           type, thread_id, forum_id, forum_name, avatar, title, author_name, author_portrait, timestamp
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
-      params: [
-        ["v": type],
-        ["v": text(row["thread_id"])],
-        ["v": text(row["forum_id"])],
-        ["v": text(row["forum_name"])],
-        ["v": text(row["avatar"])],
-        ["v": text(row["title"])],
-        ["v": text(row["author_name"])],
-        ["v": text(row["author_portrait"])],
-        ["v": TiebaJSON.doubleValue(row["timestamp"]) ?? 0],
-      ]
-    )
+      bind: { statement in
+        TiebaSQLiteCore.bind(statement, 1, row.type)
+        TiebaSQLiteCore.bind(statement, 2, row.threadId)
+        TiebaSQLiteCore.bind(statement, 3, row.forumId)
+        TiebaSQLiteCore.bind(statement, 4, row.forumName)
+        TiebaSQLiteCore.bind(statement, 5, row.avatar)
+        TiebaSQLiteCore.bind(statement, 6, row.title)
+        TiebaSQLiteCore.bind(statement, 7, row.authorName)
+        TiebaSQLiteCore.bind(statement, 8, row.authorPortrait)
+        sqlite3_bind_double(statement, 9, row.timestamp)
+      }
+    ) {
+      throw LegacyMergeError(detail: detail)
+    }
   }
 
   /// schema 级错误（no such table / no such column）：读不出来按空历史显示。

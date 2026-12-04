@@ -25,6 +25,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   /// 列表行高（紧凑档：系统标准 44pt 偏松，48-52 之间取 50）。
   private static let rowHeight: CGFloat = 50
+  /// 行高随 Dynamic Type：固定 50 在 AX 大字号下会把 16pt 标题压裁（X5 走查）。
+  /// 口径 = max(50, 标题行高 + 上下 9pt 呼吸)，与 TiebaMyLinkCell 的居中约束一致。
+  private static var dynamicRowHeight: CGFloat {
+    max(rowHeight, ceil(TiebaSimpleText.font(size: 16, weight: .regular).lineHeight + 18))
+  }
 
   private let tableView = UITableView(frame: .zero, style: .insetGrouped)
   private let headerCell = TiebaMyHeaderCell()
@@ -43,9 +48,15 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     setupTableView()
+    // Dynamic Type 变化：行高/头卡统计行/头像列跟着重排（iOS 17 起用
+    // registerForTraitChanges；traitCollectionDidChange 已弃用）。
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (self: Self, _: UITraitCollection) in
+      self.applyDynamicType()
+    }
     reload(force: true)
   }
 
@@ -71,10 +82,10 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private func setupTableView() {
     tableView.translatesAutoresizingMaskIntoConstraints = false
-    tableView.backgroundColor = .systemGroupedBackground
+    tableView.backgroundColor = TiebaListAppearance.pageBackground
     tableView.dataSource = self
     tableView.delegate = self
-    tableView.rowHeight = Self.rowHeight
+    tableView.rowHeight = Self.dynamicRowHeight
     tableView.estimatedRowHeight = Self.rowHeight
     tableView.register(TiebaMyLinkCell.self, forCellReuseIdentifier: TiebaMyLinkCell.reuseIdentifier)
     headerCell.onTap = { [weak self] in self?.handleCardTap() }
@@ -150,6 +161,13 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       if let value, !value.isEmpty { return value }
     }
     return nil
+  }
+
+  /// Dynamic Type 变化后重算行高并整表重配（头卡走 automaticDimension，行高变了
+  /// 必须重开会话才量到新高度；reloadData 保留滚动位置）。
+  private func applyDynamicType() {
+    tableView.rowHeight = Self.dynamicRowHeight
+    tableView.reloadData()
   }
 
   private func applyAccount() {
@@ -268,7 +286,7 @@ extension TiebaMyViewController: UITableViewDataSource, UITableViewDelegate {
 
   func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
     guard let section = Section(rawValue: indexPath.section) else { return Self.rowHeight }
-    return section == .header ? UITableView.automaticDimension : Self.rowHeight
+    return section == .header ? UITableView.automaticDimension : Self.dynamicRowHeight
   }
 
   func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -302,12 +320,14 @@ private final class TiebaMyHeaderCell: UITableViewCell {
   /// 统计行（等宽数字 + 小标签）：值 16 semibold monospacedDigit，标签 10。
   /// 等宽数字满足「计数/时间用 tabular figures」的审美收口。
   private lazy var statsRow = TiebaStatColumnsRow(
-    valueFont: UIFontMetrics.default.scaledFont(
-      for: UIFont.monospacedDigitSystemFont(ofSize: 16, weight: .semibold)
-    ),
+    // 值 16 semibold + tabular figures：走 TiebaSimpleText（应用内界面字号×Dynamic
+    // Type）再换等宽数字，不再用裸 monoSystemFont（漏掉应用内字号倍率）。
+    valueFont: TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .semibold)),
     labelFont: TiebaSimpleText.font(size: 10, weight: .regular),
     separator: .fill(inset: 4)
   )
+  /// 统计行最小高（AX 大字号下按值/标签实际行高放宽，避免行内文字被挤裁）。
+  private lazy var statsRowHeight = statsRow.heightAnchor.constraint(equalToConstant: 34)
   private let loginButton = UIButton(type: .system)
   /// 横向：头像 + 文本列；纵向：该行 + 统计行 + 登录 CTA（隐藏即收起，不留白）。
   private let headerRow = UIStackView()
@@ -328,11 +348,11 @@ private final class TiebaMyHeaderCell: UITableViewCell {
     nameLabel.font = TiebaSimpleText.font(size: 17, weight: .semibold)
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
-    nameLabel.numberOfLines = 1
+    nameLabel.numberOfLines = 0
     introLabel.font = TiebaSimpleText.font(size: 13, weight: .regular)
     introLabel.adjustsFontForContentSizeCategory = true
     introLabel.textColor = .secondaryLabel
-    introLabel.numberOfLines = 1
+    introLabel.numberOfLines = 0
 
     // 头像容器：真头像与占位图同位同尺寸，只显示一个（列表行无真图时不塌高）。
     avatar.translatesAutoresizingMaskIntoConstraints = false
@@ -378,12 +398,13 @@ private final class TiebaMyHeaderCell: UITableViewCell {
     textColumn.alignment = .fill
 
     headerRow.axis = .horizontal
-    headerRow.alignment = .center
+    // 文本列可折行（AX 大字号）：顶部对齐，头像贴着昵称首行，不再随文本变高居中漂移。
+    headerRow.alignment = .top
     headerRow.spacing = 12
     headerRow.addArrangedSubview(avatarBox)
     headerRow.addArrangedSubview(textColumn)
 
-    statsRow.heightAnchor.constraint(equalToConstant: 34).isActive = true
+    statsRowHeight.isActive = true
 
     contentStack.axis = .vertical
     contentStack.spacing = 4
@@ -424,6 +445,8 @@ private final class TiebaMyHeaderCell: UITableViewCell {
       avatar.configure(url: avatarURL, initial: initial)
     }
     statsRow.isHidden = stats.isEmpty
+    // 统计行最小高按「值行高 + 标签行高 + 4」放宽（固定 34 只够默认字号）。
+    statsRowHeight.constant = max(34, ceil(intrinsicValueHeight + 4))
     if !stats.isEmpty {
       statsRow.setColumns(
         values: stats,
@@ -437,6 +460,27 @@ private final class TiebaMyHeaderCell: UITableViewCell {
     config.baseBackgroundColor = tint
     loginButton.configuration = config
     accessoryType = loggedIn ? .disclosureIndicator : .none
+    // 无障碍：整卡是自绘的（头像 + 昵称 + 简介 + 三列统计），合成一个可访问元素，
+    // VoiceOver 一次读全；角色 = 按钮（点卡 = 进个人主页 / 登录）。
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+    if loggedIn {
+      var parts = [name]
+      if !intro.isEmpty { parts.append(intro) }
+      if stats.count >= 3 { parts.append("关注 \(stats[0])，粉丝 \(stats[1])，帖子 \(stats[2])") }
+      accessibilityLabel = parts.joined(separator: "，")
+      accessibilityHint = "打开个人主页"
+    } else {
+      accessibilityLabel = intro.isEmpty ? name : "\(name)，\(intro)"
+      accessibilityHint = "打开登录页"
+    }
+  }
+
+  /// 统计行内容高度（值行高 + 2 + 标签行高），供 Dynamic Type 下放宽行高。
+  var intrinsicValueHeight: CGFloat {
+    let value = TiebaSimpleText.font(size: 16, weight: .semibold).lineHeight
+    let label = TiebaSimpleText.font(size: 10, weight: .regular).lineHeight
+    return ceil(value + 2 + label)
   }
 
   @objc private func handleTap() {
@@ -471,6 +515,8 @@ private final class TiebaMyLinkCell: UITableViewCell {
     titleLabel.font = TiebaSimpleText.font(size: 16, weight: .regular)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
+    // AX 大字号下行高已随 Dynamic Type 放宽，标题也不许单行截断。
+    titleLabel.numberOfLines = 0
 
     contentView.addSubview(iconContainer)
     contentView.addSubview(titleLabel)

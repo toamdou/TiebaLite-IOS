@@ -10,6 +10,7 @@
 // 内容从栏下滚过，顶部让位只由安全区一个口径决定。
 // 数据：TiebaFollowedForums（forumGuide）+ 统一 SQLite 的 visit_history；
 // 签到走 TiebaSignService（原生批量 msign）。
+import SQLite3
 import UIKit
 
 final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
@@ -88,12 +89,19 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   private var forums: [TiebaForumInfo] = []
   var displayedForums: [TiebaForumInfo] = []
   private var recentForums: [RecentForum] = []
+  /// 最近访问异步读取任务（U3-1）：新读取取消旧读取，结果只回填最后一次。
+  private var recentForumsTask: Task<Void, Never>?
   private var historyExpanded = true
   var sortMode: SortMode = .level  // 放宽：拆分后 TiebaHomeViewController+Part.swift 也要读写它（35 号 §4 纪律：只放宽被跨文件引用的那一处）
   private var isSingleColumn = true
   private var isLoading = false
   private var isUserRefresh = false
   private var hasLoadedOnce = false
+  /// 关注列表请求归属（审计 B8：切号残留）：uid 变了 ⇒ 旧账号的在途请求立即作废，
+  /// 响应落地前再校验账号，旧账号列表不能覆写新账号的屏。
+  /// 同一 uid 的在途请求仍只保留一次（沿用原 `guard !isLoading` 的语义）。
+  private var followedForumsUid = ""
+  private var followedForumsTask: Task<Void, Never>?
   /// 上次成功拉列表所属的签到自然日：跨天后即使本页一直活着也要重拉（见
   /// TiebaFollowedForums.today —— 勾号与"全部已签到"都按天失效）。
   private var loadedDay = ""
@@ -122,14 +130,16 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   /// 动画期间药丸行**按完整高度摆好**、超出部分由滚动视图裁掉（内容不重排）。
   private var lastAppliedLoginState: Bool?
   /// 「最近访问」section header 高度（内部可跨文件读，flow layout 代理在 +Part 里）。
-  /// 展开 = 28pt 标题行 + 30pt 药丸行 + 4 间隙；收起只剩 28pt 标题行；
+  /// 展开 = 标题行 + 药丸行 + 间隙；收起只剩标题行。默认字号下与旧值
+  ///（28 / 62pt）逐像素一致；AX 大字号下按 13pt 行高的实际放大值算高，
+  /// 否则「最近访问」标题与吧胶囊会被 28/30pt 的死高度裁掉半截。
   /// 未登录 / 偏好关闭 / 没有最近访问 ⇒ 0（header 整个不出现）。
   var historyHeaderHeight: CGFloat {
     guard isLoggedIn,
       TiebaPreferenceSnapshot.bool("homePageShowHistoryForum", default: true),
       recentForums.isEmpty == false
     else { return 0 }
-    return historyExpanded ? 62 : 28
+    return TiebaHomeHistoryHeaderView.height(expanded: historyExpanded)
   }
 
   struct RecentForum {
@@ -152,9 +162,9 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    // 页面底一律 systemBackground：扁平档直接成白色信息流；卡片档也只有
-    // systemBackground 卡 + hairline，不再用分组灰铺底。
-    view.backgroundColor = .systemBackground
+    // 页面底统一 TiebaListAppearance.pageBackground：扁平档 = systemBackground
+    // 白色信息流，卡片档 = 分组灰底衬同色卡（全仓页面底色唯一口径）。
+    view.backgroundColor = TiebaListAppearance.pageBackground
     sortMode = loadSortMode()
     isSingleColumn = TiebaPreferenceSnapshot.bool("forumListSingle", default: true)
     buildTopBar()
@@ -384,79 +394,34 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     collectionView.collectionViewLayout.invalidateLayout()
   }
 
+  /// 最近访问异步加载（U3-1）：SQL 读走 TiebaSQLite 的串行 IO 队列，主线程只做
+  /// 装箱与 header 刷新。首帧可为空，读完后 `refreshHistoryHeader()` 补上 —— 与旧
+  /// 行为（ появляется 即已就绪）的差异只在一帧内，且不阻塞首屏。
   private func loadRecentForums() {
     // 原 JS 只在已登录分支渲染最近访问：未登录态不出药丸行（偏好显式开启也不出）。
     guard isLoggedIn,
       TiebaPreferenceSnapshot.bool("homePageShowHistoryForum", default: true)
     else {
+      recentForumsTask?.cancel()
       recentForums = []
       refreshHistoryHeader()
       return
     }
-    recentForums = Self.readRecentForums()
-    refreshHistoryHeader()
-  }
-
-  /// 最近访问只读缓存：写入方每加一行都带新时间戳，(MAX(timestamp), COUNT(*))
-  /// 不变即表内容仍是上次那份 → 跳过整表读 + 头像 KV 的 JSON 解。
-  /// （头像 KV 若在此期间单独变化，最多迟一次出现才反映——记录列本身优先带头像。）
-  private static var recentForumsCache: (stamp: Double, count: Int, items: [RecentForum])?
-  /// 头像 KV 解析缓存：原文相同直接复用（比较字符串 ≪ 解 JSON）。
-  private static var avatarMapCache: (raw: String, map: [String: String])?
-
-  /// 最近访问（visit_history 表，type=forum，时间倒序 + 吧名去重）；头像优先
-  /// 记录列，缺失时读全站吧头像磁盘缓存（JS 写的同一份 KV，只读）。
-  private static func readRecentForums() -> [RecentForum] {
-    let probe = try? TiebaSQLite.shared.queryFirst(
-      database: TiebaSQLite.mainDatabase,
-      sql: "SELECT MAX(timestamp) AS ts, COUNT(*) AS n FROM visit_history WHERE type = 'forum'",
-      params: []
-    )
-    let stamp = TiebaSimpleRowParser.double(probe?["ts"]) ?? 0
-    let count = Int(TiebaSimpleRowParser.double(probe?["n"]) ?? 0)
-    if let cache = recentForumsCache, cache.stamp == stamp, cache.count == count {
-      return cache.items
-    }
-    guard let rows = try? TiebaSQLite.shared.query(
-      database: TiebaSQLite.mainDatabase,
-      // LIMIT：这是主线程上的整表扫描 + 排序，历史表随使用无限增长（同仓 store 同款查询
-      // 也加了 LIMIT 并留了这条纪律）。ORDER BY 已保证取到的是最新几条。
-      sql: "SELECT forum_name, forum_id, avatar FROM visit_history WHERE type = 'forum' ORDER BY timestamp DESC, id DESC LIMIT 60",
-      params: []
-    ) else { return [] }
-    var seen = Set<String>()
-    var result: [RecentForum] = []
-    let cache = forumAvatarCache()
-    for row in rows {
-      let name = (row["forum_name"] as? String) ?? ""
-      guard !name.isEmpty, seen.insert(name).inserted else { continue }
-      var item = RecentForum()
-      item.forumName = name
-      item.forumId = (row["forum_id"] as? String) ?? ""
-      item.avatar = (row["avatar"] as? String) ?? ""
-      if item.avatar.isEmpty {
-        let key = item.forumId.isEmpty || item.forumId == "0" ? "n:\(name)" : item.forumId
-        item.avatar = cache[key] ?? ""
+    // 旧的未完成读取直接取消：连续 viewWillAppear / 刷新只保留最后一次结果。
+    recentForumsTask?.cancel()
+    recentForumsTask = Task { [weak self] in
+      let rows = await TiebaHomeRecentForumsLoader.load(limit: 20)
+      // 取消（页面已走 / 又发起了新读取）或已销毁 ⇒ 不写 UI。
+      guard let self, !Task.isCancelled else { return }
+      self.recentForums = rows.map { row in
+        var item = RecentForum()
+        item.forumName = row.forumName
+        item.forumId = row.forumId
+        item.avatar = row.avatar
+        return item
       }
-      result.append(item)
-      if result.count >= 20 { break }
+      self.refreshHistoryHeader()
     }
-    recentForumsCache = (stamp, count, result)
-    return result
-  }
-
-  private static func forumAvatarCache() -> [String: String] {
-    guard let raw = TiebaKvStore.shared.get(key: "forum_avatars_v1") else { return [:] }
-    if let cache = avatarMapCache, cache.raw == raw { return cache.map }
-    guard let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]]
-    else { return [:] }
-    var out: [String: String] = [:]
-    for (key, value) in object {
-      if let avatar = value["avatar"] as? String, !avatar.isEmpty { out[key] = avatar }
-    }
-    avatarMapCache = (raw, out)
-    return out
   }
 
   // MARK: - 列表
@@ -639,11 +604,19 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
 
   /// force = 用户主动刷新/签到后：跳过原生缓存直连服务端。
   private func loadFollowedForums(force: Bool = false) {
-    guard !isLoading else {
+    let uid = TiebaUserAPI.uid
+    // 同一账号已有在途请求：沿用原「只保留一次」语义（下拉刷新把转圈收掉）。
+    // 账号已变（切号/登出）：旧账号请求立即作废（cancel + 响应按 uid 丢弃），新账号的
+    // 请求照发 —— 否则旧 in-flight 会把切号后的重拉挡在门外，旧账号列表随后覆写到新屏。
+    if followedForumsUid == uid, followedForumsTask != nil {
       refreshControl.endRefreshing()
       return
     }
+    followedForumsTask?.cancel()
+    followedForumsTask = nil
+    followedForumsUid = uid
     guard isLoggedIn else {
+      isLoading = false
       refreshControl.endRefreshing()
       forums = []
       showState(compactLoginState)
@@ -651,14 +624,20 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     }
     isLoading = true
     if forums.isEmpty, !hasLoadedOnce { showState(.loading) }
-    Task { @MainActor in
+    followedForumsTask = Task { @MainActor in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        refreshControl.endRefreshing()
+        // 切号后旧请求的收尾不得碰新账号的状态（新请求可能已经在飞）。
+        if self.followedForumsUid == uid {
+          self.followedForumsTask = nil
+          isLoading = false
+          isUserRefresh = false
+          refreshControl.endRefreshing()
+        }
       }
       do {
         let list = try await TiebaFollowedForums.fetchAll(force: force)
+        // 响应落地前再校验账号：切号后旧账号列表不能覆写新账号的屏（B8）。
+        guard uid == TiebaUserAPI.uid else { return }
         forums = list
         loadedDay = TiebaFollowedForums.today()
         hasLoadedOnce = true
@@ -677,6 +656,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
         }
         if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
+        guard uid == TiebaUserAPI.uid else { return }
         if forums.isEmpty {
           showState(compactState(
             image: "wifi.exclamationmark",
@@ -694,10 +674,10 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     }
   }
 
-  /// 外观档落地：纯 systemBackground 页面 + 列表外边距 / 行距 + 整表重配。
+  /// 外观档落地：TiebaListAppearance.pageBackground 页面 + 列表外边距 / 行距 + 整表重配。
   /// 幂等，可重复调用。
   private func applyAppearance() {
-    view.backgroundColor = .systemBackground
+    view.backgroundColor = TiebaListAppearance.pageBackground
     layout.minimumLineSpacing = listLineSpacing
     layout.minimumInteritemSpacing = listColumnSpacing
     layout.sectionInset = UIEdgeInsets(
@@ -1053,5 +1033,121 @@ extension TiebaHomeViewController: UISearchBarDelegate {
 
   func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
     searchController.isActive = false
+  }
+}
+
+// MARK: - 最近访问异步读取（U3-1）
+//
+// 原实现 `readRecentForums()` 在 viewWillAppear 主线程同步 query：探针 + 整表排序 +
+// 头像 KV 的 JSON 解。主库被 JS 的 synchronous=FULL 事务占用时主线程最多等
+// busy_timeout（1s），一帧掉光。现在：SQL 全部走 TiebaSQLite 的串行 IO 队列
+// （readAsync），回主线程只做装箱 + 刷历史头（首帧可先空、加载后刷新，行为一致）；
+// 两个静态缓存（最近访问 / 头像映射）收进一个 TiebaMutex，后台读路径也能安全命中。
+
+private struct TiebaHomeRecentForumRow: Sendable {
+  var forumName = ""
+  var forumId = ""
+  var avatar = ""
+}
+
+private enum TiebaHomeRecentForumsLoader {
+  /// 两个静态缓存共用一把锁：最近访问快照 + 头像 KV 解析结果。
+  /// （原实现是主线程专属的 static var；异步化后读写会跨线程，必须互斥。）
+  private struct Cache {
+    var recent: (stamp: Double, count: Int, items: [TiebaHomeRecentForumRow])?
+    var avatarRaw: String?
+    var avatarMap: [String: String] = [:]
+  }
+
+  private static let cache = TiebaMutex<Cache>(Cache())
+
+  /// 异步读最近访问（visit_history 表，type=forum，时间倒序 + 吧名去重，最多 limit 条）：
+  /// 返回时头像已回填。命中 (MAX(timestamp), COUNT(*)) 快照时跳过重装箱。
+  static func load(limit: Int = 20) async -> [TiebaHomeRecentForumRow] {
+    guard let read = await readRecentRows() else { return [] }
+    let cached = cache.withLock { state -> [TiebaHomeRecentForumRow]? in
+      guard let recent = state.recent, recent.stamp == read.stamp, recent.count == read.count
+      else { return nil }
+      return recent.items
+    }
+    if let cached { return Array(cached.prefix(limit)) }
+
+    let avatarMap = avatarMapIfNeeded()
+    var seen = Set<String>()
+    var items: [TiebaHomeRecentForumRow] = []
+    for row in read.rows {
+      guard !row.forumName.isEmpty, seen.insert(row.forumName).inserted else { continue }
+      var item = row
+      if item.avatar.isEmpty {
+        let key = item.forumId.isEmpty || item.forumId == "0" ? "n:\(item.forumName)" : item.forumId
+        item.avatar = avatarMap[key] ?? ""
+      }
+      items.append(item)
+      if items.count >= limit { break }
+    }
+    cache.withLock { $0.recent = (read.stamp, read.count, items) }
+    return items
+  }
+
+  /// SQL 读：探针与明细在同一个 readAsync 调用内完成 —— 都在 TiebaSQLite 的
+  /// 串行 IO 队列上执行，主线程既不阻塞也不持锁。
+  private static func readRecentRows() async -> (stamp: Double, count: Int, rows: [TiebaHomeRecentForumRow])? {
+    do {
+      return try await TiebaSQLite.shared.readAsync(database: TiebaSQLite.mainDatabase) { db in
+        var stamp: Double = 0
+        var count = 0
+        if let probe = TiebaSQLiteCore.prepare(
+          db,
+          "SELECT MAX(timestamp) AS ts, COUNT(*) AS n FROM visit_history WHERE type = 'forum'"
+        ) {
+          defer { sqlite3_finalize(probe) }
+          if sqlite3_step(probe) == SQLITE_ROW {
+            stamp = sqlite3_column_double(probe, 0)
+            count = Int(sqlite3_column_int64(probe, 1))
+          }
+        }
+        guard let statement = TiebaSQLiteCore.prepare(
+          db,
+          // LIMIT：历史表随使用无限增长；ORDER BY 保证取到的是最新几条。
+          "SELECT forum_name, forum_id, avatar FROM visit_history WHERE type = 'forum' ORDER BY timestamp DESC, id DESC LIMIT 60"
+        ) else { return (stamp, count, [TiebaHomeRecentForumRow]()) }
+        defer { sqlite3_finalize(statement) }
+        var rows: [TiebaHomeRecentForumRow] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+          rows.append(
+            TiebaHomeRecentForumRow(
+              forumName: TiebaSQLiteCore.columnString(statement, 0) ?? "",
+              forumId: TiebaSQLiteCore.columnString(statement, 1) ?? "",
+              avatar: TiebaSQLiteCore.columnString(statement, 2) ?? ""
+            )
+          )
+        }
+        return (stamp, count, rows)
+      }
+    } catch {
+      return nil
+    }
+  }
+
+  /// 全站吧头像磁盘缓存（JS 写的同一份 KV，只读）：原文相同直接复用解析结果
+  /// （比较字符串 ≪ 解 JSON）。TiebaKvStore 内部有锁，可安全在 IO 队列上调用。
+  private static func avatarMapIfNeeded() -> [String: String] {
+    guard let raw = TiebaKvStore.shared.get(key: "forum_avatars_v1") else { return [:] }
+    let cached = cache.withLock { state -> [String: String]? in
+      state.avatarRaw == raw ? state.avatarMap : nil
+    }
+    if let cached { return cached }
+    guard let data = raw.data(using: .utf8),
+      let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]]
+    else { return [:] }
+    var out: [String: String] = [:]
+    for (key, value) in object {
+      if let avatar = value["avatar"] as? String, !avatar.isEmpty { out[key] = avatar }
+    }
+    cache.withLock { state in
+      state.avatarRaw = raw
+      state.avatarMap = out
+    }
+    return out
   }
 }
