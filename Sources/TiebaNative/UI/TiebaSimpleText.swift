@@ -18,7 +18,7 @@ nonisolated enum TiebaSimpleText {
     }
   }
 
-  /// RN fontWeight 数值 → UIFont.Weight（RN 的 100…900 → ultralight…black 映射）。
+  /// fontWeight 数值 → UIFont.Weight（旧实现 100…900 → ultralight…black 映射）。
   static func weight(_ raw: Double) -> UIFont.Weight {
     switch Int(raw.rounded()) {
     case ...199: return .ultraLight
@@ -126,7 +126,7 @@ nonisolated enum TiebaSimpleText {
     }
   }
 
-  /// 行高：RN 给了显式 lineHeight → ×UIFontMetrics；未给（RN 走字体默认行高）
+  /// 行高：旧实现给了显式 lineHeight → ×UIFontMetrics；未给（旧实现走字体默认行高）
   /// → font.lineHeight 向上取整，避免 UILabel 末行被裁半像素。
   /// - Parameter scale: 应用内倍率。**必须**与构造 font 时用的那一级一致
   ///   （正文级传 TiebaTypography.bodyScale()，界面级传 uiScale()），否则字大了

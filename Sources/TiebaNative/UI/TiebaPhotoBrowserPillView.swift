@@ -58,7 +58,12 @@ final class TiebaPhotoBrowserPillView: UIView {
     addSubview(statusNode)
 
     label.textColor = .white
-    label.font = .systemFont(ofSize: 14, weight: .medium)
+    // Dynamic Type：与 TiebaStatusPill 同口径（UIFontMetrics 缩放 + 标签自动跟随字号档）。
+    // 等宽数字：胶囊文案含"正在保存… 45%"这类进度读数和页码（"3 / 12"），等宽数字
+    // 让逐帧变化的数字不抖动（tabular 会保留 Dynamic Type 的字体度量，不改变字号）。
+    label.font = TiebaFont.tabular(TiebaSimpleText.font(size: 14, weight: .medium))
+    label.adjustsFontForContentSizeCategory = true
+    label.numberOfLines = 1
     label.textAlignment = .center
     label.lineBreakMode = .byTruncatingTail
     addSubview(label)
