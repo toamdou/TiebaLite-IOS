@@ -18,8 +18,11 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private var activeIndex = 0
   private var current: UIViewController?
 
-  // TiebaNativeScreen：标题由分段本身承担（navigationItem.title 留空，避免与 titleView 叠加）。
+  // TiebaNativeScreen：根屏大标题「动态」由系统画（navigationItem.title），分段仍居中在
+  // navigationItem.titleView：大标题展开时它在下一行，上滑收起后分段接管顶栏。
+  var screenTitle: String? { "动态" }
   var screenTitleView: UIView? { segmented }
+  var screenPrefersLargeTitle: Bool { true }
 
   override func viewDidLoad() {
     super.viewDidLoad()

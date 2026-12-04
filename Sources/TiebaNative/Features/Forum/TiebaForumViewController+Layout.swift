@@ -1,0 +1,234 @@
+// 吧页布局与状态面：状态视图/骨架页头、FAB 装配与呈现动画、内边距/调色/偏好应用
+// （原 TiebaForumViewController.swift 拆分而来，函数体逐字节搬运，仅把 private 放宽为
+// internal，行为不变）。
+import UIKit
+
+extension TiebaForumViewController {
+  // MARK: - 状态
+
+  enum State {
+    case loading
+    case empty
+    case error(String)
+  }
+
+  func showState(_ state: State) {
+    // 分页就绪后不再用全屏状态页盖住吧头/吸顶栏（否则板块切不了）：
+    // 失败落到当前板块页脚的「重试」，空态直接显示空列表。
+    if pagingBuilt {
+      if case .error = state { boardLists[currentTab]?.content.footerState = .retry }
+      return
+    }
+    switch state {
+    case .loading:
+      stateView.applyListState(.loading)
+    case .empty:
+      stateView.applyListState(
+        .empty(image: "tray", title: "暂无帖子", subtitle: "这个吧还没有帖子", refresh: false)
+      )
+    case .error(let message):
+      stateView.applyListState(.error(message))
+    }
+    stateView.isHidden = false
+    // 空态仍要看到吧名片/分段（旧实现 ListHeaderComponent + EmptyState 同形）。
+    if case .empty = state {
+      installStateHeader()
+    } else {
+      removeStateHeader()
+    }
+  }
+
+  func showList() {
+    if pagingBuilt {
+      stateView.isHidden = true
+      removeStateHeader()
+      pagingView.isHidden = false
+      boardsBar.isHidden = false
+      return
+    }
+    stateView.isHidden = true
+  }
+
+  func installStateHeader() {
+    if stateHeader == nil {
+      let header = TiebaForumHeaderView(spec: headerSpec())
+      header.onAction = { [weak self] action, payload in
+        self?.handleHeaderAction(action, payload)
+      }
+      header.translatesAutoresizingMaskIntoConstraints = false
+      stateHeaderHost.addSubview(header)
+      NSLayoutConstraint.activate([
+        header.leadingAnchor.constraint(equalTo: stateHeaderHost.leadingAnchor),
+        header.trailingAnchor.constraint(equalTo: stateHeaderHost.trailingAnchor),
+        header.topAnchor.constraint(equalTo: stateHeaderHost.topAnchor),
+        header.bottomAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
+      ])
+      stateHeader = header
+      view.setNeedsLayout()
+    }
+    stateHeader?.applyPalette(currentPalette)
+    stateHeaderHost.isHidden = false
+  }
+
+  func removeStateHeader() {
+    stateHeaderHost.isHidden = true
+    guard stateHeader != nil else { return }
+    stateHeader?.removeFromSuperview()
+    stateHeader = nil
+    stateHeaderHeight?.constant = 0
+  }
+
+  func message(from error: Error) -> String {
+    if let apiError = error as? TiebaForumAPIError, let description = apiError.errorDescription {
+      return description
+    }
+    if let vmError = error as? TiebaViewModelError, !vmError.message.isEmpty {
+      return vmError.message
+    }
+    return error.localizedDescription
+  }
+
+  // MARK: - FAB
+
+  func setupFab() {
+    applyFabConfiguration()
+    fab.addAction(UIAction { [weak self] _ in self?.handleFabPress() }, for: .touchUpInside)
+    fab.addTarget(self, action: #selector(fabTouchDown), for: [.touchDown, .touchDragEnter])
+    fab.addTarget(
+      self,
+      action: #selector(fabTouchUp),
+      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+    )
+    // C3：iPad + 触控板/鼠标悬停时给一圈圆形指针高亮。
+    fabPointer = TiebaPointerInteraction(view: fab, style: .circle(nil))
+  }
+
+  func applyFabConfiguration() {
+    // style.txt：iOS 26 起原生 prominentGlass 圆钮（50×50，不再手写缩放/阴影）；
+    // 17 上退回既有玻璃档，无材质差异。
+    var config: UIButton.Configuration = if #available(iOS 26.0, *) {
+      .prominentGlass()
+    } else {
+      .gray()
+    }
+    config.cornerStyle = .capsule
+    config.image = UIImage(
+      systemName: fabFunction == "back_to_top" ? "arrow.up" : "arrow.clockwise",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
+    )
+    config.baseForegroundColor = TiebaSimpleRowPalette.default.base.text
+    fab.configuration = config
+    fab.accessibilityLabel = fabFunction == "back_to_top" ? "回到顶部" : "刷新"
+    fab.accessibilityHint = fabFunction == "back_to_top" ? "双击回到列表顶部" : "双击刷新当前分段"
+  }
+
+  func setFabPresentation(scale: CGFloat, animated: Bool, spring: Bool) {
+    let translation: CGFloat = fabHidden ? 120 : 0
+    let target = CATransform3DConcat(
+      CATransform3DMakeScale(scale, scale, 1),
+      CATransform3DMakeTranslation(0, translation, 0)
+    )
+    let key = "tieba.fab.presentation"
+    guard animated, UIAccessibility.isReduceMotionEnabled == false else {
+      fab.layer.removeAnimation(forKey: key)
+      fab.layer.transform = target
+      return
+    }
+    if spring {
+      TiebaInteractiveMotion.springTransform(fab, to: target, key: key)
+      return
+    }
+    let from = fab.layer.presentation()?.transform ?? fab.layer.transform
+    fab.layer.removeAnimation(forKey: key)
+    fab.layer.transform = target
+    let animation = CABasicAnimation(keyPath: "transform")
+    animation.fromValue = NSValue(caTransform3D: from)
+    animation.toValue = NSValue(caTransform3D: target)
+    animation.duration = TiebaAnimationDuration.microFeedback
+    animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
+    TiebaAnimationFrameRate.align(animation, to: fab)
+    fab.layer.add(animation, forKey: key)
+  }
+
+  func revealFabIfHidden() {
+    guard fabHidden else { return }
+    fabHidden = false
+    setFabPresentation(scale: 1, animated: true, spring: true)
+  }
+
+  func hideFabIfVisible() {
+    guard fabHidden == false else { return }
+    fabHidden = true
+    // 只做下滑位移，不再手写缩放（原生玻璃按钮的按压态由系统负责）。
+    setFabPresentation(scale: 1, animated: true, spring: true)
+  }
+
+  /// 刷新符号转一圈：只在 FAB 刷新入口触发，不改滚动路径；Reduce Motion 下不动。
+  func animateRefreshGlyph() {
+    guard UIAccessibility.isReduceMotionEnabled == false, let icon = fab.imageView else { return }
+    icon.layer.removeAnimation(forKey: "tieba.fab.refresh")
+    let animation = CABasicAnimation(keyPath: "transform.rotation.z")
+    animation.fromValue = 0
+    animation.toValue = CGFloat.pi * 2
+    animation.duration = TiebaAnimationDuration.largeSlide
+    animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+    TiebaAnimationFrameRate.align(animation, to: icon)
+    icon.layer.add(animation, forKey: "tieba.fab.refresh")
+  }
+
+  // MARK: - 生命周期（布局 / 外观 / 偏好）
+
+  func applyInsets() {
+    guard pagingBuilt else { return }
+    // 吧页通栏：pagingView 四边贴 view，安全区靠 mainTableView.contentInset 让出；
+    // 吸顶栏用 pinSectionHeaderVerticalOffset 钉在安全区下沿（玻璃导航栏之下）。
+    let top = max(0, view.safeAreaInsets.top)
+    pagingView.mainTableView.contentInset.top = top
+    pagingView.pinSectionHeaderVerticalOffset = Int(top.rounded())
+    for board in boardLists.values {
+      board.content.contentInsetTop = 0
+      board.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
+    }
+  }
+
+  /// 主色跟导航壳的主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
+  /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
+  func screenThemeDidChange() {
+    applyPalette()
+  }
+
+  func applyPalette() {
+    // 去灰：页面/内容面统一回系统背景，主题色只留给可操作控件与小型状态点。
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    var palette = TiebaChromePalette.listPalette()
+    palette.base.card = TiebaAccessibleColors.elevatedSurface
+    palette.base.chip = .secondarySystemFill
+    palette.base.onChip = TiebaAccessibleColors.metadata
+    currentPalette = palette
+    for board in boardLists.values { board.content.palette = palette }
+    pagingHeader?.applyPalette(palette)
+    boardsBar.applyColors(chip: palette.base.chip, onChip: palette.base.onChip)
+    pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
+    pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    stateHeader?.applyPalette(palette)
+  }
+
+  /// 页面级偏好（原生只读，见 docs/native-migration-plan.md「过渡期共享偏好」）。
+  func applyPreferences() {
+    fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
+    let hidesFab = fabFunction == "hide"
+    let wasHidden = fab.isHidden
+    fab.isHidden = hidesFab
+    applyFabConfiguration()
+    if hidesFab {
+      fabHidden = true
+      fabPressActive = false
+      setFabPresentation(scale: 0.92, animated: false, spring: true)
+    } else if wasHidden {
+      fabHidden = false
+      setFabPresentation(scale: 1, animated: true, spring: true)
+    }
+    let entrance = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+    for board in boardLists.values { board.content.entranceAnimationEnabled = entrance }
+  }
+}

@@ -1,5 +1,5 @@
-// 粉丝 / 关注列表（原 src/components/user/SocialTabList.tsx）：分段切换 +
-// 头像行 + 分页 + 下拉刷新。旧页是盖在用户主页上的自绘覆盖层，这里改为系统
+// 粉丝 / 关注列表（旧实现）：分段切换 +
+// 头像行 + 分页 + 下拉刷新。旧实现是盖在用户主页上的自绘覆盖层，这里改为系统
 // sheet（同一能力，手势返回与滚动链路交给系统）。
 import UIKit
 
@@ -133,11 +133,12 @@ final class TiebaUserSocialViewController: UIViewController {
       } catch {
         guard seq == loadSeq else { return }
         if users.isEmpty {
+          list.footerState = .none
           showState(.error(error.localizedDescription))
         } else {
           // 失败也要复位页脚：加载更多的入口把页脚设成了 .loading，没人复位就会
-          // 永远停在转圈上，"加载更多"再也回不来（用户 2026-09-15 报的那个观感）。
-          list.footerState = hasMore ? .more : .none
+          // 永远停在转圈上；翻页失败改留一颗可点的「重试」（footerTap → loadMore）。
+          list.footerState = reset ? (hasMore ? .more : .none) : .retry
         }
       }
     }

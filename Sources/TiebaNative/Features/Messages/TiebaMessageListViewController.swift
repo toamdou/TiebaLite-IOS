@@ -1,4 +1,4 @@
-// 消息 tab 的单页列表（原 src/components/notifications/MessageTabList.tsx）：
+// 消息 tab 的单页列表（旧实现）：
 // 数据 TiebaMessageAPI（replyme/atme/agreeme），行 = TiebaSimpleRows 的 message
 // 变体（与旧 MessageRow 同字号/色板），列表 = TiebaKindListContentView。
 import UIKit
@@ -8,7 +8,6 @@ final class TiebaMessageListViewController: UIViewController {
 
   private let list = TiebaKindListContentView()
   private let stateView = TiebaStateContentView()
-  private let pill = TiebaPhotoBrowserPillView()
 
   private var items: [TiebaMessageItem] = []
   private var visibleItems: [TiebaMessageItem] = []
@@ -22,7 +21,7 @@ final class TiebaMessageListViewController: UIViewController {
   /// 又因 `isLoading` 早退，于是「加载中下拉刷新」把游标永久改坏（且回滚不回来）。
   private var reloadRequested = false
   /// B2：首屏代际。翻页请求捕获发起时代际，首屏重置/刷新后旧代结果整包丢弃，
-  /// 避免旧页拼到新首屏后面、并把下一页号从 0 推进成 1（与 B3 同一套代际守卫）。
+  /// 避免旧响应拼到新首屏后面、并把下一页号从 0 推进成 1（与 B3 同一套代际守卫）。
   private var listGeneration = 0
   private var lastLoadedAt = Date.distantPast
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
@@ -46,7 +45,7 @@ final class TiebaMessageListViewController: UIViewController {
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
-    // 首屏骨架：通用列表行（原 MessageTabList.tsx variant="row" count={8}）
+    // 首屏骨架：通用列表行（旧实现同款：row 变体、8 行）
     stateView.skeletonVariant = .row
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
     // 评审 H9：消息行是 radius 20 的卡片，必须与同页骨架（上面 left/right 16）及全 App 卡片内缩口径一致。
@@ -55,7 +54,7 @@ final class TiebaMessageListViewController: UIViewController {
     // 改后行为：左右各内缩 16，与骨架无缝衔接；行宽契约（updateWidth 里的 −2×horizontalInset）随之生效。
     list.horizontalInset = 16
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
-    for subview in [list, stateView, pill] as [UIView] {
+    for subview in [list, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -68,10 +67,6 @@ final class TiebaMessageListViewController: UIViewController {
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-      pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
-      pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
     ])
     load()
   }
@@ -89,8 +84,18 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func applyInsets() {
-    list.contentInsetTop = 6
+    // iOS 27 大标题：宿主容器全屏出血（不再钉在栏底），本页视图从屏幕顶开始，
+    // 顶部让位 = 系统安全区（含大标题展开高度）+ 6；大标题收起时安全区变小，
+    // viewSafeAreaInsetsDidChange 会重算，不会叠两遍。
+    list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    // 骨架空态同样全屏出血，顶部让位与列表同一口径（原来的固定 8 是相对「容器已在栏下」）。
+    stateView.skeletonInsets = UIEdgeInsets(
+      top: view.safeAreaInsets.top + 8,
+      left: 16,
+      bottom: 24,
+      right: 16
+    )
   }
 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
@@ -126,7 +131,7 @@ final class TiebaMessageListViewController: UIViewController {
     if items.isEmpty, !isLoading { load() }
   }
 
-  /// 底栏重复点击 / tab 重按：回顶并刷新（旧页 refreshSignal 语义）。
+  /// 底栏重复点击 / tab 重按：回顶并刷新（旧实现"重按刷新信号"的语义）。
   func refreshFromReselect() {
     list.scrollToTop(animated: true)
     isUserRefresh = true
@@ -197,7 +202,7 @@ final class TiebaMessageListViewController: UIViewController {
         if items.isEmpty {
           showState(.error(error.localizedDescription))
         } else {
-          pill.showResult(success: false, text: "加载失败")
+          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
     }
@@ -216,16 +221,18 @@ final class TiebaMessageListViewController: UIViewController {
     let target = pn
     let generation = listGeneration
     Task { @MainActor in
+      var didFail = false
       defer {
         isLoadingMore = false
         // 首屏在翻页期间换代（reload/刷新）时，footer 归新首屏收尾，旧代不写。
+        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
         if generation == listGeneration {
-          list.footerState = hasMore ? .more : .none
+          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
         }
       }
       do {
         let result = try await TiebaMessageAPI.list(tab: category, pn: target)
-        // 旧页在首屏换代后才回来：整包丢弃，不改 pn、不 append（否则旧页会被
+        // 旧响应在首屏换代后才回来：整包丢弃，不改 pn、不 append（否则旧数据会被
         // 拼到新首屏后面，下一页号也会错位）。
         guard generation == listGeneration else { return }
         pn = target + 1
@@ -235,12 +242,13 @@ final class TiebaMessageListViewController: UIViewController {
         // 分页同页键重推：换页键会整页重测（旧行的度量缓存全白做）。
         publish(fresh: false)
       } catch {
-        pill.showResult(success: false, text: "加载失败")
+        didFail = true
+        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
   }
 
-  /// 屏蔽词/屏蔽用户过滤（原 useBlockFilter + BlockManager 判据）。
+  /// 屏蔽词/屏蔽用户过滤（旧实现的过滤判据）。
   ///
   /// [算法审查 40 §4.E] 判据收敛：本页原来自己实现了一份「白名单放行 / 黑名单屏蔽 + 屏蔽用户」，
   /// 现在直接用 TiebaPostBlockFilter —— 与帖子行测量（最热路径）、Explore 页同一张表、同一份实现；

@@ -1,0 +1,188 @@
+// 发现流控制器 · 布局与页面状态（S3 千行拆分：从 TiebaExploreFeedViewController.swift 逐字搬出，纯搬运）。
+// 职责：安全区/顶栏留白（applyInsets）、主题重刷（applyPalette / applyEntrancePreference）、
+//       空/错/载入覆盖层（emptyState / showState / handleStateButton）、列表显隐（showList）、
+//       刷新后的 top anchor 维护。
+// 状态仍声明在主文件（extension 不能存属性）；类内 private 因跨文件访问放宽为 internal。
+
+import UIKit
+
+extension TiebaExploreFeedViewController {
+  func applyInsets() {
+    // Issue #4（顶栏遮挡）：这里原来是常量 `TiebaExploreSurface.pageTopInset`（= 8）。
+    //
+    // 本页的列表 `topAnchor == view.topAnchor`（全屏出血，内容从屏幕最顶开始画），
+    // 所以静止位必须自己把**状态栏 + 导航栏**的高度让出来。写死 8 的后果是：
+    // contentOffset 停在 -8，第一张卡片的顶边落在屏幕顶端 —— 正好压在玻璃导航栏下面，
+    // 也就是用户报的"最上面的帖子被顶栏遮挡"。
+    //
+    // 为什么下拉刷新看起来正常：`UIRefreshControl` 在刷新期间会把 inset 临时撑大
+    // （约 60pt），内容被顶下来，正好躲过栏；刷新结束 inset 收回，遮挡重新出现，
+    // 只是那时用户已经不看第一行了。所以这不是两个 bug，是同一个静止位算错。
+    //
+    // 口径与同仓其它全屏列表一致（Forum:193 / Topic:117 / UserSocial:76 / Subposts:306
+    // 都是 `view.safeAreaInsets.top`）；本页保留原来的 8pt 呼吸感，加在安全区之上。
+    let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    list.contentInsetTop = top
+    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    // 骨架屏和列表用同一静止位口径，否则加载态首屏会顶到玻璃栏下面。
+    stateView.skeletonInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
+  }
+
+  /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
+  func screenThemeDidChange() {
+    applyPalette()
+  }
+
+  func applyPalette() {
+    var palette = TiebaSimpleRowPalette.default
+    palette.base = TiebaExploreSurface.palette()
+    list.palette = palette
+    // D2-3：外观档为扁平（通栏微距流）时去左右内缩，让行真正通栏；
+    // 卡片档保留 16pt 呼吸（与吧页/首页同一口径）。
+    let inset: CGFloat = TiebaListAppearance.isFlat ? 0 : 16
+    if list.horizontalInset != inset { list.horizontalInset = inset }
+  }
+
+  /// 入场动画开关（现读偏好；批次判定在列表内，见 endEntranceBatch）。
+  func applyEntrancePreference() {
+    list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+  }
+
+  // MARK: - 状态
+
+  var emptyState: TiebaState {
+    .empty(
+      image: "tray",
+      text: "暂无内容",
+      secondary: segment == .personalized ? "去关注一些贴吧获取推荐" : "暂无关注动态",
+      retryTitle: "刷新"
+    )
+  }
+
+  /// D2-3：空/错态不再把列表整体隐藏（那会把下拉刷新一起藏掉）；改为覆盖层 + 触摸穿透，
+  /// 列表始终在底下接收下拉手势，状态区由 stateView 绘制（等价于 backgroundView 行为）。
+  func showState(_ state: TiebaState, animated: Bool = false) {
+    let shouldAnimate = animated
+      && stateView.isHidden
+      && UIAccessibility.isReduceMotionEnabled == false
+      && view.window != nil
+    stateView.state = state
+    stateView.isHidden = false
+    stateView.isUserInteractionEnabled = false
+    guard shouldAnimate else {
+      stateView.alpha = 1
+      return
+    }
+    stateView.alpha = 0
+    TiebaAnimation.animate(
+      curve: .easeOut,
+      duration: TiebaAnimationDuration.stateChange,
+      options: [.beginFromCurrentState, .allowUserInteraction],
+      animations: { self.stateView.alpha = 1 }
+    )
+  }
+
+  func handleStateButton(_ id: String) {
+    if id == "login" {
+      TiebaNavigator.shared.navigate(.login)
+      return
+    }
+    reload()
+  }
+
+  func showList() {
+    // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
+    list.revealWhenReady { [weak self] in
+      guard let self else { return }
+      let fromState = self.stateView.isHidden == false
+      self.list.isHidden = false
+      self.list.isUserInteractionEnabled = true
+      self.scheduleTopAnchorAfterRefresh()
+      let shouldAnimate = fromState
+        && UIAccessibility.isReduceMotionEnabled == false
+        && self.view.window != nil
+      guard shouldAnimate else {
+        self.stateView.isHidden = true
+        self.stateView.alpha = 1
+        self.list.alpha = 1
+        self.list.transform = .identity
+        return
+      }
+      self.list.alpha = 0
+      self.list.transform = CGAffineTransform(translationX: 0, y: 6)
+      self.stateView.alpha = 1
+      TiebaAnimation.animate(
+        curve: .easeOut,
+        duration: TiebaAnimationDuration.stateChange,
+        options: [.beginFromCurrentState, .allowUserInteraction],
+        animations: {
+          self.list.alpha = 1
+          self.list.transform = .identity
+          self.stateView.alpha = 0
+        },
+        completion: { _ in
+          self.stateView.isHidden = true
+          self.stateView.alpha = 1
+          self.list.alpha = 1
+          self.list.transform = .identity
+          self.scheduleTopAnchorAfterRefresh()
+        }
+      )
+    }
+  }
+
+  /// 刷新成功后的可验证 top anchor：立即锁一次，等新行布局后再锁两次。
+  /// 不触碰分页/缓存；只在由 tab 重按或顶部下拉触发的刷新里启用。
+  func scheduleTopAnchorAfterRefresh() {
+    guard needsTopAnchorAfterRefresh else { return }
+    topAnchorGeneration += 1
+    let generation = topAnchorGeneration
+    let lockTop = { [weak self] in
+      guard let self, self.topAnchorGeneration == generation else { return }
+      self.list.scrollToTop(animated: false)
+      if let scrollView = self.observedListScrollView {
+        TiebaExploreRefreshAnchor.lock(scrollView)
+      }
+    }
+    lockTop()
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.topAnchorGeneration == generation else { return }
+      // 新行高度/header inset 落地后再锁定；这是一次刷新收尾，不在滚动热路径。
+      // 只标脏、让同一 runloop 的 CA commit 统一布局一次（下面嵌套的 async 块在
+      // 布局落地之后才跑）；不再连续同步 layoutIfNeeded() 强制布局两遍。
+      self.view.setNeedsLayout()
+      self.list.setNeedsLayout()
+      self.captureListScrollViewIfNeeded()
+      lockTop()
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.topAnchorGeneration == generation else { return }
+        self.captureListScrollViewIfNeeded()
+        lockTop()
+        #if DEBUG
+        if let scrollView = self.observedListScrollView {
+          TiebaExploreRefreshAnchor.logIfClipped(context: "explore-feed.refresh", scrollView: scrollView)
+        }
+        #endif
+        self.cancelPendingTopAnchorRefresh()
+      }
+    }
+  }
+
+  func cancelPendingTopAnchorRefresh() {
+    topAnchorGeneration += 1
+    needsTopAnchorAfterRefresh = false
+  }
+
+  func captureListScrollViewIfNeeded() {
+    guard observedListScrollView == nil else { return }
+    observedListScrollView = Self.firstScrollView(in: list)
+  }
+
+  static func firstScrollView(in view: UIView) -> UIScrollView? {
+    if let scrollView = view as? UIScrollView { return scrollView }
+    for subview in view.subviews {
+      if let scrollView = firstScrollView(in: subview) { return scrollView }
+    }
+    return nil
+  }
+}

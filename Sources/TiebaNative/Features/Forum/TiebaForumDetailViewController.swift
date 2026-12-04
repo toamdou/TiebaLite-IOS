@@ -1,4 +1,4 @@
-// 吧详情（原 src/app/forum/[name]/detail.tsx）：系统 insetGrouped 表格 + 两个自绘
+// 吧详情（旧实现）：系统 insetGrouped 表格 + 两个自绘
 // 卡片（资料卡 / 数据卡），数据与动作全在原生（TiebaForumAPI + TiebaLinkOpener）。
 import UIKit
 

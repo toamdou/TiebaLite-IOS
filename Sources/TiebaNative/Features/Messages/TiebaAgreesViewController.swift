@@ -1,4 +1,4 @@
-// F-G · 消息中心「收到的赞」页（新 src/components/notifications 的 AgreeTabList）
+// F-G · 消息中心「收到的赞」页（旧实现同页原生化）
 //
 // 数据 = TiebaMessageExtraAPI.agrees（JSON /c/u/feed/agreeme，游标分页：把上一页最后
 // 一条的 agree_id 作为下一页的 id 参数）。行 = TiebaSimpleRows 的 message 变体（与
@@ -11,7 +11,6 @@ import UIKit
 final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private let list = TiebaKindListContentView()
   private let stateView = TiebaStateContentView()
-  private let pill = TiebaPhotoBrowserPillView()
 
   private var items: [TiebaMessageExtraAPI.AgreeItem] = []
   private var visibleItems: [TiebaMessageExtraAPI.AgreeItem] = []
@@ -41,7 +40,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
     list.horizontalInset = 16
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
-    for subview in [list, stateView, pill] as [UIView] {
+    for subview in [list, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -54,10 +53,6 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-      pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
-      pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
     ])
     load()
   }
@@ -173,7 +168,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         if items.isEmpty {
           showState(.error(error.localizedDescription))
         } else {
-          pill.showResult(success: false, text: "加载失败")
+          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
     }
@@ -192,10 +187,12 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let targetPage = page
     let generation = listGeneration
     Task { @MainActor in
+      var didFail = false
       defer {
         isLoadingMore = false
+        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
         if generation == listGeneration {
-          list.footerState = hasMore ? .more : .none
+          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
         }
       }
       do {
@@ -216,7 +213,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         applyFilter()
         publish(fresh: false)
       } catch {
-        pill.showResult(success: false, text: "加载失败")
+        didFail = true
+        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
   }

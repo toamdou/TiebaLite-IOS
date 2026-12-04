@@ -1,4 +1,4 @@
-// TiebaOKSignViewController —— 一键签到设置（原 src/app/settings/oksign.tsx）
+// TiebaOKSignViewController —— 一键签到设置（旧实现）
 // 签到复用 TiebaSignService（首页同一条 msign 通道）；自动签到走
 // TiebaBackgroundSync 的 BGTask 登记；进度观察走 addProgressObserver。
 //
@@ -477,7 +477,7 @@ final class TiebaOKSignViewController: UIViewController {
     TiebaSceneHaptics.fire("action-success")
   }
 
-  /// 切「通知栏」/关灵动岛时结束在场的签到 Live Activity（与旧页同款清理）。
+  /// 切「通知栏」/关灵动岛时结束在场的签到 Live Activity（与旧实现同款清理）。
   private func recoverStaleSignActivities() {
     Task { @MainActor in
       await TiebaLiveActivityManager.shared.endAllInterrupted()

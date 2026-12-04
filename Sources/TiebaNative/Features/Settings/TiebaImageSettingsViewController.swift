@@ -1,6 +1,6 @@
-// TiebaImageSettingsViewController —— 图片与流量（原 src/app/settings/image.tsx）
+// TiebaImageSettingsViewController —— 图片与流量（旧实现）
 //
-// 分组/顺序与旧页一致：图片加载（策略/清晰度）→ 水印（样式/开关）→ 显示（暗化）
+// 分组/顺序与旧实现一致：图片加载（策略/清晰度）→ 水印（样式/开关）→ 显示（暗化）
 // → 视频（自动播放 + 页脚）。触觉只有「暗化」「自动播放」两个开关有。
 import UIKit
 
@@ -21,12 +21,10 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
     "imageDarkenWhenNight", "videoAutoplay",
   ]
 
-  /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
+  /// 页面不再在 deinit 里手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -115,7 +113,7 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
   override func handle(_ event: TiebaFormEvent) {
     switch event {
     case .toggle(let id, let value):
-      // 触觉统一由行内控件层发（cell.toggleChanged），页面层不补发；旧页「水印开关没有
+      // 触觉统一由行内控件层发（cell.toggleChanged），页面层不补发；旧实现「水印开关没有
       // 触觉」的差异在当前分层下无法表达（见 36 号文档 R18-2）。
       switch id {
       case "imageWatermarkEnabled":

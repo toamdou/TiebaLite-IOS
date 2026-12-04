@@ -1,11 +1,11 @@
 import UIKit
 
-/// 屏蔽设置（原 src/app/settings/block.tsx）：分段 = 屏蔽词 / 屏蔽用户 / 黑名单 / 屏蔽吧。
+/// 屏蔽设置（旧实现）：分段 = 屏蔽词 / 屏蔽用户 / 黑名单 / 屏蔽吧。
 ///
-/// 本地屏蔽项读写原生 KV（TiebaBlockStore，与 JS BlockManager 同一份存储）；
-/// 云端黑名单/屏蔽吧走 TiebaSocialAPI。⚠️ JS 侧的屏蔽过滤缓存只认 JS 自己写入的
-/// 变更（blockEvents），原生写入不会让它失效——本页增删在 JS 消费者删除前对
-/// JS 渲染的列表要到下次启动才生效（迁移报告已点名）。
+/// 本地屏蔽项读写原生 KV（TiebaBlockStore，与旧实现屏蔽存储同一份）；
+/// 云端黑名单/屏蔽吧走 TiebaSocialAPI。⚠️ 旧实现侧的屏蔽过滤缓存只认它自己写入的
+/// 变更（blockEvents），原生写入不会让它失效——本页增删在其消费者删除前对
+/// 旧渲染的列表要到下次启动才生效（迁移报告已点名）。
 final class TiebaBlockSettingsViewController: TiebaFormPageController {
   private enum Tab: String, CaseIterable {
     case keyword

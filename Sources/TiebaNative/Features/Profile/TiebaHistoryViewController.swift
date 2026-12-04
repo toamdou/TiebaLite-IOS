@@ -1,4 +1,4 @@
-// 浏览记录（原 src/app/history.tsx）：分段（贴子记录 / 经过贴吧）+ 清除全部 +
+// 浏览记录（旧实现）：分段（贴子记录 / 经过贴吧）+ 清除全部 +
 // 日期分组（今天/昨天/更早）的 feed 行列表；左滑删除走系统
 // UISwipeActionsConfiguration，图片长按菜单（保存/分享照片）+ 原生查看器。
 //
@@ -14,7 +14,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private let segmented = UISegmentedControl(items: ["贴子记录", "经过贴吧"])
   private let clearButton = UIButton(type: .system)
   private let stateView = UIContentUnavailableView(configuration: .loading())
-  /// 首屏浏览记录骨架（原 history.tsx SkeletonList variant="thread" count={6}）
+  /// 首屏浏览记录骨架（旧实现同款：thread 变体、6 行）
   private let skeletonView = TiebaSkeletonList(variant: .thread, count: 6)
 
   /// "thread" | "forum"
@@ -95,7 +95,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     applyInsets()
   }
 
-  /// 顶部内白 = 原 history.tsx 的 listContent.paddingTop(2)（列表已在顶栏之下，
+  /// 顶部内白 = 旧实现的 listContent.paddingTop(2)（列表已在顶栏之下，
   /// 不再叠加安全区）；底部 = insets.bottom + Spacing.lg(16)，与该页同值。
   private func applyInsets() {
     list.contentInsetTop = 2
@@ -310,7 +310,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       "flushContent": true,
       "hideActions": true,
       "imageContextMenu": !isForumRow,
-      // 原 TweetCard 未传 onMenuAction → 不渲染右上角的更多钮。
+      // 旧实现的卡片未传 onMenuAction → 不渲染右上角的更多钮。
       "closeMenuOptions": [] as [String],
     ]
     row.merge(TiebaFeedRowPreferences.current()) { _, new in new }

@@ -1,6 +1,6 @@
-// TiebaMoreSettingsViewController —— 更多设置（原 src/app/settings/more.tsx）
+// TiebaMoreSettingsViewController —— 更多设置（旧实现）
 // 确认弹窗由表单原生画（actionSheet）；「崩溃与卡顿日志」入口已删（数据源从未
-// 编进 App）。⚠️「清除全部数据」清不掉 JS 会话内存态，JS 页面需重启才反映。
+// 编进 App）。⚠️「清除全部数据」清不掉旧实现的会话内存态，旧实现侧需重启才反映。
 import UIKit
 
 final class TiebaMoreSettingsViewController: TiebaFormPageController {
@@ -16,7 +16,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   private static let maxSizeOptions: [(value: String, label: String)] = [100, 200, 400, 1000].map {
     (value: String($0), label: "\($0.formatted()) MB")
   }
-  /// JS clearAllKvSync 点名保留的旧搬运标记；本仓的一次性标记统一由
+  /// 旧实现「清除全部数据」点名保留的旧搬运标记；本仓的一次性标记统一由
   /// TiebaKvStore.internalMarkerKeys 提供（clear 内部已强制保留）。
   private static let migrationKey = "@tiebalite:unified_migration_v1"
   private static let legacyKvDatabase = "ExpoSQLiteStorage"
@@ -27,12 +27,10 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     "notificationPollMinutes", "cacheAutoCleanDays", "cacheMaxSizeMb",
   ]
 
-  /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
+  /// 页面不再在 deinit 里手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -173,13 +171,13 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       guard let minutes = Double(value), Self.pollOptions.contains(where: { $0.value == value }) else { return }
       guard write("notificationPollMinutes", number: minutes) else { return }
       do {
-        // 后台检查间隔重新登记（JS poller 的内存态不随之更新，原生登记先生效）。
+        // 后台检查间隔重新登记（旧实现 poller 的内存态不随之更新，原生登记先生效）。
         try TiebaBackgroundSync.shared.registerNotificationPoll(minutes: minutes)
         TiebaSceneHaptics.fire("toggle")
       } catch {
         // 偏好已落盘，只有 BGTask 登记失败：不静默（前台轮询注册时会按偏好重试）。
         TiebaSceneHaptics.fire("action-fail")
-        TiebaToast.show("后台调度登记失败，稍后会自动重试", success: false)
+        TiebaStatusPill.shared.show(message: "后台调度登记失败，稍后会自动重试", style: .error)
       }
     case "cacheAutoCleanDays":
       guard let days = Double(value) else { return }
@@ -231,7 +229,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       try clearHistoryPortraits()
     } catch {
       TiebaSceneHaptics.fire("action-fail")
-      TiebaToast.show("缓存清理失败，请重试", success: false)
+      TiebaStatusPill.shared.show(message: "缓存清理失败，请重试", style: .error)
       return
     }
     TiebaSceneHaptics.fire("action-success")
@@ -256,7 +254,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       TiebaSceneHaptics.fire("action-success")
     } catch {
       TiebaSceneHaptics.fire("action-fail")
-      TiebaToast.show("重置失败，请重试", success: false)
+      TiebaStatusPill.shared.show(message: "重置失败，请重试", style: .error)
     }
     reload()
   }
@@ -285,12 +283,12 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       TiebaSceneHaptics.fire("action-success")
     } catch {
       TiebaSceneHaptics.fire("action-fail")
-      TiebaToast.show("清除失败，请重试", success: false)
+      TiebaStatusPill.shared.show(message: "清除失败，请重试", style: .error)
     }
     reload()
   }
 
-  /// 删除屏蔽词/用户（含旧版聚合键）：与 JS BlockManager.clearAllBlocked 同范围。
+  /// 删除屏蔽词/用户（含旧版聚合键）：与旧实现「删除屏蔽项」的动作范围一致。
   private func clearBlockedItems() throws {
     let prefixes = ["@tiebalite:blocked_word:", "@tiebalite:blocked_user:"]
     let legacyKeys = ["@tiebalite:blocked_words", "@tiebalite:blocked_users"]

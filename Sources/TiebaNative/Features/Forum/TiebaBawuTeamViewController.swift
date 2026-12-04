@@ -1,4 +1,4 @@
-// 吧务团队（原 src/app/forum/[name]/bawu.tsx）：行渲染已是原生 TiebaKindListContentView，
+// 吧务团队（旧实现）：行渲染已是原生 TiebaKindListContentView，
 // 本类只补数据（TiebaForumAPI.bawuTeam）与行模型（概览卡 / 角色分组 / 成员行）。
 import UIKit
 

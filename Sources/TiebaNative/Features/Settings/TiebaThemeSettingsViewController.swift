@@ -1,5 +1,5 @@
-// TiebaThemeSettingsViewController —— 个性化（原 src/app/settings/theme.tsx）
-// 主题类偏好改动后立刻重刷原生壳；⚠️ JS ThemeContext 的内存副本要到下次启动
+// TiebaThemeSettingsViewController —— 个性化（旧实现）
+// 主题类偏好改动后立刻重刷原生壳；⚠️ 旧实现的主题内存副本要到下次启动
 // 才看到原生写入（过渡期，见批次报告）。
 import UIKit
 
@@ -35,14 +35,12 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   /// 界面字号滑杆当前是否展开（跟随关闭时才展开）。
   private var showsUIFontSliderRow = false
 
-  /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
+  /// 页面不再在 deinit 里手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
   /// 外观档变化登记（registerForTraitChanges；traitCollectionDidChange 已废弃）。
   private var styleRegistration: UITraitChangeRegistration?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -80,7 +78,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       "customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary)
     let followSystem = TiebaPreferences.bool("followSystemDarkMode", default: true)
     let darkMode = TiebaPreferences.bool("darkMode", default: false)
-    // 跟随系统时以宿主 trait 为准（JS 已把应用内深浅下发到窗口）。
+    // 跟随系统时以宿主 trait 为准（旧实现已把应用内深浅下发到窗口）。
     let isDarkNow = dark
     let toolbarPrimary = TiebaPreferences.bool("toolbarPrimaryColor", default: false)
     // 两级字号：快照读的是**已迁移**的值（老用户的 fontScale 倍率在这里被平滑

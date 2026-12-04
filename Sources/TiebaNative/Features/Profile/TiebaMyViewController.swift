@@ -1,4 +1,4 @@
-// 「我的」tab 根屏（原 src/app/(tabs)/profile.tsx）：紧凑用户卡（头像/昵称/简介/
+// 「我的」tab 根屏（旧实现）：紧凑用户卡（头像/昵称/简介/
 // 三等分等宽统计/登录 CTA）+ 分组列表（我的内容 / 设置）。数据：原生 KV 档案
 // 缓存 + 快照登录态，资料走 TiebaUserAPI.profile（落后端不阻塞卡片）。
 //
@@ -33,6 +33,10 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private let tableView = UITableView(frame: .zero, style: .insetGrouped)
   private let headerCell = TiebaMyHeaderCell()
+
+  // TiebaNativeScreen：iOS 27 大标题。我的页是 tab 根屏（标题取路由表「我的」），
+  // 进屏展开大标题、上滑收起；表格全屏出血，顶部让位交给系统安全区自动处理。
+  var screenPrefersLargeTitle: Bool { true }
 
   private var contentRows: [Row] = []
   private let settingsRows: [Row] = [
@@ -115,7 +119,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       profileUid = ""
       return
     }
-    // 已有同一账号的资料且非强制刷新：只走本地（旧页只在挂载/重按时拉网络）。
+    // 已有同一账号的资料且非强制刷新：只走本地（旧实现只在挂载/重按时拉网络）。
     if !force, profile != nil, profileUid == uid { return }
     guard !isLoadingProfile else { return }
     isLoadingProfile = true
@@ -130,9 +134,9 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     }
   }
 
-  /// 账号来源合并（原 JS account 的字段来源序）：档案缓存（TiebaUserAPI，键与
-  /// JS account_profile_cache_v1 同一份）优先，空字段回落账号元数据 KV
-  ///（TiebaSession，与 JS @tiebalite:account:<uid> 同一份）。两者都缺时昵称才
+  /// 账号来源合并（旧实现 account 的字段来源序）：档案缓存（TiebaUserAPI，键与
+  /// 旧实现的 account_profile_cache_v1 同一份）优先，空字段回落账号元数据 KV
+  ///（TiebaSession，与旧实现 @tiebalite:account:<uid> 同一份）。两者都缺时昵称才
   /// 会落固定文案——这也是老版本残留数据下"只显示贴吧用户"的根因。
   private func currentAccount() -> TiebaAccountProfile? {
     let uid = TiebaUserAPI.uid
@@ -155,7 +159,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     return merged
   }
 
-  /// 第一个非空串（JS 的 `a || b` 语义，用于 nameShow/name/portrait/intro 链）。
+  /// 第一个非空串（旧实现的 `a || b` 语义，用于 nameShow/name/portrait/intro 链）。
   private static func firstNonEmpty(_ values: String?...) -> String? {
     for value in values {
       if let value, !value.isEmpty { return value }
@@ -391,6 +395,14 @@ private final class TiebaMyHeaderCell: UITableViewCell {
     config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16)
     loginButton.configuration = config
     loginButton.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+    // M-B：登录按钮按压液态反馈（0.97 缩放；Reduce Motion / 高速滚动期由组件与闸门兜底）。
+    loginButton.addTarget(
+      self, action: #selector(handlePressDown(_:)), for: [.touchDown, .touchDragEnter])
+    loginButton.addTarget(
+      self,
+      action: #selector(handlePressUp(_:)),
+      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+    )
 
     let textColumn = UIStackView(arrangedSubviews: [nameLabel, introLabel])
     textColumn.axis = .vertical
@@ -485,6 +497,16 @@ private final class TiebaMyHeaderCell: UITableViewCell {
 
   @objc private func handleTap() {
     onTap?()
+  }
+
+  @objc private func handlePressDown(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+  }
+
+  @objc private func handlePressUp(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
   }
 }
 

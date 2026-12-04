@@ -1,21 +1,21 @@
-// TiebaWebViewController —— 内置浏览器（原 src/app/webview.tsx）
+// TiebaWebViewController —— 内置浏览器（旧实现 webview 页的原生重建）
 //
 // 整屏原生：工具栏（自绘行）+ WKWebView + 加载骨架/失败页。
 //
-// 逐项对齐旧页面（行为是硬指标，勿"顺手优化"）：
-//   · 路由参数：TiebaRoute.webview(url:title:) 的类型化值（原生解析，JS 侧不参与）。
-//   · 可信域名：WEBVIEW_TRUSTED_HOSTS 整表下沉（tieba.baidu.com / tiebac /
+// 逐项对齐旧实现（行为是硬指标，勿"顺手优化"）：
+//   · 路由参数：TiebaRoute.webview(url:title:) 的类型化值（原生解析，旧实现侧不参与）。
+//   · 可信域名：整张信任表下沉（tieba.baidu.com / tiebac /
 //     static.tieba / tb1.bdstatic / passport / wappass / wapp），host 等于或为其
 //     子域；只对**顶层导航**裁决，子资源一律放行（否则贴吧页面内嵌第三方资源
 //     会被拦成残缺页）。
 //   · 非可信 URL：立刻用系统内置浏览器（SFSafariViewController，overFullScreen）
-//     打开，并 dismissTo('/')（原生等价 = selectTab(0)，先把栈收敛回根屏）。
-//     ⚠️ 这一支**不发起 WebView 加载**：旧代码是先渲染再 useEffect 弹走，WebView
+//     打开，并回到 tab 根屏（原生等价 = selectTab(0)，先把栈收敛回根屏）。
+//     ⚠️ 这一支**不发起 WebView 加载**：旧实现是先渲染再弹走，WebView
 //     那一帧的加载是渲染顺序的副产物；WKWebView 一旦 load 就拉起 ~200MB 的
 //     WebContent 进程（见 TiebaCookieStore 注释），为一个正在被关掉的页面付这笔钱
 //     没有道理（用户可见行为不变）。
 //   · 加载态：工具栏标题「加载中…」+ 主色小转圈 + 屏幕顶部骨架（4 张卡片）+
-//     底部 2pt 主色加载条；骨架为指针穿透（原 pointerEvents="none"）。
+//     底部 2pt 主色加载条；骨架不拦触摸（旧实现为指针穿透）。
 //   · 工具按钮：关闭 / 后退 / 前进 / 刷新 / 更多（分享链接、复制链接、在 Safari
 //     中打开、取消）。后退不可用时不置灰（点它 = router.back() 兜底退出，仅视觉
 //     0.3 透明）；前进不可用 = 真禁用（不触发触觉）；每个动作前 press 触觉。
@@ -24,16 +24,16 @@
 //     原实现失败后只剩一片空白（2026-09-15 补齐）。
 //   · 非 http(s) scheme（weixin:// 等）：旧行为是点了没反应，现在交回系统打开。
 //   · target="_blank" / window.open：单标签浏览器就地加载。
-//   · UA 用平台默认：旧页同样没设（登录页那条 UA 是 passport 专用伪装，不通用）。
+//   · UA 用平台默认：旧实现同样没设（登录页那条 UA 是 passport 专用伪装，不通用）。
 //   · Cookie：加载前把 Foundation 存储的会话 cookie 灌进 WK 存储，并把 WK 侧
-//     变化写回 Foundation（原 sharedCookiesEnabled 的语义）；退出时摘观察者。
+//     变化写回 Foundation（旧实现"共享 Cookie 双向同步"的语义）；退出时摘观察者。
 //   · JS 对话框（alert/confirm/prompt）：UIAlertController 实现，按钮文案
-//     Ok / Cancel 与 react-native-webview 一致（通行证校验失败提示就是 alert）。
+//     Ok / Cancel 与旧实现一致（通行证校验失败提示就是 alert）。
 import UIKit
 import WebKit
 
 final class TiebaWebViewController: UIViewController {
-  // MARK: - 常量（原 src/constants/webViewHosts.ts 的 WEBVIEW_TRUSTED_HOSTS）
+  // MARK: - 常量（可信域名表，旧实现同表）
   private static let trustedHosts = [
     "tieba.baidu.com",
     "tiebac.baidu.com",
@@ -43,10 +43,10 @@ final class TiebaWebViewController: UIViewController {
     "wappass.baidu.com",
     "wapp.baidu.com",
   ]
-  /// 缺省/兜底地址（原 `initialUrl || 'https://tieba.baidu.com'`）
+  /// 缺省/兜底地址（旧实现缺省值 `https://tieba.baidu.com`）
   private static let defaultURL = "https://tieba.baidu.com"
 
-  // MARK: - 页面状态（原 useState）
+  // MARK: - 页面状态（旧实现的状态变量）
   /// 初始地址（空串 = 走 defaultURL，见 viewDidAppear）。
   private let url: String
   private let webView: WKWebView
@@ -83,13 +83,13 @@ final class TiebaWebViewController: UIViewController {
     self.url = url
     let configuration = WKWebViewConfiguration()
     configuration.websiteDataStore = .default()
-    // 旧包 iOS 默认值（同登录页 WebView 的配置）：不允许内联播放、媒体播放需要手势。
+    // 旧实现 iOS 默认值（同登录页 WebView 的配置）：不允许内联播放、媒体播放需要手势。
     configuration.allowsInlineMediaPlayback = false
     configuration.mediaTypesRequiringUserActionForPlayback = .all
     configuration.defaultWebpagePreferences.allowsContentJavaScript = true
     webView = WKWebView(frame: .zero, configuration: configuration)
     super.init(nibName: nil, bundle: nil)
-    // 初始标题 = title（原 useState(title || '')，空串时界面显示「加载中…」）。
+    // 初始标题 = title（旧实现 `title || ''`，空串时界面显示「加载中…」）。
     pageTitle = title
     webView.allowsBackForwardNavigationGestures = true  // allowsBackForwardNavigationGestures
   }
@@ -117,7 +117,7 @@ final class TiebaWebViewController: UIViewController {
     didPerformInitialNavigation = true
     let raw = url
     if !raw.isEmpty, !Self.isTrustedWebURL(raw) {
-      // 原 useEffect：非可信 → 外开 + dismissTo('/')。见文件头的说明（不加载）。
+      // 旧实现：非可信 → 外开 + 回根屏。见文件头的说明（不加载）。
       openInBrowser(raw)
       TiebaNavigator.shared.selectTab(0)
       return
@@ -141,7 +141,7 @@ final class TiebaWebViewController: UIViewController {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    // borderBottomWidth: StyleSheet.hairlineWidth（1 物理像素）。
+    // borderBottomWidth = 1 物理像素（旧实现 hairline 宽）
     hairlineHeightConstraint?.constant = 1 / max(traitCollection.displayScale, 1)
   }
 
@@ -222,7 +222,7 @@ final class TiebaWebViewController: UIViewController {
       toolbarRow.heightAnchor.constraint(equalToConstant: 44),
       toolbar.bottomAnchor.constraint(equalTo: toolbarRow.bottomAnchor),
 
-      // borderBottomWidth: StyleSheet.hairlineWidth（1 物理像素，画在栏内底部）。
+      // borderBottomWidth = 1 物理像素（旧实现 hairline 宽，画在栏内底部）。
       hairline.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
       hairline.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
       hairline.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor),
@@ -323,7 +323,7 @@ final class TiebaWebViewController: UIViewController {
     guard let url = URL(string: urlString) else { return }
     didLoadOnce = true
     isLoading = true
-    // 原 currentUrl 初值 = initialUrl：首个导航事件之前「分享/复制」也要有值。
+    // 旧实现 currentUrl 初值 = 进入地址：首个导航事件之前「分享/复制」也要有值。
     currentURL = urlString
     updateChrome()
     installCookieObserver()
@@ -338,7 +338,7 @@ final class TiebaWebViewController: UIViewController {
     Self.syncSharedCookiesToWebKit(webView: webView)
   }
 
-  /// 共享 Cookie → WebKit（同名时 WK 覆盖，与 JS getNativeCookies 一致）。
+  /// 共享 Cookie → WebKit（同名时 WK 覆盖，与旧实现取原生 Cookie 的口径一致）。
   /// **不等待完成**：这条链路只影响页面看到的登录态，一条坏 cookie 不该让整页卡在加载中。
   /// 安全审计 S3：只灌百度系域的 cookie，避免把共享存储里的其它站点 cookie 带进
   /// 贴吧页面上下文。
@@ -385,7 +385,7 @@ final class TiebaWebViewController: UIViewController {
 
   private func handleClose() {
     TiebaSceneHaptics.fire("press")
-    // router.dismissTo('/')：'/' 解析成 index（tab 0），原生等价 = selectTab(0)
+    // 回到 tab 根屏：'/' 解析成 index（tab 0），原生等价 = selectTab(0)
     //（它先把栈收敛回根屏，本页随即被 pop）。
     TiebaNavigator.shared.selectTab(0)
   }
@@ -413,15 +413,15 @@ final class TiebaWebViewController: UIViewController {
   }
 
   /// 分享链接。原 `Share.share({message: currentUrl, title: pageTitle})`：iOS 侧
-  /// RN 只把 message 放进 activityItems（title 在 iOS 被忽略，见 Share.js +
-  /// RCTActionSheetManager），且 presenter 取"当前最顶的 presented VC"、失败静默。
+  /// 旧实现只把 message 放进 activityItems（title 在 iOS 被忽略），且 presenter 取
+  /// "当前最顶的 presented VC"、失败静默。
   private func shareLink() {
     let controller = UIActivityViewController(activityItems: [currentURL], applicationActivities: nil)
     if let popover = controller.popoverPresentationController {
       popover.sourceView = moreButton
       popover.sourceRect = moreButton.bounds
     }
-    // 等菜单退场一拍（RN 同样是 dispatch_async 到主队列后再 present）。
+    // 等菜单退场一拍（旧实现同样是 dispatch_async 到主队列后再 present）。
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
       (TiebaTopViewController.find() ?? self).present(controller, animated: true)
@@ -432,7 +432,7 @@ final class TiebaWebViewController: UIViewController {
     TiebaClipboard.setString(currentURL)
   }
 
-  /// 外开（SafariVC，原 WebBrowser.openBrowserAsync 的缺省选项：overFullScreen /
+  /// 外开（SafariVC，旧实现缺省选项：overFullScreen / done / 不折叠栏 / 非 readerMode），
   /// done / 不折叠栏 / 非 readerMode），失败静默（原实现 .catch(() => {})）。
   private func openInBrowser(_ urlString: String) {
     guard !urlString.isEmpty else { return }
@@ -457,7 +457,7 @@ final class TiebaWebViewController: UIViewController {
 
   // MARK: - 可信域名
 
-  /// 与 JS isTrustedHost(url, WEBVIEW_TRUSTED_HOSTS) 同义：hostname 等于宿或为其子域。
+  /// 与旧实现的可信域名判定同义：hostname 等于宿或为其子域。
   /// 安全审计 S1：scheme 必须是 https。host 白名单只约束"域名"，`http://` 可被
   /// 中间人改写、`file:`/自定义 scheme 根本不是网页；只查 host 会让这些内容在
   /// 应用 WebView 里以可信身份加载。
@@ -492,7 +492,7 @@ extension TiebaWebViewController: WKNavigationDelegate {
       TiebaLinkOpener.openExternalScheme(url)
       return
     }
-    // isTopFrame 判据与旧包一致：请求 URL == 主文档 URL = 顶层导航。
+    // isTopFrame 判据与旧实现一致：请求 URL == 主文档 URL = 顶层导航。
     let isTopFrame = request.url == request.mainDocumentURL
     guard isTopFrame else {
       // 子资源（图片/脚本/XHR/iframe）一律放行。
@@ -534,7 +534,7 @@ extension TiebaWebViewController: WKNavigationDelegate {
     let nsError = error as NSError
     // NSURLErrorCancelled：重定向/新加载打断旧加载，不是真错误。
     if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-    // WebKitErrorDomain 101/102：http 重定向/框架打断（旧包同过滤）。
+    // WebKitErrorDomain 101/102：http 重定向/框架打断（旧实现同过滤）。
     if nsError.domain == "WebKitErrorDomain", nsError.code == 102 || nsError.code == 101 { return }
     // 原 onLoadEnd 在 loadingError 路径同样触发 → loading 收尾（不看 title/nav）。
     isLoading = false
@@ -579,7 +579,7 @@ extension TiebaWebViewController: WKNavigationDelegate {
   }
 }
 
-// MARK: - WKUIDelegate（JS 对话框，按钮文案与 react-native-webview 一致）
+// MARK: - WKUIDelegate（页面内 JS 对话框，按钮文案与旧实现一致）
 
 extension TiebaWebViewController: WKUIDelegate {
   func webView(
@@ -634,7 +634,7 @@ extension TiebaWebViewController: WKUIDelegate {
 
 extension TiebaWebViewController: WKHTTPCookieStoreObserver {
   func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
-    // WK 侧 cookie 变化 → 写回 Foundation 存储（旧包 cookiesDidChangeInCookieStore 同款）。
+    // WK 侧 cookie 变化 → 写回 Foundation 存储（旧实现 cookie 变化回调同款）。
     // 安全审计 S3：WebView 里的第三方资源（广告/统计/iframe）也会触发这里，原实现
     // 全量写回，等于把第三方 cookie 灌进进程级共享存储（之后所有 WebView/URLSession
     // 都能看到）。只回写百度系域。
@@ -653,7 +653,8 @@ extension TiebaWebViewController: WKHTTPCookieStoreObserver {
 /// 图槽与旧渲染逐项一致：SymbolView 的 size 只决定容器边长，图像本身恒为
 /// UIFont.systemFontSize（17pt），靠 scaleToFill 铺满图槽（见 TiebaSymbolView 头注释），
 /// 所以这里也用 imageView.frame = 图槽 + scaleToFill，而不是按 pointSize 缩放。
-/// 按压无视觉反馈：旧页面的 HdrPressable 走的是默认 effect="subtle"（零视觉变化）。
+/// 按压反馈：M-B 起接 TiebaLiquidAnimation.press（0.97 液态缩放，只动 layer.transform）；
+/// 高速滚动期 TiebaMotionWiring.isPressFeedbackAnimated=false 直接落终值，RM 由组件内部兜底。
 final class TiebaToolbarIconButton: UIControl {
   var onTap: (() -> Void)?
 
@@ -679,19 +680,33 @@ final class TiebaToolbarIconButton: UIControl {
       imageView.heightAnchor.constraint(equalToConstant: slot),
     ])
     addTarget(self, action: #selector(handleTap), for: .touchUpInside)
+    addTarget(self, action: #selector(handlePressDown), for: [.touchDown, .touchDragEnter])
+    addTarget(
+      self,
+      action: #selector(handlePressUp),
+      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+    )
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   @objc private func handleTap() { onTap?() }
+
+  @objc private func handlePressDown() {
+    TiebaLiquidAnimation.press(self, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+  }
+
+  @objc private func handlePressUp() {
+    TiebaLiquidAnimation.press(self, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+  }
 }
 
 // MARK: - 加载骨架
 
-/// 加载骨架（原 webview.tsx SkeletonList variant="card" count={4} + 底部
+/// 加载骨架（旧实现 webview 页的骨架：card 变体 4 行 + 底部
 /// 「正在加载页面…」提示）：卡片几何/呼吸动画/占位色全部由 TiebaSkeletonList
-/// 提供（Skeleton.tsx 原生重建，勿在此另画一套）。
+/// 提供（旧实现的骨架组件在原生重建，勿在此另画一套）。
 final class TiebaWebLoadingOverlayView: UIView {
   private let skeletonList = TiebaSkeletonList(variant: .card, count: 4)
   private let hintSpinner = UIActivityIndicatorView(style: .medium)
@@ -703,7 +718,7 @@ final class TiebaWebLoadingOverlayView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    isUserInteractionEnabled = false  // pointerEvents="none"
+    isUserInteractionEnabled = false  // 骨架不拦触摸（旧实现为指针穿透）
     backgroundColor = .clear
     skeletonList.contentInsets = UIEdgeInsets(top: 16, left: 16, bottom: 0, right: 16)
     addSubview(skeletonList)

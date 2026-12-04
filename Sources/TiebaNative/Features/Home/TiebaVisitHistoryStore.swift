@@ -1,9 +1,9 @@
-// 浏览记录 / 收藏图片快照的读写（原 src/services/storage/visitHistory.ts +
-// favoriteImages.ts）。**不新增存储路径**：浏览记录就是全 App 唯一的
+// 浏览记录 / 收藏图片快照的读写（旧实现：浏览记录 +
+// 收藏图片快照）。**不新增存储路径**：浏览记录就是全 App 唯一的
 // tiebalite.db 的 visit_history 表（帖子页已在写，见 TiebaThreadViewController），
 // 收藏图片快照是同一个 KV 的 favorite_images 键。
-// 旧版独立库 tiebalite_visit_history.db 一次性并进来（原 JS 的
-// migrateLegacySqliteTablesAsync）：老设备不并库 = 历史读不到，搬完删旧库防"清空复活"。
+// 旧版独立库 tiebalite_visit_history.db 一次性并进来（旧实现的
+// 旧库迁移逻辑）：老设备不并库 = 历史读不到，搬完删旧库防"清空复活"。
 import Foundation
 import SQLite3
 import os
@@ -46,14 +46,14 @@ enum TiebaVisitHistoryStore {
   /// 500 远超正常翻页需求，同时把"历史无上限增长"封顶。
   private static let maxRows = 500
 
-  /// 旧版独立库文件名（与 JS migrateLegacySqliteTablesAsync 逐字一致）。
+  /// 旧版独立库文件名（与旧实现旧库迁移逻辑逐字一致）。
   private static let legacyDatabase = "tiebalite_visit_history.db"
   private static let migrationLock = NSLock()
   /// nonisolated(unsafe)：只在 migrationLock 内读写（进程内一次，失败下次启动再试）。
   nonisolated(unsafe) private static var migrationAttempted = false
   private static let log = Logger(subsystem: "com.tiebalite.app", category: "visit-history")
 
-  /// 记录列表（按时间倒序 + 去重；与旧页 getVisitHistory 同一查询）。
+  /// 记录列表（按时间倒序 + 去重；与旧实现的查询同一份）。
   /// 缺表/缺列（老设备遗留库）按"没有记录"返回：页面给空态而非整屏加载失败。
   ///
   /// 原行为对照：旧实现是 `Task.detached` 里同步 `TiebaSQLite.shared.query`（在
@@ -169,7 +169,7 @@ enum TiebaVisitHistoryStore {
     }
   }
 
-  // MARK: - 旧版独立库并库（一次性；原 JS migrateLegacySqliteTablesAsync）
+  // MARK: - 旧版独立库并库（一次性；对应旧实现的旧库迁移逻辑）
 
   /// 旧库一行（只保留并库用得到的列；Sendable：要带进 writeAsync 的 @Sendable 闭包）。
   private struct LegacyVisitRow: Sendable {
@@ -351,7 +351,7 @@ enum TiebaVisitHistoryStore {
     return entry
   }
 
-  // MARK: - 收藏图片快照（KV 键与 JS favoriteImages.ts 同一份）
+  // MARK: - 收藏图片快照（KV 键与旧实现同一份）
 
   private static let favoriteImagesKey = "@tiebalite:favorite_images_v1"
 

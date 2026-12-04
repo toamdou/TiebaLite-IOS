@@ -1,4 +1,4 @@
-// 话题详情（原 src/app/topic/[id].tsx）：数据 TiebaTopicAPI，列表 = TiebaKindListContentView
+// 话题详情（旧实现）：数据 TiebaTopicAPI，列表 = TiebaKindListContentView
 // 的 feed 行（与信息流卡片同一份 TiebaRowMetrics/TiebaFeedRowView），页头走 headerSpec
 // （相关吧胶囊），点赞/分享/屏蔽作者/长文展开全在原生。
 import UIKit
@@ -10,7 +10,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private let topicName: String
 
   private let list = TiebaKindListContentView()
-  /// 整页发布驱动（页键 = topic-<id>-<seq>）：测量在后台，旧页后到不覆盖新页。
+  /// 整页发布驱动（页键 = topic-<id>-<seq>）：测量在后台，旧实现后到不覆盖新页。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "topic-\(topicId)")
   private let stateView = TiebaStateContentView()
   /// 空结果时列表 section 无行、不挂 boundary item，页头改由这份独立宿主承载。
@@ -19,7 +19,13 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var stateHeaderHeight: NSLayoutConstraint?
   /// 空态页头宽 = 内容列宽（与列表页头同列同宽，量多少画多少）。
   private var stateHeaderWidth: NSLayoutConstraint?
-  private let pill = TiebaPhotoBrowserPillView()
+  /// Dynamic Type 变化 → 重测页头/列表行（行高按字号测量，必须整页重推）。
+  private var contentSizeRegistration: UITraitChangeRegistration?
+  /// 偏好观察（RAII：持有即订阅、释放即注销）：字号/隐藏图片/显示 IP 嵌在每行字典里，
+  /// 设置页改完立即重测，不再等下一次 viewWillAppear。
+  private var preferenceObservation: TiebaPreferenceObservation?
+  /// 上次已排预热的可见区间（滚动回调会高频重复同一段，用它收紧触发条件）。
+  private var lastWarmupRange: (start: Int, end: Int)?
 
   /// mapProtoThread 输出（行字典来源；点赞/屏蔽直接改这份）。
   private var threads: [[String: Any]] = []
@@ -57,7 +63,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // D2-5：空/错态改为可穿透的覆盖层，列表不再整体隐藏（下拉刷新保留）。
     stateView.isUserInteractionEnabled = false
     stateHeaderHost.isHidden = true
-    for subview in [list, stateHeaderHost, stateView, pill] as [UIView] {
+    for subview in [list, stateHeaderHost, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -83,11 +89,40 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
-      pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
-      pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
     ])
+    // Dynamic Type：页头（名称/简介/相关吧）与行高都按字号测量，trait 变了一律重推。
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaTopicViewController, _: UITraitCollection) in
+      controller.applyPalette()
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+      if let detail = controller.detail {
+        controller.list.headerSpec = controller.headerSpec(for: detail)
+      }
+      controller.stateHeader?.invalidateIntrinsicContentSize()
+      controller.stateHeader?.setNeedsLayout()
+      controller.view.setNeedsLayout()
+      guard !controller.threads.isEmpty else { return }
+      controller.lastRowSignature = controller.rowSignature()
+      controller.driver.publish(
+        fresh: true, makeRows: { [weak controller] in controller?.makeRows() ?? [] })
+    }
+    // 偏好广播订阅：隐藏媒体/显示 IP/图片网格/字号任一变 → 页头重排；行指纹变了
+    // 再整页重推（与 viewWillAppear 同一判据），不用等用户离开再回来。
+    // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
+    // queue: .main 投递，不需要 assumeIsolated 断言。
+    preferenceObservation = TiebaPreferenceChange.observe(keys: [
+      "hideMedia", "showIpLocation", "imageGridLayout",
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+    ]) { [weak self] in
+      guard let self else { return }
+      if let detail = self.detail {
+        self.list.headerSpec = self.headerSpec(for: detail)
+      }
+      guard !self.threads.isEmpty, self.rowSignature() != self.lastRowSignature else { return }
+      self.lastRowSignature = self.rowSignature()
+      self.driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+    }
     reload()
   }
 
@@ -202,7 +237,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         if threads.isEmpty {
           showError(error.localizedDescription)
         } else {
-          pill.showResult(success: false, text: "加载失败")
+          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
     }
@@ -213,9 +248,12 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     isLoadingMore = true
     list.footerState = .loading
     Task { @MainActor in
+      var didFail = false
       defer {
         isLoadingMore = false
-        list.footerState = hasMore ? .more : .none
+        // 三态统一（与吧页/发现页同口径）：成功还有下一页 = .more，翻到头 = .none，
+        // 这次失败 = .retry（页脚那颗药丸只在失败态出现，点它重试）。
+        list.footerState = didFail ? .retry : (hasMore ? .more : .none)
       }
       do {
         let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: page)
@@ -224,7 +262,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         threads.append(contentsOf: visibleThreads(result.threads))
         driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
       } catch {
-        pill.showResult(success: false, text: "加载失败")
+        didFail = true
+        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
   }
@@ -242,7 +281,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       row["hideMedia"] = hideMedia
       row["showIpLocation"] = showIp
       row["fontScale"] = fontScale
-      // 原 TweetCard 未传 closeMenuOptions → 默认只有「屏蔽作者」。
+      // 旧实现的卡片未传 closeMenuOptions → 默认只有「屏蔽作者」。
       row["closeMenuOptions"] = ["block"]
       // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
       row["flushContent"] = true
@@ -265,7 +304,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   // MARK: - 状态
 
-  /// 只有"已拿到话题信息但没有帖子"的空态才画页头（与旧页 ListHeaderComponent +
+  /// 只有"已拿到话题信息但没有帖子"的空态才画页头（与旧实现 ListHeaderComponent +
   /// EmptyState 同形；列表 0 行时不挂 boundary item）。
   private func showState(_ state: TiebaState) {
     stateView.state = state
@@ -338,12 +377,35 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       handleHeaderAction(action)
     case .reachEnd, .footerTap:
       loadMore()
+    case .visibleRangeChange(let start, let end, _):
+      scheduleWarmup(start: start, end: end)
     case .refreshRequested:
       isUserRefresh = true
       reload()
     default:
       break
     }
+  }
+
+  // MARK: - 预热（可见行）
+
+  /// 可视区预热：进帖首屏图片/首楼提前拉（与吧页同口径）。
+  /// 滚动回调会高频重复同一段：起点移动 ≥3 行或终点扩大 ≥6 行才重新排一次；
+  /// TiebaThreadWarmup 自身还有 320ms 合并 + 每轮 2 个上限，这里只去重调用。
+  private func scheduleWarmup(start: Int, end: Int) {
+    guard !threads.isEmpty else { return }
+    if let last = lastWarmupRange {
+      let moved = abs(start - last.start)
+      let grew = end - last.end
+      if moved < 3, grew < 6 { return }
+    }
+    let lower = max(0, min(start, threads.count))
+    let upper = max(lower, min(end, threads.count))
+    guard lower < upper else { return }
+    let ids = threads[lower..<upper].compactMap { value($0, "id").isEmpty ? nil : value($0, "id") }
+    guard !ids.isEmpty else { return }
+    lastWarmupRange = (start, end)
+    TiebaThreadWarmup.schedule(ids)
   }
 
   /// 页头动作（本页页头 = TiebaTopicHeaderAction）。
@@ -428,7 +490,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     TiebaShareSheet.present(text: text, from: self)
   }
 
-  /// 点赞：乐观翻转 + 失败回滚（与 useFeedCardActions 同一竞态策略，镜像表防连点）。
+  /// 点赞：乐观翻转 + 失败回滚（与旧实现的点赞动作同一竞态策略，镜像表防连点）。
   private func toggleLike(_ index: Int) {
     let id = value(index, "id")
     guard !id.isEmpty else { return }
@@ -452,12 +514,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
           agree: next
         )
         TiebaSceneHaptics.fire("action-success")
-        pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+        TiebaStatusPill.shared.show(
+          message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
-          pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+          TiebaStatusPill.shared.show(
+            message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
         TiebaSceneHaptics.fire("action-fail")
@@ -465,7 +529,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         if let current = threads.firstIndex(where: { TiebaSimpleRowParser.string($0["id"]) == id }) {
           applyLike(current, latest)
         }
-        pill.showResult(success: false, text: "点赞失败，请稍后重试")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
       }
     }
   }
@@ -478,7 +542,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     driver.publish(fresh: false, makeRows: { [weak self] in self?.makeRows() ?? [] })
   }
 
-  /// 屏蔽作者：走 BlockManager 逐 uid 键（同键同形状，顺带按 uid 去重）。
+  /// 屏蔽作者：走屏蔽存储的逐 uid 键（同键同形状，顺带按 uid 去重）。
   private func blockAuthor(_ index: Int) {
     let uid = value(index, "authorId")
     guard !uid.isEmpty else { return }

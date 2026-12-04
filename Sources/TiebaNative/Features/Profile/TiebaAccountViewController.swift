@@ -1,4 +1,4 @@
-// 账号管理（原 src/app/settings/account.tsx）：账号列表（切换/移除）+ 编辑个人资料
+// 账号管理（旧实现）：账号列表（切换/移除）+ 编辑个人资料
 // + 添加账号 + 退出登录。数据与动作全走 TiebaSession（原生会话层）。
 import UIKit
 
@@ -120,7 +120,7 @@ final class TiebaAccountViewController: UIViewController {
         TiebaSceneHaptics.fire("action-success")
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaToast.show(error.localizedDescription, success: false)
+        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
       }
       reload()
     }
@@ -157,7 +157,7 @@ final class TiebaAccountViewController: UIViewController {
           TiebaSceneHaptics.fire("action-success")
         } catch {
           TiebaSceneHaptics.fire("action-fail")
-          TiebaToast.show(error.localizedDescription, success: false)
+          TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
         }
       } else {
         TiebaSession.deleteAccount(uid: account.uid)
@@ -176,7 +176,7 @@ final class TiebaAccountViewController: UIViewController {
         _ = TiebaNavigator.shared.goBack()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaToast.show(error.localizedDescription, success: false)
+        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
       }
     }
   }

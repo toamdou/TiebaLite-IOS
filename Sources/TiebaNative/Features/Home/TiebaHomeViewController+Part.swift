@@ -106,9 +106,11 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     nameLabel.numberOfLines = 1
     // 计数（关注数）等宽数字：数值变化不左右抖。
     metaLabel.font = TiebaHomeAccessibleColor.tabular(12, .regular, .caption1)
+    metaLabel.adjustsFontForContentSizeCategory = true
     metaLabel.textColor = TiebaHomeAccessibleColor.secondaryText
     // D2-6：等级数字等宽（tabular figures），换级不左右抖。
     levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
+    levelLabel.adjustsFontForContentSizeCategory = true
     checkIcon.contentMode = .center
     let textColumn = UIStackView(arrangedSubviews: [nameLabel, metaLabel])
     textColumn.axis = .vertical

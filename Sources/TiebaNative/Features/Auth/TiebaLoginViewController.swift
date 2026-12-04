@@ -1,6 +1,6 @@
-// 登录页（原 src/app/login.tsx）：WKWebView 走百度通行证 → 跳回贴吧时从
+// 登录页（旧实现）：WKWebView 走百度通行证 → 跳回贴吧时从
 // Cookie 双存储取 BDUSS/STOKEN → /c/s/login 换账号信息 → TiebaSession.activate。
-// 遮罩/错误面/帮助/关闭与触觉逐项对齐旧页；信任域名见 TiebaWebViewController
+// 遮罩/错误面/帮助/关闭与触觉逐项对齐旧实现；信任域名见 TiebaWebViewController
 // 的同一套 + 登录额外的 tb.himg.baidu.com。
 import UIKit
 import WebKit
@@ -100,7 +100,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     view.backgroundColor = .systemBackground
     webView.navigationDelegate = self
     webView.uiDelegate = self
-    // 旧页显式 UA（非默认 WKWebView 串）。
+    // 旧实现显式 UA（非默认 WKWebView 串）。
     webView.customUserAgent =
       "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
 
@@ -368,7 +368,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     loginProcessed = false
   }
 
-  /// Foundation + WK 两存储合并（同名时 WK 覆盖，与 JS getNativeCookies 一致）。
+  /// Foundation + WK 两存储合并（同名时 WK 覆盖，与旧实现的 Cookie 合并逻辑一致）。
   private static func nativeCookies() async -> [String: String] {
     var merged: [String: String] = [:]
     for webKit in [false, true] {
@@ -378,7 +378,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     return merged
   }
 
-  /// 共享 Cookie → WebKit（同名时 WK 覆盖，与 JS getNativeCookies 一致）。
+  /// 共享 Cookie → WebKit（同名时 WK 覆盖，与旧实现的 Cookie 合并逻辑一致）。
   /// **不等待完成**：这条链路只影响通行证页看到的登录态，一条坏 cookie 不该让整页
   /// 卡在加载中。
   /// 安全审计 S3：只同步百度系域的 cookie——共享存储里可能有其它站点的 cookie，
@@ -451,7 +451,7 @@ extension TiebaLoginViewController: WKNavigationDelegate {
       return
     }
     let url = request.url?.absoluteString ?? ""
-    // 旧页 onShouldStartLoadWithRequest=false：不可信顶层导航直接拦下（不外开）。
+    // 旧实现把 onShouldStartLoadWithRequest 置 false：不可信顶层导航直接拦下（不外开）。
     guard Self.isTrustedLoginURL(url) else {
       decisionHandler(.cancel)
       return
@@ -491,7 +491,7 @@ extension TiebaLoginViewController: WKNavigationDelegate {
   }
 }
 
-// MARK: - WKUIDelegate（通行证页的 alert/confirm/prompt；文案与旧包一致）
+// MARK: - WKUIDelegate（通行证页的 alert/confirm/prompt；文案与旧实现一致）
 
 extension TiebaLoginViewController: WKUIDelegate {
   func webView(

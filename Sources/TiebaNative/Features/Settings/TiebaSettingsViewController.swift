@@ -1,16 +1,14 @@
-// TiebaSettingsViewController —— 设置首页（原 src/app/settings/index.tsx）
+// TiebaSettingsViewController —— 设置首页（旧实现）
 import UIKit
 
 final class TiebaSettingsViewController: TiebaFormPageController {
   /// 本页两行开关的偏好键（行 id 是 /pref/… 路径，回推要显式给行 id）。
   private static let preferenceKeys = ["hapticFeedback", "autoCheckUpdate"]
 
-  /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
+  /// 页面不再在 deinit 里手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -165,7 +163,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
     case "/pref/autoCheckUpdate":
       guard write("autoCheckUpdate", bool: value, row: id) else { return }
       // 触觉由行内控件层统一发，页面层不补发（同帧双发手感发糊）。
-      TiebaToast.show(value ? "已开启自动检测更新" : "已关闭自动检测更新")
+      TiebaStatusPill.shared.show(message: value ? "已开启自动检测更新" : "已关闭自动检测更新", style: .success)
     default:
       break
     }

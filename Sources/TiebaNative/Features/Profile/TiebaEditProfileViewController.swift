@@ -1,4 +1,4 @@
-// 编辑资料（原 src/app/settings/edit-profile.tsx）：头像上传 + 昵称/性别/简介 +
+// 编辑资料（旧实现）：头像上传 + 昵称/性别/简介 +
 // 保存。资料每 uid 只拉一次（头像上传等重渲染不覆写未保存的编辑）；输入值由
 // 原生输入行自持，仅非编辑态才被 sections 回写（TiebaFormListView 的约定）。
 //
@@ -292,7 +292,7 @@ final class TiebaEditProfileViewController: UIViewController {
         // 一旦落盘，系统清 Caches 后所有读账号头像的入口都加载死路径。即时预览只需本页
         // 的 portrait（下面那行 refreshProfile 成功后会写服务端值）。
         TiebaSceneHaptics.fire("action-success")
-        TiebaToast.show("头像已更新", success: true)
+        TiebaStatusPill.shared.show(message: "头像已更新", style: .success)
         // 服务端最终头像 ID 异步收敛（本地 uri 只作即时预览）。
         Task { await TiebaSession.refreshProfile(uid: self.uid) }
       } catch {

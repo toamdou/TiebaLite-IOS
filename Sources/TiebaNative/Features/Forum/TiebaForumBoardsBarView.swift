@@ -14,6 +14,8 @@ final class TiebaForumBoardsBarView: UIView {
   private var titles: [String] = []
   private var chipColor: UIColor = .secondarySystemFill
   private var onChipColor: UIColor = .label
+  /// Dynamic Type 变化 → 胶囊按新字号重测宽（吸顶栏高度本身由分页器固定，不跟着长高）。
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   private let glassBackground = UIVisualEffectView(effect: nil)
   private lazy var collectionView: UICollectionView = {
@@ -62,6 +64,14 @@ final class TiebaForumBoardsBarView: UIView {
     ])
 
     configureGlass()
+    // Dynamic Type：胶囊标题随系统字号放大（封顶见 measureFont），单颗宽度按新字体
+    // 重测；栏高 48 是分页器 pin header 的固定尺寸，只重排 cell 不动自身高度。
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (bar: TiebaForumBoardsBarView, _: UITraitCollection) in
+      bar.collectionView.reloadData()
+      bar.collectionView.collectionViewLayout.invalidateLayout()
+    }
   }
 
   @available(*, unavailable)
@@ -168,7 +178,7 @@ extension TiebaForumBoardsBarView: UICollectionViewDelegateFlowLayout {
     layout collectionViewLayout: UICollectionViewLayout,
     sizeForItemAt indexPath: IndexPath
   ) -> CGSize {
-    let font = TiebaForumBoardPillCell.measureFont
+    let font = TiebaForumBoardPillCell.measureFont()
     let text = titles[indexPath.item] as NSString
     let width = ceil(text.size(withAttributes: [.font: font]).width) + 28
     return CGSize(width: width, height: Self.pillHeight)
@@ -180,7 +190,18 @@ extension TiebaForumBoardsBarView: UICollectionViewDelegateFlowLayout {
 @MainActor
 final class TiebaForumBoardPillCell: UICollectionViewCell {
   static let reuseIdentifier = "TiebaForumBoardPillCell"
-  static let measureFont = UIFont.systemFont(ofSize: 14, weight: .medium)
+
+  /// 胶囊文字字体（界面字号 × 系统 Dynamic Type）。
+  /// 系统字号档无级放大时会撑破 34pt 胶囊 / 48pt 吸顶栏（高度由分页器 pin header
+  /// 固定），所以**封顶 20pt**；宽度由 sizeForItemAt 用同一字体实测，封顶不截断。
+  static func measureFont(selected: Bool = false) -> UIFont {
+    let weight: UIFont.Weight = selected ? .semibold : .medium
+    let scaled = TiebaSimpleText.font(size: 14, weight: weight)
+    guard scaled.pointSize > maxPillFontSize else { return scaled }
+    return UIFont.systemFont(ofSize: maxPillFontSize, weight: weight)
+  }
+
+  private static let maxPillFontSize: CGFloat = 20
 
   private let glassView = UIVisualEffectView(effect: nil)
   private let titleLabel = UILabel()
@@ -197,7 +218,7 @@ final class TiebaForumBoardPillCell: UICollectionViewCell {
     contentView.addSubview(glassView)
 
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
-    titleLabel.font = Self.measureFont
+    titleLabel.font = Self.measureFont()
     titleLabel.textAlignment = .center
     contentView.addSubview(titleLabel)
 
@@ -211,6 +232,21 @@ final class TiebaForumBoardPillCell: UICollectionViewCell {
     ])
   }
 
+  /// 液态按压反馈：按下收窄、松手回弹（与全站按钮同一套）；滚动惯性中落终值。
+  override var isHighlighted: Bool {
+    didSet {
+      guard oldValue != isHighlighted else { return }
+      TiebaLiquidAnimation.press(
+        glassView, isPressed: isHighlighted, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+    }
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    // 胶囊滑出屏幕/切板块时不一定收到 touchCancel：复位，别让复用 cell 停在缩态。
+    TiebaMotionWiring.resetPressFeedback(glassView)
+  }
+
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
@@ -219,9 +255,7 @@ final class TiebaForumBoardPillCell: UICollectionViewCell {
   func configure(title: String, isSelected: Bool, chip: UIColor, onChip: UIColor) {
     titleLabel.text = title
     titleLabel.textColor = isSelected ? onChip : onChip.withAlphaComponent(0.62)
-    titleLabel.font = isSelected
-      ? UIFont.systemFont(ofSize: 14, weight: .semibold)
-      : Self.measureFont
+    titleLabel.font = Self.measureFont(selected: isSelected)
 
     if #available(iOS 26.0, *) {
       let glass = UIGlassEffect(style: .regular)

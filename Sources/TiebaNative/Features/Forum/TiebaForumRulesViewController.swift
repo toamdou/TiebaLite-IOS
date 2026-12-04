@@ -1,4 +1,4 @@
-// 吧规（原 src/app/forum/[name]/rules.tsx）：系统 insetGrouped 列表 + PbContent
+// 吧规（旧实现）：系统 insetGrouped 列表 + PbContent
 // 段落渲染（文本 / 图片 / 引用 / 链接 / 换行），数据来自 TiebaForumAPI.rules
 //（proto 主、web 降级）。长吧规走列表虚拟化，不再整屏重建卡片。
 import UIKit

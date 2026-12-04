@@ -1,6 +1,6 @@
 import UIKit
 
-/// 吧成员（原 src/app/forum/[name]/members.tsx）：分段「成员 | 等级排行」。
+/// 吧成员（旧实现）：分段「成员 | 等级排行」。
 /// 成员段 = 我的会员卡（isLike && userLevel > 0）+ 分组网格；排行段 = 分页行
 /// 列表 + 底部加载更多。数据走 TiebaForumAPI（proto 会员信息 + web 兜底/排行）。
 final class TiebaForumMembersViewController: UIViewController {
@@ -30,16 +30,17 @@ final class TiebaForumMembersViewController: UIViewController {
 
   private static let headerKind = "members-header"
   private static let footerKind = "members-footer"
-  /// 原 usePagedList maxItems：排行驻留上限 200 条（超出丢最旧）。
+  /// 与旧实现同判据：排行驻留上限 200 条（超出丢最旧）。
   private static let maxRankItems = 200
 
   private let forumName: String
   private let forumId: String
 
-  /// 分段 = TiebaTabSelector（选中/未选中两份文本交叉淡化 + 指示器连续插值，见 UI/Components）。
-  private let segmented = TiebaTabSelector(items: ["成员", "等级排行"])
+  /// 分段 = 原生 UISegmentedControl：系统材质/圆角/命中/无障碍/按压反馈全部交给 UIKit，
+  /// 与消息页（TiebaNotificationsViewController）同一实现（TiebaTabSelector 已收敛删除）。
+  private let segmented = UISegmentedControl(items: ["成员", "等级排行"])
   private let stateView = UIContentUnavailableView(configuration: .loading())
-  /// 首屏骨架：成员段 = card count 6、排行段 = row count 8（原 members.tsx 同判据）
+  /// 首屏骨架：成员段 = card 6 行、排行段 = row 8 行（与旧实现同判据）
   private let skeletonView = TiebaSkeletonList(variant: .card, count: 6)
   private let refreshControl = UIRefreshControl()
   private lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
@@ -75,9 +76,10 @@ final class TiebaForumMembersViewController: UIViewController {
     // = 旧 colors.background（浅 #F2F2F7 / 深 #000）；卡片用 palette.card 才对比得出来
     view.backgroundColor = .systemBackground
 
-    segmented.select(Segment.members.rawValue, animated: false)
+    segmented.selectedSegmentIndex = Segment.members.rawValue
+    segmented.accessibilityLabel = "吧成员分类"
+    segmented.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
     segmented.translatesAutoresizingMaskIntoConstraints = false
-    segmented.onSelect = { [weak self] _ in self?.segmentChanged() }
 
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     collectionView.backgroundColor = .clear
@@ -453,7 +455,7 @@ final class TiebaForumMembersViewController: UIViewController {
 
   // MARK: - 布局
 
-  /// 3 列网格（旧页公式：宽 - 24 / 96，2...6 列）。
+  /// 3 列网格（旧实现公式：宽 - 24 / 96，2...6 列）。
   private static func gridColumns(for width: CGFloat) -> Int {
     max(2, min(6, Int((width - 24) / 96)))
   }

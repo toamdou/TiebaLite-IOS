@@ -260,21 +260,14 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     button.accessibilityHint = "切换动态内容分类"
     button.accessibilityTraits = .button
     button.configurationUpdateHandler = { button in
-      let apply = {
-        button.alpha = button.isHighlighted ? 0.74 : 1
-        button.transform = button.isHighlighted
-          ? CGAffineTransform(scaleX: 0.96, y: 0.96)
-          : .identity
-      }
-      guard UIAccessibility.isReduceMotionEnabled == false else {
-        apply()
-        return
-      }
-      TiebaAnimation.animate(
-        curve: .easeOut,
-        duration: TiebaAnimationDuration.microFeedback,
-        options: [.beginFromCurrentState, .allowUserInteraction],
-        animations: apply
+      // 按压态走全仓统一的液态弹簧（只动 layer.transform；Reduce Motion 与快速滚动
+      // 闸门由 TiebaLiquidAnimation / TiebaMotionWiring 统一处理）。
+      button.alpha = button.isHighlighted ? 0.74 : 1
+      TiebaLiquidAnimation.press(
+        button,
+        isPressed: button.isHighlighted,
+        animated: TiebaMotionWiring.isPressFeedbackAnimated,
+        scale: 0.96
       )
     }
     return button

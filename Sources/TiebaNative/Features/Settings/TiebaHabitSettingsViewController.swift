@@ -1,16 +1,16 @@
-// TiebaHabitSettingsViewController —— 使用习惯（原 src/app/settings/habit.tsx）
+// TiebaHabitSettingsViewController —— 使用习惯（旧实现）
 //
 // [2026-10 审查 P1] 31 行平铺 → 「首页与列表 / 阅读与贴子 / 媒体与隐私」三个二级入口。
 // 理由（style.txt 183-192 设置与表单）：31 个开关挤在一页，用户找不到目标项，
 // 而且每次进入都要构建 31 个 cell；拆成三页后每页 6–11 行，顶层只留入口行。
 // 数据面（键名、默认档、白名单清洗、写盘/回推约定）一字未改：内容整体搬到
-// TiebaHabitSettingsDetailViewController，旧页的每条注释与判定都随行迁移。
+// TiebaHabitSettingsDetailViewController，旧实现的每条注释与判定都随行迁移。
 //
 // F-E（账号同步）：媒体与隐私页新增「账号同步」分节，手动同步账号黑名单 / 反感吧；
 // 合并策略以本地为准（只推本地新增、绝不删本地），失败不影响本地，成功用 pill 提示。
 //
 // 全部行直接经 TiebaPreferences 读写；每个开关/选择器先 fire('toggle') 再落库
-//（与旧页一致）。枚举选择器的当前值必须过白名单（脏值不得直通消费侧）；布尔行
+//（与旧实现一致）。枚举选择器的当前值必须过白名单（脏值不得直通消费侧）；布尔行
 // id 与偏好键逐字同名。
 import UIKit
 
@@ -124,12 +124,10 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
 
   private let page: Page
 
-  /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
+  /// 页面不再在 deinit 里手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   init(page: Page) {
     self.page = page
@@ -210,7 +208,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     form.setValue(id: id, value: TiebaPreferences.bool(id, default: fallback) ? "1" : "0")
   }
 
-  /// 默认值必须与 constants/preferences.ts 的 DEFAULT_PREFERENCES 一致：
+  /// 默认值必须与旧实现的偏好默认表（DEFAULT_PREFERENCES）一致：
   /// 键缺失（用户从未改过）时界面显示的就是默认档。
   private func toggle(
     _ id: String, _ title: String, _ icon: String, default fallback: Bool,
@@ -423,7 +421,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     guard !syncingRowIDs.contains(rowID) else { return }
     guard TiebaAccountSyncService.isLoggedIn else {
       TiebaSceneHaptics.fire("action-fail")
-      TiebaToast.show("登录后才能同步\(kind.title)", success: false)
+      TiebaStatusPill.shared.show(message: "登录后才能同步\(kind.title)", style: .error)
       return
     }
     TiebaSceneHaptics.fire("press")
@@ -442,10 +440,10 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         case .dislikeForums: summary = try await TiebaAccountSyncService.syncDislikeForums()
         }
         TiebaSceneHaptics.fire("action-success")
-        TiebaToast.show(Self.successText(summary))
+        TiebaStatusPill.shared.show(message: Self.successText(summary), style: .success)
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaToast.show("\(kind.title)同步失败，本地数据未受影响", success: false)
+        TiebaStatusPill.shared.show(message: "\(kind.title)同步失败，本地数据未受影响", style: .error)
       }
     }
   }
@@ -473,7 +471,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
       // 触觉不在页面层补发：行内控件（cell.toggleChanged）拨动时已经发过一次，
       // 再补一次就是背靠背两次相同 pattern（用户口径「手感发糊」）。
       guard write(id, bool: value) else { return }
-      // 底栏收纳立即生效（原生壳的唯一开关入口；JS 侧内存副本见报告）。
+      // 底栏收纳立即生效（原生壳的唯一开关入口；旧实现侧内存副本见报告）。
       if id == "tabBarMinimizeEnabled" {
         TiebaNavigator.shared.setTabBarMinimizeEnabled(value)
       }

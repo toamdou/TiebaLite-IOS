@@ -1,4 +1,4 @@
-// 吧内搜索（原 src/app/forum/[name]/search.tsx）：系统 UISearchBar + 排序/筛选
+// 吧内搜索（旧实现）：系统 UISearchBar + 排序/筛选
 // 菜单（UIMenu）+ 吧维度历史 + 结果（消息行；带 pid 的直达楼中楼）。
 import UIKit
 
@@ -21,7 +21,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private let filterButton = UIButton(type: .system)
   private let historyView = TiebaSearchHistoryView()
   private let list = TiebaKindListContentView()
-  /// 整页发布驱动（页键 = forum-search-<seq>）：测量在后台，旧页后到不覆盖新页。
+  /// 整页发布驱动（页键 = forum-search-<seq>）：测量在后台，旧实现后到不覆盖新页。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "forum-search")
   private let stateView = TiebaStateContentView()
   private let pill = TiebaPhotoBrowserPillView()
@@ -65,7 +65,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     }
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.runSearch(reset: true) }
-    // 吧内搜索骨架：thread 卡片（原 forum/[name]/search.tsx count={6} variant="thread"）
+    // 吧内搜索骨架：thread 卡片（旧实现同款：6 行、thread 变体）
     stateView.skeletonVariant = .thread
     stateView.skeletonCount = 6
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
@@ -339,7 +339,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   /// 带 pid 的结果直达楼中楼；无 pid 退化进主帖。
   /// 「上一级回复」卡由楼中楼自身的 floorPost 提供（服务端随响应下发），
-  /// 不再需要旧 JS 的 parentPostCache 快照。
+  /// 不再需要旧实现的父帖缓存快照。
   private func openPost(_ hit: TiebaSearchAPI.PostHit) {
     guard !hit.threadId.isEmpty else { return }
     TiebaSceneHaptics.fire("press")

@@ -1,10 +1,10 @@
-// TiebaAboutViewController —— 「关于」页（原 src/app/settings/about.tsx）
+// TiebaAboutViewController —— 「关于」页（旧实现）
 //
 // 整屏原生：视图 = TiebaFormListView（plain UIView，系统表单行），数据与动作全在
-// 本类里（无 JS、无 Expo）。页面结构走 TiebaFormListView，
-// 这里直接挂**纯视图本体**，连那层 Expo 适配器都不需要。
+// 本类里（视图逻辑全在原生）。页面结构走 TiebaFormListView，
+// 这里直接挂**纯视图本体**，不需要额外的跨平台适配层。
 //
-// 布局与文案逐字对齐旧页面：
+// 布局与文案逐字对齐旧实现：
 //   区块 1：hero 行（打包图 AboutIcon.png + 应用名 + Version x）
 //   区块 2「更新」：检查更新按钮 / 结果文字行（发现新版本… | 已是最新版本）/
 //                  失败文字行（检查失败：…）/ 条件出现的 Release 页面按钮
@@ -16,10 +16,10 @@
 //   - 检查更新：原生 GitHub 拉取（TiebaUpdateService），点完**总是**弹结果弹窗
 //     （原 handleCheck 的 finally setDialogVisible(true)）；
 //   - 「检查更新」按钮在检查中显示「正在检查…」且连点复用同一次请求；
-//   - 结果状态跨页面存续（服务是单例，与 zustand store 语义一致）；
+//   - 结果状态跨页面存续（服务是单例，与旧实现全局 store 语义一致）；
 //   - 表单染色的「默认主题不染色」规则：从原生 KV 现读 lightTheme/darkTheme，
 //     主题名为 default 时不下发 tint（行图标五彩、按钮走系统蓝）——与
-//     useFormTintHex() 逐字同义；主色取导航壳的 themeTint（= colors.primary）。
+//     旧实现的表单染色取色逐字同义；主色取导航壳的 themeTint（= colors.primary）。
 import UIKit
 
 final class TiebaAboutViewController: UIViewController {
@@ -38,13 +38,10 @@ final class TiebaAboutViewController: UIViewController {
   private var observerToken: UUID?
   /// 主题类键：外观（染色/深浅）就地重算；本页行结构不随主题变，不整表重建。
   private static let appearanceKeys = ["lightTheme", "darkTheme", "customPrimaryColor"]
-  /// 观察者/外观登记都是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），页面不再手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
   private var styleRegistration: UITraitChangeRegistration?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -103,9 +100,9 @@ final class TiebaAboutViewController: UIViewController {
     form.isDark = dark
   }
 
-  /// useFormTintHex() 的原生同义实现：「默认」主题不染色（nil）；其余主题下发
+  /// 旧实现表单染色取色的原生同义实现：「默认」主题不染色（nil）；其余主题下发
   /// 导航壳的 themeTint（= colors.primary）。主题名按当前深浅取 lightTheme/darkTheme
-  /// （深浅用导航壳收到的 dark，即 JS 的 isDark，避免被宿主强制 trait 影响判断）。
+  /// （深浅用导航壳收到的 dark，即旧实现的 isDark，避免被宿主强制 trait 影响判断）。
   private static func formTintHex() -> String? {
     let dark = TiebaChromeTheme.current.dark
     let themeName = TiebaPreferenceSnapshot.string(dark ? "darkTheme" : "lightTheme") ?? "default"
@@ -137,8 +134,8 @@ final class TiebaAboutViewController: UIViewController {
       ))
     }
     if status == .error {
-      // 旧页面传的是 colors.textSecondary（rgba 串）：原生表单解析不了 rgba，
-      // 回落到 .label——这里用等价的系统语义 token，恢复旧页面的次级灰。
+      // 旧实现传的是 colors.textSecondary（rgba 串）：原生表单解析不了 rgba，
+      // 回落到 .label——这里用等价的系统语义 token，恢复旧实现的次级灰。
       updateRows.append(TiebaFormRow(
         id: "updateError",
         kind: .text,

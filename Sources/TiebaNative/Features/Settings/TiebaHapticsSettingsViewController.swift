@@ -1,4 +1,4 @@
-// TiebaHapticsSettingsViewController —— 振动设置（原 src/app/settings/haptics.tsx）
+// TiebaHapticsSettingsViewController —— 振动设置（旧实现）
 //
 // [2026-10 审查 P1] 22 行平铺 → 顶层只留「预设方案」+「按场景微调」二级页。
 // 理由（style.txt 183-192 设置与表单）：设置项一屏 22 行选择器等于把"可调参数"
@@ -78,12 +78,10 @@ enum TiebaHapticsCatalog {
 // MARK: - 顶层：预设方案
 
 final class TiebaHapticsSettingsViewController: TiebaFormPageController {
-  /// 观察者是 non-Sendable，deinit 非隔离：与 TiebaHomeViewController 同款声明。
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
+  /// 页面不再在 deinit 里手写 removeObserver。
+  private var prefToken: TiebaPreferenceObservation?
 
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -132,7 +130,7 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
     let scenes = TiebaHapticsCatalog.scenes
     switch preset {
     case "crisp":
-      // 「跟随默认」= 删键，表保持最小（与旧页一致）。
+      // 「跟随默认」= 删键，表保持最小（与旧实现一致）。
       return ([:], [:], [:])
     case "gentle":
       return (
@@ -235,11 +233,8 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
 // MARK: - 二级：按场景微调（原 22 行平铺内容）
 
 final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
-  private nonisolated(unsafe) var prefToken: NSObjectProtocol?
-
-  deinit {
-    if let prefToken { NotificationCenter.default.removeObserver(prefToken) }
-  }
+  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII）。
+  private var prefToken: TiebaPreferenceObservation?
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -364,7 +359,7 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     case "strength":
       guard TiebaHapticsCatalog.sceneStyles.contains(where: { $0.value == value }) else { return }
       var table = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
-      // 「跟随默认」= 删键，表保持最小（与旧页一致）。
+      // 「跟随默认」= 删键，表保持最小（与旧实现一致）。
       if value == "default" { table.removeValue(forKey: key) } else { table[key] = value }
       guard TiebaHapticsCatalog.write("hapticsSceneStyles", table) else { reportWriteFailure(); return }
     case "waveform":
