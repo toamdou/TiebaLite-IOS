@@ -53,7 +53,9 @@ enum TiebaFeedRowBuilder {
     row["timeType"] = "create"
     row["expanded"] = expanded
     row["hideMedia"] = options.hideMedia
-    row["showIpLocation"] = options.showIpLocation
+    // 动态页「吧身份」行会先把 showIpLocation 关掉（吧名不是用户，没有 IP 语义），
+    // 这里不能无条件覆盖，否则 identity 开关失效、作者行又冒出「IP属地」。
+    if row["showIpLocation"] == nil { row["showIpLocation"] = options.showIpLocation }
     row["showBothUsername"] = options.showBothUsername
     row["fontScale"] = options.fontScale
     row["timestampStyle"] = options.timestampStyle
@@ -61,7 +63,8 @@ enum TiebaFeedRowBuilder {
     row["imageContextMenu"] = options.imageContextMenu
     row["imageGridLayout"] = options.imageGridLayout
     row["cardContextMenu"] = options.cardContextMenu
-    row["showForumPill"] = true
+    // 同上：动态页/关注流已声明「不要吧徽章」，只在没声明时给默认值。
+    if row["showForumPill"] == nil { row["showForumPill"] = true }
     // 正文列与头像左对齐（issue #16 推广到所有帖子卡）：所有 thread 卡都从这里
     // 出字典（动态流/吧页/搜索/话题/个人页），页面无需各自标记；偏好
     // `cardContentFlush`（设置 → 内容）是总开关，关掉即回到旧版缩进排版。
@@ -161,8 +164,31 @@ enum TiebaFeedDirectDecoder {
   static func feedItems(_ response: Tieba_PersonalizedResponse) -> [[String: Any]] {
     guard response.hasData else { return [] }
     return response.data.threadList.map { thread in
-      ["type": "thread", "threadInfo": threadRow(thread)] as [String: Any]
+      var info = threadRow(thread)
+      applyForumIdentity(&info)
+      return ["type": "thread", "threadInfo": info] as [String: Any]
     }
+  }
+
+  /// 动态页（推荐/关注）的卡片作者区改成「吧头像 + 吧名」：
+  /// 用户反馈「动态页把发帖人换成吧头像与吧名，点它们进吧，并删掉卡片底部的吧徽章」。
+  /// 只改这三个展示字段与两个开关，行字典其余字段（forumId/forumName）保持原样，
+  /// 供 rowTap 里跳吧与搜索/调试复用。
+  static func applyForumIdentity(_ info: inout [String: Any]) {
+    let name = (info["forumName"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty else { return }
+    let display = name.hasSuffix("吧") ? name : name + "吧"
+    info["authorName"] = display
+    info["authorNameShow"] = display
+    // 吧头像服务端多为空（forumInfo 恒空）：回落到与列表行同一条兜底链
+    // （吧名缓存头像/占位色块），否则作者行只剩一个字色块。
+    let avatar = (info["forumAvatar"] as? String ?? "")
+    let fallbackAvatar = TiebaFeedRowFallback.resolve(info).avatar
+    info["authorPortrait"] = avatar.isEmpty ? fallbackAvatar : avatar
+    // 底部吧徽章删除；作者行不再显示 IP（吧身份没有 IP 语义）。
+    info["showForumPill"] = false
+    info["showIpLocation"] = false
+    info["forumIdentity"] = true
   }
 
   // MARK: 关注（UserLikeResponseData → {items,pageTag,hasMore,requestUnix}）
@@ -187,7 +213,9 @@ enum TiebaFeedDirectDecoder {
       guard thread.id != 0 || thread.threadID != 0 || !thread.title.isEmpty else { continue }
       // author 取首个有值的来源：ConcernData 无 author 字段，
       // 取到的就是 thread 自带的 author，因此行字典无需二次覆盖。
-      let row = threadRow(thread)
+      var row = threadRow(thread)
+      // 公开动态（关注页/动态页）同样用「吧头像 + 吧名」，与推荐流一致。
+      applyForumIdentity(&row)
       let type = (row["isVideo"] as? Bool) == true ? "video_thread" : "thread"
       items.append(["type": type, "threadInfo": row])
     }

@@ -18,11 +18,24 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private var activeIndex = 0
   private var current: UIViewController?
 
-  // TiebaNativeScreen：根屏大标题「动态」由系统画（navigationItem.title），分段仍居中在
-  // navigationItem.titleView：大标题展开时它在下一行，上滑收起后分段接管顶栏。
-  var screenTitle: String? { "动态" }
-  var screenTitleView: UIView? { segmented }
-  var screenPrefersLargeTitle: Bool { true }
+  // 用户反馈（2026-12-04）：系统大标题「动态」与 titleView 里的分段被拆到两行，
+  // 既不齐又难看；而且两者都钉在导航栏上，滚动时一直挡内容。
+  // 现在改为页内自绘单行头部（左「动态」+ 右分段，同一基线），随列表滚动整体上移
+  // 退出屏幕，不再占用系统大标题/ titleView。
+  /// 标题由页内头部自绘；返回空串而不是 nil —— shell 在 nil 时会回落到路由表标题
+  /// （「动态」），顶部就会出现 17pt + 22pt 两个「动态」。
+  var screenTitle: String? { "" }
+  var screenTitleView: UIView? { nil }
+  var screenPrefersLargeTitle: Bool { false }
+
+  /// 页内头部高度（标题行 + 分段，单行 52pt）。子页把这段高度算进 contentInsetTop。
+  private let headerHeight: CGFloat = 52
+  private let headerView = UIView()
+  private let headerTitleLabel = UILabel()
+  /// 已应用的头部位移（避免每帧重复写 transform/alpha）。
+  private var appliedHeaderTravel: CGFloat = -1
+  /// 当前可见子页的滚动偏移（头部退场用；切页时由子页回调写入）。
+  private var activeScrollOffsetY: CGFloat = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -42,13 +55,99 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     // 状态栏 + 导航栏高度（系统安全区是**唯一**口径，见 TiebaExploreFeedViewController.applyInsets）。
     container.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(container)
+
+    // 页内单行头部：左标题、右分段，同一条水平中线上。
+    headerView.translatesAutoresizingMaskIntoConstraints = false
+    headerView.isUserInteractionEnabled = true
+    // 头部不透明：内容从它下面滚过时不能露字（用户反馈「这一栏遮挡内容」的观感根因）。
+    headerView.backgroundColor = TiebaListAppearance.pageBackground
+    view.addSubview(headerView)
+    headerTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+    headerTitleLabel.text = "动态"
+    headerTitleLabel.font = TiebaSimpleText.font(size: 22, weight: .semibold)
+    headerTitleLabel.textColor = .label
+    headerTitleLabel.accessibilityTraits = .header
+    headerTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    headerView.addSubview(headerTitleLabel)
+    segmented.translatesAutoresizingMaskIntoConstraints = false
+    headerView.addSubview(segmented)
+
     NSLayoutConstraint.activate([
       container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       container.topAnchor.constraint(equalTo: view.topAnchor),
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      headerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      headerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      headerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      headerView.heightAnchor.constraint(equalToConstant: headerHeight),
+
+      headerTitleLabel.leadingAnchor.constraint(
+        equalTo: headerView.leadingAnchor,
+        constant: TiebaDesignSystem.Space.m + 4
+      ),
+      headerTitleLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+
+      segmented.trailingAnchor.constraint(
+        equalTo: headerView.trailingAnchor,
+        constant: -TiebaDesignSystem.Space.m
+      ),
+      segmented.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
+      segmented.heightAnchor.constraint(equalToConstant: 32),
+      segmented.leadingAnchor.constraint(
+        greaterThanOrEqualTo: headerTitleLabel.trailingAnchor,
+        constant: TiebaDesignSystem.Space.s
+      ),
     ])
+    view.bringSubviewToFront(headerView)
     show(0, animated: false)
+    updateChildInsets()
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    updateChildInsets()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    updateChildInsets()
+  }
+
+  /// 把「安全区 + 页内头部高度」下发给所有常驻子页：列表 contentInsetTop 让出这段，
+  /// 内容从头部下方开始；头部本身随列表偏移整体上移，滚过即退出屏幕。
+  private func updateChildInsets() {
+    let inset = view.safeAreaInsets.top + headerHeight
+    for child in segments {
+      if let feed = child as? TiebaExploreFeedViewController {
+        feed.chromeTopInset = inset
+      } else if let hot = child as? TiebaHotListViewController {
+        hot.chromeTopInset = inset
+      } else if let square = child as? TiebaSquareViewController {
+        square.chromeTopInset = inset
+      }
+    }
+    applyHeaderTravel(for: activeScrollOffsetY, force: true)
+  }
+
+  /// 头部随滚动退场：位移夹在 [0, headerHeight]，完全退出后隐藏，回滚时再挂回来。
+  private func applyHeaderTravel(for offsetY: CGFloat, force: Bool = false) {
+    // 子页列表静止位是 contentOffset.y = -(safeAreaTop + headerHeight)；
+    // 位移 = offsetY + (safeAreaTop + headerHeight)，这样手指一动头部就开始走，
+    // 内容不会先滑 8~100pt 再从半透明头部下露出（用户反馈的「遮挡」）。
+    let inset = view.safeAreaInsets.top + headerHeight
+    let travel = min(max(offsetY + inset, 0), headerHeight)
+    guard force || abs(travel - appliedHeaderTravel) > 0.5 else { return }
+    appliedHeaderTravel = travel
+    headerView.transform = CGAffineTransform(translationX: 0, y: -travel)
+    headerView.alpha = max(0, 1 - travel / headerHeight * 1.25)
+    headerView.isHidden = travel >= headerHeight - 0.5
+  }
+
+  private func handleChildScroll(_ offsetY: CGFloat) {
+    activeScrollOffsetY = offsetY
+    applyHeaderTravel(for: offsetY)
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -107,6 +206,11 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     attach(next)
     current = next
     activeIndex = index
+    // 切段把头部复位：每个子页各自记滚动位置，沿用上一段的偏移会出现
+    // 「推荐滚到底 → 切关注，关注页头部直接是隐藏的」。
+    activeScrollOffsetY = 0
+    appliedHeaderTravel = -1
+    applyHeaderTravel(for: 0, force: true)
     if shouldAnimate {
       next.view.alpha = 0
       next.view.transform = CGAffineTransform(translationX: direction * 14, y: 0)
@@ -163,6 +267,21 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
       child.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
     ])
     child.didMove(toParent: self)
+    // 子页滚动 → 页内头部退场；初始内白按当前安全区下发。
+    let inset = view.safeAreaInsets.top + headerHeight
+    if let feed = child as? TiebaExploreFeedViewController {
+      feed.chromeTopInset = inset
+      feed.onChromeScrollChange = { [weak self] offsetY in
+        self?.handleChildScroll(offsetY)
+      }
+    } else if let hot = child as? TiebaHotListViewController {
+      hot.chromeTopInset = inset
+      hot.onChromeScrollChange = { [weak self] offsetY in
+        self?.handleChildScroll(offsetY)
+      }
+    } else if let square = child as? TiebaSquareViewController {
+      square.chromeTopInset = inset
+    }
   }
 
   private func detach(_ child: UIViewController) {

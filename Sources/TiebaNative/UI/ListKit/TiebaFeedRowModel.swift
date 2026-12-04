@@ -115,6 +115,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
 
   // ── 吧名徽章（旧实现同形）──
   public let showsForumChip: Bool
+  /// 动态页「吧身份」卡：作者区显示的是吧头像+吧名，头像与名字都该进吧（不是用户主页）。
+  public let isForumIdentity: Bool
   public let forumName: String
   public let forumAvatarURL: URL?
   public let forumChipInitial: String
@@ -649,6 +651,7 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.quoteContentText = quoteContentText
     self.quoteThreadId = quoteThreadId
     self.showsForumChip = showsForumChip
+    self.isForumIdentity = TiebaRowDict.bool(raw["forumIdentity"]) == true
     self.forumName = forumName
     self.forumAvatarURL = forumAvatarURL
     self.forumChipInitial = forumChipInitial

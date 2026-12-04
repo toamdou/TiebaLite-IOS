@@ -48,6 +48,14 @@ extension TiebaExploreFeedViewController {
     guard let thread = thread(at: index) else { return }
     switch region {
     case "avatar":
+      // 动态页卡片作者区是「吧头像 + 吧名」：点头像/名字进吧，不再进用户主页。
+      if thread["forumIdentity"] as? Bool == true {
+        let forumName = value(thread, "forumName")
+        guard !forumName.isEmpty else { return }
+        TiebaSceneHaptics.fire("press")
+        TiebaNavigator.shared.navigate(.forum(name: forumName))
+        return
+      }
       let uid = value(thread, "authorId")
       guard !uid.isEmpty else { return }
       TiebaSceneHaptics.fire("press")

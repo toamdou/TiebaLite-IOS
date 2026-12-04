@@ -49,6 +49,10 @@ enum TiebaFeedRowInteraction {
     if let frame = plan.avatarFrame, frame.contains(point) {
       return ("avatar", nil)
     }
+    // 吧身份卡的名字区也算「头像」：动态页里点吧名与点吧头像都进吧。
+    if row.isForumIdentity, let frame = plan.displayNameFrame, frame.contains(point) {
+      return ("avatar", nil)
+    }
     if let frame = plan.chipFrame, frame.contains(point) {
       return ("chip", nil)
     }
