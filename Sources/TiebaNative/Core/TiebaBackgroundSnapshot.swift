@@ -39,6 +39,11 @@ final class TiebaBackgroundSnapshot: Sendable {
   /// 保护整份 State：单字段读写与 save/load/clear 的整体替换互斥。
   private let state = TiebaMutex(State())
 
+  /// 串行化「状态替换 + Keychain 落盘」。只有 state 锁时两个并发 persist 可能
+  /// A 编码旧快照、B 编码新快照、B 先写完、A 后写完——Keychain 后写覆盖先写，
+  /// 最新凭据被旧值盖掉。锁顺序固定：先 persistLock 再 state，反向不取锁。
+  private let persistLock = TiebaMutex(0)
+
   var bduss: String {
     get { state.withLock { $0.bduss } }
     set { state.withLock { $0.bduss = newValue } }
@@ -89,18 +94,64 @@ final class TiebaBackgroundSnapshot: Sendable {
     next.forumIds = payload["forumIds"] as? [String] ?? []
     next.forumNames = payload["forumNames"] as? [String] ?? []
 
-    state.withLock { $0 = next }
-
-    persist()
+    persistLock.withLock { _ in
+      state.withLock { $0 = next }
+      writeCurrentSnapshotLocked()
+    }
   }
 
   /// 把当前内存快照写回 Keychain。给"只改了字段"的调用方用
   /// （如 TiebaFollowedForums 刷新关注列表后同步 forumIds/forumNames
   /// ——后台自动签到按它工作；原 JS setBackgroundForums→syncBackgroundSnapshot）。
   func persist() {
-    // 一次取整份快照：原来逐个字段 get 会分别加锁，理论上能拼出「半新半旧」的
-    // payload（比如新 bduss 配旧 cookie），而这是一份凭据。
+    persistLock.withLock { _ in
+      writeCurrentSnapshotLocked()
+    }
+  }
+
+  /// 用一份完整会话原子替换快照并落盘。给 TiebaSession.persist 用：
+  /// 原实现逐字段调 setter（每个 setter 各拿一次锁），中途读方（BGTask、
+  /// 请求参数组装）可能看到「新 BDUSS + 旧 uid」这类半新半旧的凭据组合。
+  /// 这里在锁内一次改完所有字段，再整体写 Keychain。
+  /// forumIds/forumNames 默认清空：新登录/切换账号时关注列表属于上一个账号。
+  func applySession(
+    bduss: String,
+    stoken: String,
+    cookie: String,
+    uid: String,
+    tbs: String,
+    zid: String,
+    clientId: String,
+    forumIds: [String] = [],
+    forumNames: [String] = []
+  ) {
+    var next = State()
+    next.bduss = bduss
+    next.stoken = stoken
+    next.cookie = cookie
+    next.uid = uid
+    next.tbs = tbs
+    next.zid = zid
+    next.clientId = clientId
+    next.forumIds = forumIds
+    next.forumNames = forumNames
+
+    persistLock.withLock { _ in
+      state.withLock { $0 = next }
+      writeCurrentSnapshotLocked()
+    }
+  }
+
+  /// 调方须持 persistLock：从 state 取整份快照、编码、写 Keychain 全程串行，
+  /// 否则并发 persist 会让旧快照后写、盖掉新快照（Keychain 写入不是事务）。
+  private func writeCurrentSnapshotLocked() {
     let snapshot = state.withLock { $0 }
+    if let json = Self.jsonPayload(snapshot) {
+      writeKeychain(Self.encodePayload(json))
+    }
+  }
+
+  private static func jsonPayload(_ snapshot: State) -> Data? {
     let payload: [String: Any] = [
       "bduss": snapshot.bduss,
       "stoken": snapshot.stoken,
@@ -112,8 +163,16 @@ final class TiebaBackgroundSnapshot: Sendable {
       "forumIds": snapshot.forumIds,
       "forumNames": snapshot.forumNames
     ]
-    if let json = try? JSONSerialization.data(withJSONObject: payload) {
-      writeKeychain(Self.encodePayload(json))
+    return try? JSONSerialization.data(withJSONObject: payload)
+  }
+
+  /// 只更新 tbs 的原子操作（tbs 续期用）：其它字段（含关注列表）保持不变，
+  /// 在 persistLock 内一次替换 + 整份落盘。原来 Setter + persist() 是两次取锁，
+  /// 与并发的整份 persist 交错时可能把旧 tbs 又写回 Keychain。
+  func updateTbs(_ tbs: String) {
+    persistLock.withLock { _ in
+      state.withLock { $0.tbs = tbs }
+      writeCurrentSnapshotLocked()
     }
   }
 
@@ -130,12 +189,16 @@ final class TiebaBackgroundSnapshot: Sendable {
     next.clientId = string(object["clientId"])
     next.forumIds = object["forumIds"] as? [String] ?? []
     next.forumNames = object["forumNames"] as? [String] ?? []
-    state.withLock { $0 = next }
+    persistLock.withLock { _ in
+      state.withLock { $0 = next }
+    }
   }
 
   func clear() {
-    state.withLock { $0 = State() }
-    deleteKeychain()
+    persistLock.withLock { _ in
+      state.withLock { $0 = State() }
+      deleteKeychain()
+    }
   }
 
   // MARK: - 落盘编码（Keychain 里的 payload）
@@ -152,7 +215,10 @@ final class TiebaBackgroundSnapshot: Sendable {
   }
 
   nonisolated static func decodePayload(_ data: Data) -> Data? {
-    TiebaGZip.isGzipped(data) ? TiebaGZip.decompress(data) : data
+    // 安全审计 S8：gzip 解压必须给上限（压缩炸弹：几百字节压出 GB 级内存）。这里是
+    // 自己的 Keychain 快照，正常几百 KB；16 MiB 足够容纳超大快照，同时挡住异常 payload。
+    // 旧实现用默认 sizeLimit=0（无上限）。
+    TiebaGZip.isGzipped(data) ? TiebaGZip.decompress(data, sizeLimit: 16 * 1024 * 1024) : data
   }
 
   /// event_day 格式固定 en_US_POSIX + Gregorian：不受用户地区/非公历日历设置影响

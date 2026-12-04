@@ -7,7 +7,13 @@
 import Foundation
 
 public func tiebaDoesUrlMatchText(url: String, text: String, fullText: String) -> Bool {
-    if fullText.range(of: "\u{202e}") != nil {
+    // 安全审计 S6：旧实现只查 U+202E（RLO）。LRO（U+202D）、嵌入/隔离符
+    //（U+202A–U+202C、U+2066–U+2069）与方向标记（U+200E/U+200F）同样能重排显示
+    // 顺序，把真实地址伪装成另一个样子——只拦 RLO 等于留了后门。
+    // 判定口径直接复用 UI/Components/TiebaSelectableLabel.swift 的
+    // TiebaTextLinkSafety：那边的选择菜单/链接确认框用的是同一套全集，
+    // 两处必须是同一份集合（同模块内引用，不新增依赖，也不会漂移）。
+    if TiebaTextLinkSafety.containsBidiControl(fullText) {
         return false
     }
     let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")

@@ -13,16 +13,28 @@
 //     themeTint 同源同值；
 //   - 系统浏览器 = UIApplication.open(_:options:)（现代面）；打不开时弹 Alert（标题
 //     「无法打开链接」，正文是 URL 本身）——与 JS 的 `Alert.alert('无法打开链接', url)` 同形；
+//     安全审计 S2：该分支只放行 http/https（系统浏览器该有的协议），其余 scheme 走
+//     openExternalScheme 的显式策略（直开/确认/拒绝），不得原样交给 UIApplication；
 //   - 内置浏览器 present 失败时回落系统浏览器（JS 的 catch → Linking.openURL）。
+import Darwin
 import UIKit
 
 @MainActor
 enum TiebaLinkOpener {
-  /// openLink(url)：站内直达 → 确认页解包 → 按「内置浏览器」偏好分流。
+  /// openLink(url)：站内直达 → 确认页解包 → 非 http(s) 走 scheme 策略 → 按「内置浏览器」偏好分流。
   static func open(_ urlString: String) {
     if openTiebaInApp(urlString) { return }
     if let target = checkURLRedirectTarget(urlString) {
       openInApp(target)
+      return
+    }
+    // 安全审计 S2：帖子正文里的链接可以是任意 scheme（tel:/mailto:/自定义 App 深链）。
+    // 原实现会一路落到系统浏览器分支；现在按显式策略处理，不能让页面内容静默唤起
+    // 任意 App 或系统动作。
+    if let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
+      scheme != "http", scheme != "https"
+    {
+      openExternalScheme(url)
       return
     }
     if TiebaPreferenceSnapshot.bool("useBuiltInBrowser", default: true) {
@@ -66,20 +78,26 @@ enum TiebaLinkOpener {
       let rawTarget = components.queryItems?.first(where: { $0.name == "url" })?.value,
       let target = URLComponents(string: rawTarget),
       target.scheme == "https",
-      let host = target.host?.lowercased(), !host.isEmpty,
-      host != "localhost", !host.hasSuffix(".localhost"),
-      !isIPv4Literal(host)
+      let rawHost = target.host?.lowercased(), !rawHost.isEmpty
+    else { return nil }
+    // 末尾的点是 FQDN 写法（localhost. = localhost），先归一化再判定。
+    let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
+    guard host != "localhost", !host.hasSuffix(".localhost"),
+      !host.hasSuffix(".local"), !isIPLiteral(host)
     else { return nil }
     return target.url?.absoluteString
   }
 
   /// IP 字面量一律拒绝（无法可靠区分环回/私有/保留，公开站点用域名）。
-  private static func isIPv4Literal(_ host: String) -> Bool {
-    let parts = host.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count == 4 else { return false }
-    return parts.allSatisfy { part in
-      !part.isEmpty && part.count <= 3 && part.allSatisfy { $0.isNumber }
-    }
+  /// 安全审计 S5：原实现只识别纯十进制 IPv4，IPv6（[::1]、fe80::、v4-mapped）、
+  /// 十六进制/八进制变体、带方括号与 .local（mDNS）都会漏过；改用 inet_pton 双栈
+  /// 判定，并对任何含 ":"/"["/"]" 的 host 直接拒绝。
+  private static func isIPLiteral(_ host: String) -> Bool {
+    if host.contains(":") || host.contains("[") || host.contains("]") { return true }
+    var ipv4 = in_addr()
+    if host.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 { return true }
+    var ipv6 = in6_addr()
+    return host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1
   }
 
   /// openLink(url, false)：强制系统浏览器（Release 页面 / 弹窗里的「在浏览器中打开」）。
@@ -90,9 +108,43 @@ enum TiebaLinkOpener {
       showCannotOpen(urlString)
       return
     }
+    // 安全审计 S2：本分支只放行 http/https。openInApp 的 catch 也回落这里——原实现
+    // 会把任意 scheme（tel:/file:/自定义 App 深链）原样交给 UIApplication.open。
+    // 合法非 http(s) 链接已在 open()/openExternalScheme 里按显式策略确认过。
+    guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+      showCannotOpen(urlString)
+      return
+    }
     UIApplication.shared.open(url, options: [:]) { success in
       guard !success else { return }
       Task { @MainActor in showCannotOpen(urlString) }
+    }
+  }
+
+  /// 非 http(s) scheme 的外开（安全审计 S2）。页面/帖子内容不可信，不能让链接直接
+  /// 唤起任意 App 或系统动作。档位由 `tiebaExternalSchemeVerdict` 决定：
+  ///   - 百度系自家 App 深链（tieba://、com.baidu.tieba://、百度 App）：直接打开；
+  ///   - tel:/mailto:/常见三方 App 深链：先弹确认框展示真实 URL，用户点「打开」才唤起；
+  ///   - 其余 scheme：不打开（恢复旧包"点了没反应"的行为）。
+  static func openExternalScheme(_ url: URL) {
+    switch tiebaExternalSchemeVerdict(url) {
+    case .open:
+      UIApplication.shared.open(url)
+    case .confirm:
+      guard let presenter = TiebaTopViewController.find() else { return }
+      let alert = UIAlertController(
+        title: "打开外部应用",
+        message: "即将离开贴吧，打开：\n\(url.absoluteString)",
+        preferredStyle: .alert
+      )
+      alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+      alert.addAction(
+        UIAlertAction(title: "打开", style: .default) { _ in
+          UIApplication.shared.open(url)
+        })
+      presenter.present(alert, animated: true)
+    case .deny:
+      break
     }
   }
 

@@ -381,9 +381,11 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   /// 共享 Cookie → WebKit（同名时 WK 覆盖，与 JS getNativeCookies 一致）。
   /// **不等待完成**：这条链路只影响通行证页看到的登录态，一条坏 cookie 不该让整页
   /// 卡在加载中。
+  /// 安全审计 S3：只同步百度系域的 cookie——共享存储里可能有其它站点的 cookie，
+  /// 原实现全量灌进登录页的 WK 存储，等于把无关凭据暴露给第三方页面上下文。
   private static func syncSharedCookiesToWebKit(webView: WKWebView) {
     let store = webView.configuration.websiteDataStore.httpCookieStore
-    for cookie in HTTPCookieStorage.shared.cookies ?? [] {
+    for cookie in HTTPCookieStorage.shared.cookies ?? [] where tiebaIsSharedCookieDomain(cookie) {
       store.setCookie(cookie, completionHandler: nil)
     }
   }
@@ -422,7 +424,13 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   }
 
   static func isTrustedLoginURL(_ rawURL: String) -> Bool {
-    guard let host = URLComponents(string: rawURL)?.host?.lowercased(), !host.isEmpty else {
+    // 安全审计 S1：先卡 scheme。登录页若被导航到 http:// 或 https:// 之外的同名
+    // host（http 可被中间人篡改；file:/custom scheme 根本不是网页），一律不可信，
+    // 原实现只查 host 白名单，攻击者可用不安全的 scheme 把非网页内容塞进登录流程。
+    guard let components = URLComponents(string: rawURL),
+      components.scheme?.lowercased() == "https",
+      let host = components.host?.lowercased(), !host.isEmpty
+    else {
       return false
     }
     return trustedHosts.contains { host == $0 || host.hasSuffix(".\($0)") }
