@@ -94,7 +94,7 @@ enum TiebaAccountSyncAPI {
   }
 
   /// 反感吧分页（get_dislike_forums）。
-  struct DislikeForumPage: Sendable, Equatable {
+  struct DislikeForumPage: Sendable {
     let items: [TiebaSocialAPI.DislikeForum]
     let hasMore: Bool
     let page: Int

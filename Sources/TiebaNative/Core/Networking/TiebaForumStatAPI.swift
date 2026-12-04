@@ -180,7 +180,7 @@ enum TiebaForumLevelCatalog {
   }
 
   /// 生成 1–18 级表；`currentTitle` 是服务端下发的当前等级头衔（只有当前级可用）。
-  static func rows(currentLevel: Int, currentTitle: String) -> [ForumLevelRow] {
+  static func rows(currentLevel: Int, currentTitle: String) -> [TiebaForumStatAPI.ForumLevelRow] {
     (1...maxLevel).map { level in
       let title: String
       if level == currentLevel, !currentTitle.isEmpty {
@@ -188,7 +188,7 @@ enum TiebaForumLevelCatalog {
       } else {
         title = "Lv.\(level)"
       }
-      return ForumLevelRow(level: level, title: title, isCurrent: level == currentLevel)
+      return TiebaForumStatAPI.ForumLevelRow(level: level, title: title, isCurrent: level == currentLevel)
     }
   }
 }
