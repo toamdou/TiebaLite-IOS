@@ -52,9 +52,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   private var lastPublishedFingerprints: [String: String] = [:]
   private var lastPublishedWidth: CGFloat = 0
   private var lastPublishedToolbar = ""
-  /// 首屏渐进发布的当前可见上限（nil = 全量）。只在首次填充的一小段时间内非 nil。
-  private var firstScreenLimit: Int?
-  private var firstScreenTask: Task<Void, Never>?
+  /// 首屏尾批任务（B5 两段发布的第二段）。
+  private var firstScreenTailTask: Task<Void, Never>?
+  /// 首屏两段发布是否处于「头批已发、尾批未发」的窗口（首次填充时短暂为 true）。
+  private var firstScreenStagingActive = false
   /// 首个页面是否已落地：渐进发布只发生在它之前（之后的 fresh 换页说明已有内容、
   /// 骨架早撤了，再做截断只会让已渲染的列表闪一下缺行）。
   private var hasLandedFirstPage = false
@@ -467,15 +468,24 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 本方法只剩两件事：`prepare` 里造模型 + 整页测量，`land` 里落地（页记录 / setPage /
   /// 工具栏刷新 / 媒体可见性）。
   override func publish(fresh: Bool) {
+    publish(fresh: fresh, samePageAppend: false)
+  }
+
+  /// publish 的统一实现。
+  ///
+  /// - Parameter samePageAppend: true = 走 `TiebaRowPageDriver.appendPrepared` 同页增量
+  ///   入口（首屏尾批）：页键不变、不做 fresh/appendOnly 判定；false = 常规
+  ///   `publishPrepared`（fresh 换键 / appendOnly 判据都归它）。
+  private func publish(fresh: Bool, samePageAppend: Bool) {
     // 行来源 = 钉住的主贴（第 0 行）+ 回复；主贴卡与回复工具栏只挂在第 0 行上。
-    let allSource = (mainPost.map { [$0] } ?? []) + posts
-    // [B5] 首屏渐进发布（见 startFirstScreenStaging）：首次填充整页时先只发布
-    // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层随后按帧 append 到列表。
+    let allSource = threadPageSource
+    // [B5] 首屏两段发布（见 scheduleFirstScreenTailAppend）：首次填充整页时第一段只发
+    // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层后台测完后经同页增量入口补齐。
     if fresh { cancelFirstScreenStaging() }
-    if fresh, !hasLandedFirstPage {
-      startFirstScreenStaging(total: allSource.count, headCount: firstScreenHeadCount)
-    }
-    let source = firstScreenVisibleSource(allSource)
+    let staging = fresh && !hasLandedFirstPage && allSource.count > firstScreenHeadCount
+    if staging { firstScreenStagingActive = true }
+    let source = staging ? Array(allSource.prefix(firstScreenHeadCount)) : allSource
+    let generation = loadGeneration
     // 纯追加判据：新行以旧行**逐行为前缀**（只比 id，O(行数) 的整数比较）。
     // 加载下一页时成立 ⇒ 驱动不换页键 ⇒ diffable 只 insert 尾部，既有 cell 不销毁。
     // 内容变化（点赞/编辑/换排序）由内容身份 diffable 处理，不该靠换页键 ——
@@ -510,7 +520,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // 进了指纹就是每翻一页把主贴卡重建 + 重测一次（正文一次完整 CoreText 排版）。
     let toolbarFingerprint = "\(toolbar.replyNum)|\(toolbar.seeLz)|\(toolbar.sort.rawValue)"
     let box = PreparedThreadPage()
-    driver.publishPrepared(fresh: fresh, appendOnly: appendOnly) { key, width in
+    let prepare: @Sendable (String, CGFloat) -> Void = { key, width in
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
       var identities: [TiebaRowDiff.Entry.Identity] = []
@@ -562,7 +572,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       box.posts = kept
       box.identities = identities
       box.fingerprints = fingerprints
-    } land: { [weak self] key in
+    }
+    let land: @MainActor (String) -> Void = { [weak self] key in
       guard let self else { return }
       self.hasLandedFirstPage = true
       self.rowPosts = box.posts
@@ -582,66 +593,67 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       // 否则翻页后工具栏还停在上一个页码。
       self.list.refreshToolbar(index: 0)
       self.refreshMediaVisibility()
+      // [B5] 头批（主贴 + 前 4 楼）已上屏：让帧后把其余楼层经同页增量入口补齐。
+      if staging {
+        self.scheduleFirstScreenTailAppend(headKey: key, generation: generation)
+      }
+    }
+    if samePageAppend {
+      driver.appendPrepared(prepare: prepare, land: land)
+    } else {
+      driver.publishPrepared(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
     }
   }
 
-  // MARK: - 首屏渐进发布（B5）
+  // MARK: - 首屏两段发布（B5）
 
-  /// 首屏先发布的回复数（不含主贴）：主贴 + 前 4 楼先落地，骨架据此先撤。
+  /// 首屏第一段发布的回复数（不含主贴）：主贴 + 前 4 楼先落地，骨架据此先撤。
   private static let firstScreenReplyHeadCount = 4
-  /// 后续每批追加的楼层数。
-  private static let firstScreenAppendBatchSize = 4
-  /// 批次间让帧间隔（约一帧 @60Hz）：要真的把控制权交回布局/CA 提交，`Task.yield()`
-  /// 只在同优先级任务间让位，不保证本帧已完成提交。
+  /// 尾批让帧间隔（约一帧 @60Hz）：把控制权交回布局/CA 提交，尾批测量不与首帧抢核。
   private static let firstScreenFrameDelay: Duration = .milliseconds(16)
 
-  /// 首屏先发布的行数：有主贴卡时 = 主贴 + 前 4 楼；深链没有主贴时 = 前 4 楼。
+  /// 首屏第一段发布的行数：有主贴卡时 = 主贴 + 前 4 楼；深链没有主贴时 = 前 4 楼。
   private var firstScreenHeadCount: Int {
     (mainPost == nil ? 0 : 1) + Self.firstScreenReplyHeadCount
   }
 
-  /// 当前轮发布应交给 driver 的行：渐进期按上限截断，其余时候全量。
-  private func firstScreenVisibleSource(_ allSource: [TiebaThreadPost]) -> [TiebaThreadPost] {
-    guard let limit = firstScreenLimit, limit < allSource.count else { return allSource }
-    return Array(allSource.prefix(limit))
+  /// 当前行来源 = 钉住的主贴（第 0 行）+ 回复。首屏两段发布与尾批校验共用。
+  private var threadPageSource: [TiebaThreadPost] {
+    (mainPost.map { [$0] } ?? []) + posts
   }
 
-  /// 取消渐进发布并清掉可见上限（下一趟发布直接对齐全量）。
+  /// 取消渐进发布（下一趟 fresh 发布直接对齐全量）。
   private func cancelFirstScreenStaging() {
-    firstScreenTask?.cancel()
-    firstScreenTask = nil
-    firstScreenLimit = nil
+    firstScreenTailTask?.cancel()
+    firstScreenTailTask = nil
+    firstScreenStagingActive = false
   }
 
-  /// 首屏分批追加：先让「主贴 + 前 4 楼」第一批落地上屏，之后每隔约一帧把可见上限
-  /// +4 再发一次（fresh:false ⇒ appendOnly ⇒ 页键不变 ⇒ diffable 只在尾部 insert，
-  /// 既有行不重建、不重测）。
+  /// 首屏尾批（两段发布的第二段）：头批已上屏、让过一帧后，把**其余楼层**交给
+  /// `TiebaRowPageDriver.appendPrepared` 同页增量入口 —— 后台 prepare 按内容指纹/宽度
+  /// 复用头批模型（不重测），只测新增行；落地时 diffable 只在尾部 insert，既有行不重建、
+  /// 滚动位置不动。尾批的 prepare/land 就是"按当前数据源造整页"，因此它同时成为 driver
+  /// 的 `lastPrepared`（旋转/分屏的同页重推仍会整页重建，不会只剩头批那几行）。
   ///
-  /// 为什么不一次发全量：一次 publish 的 prepare 在后台把**整页所有行**测量完才
-  /// land，首屏一页 16 楼 = 主贴正文 + 15 楼正文的 CoreText 串行排版，几十到上百
-  /// 毫秒；骨架要等它 land 才撤。分批后首帧只要 5 行就能出，剩余楼层在用户看首屏
-  /// 的同时补齐。收尾按**彼时全量**再发一次，保证分批期间新到的数据（loadMore/
-  /// 事件）不会因为分批的 total 已过时停在截断态。
-  private func startFirstScreenStaging(total: Int, headCount: Int) {
-    guard total > headCount else { return }
-    cancelFirstScreenStaging()
-    firstScreenLimit = headCount
-    firstScreenTask = Task { @MainActor [weak self] in
-      while true {
-        try? await Task.sleep(for: Self.firstScreenFrameDelay)
-        // 被新一轮 fresh 发布取消 / 页面销毁：直接退出（cancel 后这里也会走到）。
-        guard !Task.isCancelled, let self, let current = self.firstScreenLimit else { return }
-        let next = min(current + Self.firstScreenAppendBatchSize, total)
-        if next >= total {
-          // 最后一批：清上限后按**此刻全量**发布（顺带补齐分批期间新到的行）。
-          self.firstScreenLimit = nil
-          self.firstScreenTask = nil
-          self.publish(fresh: false)
-          return
-        }
-        self.firstScreenLimit = next
-        self.publish(fresh: false)
+  /// 为什么不一次发全量：一次 publish 的 prepare 在后台把整页所有行测完才 land，首屏
+  /// 16 楼 = 主贴正文 + 15 楼正文的 CoreText 串行排版，几十到上百毫秒；骨架要等它
+  /// land 才撤。两段后首帧只要 5 行就能出，剩余楼层在用户看首屏的同时补齐。
+  private func scheduleFirstScreenTailAppend(headKey: String, generation: Int) {
+    guard firstScreenStagingActive, firstScreenTailTask == nil else { return }
+    firstScreenTailTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(for: Self.firstScreenFrameDelay)
+      guard let self else { return }
+      defer {
+        self.firstScreenTailTask = nil
+        self.firstScreenStagingActive = false
       }
+      // 期间数据被整页替换（切排序/只看楼主/返回重载）：本轮作废，由新代际自己发。
+      guard !Task.isCancelled,
+            generation == self.loadGeneration,
+            self.pageKey == headKey,
+            self.threadPageSource.count > self.firstScreenHeadCount
+      else { return }
+      self.publish(fresh: false, samePageAppend: true)
     }
   }
 
@@ -1107,5 +1119,134 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       self.jump(to: page)
     })
     presenterViewController.present(alert, animated: true)
+  }
+}
+
+// MARK: - 行内扩展动作（F-B 投票 / F-C 点踩）
+
+/// 行内投票卡与踩按钮的回调宿主：两个动作都要「网络状态机 + 单行模型重建 +
+/// 失败回滚」，行视图只负责命中与画，状态全在这里收敛（与点赞 toggleAgree 同纪律：
+/// 乐观更新 → republishRow 局部重贴 → 失败整段回滚 → pill 提示）。
+extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
+  func postRow(_ row: TiebaPostRowView, didRequestPollVoteFor postId: String, optionIndex: Int) {
+    votePoll(postId: postId, optionIndex: optionIndex)
+  }
+
+  func postRow(_ row: TiebaPostRowView, didRequestDisagreeFor postId: String) {
+    toggleDisagree(postId: postId)
+  }
+
+  /// F-B：投票。单选 = 换选（点已选项只提示、不撤票：百度没有撤票接口）；
+  /// 多选 = 逐项加减。乐观结算后走 cmd=309006，失败把整份 poll 回滚。
+  private func votePoll(postId: String, optionIndex: Int) {
+    guard let snapshot = sourcePost(id: postId), let poll = snapshot.poll else { return }
+    guard poll.isClosed == false else {
+      pill.showResult(success: false, text: "投票已结束")
+      return
+    }
+    guard requireLogin(), runOnce("poll:\(postId)") else { return }
+    var nextPolled = poll.polledIndexes
+    if poll.isMulti {
+      if let index = nextPolled.firstIndex(of: optionIndex) {
+        nextPolled.remove(at: index)
+      } else {
+        nextPolled.append(optionIndex)
+      }
+    } else if poll.hasVoted(optionIndex) {
+      nextPolled = []
+    } else {
+      nextPolled = [optionIndex]
+    }
+    guard nextPolled != poll.polledIndexes else {
+      finishOnce("poll:\(postId)")
+      return
+    }
+    guard nextPolled.isEmpty == false else {
+      // 单选再点已选项 = 想撤票：本地不重置，只提示（与网页/安卓一致）。
+      pill.showResult(success: false, text: "投票后不能撤销")
+      finishOnce("poll:\(postId)")
+      return
+    }
+    let targetThreadId = thread?.id ?? threadId
+    patchPost(postId) { post in
+      guard var updated = post.poll else { return }
+      updated.applyingVote(indexes: nextPolled)
+      post.poll = updated
+    }
+    republishRow(postId: postId)
+    Task { @MainActor in
+      defer { self.finishOnce("poll:\(postId)") }
+      do {
+        try await TiebaThreadActionAPI.votePoll(
+          threadId: targetThreadId,
+          optionIndexes: nextPolled
+        )
+        TiebaSceneHaptics.fire("action-success")
+        self.pill.showResult(success: true, text: "投票成功")
+      } catch {
+        self.patchPost(postId) { $0.poll = poll }
+        self.republishRow(postId: postId)
+        TiebaSceneHaptics.fire("action-fail")
+        self.pill.showResult(success: false, text: "投票失败，请稍后重试")
+      }
+    }
+  }
+
+  /// F-C：点踩/取消点踩。与赞互斥：踩下去先本地清赞（服务端 agree_type=5 会顶掉赞，
+  /// 不额外发一次取消赞请求），失败把赞态与 thread 浮条一起回滚。
+  private func toggleDisagree(postId: String) {
+    guard let snapshot = sourcePost(id: postId) else { return }
+    guard requireLogin(), runOnce("disagree:\(postId)") else { return }
+    let next = !snapshot.isDisagree
+    let isMain = postId == mainPost?.id
+    // 主贴踩落到首楼 id（与点赞同判据）；objs_type 3 = 帖级、1 = 楼层。
+    let targetPostId = isMain && firstFloorPostId.isEmpty == false ? firstFloorPostId : postId
+    let objType = isMain ? 3 : 1
+    let threadBefore = thread
+    TiebaSceneHaptics.fire("toggle")
+    if next, snapshot.isAgree {
+      if isMain, var current = thread {
+        current.hasAgree = false
+        current.zanNum = max(0, current.zanNum - 1)
+        thread = current
+        syncFloatingBar()
+      }
+      patchPost(postId) { post in
+        post.isAgree = false
+        post.agreeNum = max(0, post.agreeNum - 1)
+      }
+    }
+    patchPost(postId) { post in
+      post.isDisagree = next
+      post.disagreeNum = max(0, post.disagreeNum + (next ? 1 : -1))
+    }
+    republishRow(postId: postId)
+    Task { @MainActor in
+      defer { self.finishOnce("disagree:\(postId)") }
+      do {
+        try await TiebaThreadActionAPI.setDisagree(
+          threadId: self.thread?.id ?? self.threadId,
+          postId: targetPostId,
+          disagree: next,
+          objType: objType
+        )
+        TiebaSceneHaptics.fire("action-success")
+        self.pill.showResult(success: true, text: next ? "已点踩" : "已取消点踩")
+      } catch {
+        self.patchPost(postId) { post in
+          post.isDisagree = snapshot.isDisagree
+          post.disagreeNum = snapshot.disagreeNum
+          post.isAgree = snapshot.isAgree
+          post.agreeNum = snapshot.agreeNum
+        }
+        if isMain {
+          self.thread = threadBefore
+          self.syncFloatingBar()
+        }
+        self.republishRow(postId: postId)
+        TiebaSceneHaptics.fire("action-fail")
+        self.pill.showResult(success: false, text: "点踩失败，请稍后重试")
+      }
+    }
   }
 }

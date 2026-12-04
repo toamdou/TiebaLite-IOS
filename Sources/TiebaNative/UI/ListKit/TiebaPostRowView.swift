@@ -68,6 +68,17 @@ final class TiebaPostRowView: UIView {
   private let likeIcon = UIImageView()
   private let likeLabel = UILabel()
   private let menuButton = UIButton(type: .system)
+  // F-C 点踩：与赞同构（图标 + 计数），在操作组里排在赞右侧。动作走宿主协议
+  //（TiebaPostRowInlineActionHost），不新增 TiebaPostRowEvent case（该文件不在本队写域）。
+  private let disagreeIcon = UIImageView()
+  private let disagreeLabel = UILabel()
+  private let disagreeControl = UIControl()
+  // F-B 投票卡：浅底圆角容器 + 题目 + 选项行 + 底部元信息。选项行是自绘控件
+  //（底色进度 + 文本 + 占比），帧由 plan 给，子帧 = plan 绝对帧 - 卡片原点。
+  private let pollCardView = UIView()
+  private let pollTitleLabel = UILabel()
+  private let pollMetaLabel = UILabel()
+  private var pollOptionViews: [TiebaPollOptionControl] = []
   private let avatarControl = TiebaPostHitControl(frame: .zero)
   private let likeControl = UIControl()
   // [显示] 正文 = TextNode 渲染（移植自上游 Display/Source/TextNode.swift 的排版/绘制路径）：
@@ -133,6 +144,11 @@ final class TiebaPostRowView: UIView {
   private var observedLikeText = ""
   private var observedToolbarSeeLz: Bool?
   private var observedToolbarSort: TiebaThreadSort?
+  /// F-C 点踩：与 observedIsAgree 同口径，只在踩态/计数变化时播一只弹簧。
+  private var observedIsDisagree: Bool?
+  private var observedDisagreeText = ""
+  /// F-B 投票：上一次的已选集合，投票结果变化时给整张卡一个合成层脉冲（Reduce Motion 下跳过）。
+  private var observedPolledIndexes: [Int]?
   /// iPad 指针悬停：只挂在交互控件上，不改变触摸/滚动；强引用交给行视图持有。
   private var pointerInteractions: [TiebaPointerInteraction] = []
   /// 头像视图会按主贴/回复尺寸重建，悬停对象必须跟着更新 customInteractionView。
@@ -179,6 +195,8 @@ final class TiebaPostRowView: UIView {
     if appliedModel === model { return }
     let previousIsAgree = observedIsAgree
     let previousLikeText = observedLikeText
+    let previousIsDisagree = observedIsDisagree
+    let previousDisagreeText = observedDisagreeText
     appliedModel = model
     let oldRole = self.model?.plan.role
     let paletteChanged = self.palette != model.palette
@@ -342,6 +360,8 @@ final class TiebaPostRowView: UIView {
     menuButton.tintColor = TiebaAccessibleColors.icon
     menuButton.accessibilityHint = "复制、分享或复制链接"
 
+    layoutInlineExtension(model: model, plan: plan, isHotReply: isHotReply, quietActionColor: quietActionColor)
+
     let likeStateChanged = previousIsAgree != nil && previousIsAgree != model.post.isAgree
     let likeCountChanged = previousIsAgree != nil && previousLikeText != model.likeText
     observedIsAgree = model.post.isAgree
@@ -409,8 +429,144 @@ final class TiebaPostRowView: UIView {
       videoPlaceholderView.configure(icon: placeholder.icon, text: placeholder.text, palette: model.palette)
     }
     layoutSubPosts(model: model, plan: plan)
+    layoutPoll(model: model, plan: plan)
     layoutToolbar(model: model, plan: plan)
     loadEmoticonsIfNeeded(model: model)
+  }
+
+  /// 行内扩展动作宿主（投票/点踩）：帖子页 VC 实现；楼中楼/其他宿主为 nil。
+  private var inlineActionHost: TiebaPostRowInlineActionHost? {
+    TiebaViewHosts.viewController(for: self) as? TiebaPostRowInlineActionHost
+  }
+
+  /// F-C：踩按钮的贴帧与状态（与赞同款几何/无障碍口径）。
+  private func layoutInlineExtension(
+    model: TiebaPostRowModel,
+    plan: TiebaPostRowPlan,
+    isHotReply: Bool,
+    quietActionColor: UIColor
+  ) {
+    let available = inlineActionHost != nil
+    let countText = model.post.disagreeNum > 0
+      ? TiebaForumFormat.count(model.post.disagreeNum)
+      : ""
+    let previousIsDisagree = observedIsDisagree
+    let previousDisagreeText = observedDisagreeText
+    observedIsDisagree = model.post.isDisagree
+    observedDisagreeText = countText
+    if window != nil, previousIsDisagree != nil,
+      previousIsDisagree != model.post.isDisagree || previousDisagreeText != countText
+    {
+      TiebaInteractiveMotion.pulse(
+        disagreeIcon,
+        from: previousIsDisagree != model.post.isDisagree ? 0.82 : 0.92
+      )
+    }
+    disagreeControl.isHidden = available == false
+    disagreeIcon.isHidden = available == false
+    disagreeLabel.isHidden = available == false || plan.disagreeCountFrame == nil
+    guard available else { return }
+    disagreeIcon.frame = plan.disagreeIconFrame
+    disagreeIcon.image = TiebaSymbols.image(
+      model.post.isDisagree ? "hand.thumbsdown.fill" : "hand.thumbsdown",
+      pointSize: 18,
+      weight: .regular
+    )
+    // 已踩用主色（与点赞红心区分：赞=喜欢、踩=反对，两套语义不共用同一强调色）。
+    disagreeIcon.tintColor = model.post.isDisagree ? model.palette.primary : quietActionColor
+    disagreeControl.frame = plan.disagreeFrame
+    if let frame = plan.disagreeCountFrame {
+      disagreeLabel.frame = frame
+      disagreeLabel.text = countText
+      disagreeLabel.textColor = TiebaAccessibleColors.metadata
+    }
+    disagreeControl.isAccessibilityElement = true
+    disagreeControl.accessibilityLabel = model.post.isDisagree ? "取消点踩" : "点踩"
+    disagreeControl.accessibilityHint = model.post.isDisagree ? "双击取消点踩" : "双击点踩"
+    disagreeControl.accessibilityValue = countText.isEmpty ? nil : countText
+    disagreeControl.accessibilityTraits = model.post.isDisagree ? [.button, .selected] : .button
+  }
+
+  /// F-B：投票卡的贴帧与状态。宿主不支持（楼中楼父卡）或帖内无投票时整卡隐藏。
+  /// 只在已选集合变化时给整张卡一只合成层脉冲，不做逐帧/约束动画。
+  private func layoutPoll(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
+    let polled = model.post.poll?.polledIndexes ?? []
+    let previousPolled = observedPolledIndexes
+    observedPolledIndexes = polled
+    if window != nil, let previousPolled, previousPolled != polled {
+      TiebaInteractiveMotion.pulse(pollCardView, from: 0.985)
+    }
+    guard let cardFrame = plan.pollCardFrame,
+      let poll = model.post.poll,
+      poll.options.isEmpty == false,
+      inlineActionHost != nil
+    else {
+      pollCardView.isHidden = true
+      return
+    }
+    pollCardView.isHidden = false
+    pollCardView.frame = cardFrame
+    pollCardView.backgroundColor = TiebaAccessibleColors.nestedSurface
+    let palette = model.palette
+    let offsetX = -cardFrame.minX
+    let offsetY = -cardFrame.minY
+    pollTitleLabel.isHidden = plan.pollTitleFrame == nil
+    if let frame = plan.pollTitleFrame {
+      pollTitleLabel.frame = frame.offsetBy(dx: offsetX, dy: offsetY)
+      pollTitleLabel.attributedText = TiebaSimpleText.makeAttributed(
+        text: poll.title,
+        font: TiebaPostRowLayout.pollTitleFont,
+        lineHeight: max(
+          TiebaPostRowLayout.pollTitleLineHeight,
+          ceil(TiebaPostRowLayout.pollTitleFont.lineHeight)
+        ),
+        truncating: false
+      )
+      pollTitleLabel.textColor = palette.text
+    }
+    ensurePollOptionViews(count: poll.options.count)
+    for (index, option) in poll.options.enumerated() {
+      let control = pollOptionViews[index]
+      if plan.pollOptionFrames.indices.contains(index) {
+        control.isHidden = false
+        control.frame = plan.pollOptionFrames[index].offsetBy(dx: offsetX, dy: offsetY)
+      } else {
+        control.isHidden = true
+      }
+      // 已投的选项禁点：add_poll 只有「加」没有「撤」，再点只会重复投票、服务端行为未知；
+      // 命中区仍 ≥44pt 由 plan 的 pollOptionHeight(30)+spacing 外扩保证（控件帧本身满宽）。
+      let interactive = poll.isClosed == false && poll.hasVoted(option.index) == false
+      control.configure(poll: poll, option: option, palette: palette, interactive: interactive)
+    }
+    pollMetaLabel.isHidden = plan.pollMetaFrame == nil
+    if let frame = plan.pollMetaFrame {
+      pollMetaLabel.frame = frame.offsetBy(dx: offsetX, dy: offsetY)
+      pollMetaLabel.text = TiebaPostRowLayout.pollMetaText(poll)
+      pollMetaLabel.textColor = TiebaAccessibleColors.metadata
+    }
+  }
+
+  /// 选项行按需增删：一屏只会有一两张投票卡，多出来的实例在下次进投票帖时复用。
+  private func ensurePollOptionViews(count: Int) {
+    while pollOptionViews.count < count {
+      let control = TiebaPollOptionControl(frame: .zero)
+      control.addTarget(self, action: #selector(handlePollOption(_:)), for: .touchUpInside)
+      pollCardView.addSubview(control)
+      pollOptionViews.append(control)
+    }
+    while pollOptionViews.count > count {
+      pollOptionViews.removeLast().removeFromSuperview()
+    }
+  }
+
+  @objc private func handlePollOption(_ sender: TiebaPollOptionControl) {
+    guard let model, let host = inlineActionHost else { return }
+    host.postRow(self, didRequestPollVoteFor: model.post.id, optionIndex: sender.optionIndex)
+  }
+
+  @objc private func handleDisagree() {
+    guard let model, let host = inlineActionHost else { return }
+    host.postRow(self, didRequestDisagreeFor: model.post.id)
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
@@ -449,6 +605,16 @@ final class TiebaPostRowView: UIView {
     updateToolbarPills(observeState: false)
     videoView?.applyPalette(palette)
     audioView?.applyPalette(palette)
+    // F-B/F-C：投票卡与踩按钮的颜色都在配置时现取 palette，主题切换后重贴一次。
+    if let model {
+      layoutInlineExtension(
+        model: model,
+        plan: model.plan,
+        isHotReply: model.plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20,
+        quietActionColor: model.palette.primary
+      )
+      layoutPoll(model: model, plan: model.plan)
+    }
   }
 
   /// 帖子内部固定扁平：主贴、父楼摘要、楼层回复共用同一条纯内容表面。
@@ -495,6 +661,22 @@ final class TiebaPostRowView: UIView {
       .cgColor
   }
 
+  /// 首次 apply 可能发生在行还没接进 VC 视图树时（diffable 预配/离屏复用），
+  /// 那时取不到宿主会把投票卡与踩按钮隐藏；接入窗口后按当前模型补一次可见性。
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil, let model else { return }
+    let plan = model.plan
+    let isHotReply = plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20
+    layoutInlineExtension(
+      model: model,
+      plan: plan,
+      isHotReply: isHotReply,
+      quietActionColor: isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
+    )
+    layoutPoll(model: model, plan: plan)
+  }
+
   func prepareForReuse() {
     // 复用楼层可能跨越了外观档切换：先按当前档刷不透明声明。
     applyFlatSurface()
@@ -505,9 +687,16 @@ final class TiebaPostRowView: UIView {
     appliedModel = nil
     observedIsAgree = nil
     observedLikeText = ""
+    observedIsDisagree = nil
+    observedDisagreeText = ""
+    observedPolledIndexes = nil
+    pollCardView.isHidden = true
+    for control in pollOptionViews {
+      control.isHidden = true
+    }
     observedToolbarSeeLz = nil
     observedToolbarSort = nil
-    var pressControls: [UIControl] = [menuButton, likeControl, subPostsControl]
+    var pressControls: [UIControl] = [menuButton, likeControl, disagreeControl, subPostsControl]
     if toolbarPillsInstalled { pressControls += [seeLzButton, sortButton] }
     for control in pressControls {
       TiebaInteractiveMotion.reset(control)
@@ -782,6 +971,29 @@ final class TiebaPostRowView: UIView {
     subPostsMoreLabel.numberOfLines = 1
     addSubview(subPostsMoreLabel)
 
+    // F-C 点踩（与赞同一个操作组）：只在宿主支持行内动作时显示（见 layoutInlineExtension）。
+    disagreeIcon.isAccessibilityElement = false
+    disagreeIcon.contentMode = .scaleAspectFit
+    disagreeLabel.font = TiebaPostRowLayout.actionFont
+    disagreeLabel.isAccessibilityElement = false
+    addSubview(disagreeIcon)
+    addSubview(disagreeLabel)
+    addSubview(disagreeControl)
+    disagreeControl.addTarget(self, action: #selector(handleDisagree), for: .touchUpInside)
+    disagreeControl.accessibilityTraits = .button
+
+    // F-B 投票卡容器：与楼中楼预览同档的浅底圆角容器（只分层，不叠描边）。
+    pollCardView.isHidden = true
+    pollCardView.layer.cornerRadius = TiebaPostRowLayout.pollCardRadius
+    pollCardView.layer.cornerCurve = .continuous
+    pollCardView.clipsToBounds = true
+    addSubview(pollCardView)
+    pollTitleLabel.numberOfLines = TiebaPostRowLayout.pollTitleLineLimit
+    pollTitleLabel.lineBreakMode = .byTruncatingTail
+    pollCardView.addSubview(pollTitleLabel)
+    pollMetaLabel.numberOfLines = 1
+    pollCardView.addSubview(pollMetaLabel)
+
     addSubview(toolbarView)
     toolbarView.isHidden = true
     toolbarReplyLabel.font = TiebaPostRowLayout.replyCountFont
@@ -802,6 +1014,11 @@ final class TiebaPostRowView: UIView {
     pointerInteractions.append(TiebaPointerInteraction(
       view: likeControl,
       customInteractionView: likeIcon,
+      style: .circle(nil)
+    ))
+    pointerInteractions.append(TiebaPointerInteraction(
+      view: disagreeControl,
+      customInteractionView: disagreeIcon,
       style: .circle(nil)
     ))
     pointerInteractions.append(TiebaPointerInteraction(
@@ -840,7 +1057,7 @@ final class TiebaPostRowView: UIView {
   /// 行内可点击件统一“按下 0.94、松手弹簧收口”。只挂 UIControl 触摸事件，
   /// 不参与滚动路径，也不在 apply/layout 里创建动画。
   private func installPressFeedback() {
-    attachPressFeedback(to: [likeControl, subPostsControl, menuButton])
+    attachPressFeedback(to: [likeControl, disagreeControl, subPostsControl, menuButton])
   }
 
   private func attachPressFeedback(to controls: [UIControl]) {
@@ -1923,5 +2140,125 @@ enum TiebaViewHosts {
       responder = current.next
     }
     return nil
+  }
+}
+
+// MARK: - 行内扩展动作（F-B 投票 / F-C 点踩）
+
+/// 行内扩展动作宿主：投票/点踩都要「网络状态机 + 单行模型重建」，由帖子页 VC 实现。
+/// 楼中楼等不支持的宿主（父卡也复用同一个行视图）在 apply 时拿不到本协议，
+/// 行视图会隐藏投票卡与踩按钮 —— 绝不出现点了没反应的死按钮。
+@MainActor
+protocol TiebaPostRowInlineActionHost: AnyObject {
+  func postRow(_ row: TiebaPostRowView, didRequestPollVoteFor postId: String, optionIndex: Int)
+  func postRow(_ row: TiebaPostRowView, didRequestDisagreeFor postId: String)
+}
+
+/// 投票选项行：底层一条按得票占比绘制的浅色进度条（CAShapeLayer，只改 path、不参与
+/// 布局动画），上层选项文本 + 占比/票数 + 选中对勾。动效只有选中态的 transform 脉冲
+/// （TiebaInteractiveMotion，合成层）；Reduce Motion 下 pulse 自身退化为无动画。
+final class TiebaPollOptionControl: UIControl {
+  private let fillLayer = CAShapeLayer()
+  private let titleLabel = UILabel()
+  private let detailLabel = UILabel()
+  private let checkView = UIImageView()
+
+  /// 服务器给的选项序号（PbPollOption.id，从 1 起），投票请求用它。
+  private(set) var optionIndex = 0
+  private var fillRatio: CGFloat = 0
+  private var isChosen = false
+  private var detailTextWidth: CGFloat = 0
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    layer.cornerRadius = TiebaPostRowLayout.badgeRadius + 2
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
+    fillLayer.fillColor = UIColor.clear.cgColor
+    layer.addSublayer(fillLayer)
+    titleLabel.font = TiebaPostRowLayout.pollOptionFont
+    titleLabel.numberOfLines = 1
+    titleLabel.lineBreakMode = .byTruncatingTail
+    addSubview(titleLabel)
+    detailLabel.font = TiebaPostRowLayout.pollOptionDetailFont
+    detailLabel.numberOfLines = 1
+    detailLabel.textAlignment = .right
+    addSubview(detailLabel)
+    checkView.image = TiebaSymbols.image("checkmark", pointSize: 13, weight: .semibold)
+    checkView.contentMode = .scaleAspectFit
+    checkView.isHidden = true
+    addSubview(checkView)
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let height = bounds.height
+    let width = bounds.width
+    let inset = TiebaPostRowLayout.pollOptionTextInset
+    let checkSide: CGFloat = isChosen ? 16 : 0
+    checkView.frame = isChosen
+      ? CGRect(x: inset, y: (height - checkSide) / 2, width: checkSide, height: checkSide)
+      : .zero
+    let textX = inset + (isChosen ? checkSide + 6 : 0)
+    let detailX = width - inset - detailTextWidth
+    titleLabel.frame = CGRect(
+      x: textX,
+      y: 0,
+      width: max(detailX - textX - TiebaPostRowLayout.pollOptionDetailGap, 0),
+      height: height
+    )
+    detailLabel.frame = CGRect(x: detailX, y: 0, width: detailTextWidth, height: height)
+    // 进度条只走 path（layer 内容），不参与 UIView 布局动画。
+    let fillWidth = max(0, min(fillRatio, 1)) * width
+    let corner = min(CGFloat(TiebaPostRowLayout.badgeRadius + 2), max(fillWidth / 2, 0))
+    fillLayer.frame = bounds
+    fillLayer.path = UIBezierPath(
+      roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: height),
+      cornerRadius: corner
+    ).cgPath
+  }
+
+  /// 一帧内配置完选项（文本/占比/选中态/可交互），不触发任何动画。
+  func configure(
+    poll: TiebaThreadPoll,
+    option: TiebaThreadPollOption,
+    palette: TiebaFeedRowPalette,
+    interactive: Bool
+  ) {
+    optionIndex = option.index
+    fillRatio = poll.ratio(of: option)
+    isChosen = poll.hasVoted(option.index)
+    titleLabel.text = option.text
+    let detail = TiebaPostRowLayout.pollOptionDetailText(poll, option: option)
+    detailLabel.text = detail
+    detailTextWidth = ceil(TiebaSimpleText.singleLineWidth(
+      detail,
+      font: TiebaPostRowLayout.pollOptionDetailFont
+    ))
+    titleLabel.textColor = palette.text
+    detailLabel.textColor = TiebaAccessibleColors.metadata
+    checkView.tintColor = palette.primary
+    checkView.isHidden = !isChosen
+    let traits = traitCollection
+    layer.borderWidth = isChosen ? 1 : 0
+    layer.borderColor = (isChosen ? palette.primary : UIColor.clear)
+      .resolvedColor(with: traits)
+      .cgColor
+    fillLayer.fillColor = (isChosen
+      ? palette.primary.withAlphaComponent(0.16)
+      : UIColor.tertiarySystemFill)
+      .resolvedColor(with: traits)
+      .cgColor
+    isUserInteractionEnabled = interactive
+    accessibilityLabel = TiebaPostRowLayout.pollOptionAccessibilityText(poll, option: option)
+    accessibilityTraits = isChosen ? [.button, .selected] : .button
+    setNeedsLayout()
   }
 }

@@ -134,11 +134,17 @@ final class TiebaSignService {
         let forums = try await TiebaFollowedForums.fetchAll(force: true)
         let targets = forums.filter { !$0.isSign }
         guard !targets.isEmpty else {
+          // 成长签到（F-C）：吧签与成长任务互相独立，即使全部吧都已签也补一次；
+          // 失败静默 —— 普通签到结果不受影响（allowlist 拒发/风控都在这里吞掉）。
+          let growthDone = await performGrowthSign()
           finishDisplay(activityId: activityId, success: 0, fail: 0, exp: 0)
           isSigning = false
           onStateChange?()
           TiebaSceneHaptics.fire("action-success")
-          TiebaAppHooks.showSignToast("今天所有关注的吧都已签到过了", on: presenter)
+          TiebaAppHooks.showSignToast(
+            growthDone ? "今天所有关注的吧都已签到过了 · 成长签到成功" : "今天所有关注的吧都已签到过了",
+            on: presenter
+          )
           return
         }
         updateActivity(activityId, done: 0, total: targets.count, name: "", success: 0, fail: 0, exp: 0)
@@ -226,6 +232,8 @@ final class TiebaSignService {
           }
         }
         TiebaFollowedForums.markSigned(signedIds)
+        // 成长签到（F-C）：普通签到成功后再补 sign_growth；失败静默、不回滚已签结果。
+        let growthDone = success > 0 ? await performGrowthSign() : false
         finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
         activityId = nil
         isSigning = false
@@ -238,10 +246,11 @@ final class TiebaSignService {
           TiebaSceneHaptics.fire("action-fail")
         }
         if success > 0 || fail > 0 {
+          let growthSuffix = growthDone ? " · 成长签到成功" : ""
           TiebaAppHooks.showSignToast(
-            fail > 0
+            (fail > 0
               ? "成功 \(success) 个吧，失败 \(fail) 个，+\(exp) 经验"
-              : "成功签到 \(success) 个吧，+\(exp) 经验",
+              : "成功签到 \(success) 个吧，+\(exp) 经验") + growthSuffix,
             on: presenter
           )
         }
@@ -256,6 +265,18 @@ final class TiebaSignService {
         TiebaSceneHaptics.fire("action-fail")
         TiebaAppHooks.showSignToast("签到失败：\(error.localizedDescription)", on: presenter)
       }
+    }
+  }
+
+  /// 成长每日签到（sign_growth）。官方协议只回 BoolResponse，**没有经验值字段**，
+  /// 所以只能返回「是否提交成功」，UI 提示不带 +N（见报告「未确认字段/跨域需求」）。
+  /// 任何失败（未登录、tbs 缺失、allowlist 拒绝、风控）都返回 false，由调用方静默。
+  private func performGrowthSign() async -> Bool {
+    do {
+      _ = try await TiebaSocialAPI.signGrowth()
+      return true
+    } catch {
+      return false
     }
   }
 

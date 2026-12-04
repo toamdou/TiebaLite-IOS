@@ -6,7 +6,41 @@ import Foundation
 enum TiebaThreadActionAPI {
   /// 点赞/取消（obj_type=3 帖级，post_id 用首楼 id；obj_type=1 楼级，post_id 用楼层 id）。
   /// 服务端 op_type 与 UI 语义相反：赞 = 0、取消 = 1（与 JS agree 同翻转）。
-  static func setAgree(threadId: String, postId: String, agree: Bool, objType: Int = 3) async throws {
+  /// `agreeType` 保持原默认 2（赞）；点踩走下面的 setDisagree（aiotieba agree 的 5）。
+  static func setAgree(
+    threadId: String,
+    postId: String,
+    agree: Bool,
+    objType: Int = 3,
+    agreeType: Int = 2
+  ) async throws {
+    try await opAgree(threadId: threadId, postId: postId, active: agree, agreeType: agreeType, objType: objType)
+  }
+
+  /// 点踩 / 取消点踩（aiotieba `agree` 同一条 opAgree 通道：只为 agree_type=5，
+  /// op_type 与点赞同翻转——踩 = 0、取消踩 = 1）。
+  /// 服务端把「赞/踩」当同一互斥状态机：赞过再踩会先撤赞（实测未抓包，401/业务错
+  /// 由调用方回滚），因此 UI 侧点击前先把赞的乐观态撤掉。
+  /// - Parameters:
+  ///   - postId: 楼层 id（objType=1）或首楼 id（objType=3 帖级）。
+  ///   - disagree: true = 点踩，false = 取消点踩。
+  static func setDisagree(
+    threadId: String,
+    postId: String,
+    disagree: Bool,
+    objType: Int = 3
+  ) async throws {
+    try await opAgree(threadId: threadId, postId: postId, active: disagree, agreeType: 5, objType: objType)
+  }
+
+  /// opAgree 的共用实现（赞/踩只差 agree_type；字段与 aiotieba agree 逐项对齐）。
+  private static func opAgree(
+    threadId: String,
+    postId: String,
+    active: Bool,
+    agreeType: Int,
+    objType: Int
+  ) async throws {
     guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
     let snapshot = TiebaBackgroundSnapshot.shared
     // tbs 缺失就续期（TiebaSession.requireTbs → /c/s/login，与原 JS requireTbs 逐路径一致；
@@ -14,13 +48,52 @@ enum TiebaThreadActionAPI {
     var fields: [String: String] = [
       "thread_id": threadId,
       "post_id": postId,
-      "agree_type": "2",
+      "agree_type": String(agreeType),
       "obj_type": String(objType),
-      "op_type": agree ? "0" : "1",
+      "op_type": active ? "0" : "1",
       "tbs": try await TiebaSession.requireTbs(),
     ]
     if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
     _ = try await TiebaSocialAPI.signedPost(path: "/c/c/agree/opAgree", fields: fields)
+  }
+
+  // MARK: - 帖内投票（cmd=309006，aiotieba add_poll 同形）
+
+  /// 投票/改票。`optionIndexes` 是**选项序号（从 1 开始）**集合，服务端以逗号串接收
+  /// （多选题一次提交全选集合；单选传一个）。
+  ///
+  /// 通道：官方 v12 protobuf（aiotieba `pack_proto` 同形）——
+  /// `POST /c/c/post/addPollPost?cmd=309006&format=protobuf`，
+  /// `AddPollReqIdl { data: { thread_id=1, options=2, common=3, forum_id=4 } }`；
+  /// 本仓生成 proto 缺 AddPoll* 消息，故用 TiebaProtoWire 手工编码（同 F-D/F-E 兜底）。
+  /// 响应 `AddPollResIdl { error = 1 }`（Error{errorno=1, errmsg=2}）；Android 客户端
+  /// 的手写 pb 把错误放在 data=1 的 error_code/error_msg，两个位置都解一次兜底。
+  ///
+  /// 注意：protoPost 是只读通道（5xx 有限重试）。投票虽然不是幂等写，但重试只会把
+  /// 同一组 options 重发一次（服务端按"当前票集=提交集"结算），可接受；若后续发现
+  /// 会重复计票，应把本接口换成 postProto + skipSign:true 的 no-retry 通道。
+  static func votePoll(threadId: String, optionIndexes: [Int]) async throws {
+    guard let threadIdValue = UInt64(threadId), !optionIndexes.isEmpty else {
+      throw TiebaForumAPIError.invalidResponse
+    }
+    let options = optionIndexes.sorted().map(String.init).joined(separator: ",")
+    let data = try await TiebaProtoChannel.post(
+      path: "/c/c/post/addPollPost",
+      cmd: "309006&format=protobuf",
+      coalescingKey: nil
+    ) { common in
+      var body: [UInt8] = []
+      body += TiebaProtoWire.fieldVarint(1, threadIdValue) // thread_id
+      body += TiebaProtoWire.fieldString(2, options) // options "1,2"
+      // forum_id：aiotieba pack_proto 恒发常量 6（不是吧 id）；服务端疑似只校验
+      // "存在"，语义未确认，按参考实现原样照发。
+      body += TiebaProtoWire.fieldVarint(4, UInt64(6))
+      // AddPoll 的 common 在 DataReq 的 3 号位（不是多数接口的 1/2 号位）。
+      return TiebaProtoWire.requestEnvelope(common: common, body: body, commonField: 3)
+    }
+    try TiebaProtoChannel.throwIfError(inResponse: data, errorField: 1)
+    // Android 手写 pb 口径：AddPollPostReponse { data(=1){error_code,error_msg}, error(=2) }。
+    try TiebaProtoChannel.throwIfError(inResponse: data, errorField: 2)
   }
 
   /// 解析帖级写操作（点赞/收藏）真正的首楼 post id。

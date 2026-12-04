@@ -108,6 +108,64 @@ enum TiebaSocialAPI {
     try assertNoError(object)
   }
 
+  // MARK: - 成长签到（sign_growth）
+
+  /// 成长任务每日签到（aiotieba `sign_growth` 的 request_web 同形）。
+  ///
+  /// 通道：网页端表单 `POST https://tieba.baidu.com/mo/q/usergrowth/commitUGTaskInfo`，
+  /// 字段只有 `tbs` / `act_type=page_sign` / `cuid=-`；鉴权只靠 Cookie（BDUSS/STOKEN），
+  /// **不签名、不带 app common params**——与 app 通道
+  /// `/c/c/user/commitUGTaskInfo`（BDUSS/act_type/cuid/tbs + app 头）是两条路，
+  /// 这里按 aiotieba 选 web 通道（它的 client.sign_growth 默认走 web）。
+  ///
+  /// 响应只有 `no`（0 = 成功）/`error`，没有经验数字段：返回值按 aiotieba 口径
+  /// 能拿到就带（部分灰度版本有 exp/experience），拿不到返回 0，
+  /// 由调用方决定提示文案（现有签到链路用「成长经验 +N」，0 时可只说"已签到"）。
+  /// 失败时抛 `TiebaForumAPIError.api`，普通签到链路应 catch 后忽略（成长签到失败
+  /// 不能影响吧签到结果）。
+  static func signGrowth() async throws -> Int {
+    let snapshot = TiebaBackgroundSnapshot.shared
+    var headers: [String: String] = [
+      "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+        + "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+      "Accept-Language": "zh-CN,zh;q=0.9",
+      "Accept": "application/json",
+      "Charset": "UTF-8",
+      "Content-Type": "application/x-www-form-urlencoded",
+    ]
+    var cookies: [String] = []
+    if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
+    if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
+    if !cookies.isEmpty { headers["Cookie"] = cookies.joined(separator: "; ") }
+
+    let body = TiebaRoutePath.formBody([
+      "tbs": try await TiebaSession.requireTbs(),
+      "act_type": "page_sign",
+      // aiotieba 原样发 "-"（网页端占位 cuid）。
+      "cuid": "-",
+    ])
+    let response = try await TiebaHttpClient.shared.send(
+      urlString: "https://tieba.baidu.com/mo/q/usergrowth/commitUGTaskInfo",
+      method: "POST",
+      headers: headers,
+      body: body,
+      formParts: [],
+      requestId: "native-sign-growth-\(UUID().uuidString)",
+      timeoutMs: 15000
+    )
+    guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
+    guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
+    else { throw TiebaForumAPIError.invalidResponse }
+    let code = TiebaJSON.int(object, "no") ?? 0
+    if code != 0 {
+      throw TiebaForumAPIError.api(
+        code: Int32(code),
+        message: TiebaJSON.string(object, "error", "error_msg", "msg") ?? "成长签到失败"
+      )
+    }
+    return TiebaJSON.int(object, "exp", "experience", "score") ?? 0
+  }
+
   // MARK: - 屏蔽吧
 
   static func dislikeForums(pn: Int, rn: Int) async throws -> [DislikeForum] {
