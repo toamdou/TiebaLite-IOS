@@ -1,6 +1,6 @@
 import UIKit
 
-/// 可选中的自撑高文本（原 RN `<Text selectable>`）。
+/// 可选中的自撑高文本（旧实现的可选中文本等价）。
 ///
 /// 系统实现就是只读 `UITextView`：`isEditable = false` 关编辑、`isSelectable = true`
 /// 给系统选择菜单（长按选词/全选/拷贝），`isScrollEnabled = false` 让高度随内容长。

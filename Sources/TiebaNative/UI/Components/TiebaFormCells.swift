@@ -53,6 +53,7 @@ final class TiebaFormRowCell: UITableViewCell {
     )
     colorWell.supportsAlpha = false
     colorWell.addTarget(self, action: #selector(colorWellChanged), for: .valueChanged)
+    wirePressFeedback(colorWell)
 
     // 行高的下限由系统给（内容配置自带行度量），这里只兜底 44（与系统表单一致，
     // Dynamic Type 放大时内容更高、自然被撑开）。
@@ -169,8 +170,8 @@ final class TiebaFormRowCell: UITableViewCell {
       config.secondaryTextProperties.numberOfLines = 2
     }
     if row.kind == .text {
-      // 颜色规则与 SwiftUI 的 foregroundStyle 一致：JS 给了就用 JS 的，
-      // 否则 .label（要次级灰时 JS 传 secondaryLabel token）。
+      // 颜色规则与 SwiftUI 的 foregroundStyle 一致：调用方给了就用调用方的，
+      // 否则 .label（要次级灰时下发 secondaryLabel token）。
       config.textProperties.color = row.override ?? .label
     }
     contentConfiguration = config
@@ -204,7 +205,11 @@ final class TiebaFormRowCell: UITableViewCell {
       // 系统绿，与设置页现状（默认主题下开关为绿）一致。
       toggle.onTintColor = (explicitTint && !row.disabled) ? (row.override ?? tint) : nil
       accessoryView = toggle
-      selectionStyle = .none
+      // 行内任意处可拨开关（switchRowTap）时给系统按压高亮：按下即见反馈，与其余
+      // 可点行一致（系统高亮天然"不闪"）；不可拨/禁用行保持无高亮，避免给出
+      // 错误的可点暗示（flipToggle 的可拨条件正是 !row.disabled && !row.switchDisabled）。
+      // 高亮是系统合成，不叠加我们的缩放动画；开关本体的拨动动画也不重复加。
+      selectionStyle = (row.disabled || row.switchDisabled || !row.switchRowTap) ? .none : .default
 
     case .picker:
       // 整行可点：按钮铺满 contentView（自带弹菜单），并**自己画**「选中项文字 + 箭头」。
@@ -339,6 +344,8 @@ final class TiebaFormRowCell: UITableViewCell {
         UIAction { _ in TiebaSceneHaptics.fire("sheet-present") },
         for: .menuActionTriggered
       )
+      // 行尾 ellipsis 是纯图标按钮（约 30×17 命中区），液态按压反馈直接落在它自身上。
+      wirePressFeedback(button)
     }
     // 纯图标按钮的命中区：图标本身约 17pt，给到 44 的行高（不改变布局宽度）。
     button.widthAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
@@ -376,6 +383,34 @@ final class TiebaFormRowCell: UITableViewCell {
     guard !toggle.isHidden, toggle.isEnabled else { return }
     toggle.setOn(!toggle.isOn, animated: true)
     toggleChanged()
+  }
+
+  // MARK: - 液态按压反馈（附件控件）
+
+  /// 按下收窄、松手回弹（与 TiebaForumHeaderView 的药丸/分段同一范式）。
+  /// 只动控件的 layer.transform（合成层，不改布局/命中区）；事件面含拖出/取消，
+  /// 避免按压态残留。是否动画由 TiebaMotionWiring 的滚动闸门与
+  /// TiebaLiquidAnimation 内部的 Reduce Motion 兜底共同决定。
+  private func wirePressFeedback(_ control: UIControl) {
+    for event in [UIControl.Event.touchDown, .touchDragEnter] {
+      control.addTarget(self, action: #selector(handlePressDown(_:)), for: event)
+    }
+    for event in [
+      UIControl.Event.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit,
+      .primaryActionTriggered,
+    ] {
+      control.addTarget(self, action: #selector(handlePressUp(_:)), for: event)
+    }
+  }
+
+  @objc private func handlePressDown(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+  }
+
+  @objc private func handlePressUp(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
   }
 
   /// 系统会在布局阶段重置 separatorInset，这里把 apply 算好的值重申一次
@@ -420,7 +455,7 @@ final class TiebaFormHeroCell: UITableViewCell {
 
     heroImage.contentMode = .scaleAspectFill
     heroImage.clipsToBounds = true
-    // RN 侧是 { width: 64, height: 64, borderRadius: 14 }（未声明 borderCurve
+    // 旧实现是 { width: 64, height: 64, borderRadius: 14 }（未声明 borderCurve
     // → 圆形圆角），保持一致，不要补 continuous。
     heroImage.layer.cornerRadius = 14
     heroImage.translatesAutoresizingMaskIntoConstraints = false
@@ -451,9 +486,9 @@ final class TiebaFormHeroCell: UITableViewCell {
   func apply(_ row: TiebaFormRow) {
     heroImage.isHidden = row.imageName == nil
     if let name = row.imageName {
-      // 打包图（Bundle 相对路径，如 "AboutIcon.png"）：与 RN
-      // 侧 require('@/assets/images/icon.png') 是同一张图（同 md5），走 Bundle
-      // 直读，不进 Metro/网络（开发档也必须能显示，见 about.tsx 的缺口注释）。
+      // 打包图（Bundle 相对路径，如 "AboutIcon.png"）：与旧实现
+      // 引用的同一张图（同 md5），走 Bundle
+      // 直读，不进打包器/网络（开发档也必须能显示，见旧实现关于页的缺口注释）。
       if let cached = Self.imageCache[name] {
         heroImage.image = cached
       } else if let image = UIImage(contentsOfFile: Bundle.main.bundlePath + "/" + name) {

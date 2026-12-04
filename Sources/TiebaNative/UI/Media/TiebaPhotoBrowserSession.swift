@@ -12,7 +12,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   let initialIndex: Int
   let contextTitle: String?
   /// 手动「查看原图」的页（下标集合）：这些页改用原图档重载，菜单项随之消失
-  ///（旧 JS ImageViewer 的 manualOriginalPages，逐页生效、翻页不回退）。
+  ///（旧查看器的 manualOriginalPages，逐页生效、翻页不回退）。
   private var manualOriginalPages: Set<Int> = []
   private weak var host: UIViewController?
   private(set) var browser: TiebaPhotoBrowserViewController?
@@ -46,9 +46,9 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private var lastSafeAreaInsets: UIEdgeInsets = .zero
   private var didFinish = false
 
-  /// 长按菜单项 = 旧查看器 VIEWER_IMAGE_ACTIONS（ImageViewer.tsx:74-78）：
-  /// 保存 / 保存原图 / 分享 / 查看原图（末项逐页追加，见 ImageViewer.tsx:1282-1288）。
-  /// 动作在原生执行（TiebaPhotoBrowserActionController），不再上报 JS；「保存原图」
+  /// 长按菜单项 = 旧查看器 VIEWER_IMAGE_ACTIONS（旧实现 74-78）：
+  /// 保存 / 保存原图 / 分享 / 查看原图（末项逐页追加，见旧实现 1282-1288）。
+  /// 动作在原生执行（TiebaPhotoBrowserActionController），不再上报上层；「保存原图」
   /// 需要 originUrl、「查看原图」需要服务端 showOriginalBtn（缺失时该项不展示，
   /// 见 TiebaPhotoItem）。
   /// 改前症状：动作 id 以裸字符串（save / save-original / view-original / share）在四个类型间
@@ -588,7 +588,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   }
 
   /// 该页实际要展示的项：手动「查看原图」的页换成原图档（其余页原样）。切档后
-  /// canViewOriginal 变 false → 菜单里「查看原图」消失（与旧 JS 判据一致）。
+  /// canViewOriginal 变 false → 菜单里「查看原图」消失（与旧实现判据一致）。
   private func displayItem(at index: Int) -> TiebaPhotoItem {
     guard manualOriginalPages.contains(index) else { return items[index] }
     return items[index].showingOriginal()
@@ -722,7 +722,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
 
 // MARK: - 业务动作（保存 / 保存原图 / 分享，全原生）
 
-/// 取代旧 JS 链路（src/services/media.ts saveImageToGallery / shareFile）：
+/// 取代旧实现链路（saveImageToGallery / shareFile）：
 /// - 保存：Nuke 数据层下载原始字节 → PHPhotoLibrary 写相册（GIF 写原始 GIF
 ///   数据，相册里仍是动图）；写库前后底部胶囊显示进度/结果。
 /// - 分享：下载 → 临时文件 → UIActivityViewController（iPad 走 popover 锚点）。

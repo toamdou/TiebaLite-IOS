@@ -62,7 +62,7 @@ final class TiebaForumAvatarView: UIView {
 }
 
 enum TiebaForumFormat {
-  /// 与 utils/index.ts formatCount 同规则（亿 / 万 / k，一位小数 half-up）。
+  /// 与旧实现 formatCount 同规则（亿 / 万 / k，一位小数 half-up）。
   static func count(_ value: Double) -> String {
     guard value.isFinite else { return "" }
     if value >= 100_000_000 { return oneDecimal(value / 100_000_000) + "亿" }

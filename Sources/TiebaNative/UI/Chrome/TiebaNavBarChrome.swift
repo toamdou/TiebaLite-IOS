@@ -19,7 +19,7 @@ enum TiebaChrome {
   /// 约定；从非隔离入口进来一律先过 onMain。
   @MainActor
   enum ChromeState {
-    /// 应用实际主题（JS 下发）：nil = 跟随系统，非 nil = 应用手动指定深/浅。
+    /// 应用实际主题（上层下发）：nil = 跟随系统，非 nil = 应用手动指定深/浅。
     static var darkMode: Bool? = nil
     static var scrollHooked = false
 
@@ -46,7 +46,7 @@ enum TiebaChrome {
     /// 已按"页面级滚动视图"收窄（见 navChromeScrollHooks），但同一转场里仍可能
     /// 连来几拍，合并到 2s 一次（列表挂载 → 顶栏模糊最迟 2s 到位；空闲时零成本）。
     static let tickScanInterval: CFTimeInterval = 2.0
-    /// 事件路径（回前台 / 转场完成 / JS 设置）的最小重扫间隔：只用于合并同一
+    /// 事件路径（回前台 / 转场完成 / 主题设置）的最小重扫间隔：只用于合并同一
     /// 事件的多次回调，不牺牲"新 bar 首帧就要深色"的时效。
     static let eventScanInterval: CFTimeInterval = 0.1
     /// tick 重扫块是否已排队（单块合并闸门，2026-09-12 二轮空转治理）：改前
@@ -177,7 +177,7 @@ enum TiebaChrome {
   // 窗口底色/窗口 trait、导航容器底色、栏内手势按路由幂等重挂。**栏外观不重挂**——
   // 一个字节的 appearance 都不写（见文件头）。**全事件驱动、无周期任务**
   //（2026-09-12 起）：入口=回前台（didBecomeActive）+ 转场完成（didShow）+
-  // bar/滚动视图的 didMoveToWindow/layoutSubviews + JS 侧主题与路由门控 setter。
+  // bar/滚动视图的 didMoveToWindow/layoutSubviews + 主题与路由门控 setter。
   //
   // 历史（勿再回头）：v3–v33 曾在渲染层直接操作 _UIBarBackground 里的
   // UIVisualEffectView（设 systemMaterial/ultraThin + 渐变 mask）自建磨砂——
@@ -406,7 +406,7 @@ enum TiebaChrome {
       return false
     }
     // 空转治理（2026-09-12）：tick 路径（栏/滚动件挂载与布局这类高频事件）
-    // 只有在视图层级被标脏后才真的遍历；事件路径（回前台 / 转场完成 / JS
+    // 只有在视图层级被标脏后才真的遍历；事件路径（回前台 / 转场完成 / 主题
     // 改主题或路由）先标脏再按 0.1s 合并同一事件的多次回调。两条路径都按
     // 最小间隔节流，被节流跳过时脏标记保留并补排一次 tick（见下），不会丢。
     if !tick {

@@ -96,7 +96,7 @@ class TiebaFormPageController: UIViewController {
     return true
   }
 
-  /// 写数值偏好；成功就地回推（表单值用 JS 数字字面量形态）。
+  /// 写数值偏好；成功就地回推（表单值用数值字面量形态）。
   @discardableResult
   func write(_ key: String, number value: Double, row rowID: String? = nil) -> Bool {
     guard TiebaPreferences.set(key, number: value) else {

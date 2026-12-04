@@ -1,0 +1,249 @@
+// TiebaGIFPlayer 播放推进（S3 千行拆分：从 TiebaGIFPlayer.swift 逐字搬出，纯搬运）。
+// 职责：起播/换图（play）、display link 回调（tick）、暂停原因结算、上屏（presentFrame）、
+//       停止（stop）与离屏清空。全部主线程隔离；解码与重采样在 TiebaGIFDecoder（actor）。
+// 状态仍声明在主文件（extension 不能存属性）；被跨文件访问的成员仅在主文件放宽为 internal。
+
+import UIKit
+
+extension TiebaGIFPlayer {
+    // MARK: 生命周期
+
+    /// 开始播放（或换一张图重新开始）。
+    ///
+    /// - parameter frameBufferSize: 缓冲窗 = 最多同时留几帧解码后的位图。
+    ///   这是**峰值内存的唯一旋钮**：单帧 W×H×4 字节，30 帧 500×500 的 GIF 全留就是 30MB；
+    ///   留 8 帧 → 上限 8MB 且滚动时不会随"经过的 GIF 数量"累积。
+    ///   注意它只是上限：真实占用取决于"一帧的显示时间里能解几帧"。
+    /// - returns: 数据是不是 GIF（字节魔数 "GIF8"）。false = 调用方要恢复"抑制 image 回调"
+    ///   之类的旁路开关 —— 播放没起来却一直抑制着，会让后续正常的图片赋值不再触发布局，
+    ///   是那种"很久以后才发现"的 bug。注意这里**不再**顺手做 CGImageSource 解析：
+    ///   解析与逐帧解码都在 TiebaGIFDecoder（后台），解析失败就不起表（屏幕上仍是调用方
+    ///   贴好的静态首帧，与"判否"的观感一致）。
+    /// - parameter identity: 这张图的**稳定身份**（调用方用 URL 字符串）。给值时同图多实例
+    ///   共享解码结果与在途标记（08-08）；nil 表示各播各的（私有缓存）。
+    @discardableResult
+    func play(
+        data: Data,
+        into imageView: UIImageView,
+        targetSize: CGSize,
+        contentMode: UIView.ContentMode,
+        frameBufferSize: Int = 8,
+        /// 调用方已经解码好的首帧（查看器的 `container.image`）。传它就**不必再解一遍第 0 帧**
+        /// —— 大 GIF 的首帧解码+重采样实测 4~45ms（42-*），全是白做。
+        firstFrame: UIImage? = nil,
+        identity: String? = nil
+    ) -> Bool {
+        self.recycle()
+
+        // 有效性判定只花一次 memcmp：GIF 的头 4 字节是 "GIF8"。
+        // 为什么不在这里 CGImageSourceCreateWithData + GetCount 判（改动前的写法）：
+        // 实测这两个调用要 5~7ms（83 帧 / 2.83MB 的真实 GIF 要扫完整张帧表），一屏 25 张
+        // 就是一百多 ms 白卡在主线程上 —— 而这只是"值不值得起播"的判断。
+        guard data.starts(with: TiebaGIFPlayer.gifMagic) else {
+            return false
+        }
+
+        let decoder = TiebaGIFDecoder(data: data, targetSize: targetSize, contentMode: contentMode)
+        self.decoder = decoder
+        self.imageView = imageView
+        self.targetSize = targetSize
+        self.contentMode = contentMode
+        // shouldResizeFrames 的语义（保留 Gifu 的名字）：目标尺寸有效才缩放。
+        // 无效尺寸（还没布局）时直接给原帧 —— 否则会把帧缩成 0×0 给出一张空图。
+        self.shouldResizeFrames = targetSize.width > 1 && targetSize.height > 1
+        // 08-08：同图多实例共享帧池。键里必须带尺寸与 contentMode —— 重采样后的位图
+        // 尺寸/裁切方式都不同，混用会画出错误的像素。私有路径下 countLimit 照旧由这里设。
+        if let identity {
+            let key = TiebaGIFPlayer.shareKey(
+                identity: identity, targetSize: targetSize, contentMode: contentMode
+            )
+            self.shareKey = key
+            self.sharedFrames = TiebaGIFFrameShare.shared.acquire(
+                key: key, countLimit: max(1, frameBufferSize)
+            )
+        } else {
+            self.privateFrames.countLimit = max(1, frameBufferSize)
+        }
+        self.frameIndex = 0
+        self.accumulatedTime = 0
+        self.completedLoops = 0
+        self.framesTotal = 0
+        self.delays = []
+        self.loopCount = 0
+        self.didPurgeWhileOffscreen = false
+        self.didFinishPlayback = false
+
+        // 先同步上首帧：调用方传进来的 imageView 可能还是空白的，
+        // 等第一个 display link 回调（最多 16ms）再出图会闪一下白。
+        if let firstFrame {
+            // [修复 R3-3] 调用方（查看器/列表）刚刚把解码好的首帧上屏了；这里直接把它当第 0 帧缓存起来，
+            // 省掉一次完整解码。**不覆盖 imageView.image**（屏幕上已经是这一帧，覆盖只会造成同帧重绘）。
+            self.frames.setObject(firstFrame, forKey: NSNumber(value: 0))
+            self.cachedFrameCountStorage += 1
+            if imageView.image == nil {
+                imageView.image = firstFrame
+            }
+        }
+
+        // 帧表在后台解析；解析完再决定起不起表（单帧 GIF 不起）。
+        Task { [weak self] in
+            guard let metadata = await decoder.metadata() else { return }
+            // 换图 / recycle / 内存告警之后对不上身份 → 结果作废（不是"静默丢"，是明确的代次判定）。
+            guard let self, self.decoder === decoder else { return }
+            self.framesTotal = metadata.frameCount
+            self.delays = metadata.delays
+            self.loopCount = metadata.loopCount
+            self.lowPowerFrameSkipEligible = Self.isFrameSkipWorthwhile(delays: metadata.delays)
+            self.lowPowerTickParity = 0
+            guard metadata.frameCount > 1 else {
+                // 单帧 GIF：没有动画可播（屏幕上已是调用方贴好的那一帧），不要白开一条表。
+                return
+            }
+            // 起播前先把当前帧与下一帧排进后台队列：第一拍就有帧可上，不用等一次解码。
+            self.requestFrame(at: 0)
+            self.requestFrame(at: 1)
+            self.startLink()
+        }
+        return true
+    }
+
+    /// 共享 display link：回调参数是"这一拍的实际时长"（秒），正好喂给累加器。
+    /// 用 60fps 请求：GIF 常见 15~24fps，低于 60 的刷新率会让短时延帧（20~33ms）被量化到 33ms 以上。
+    func startLink() {
+        guard self.link == nil else { return }
+        // 全局硬暂停期间不起表：否则刚装上就被 tick 第一行摘掉，白转一拍（且每次都得重排解码）。
+        guard !TiebaGIFPauseGate.shared.isPaused else { return }
+        self.link = TiebaSharedDisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] duration in
+            self?.tick(duration: Double(duration))
+        }
+    }
+
+    /// 全局暂停原因变化（pause/resume 后由 TiebaGIFPauseGate 回调所有存活播放器）。
+    ///
+    /// 这是**恢复的唯一入口**：暂停时表已被摘掉，没有任何回调会再自己醒过来，
+    /// 所以 resume 必须显式把表装回去。与离屏复位的分工：
+    ///   · 硬暂停（非 .offscreen）→ 这里停表/起表；
+    ///   · 离屏（.offscreen）→ 表始终不停，复位在 tick 里（`didPurgeWhileOffscreen = false`），
+    ///     因为 tick 是唯一的回屏检测点。两套状态各管一段，互不覆盖。
+    func applyPauseState() {
+        if TiebaGIFPauseGate.shared.isPaused {
+            self.stop()
+            return
+        }
+        // 帧表没就位（解析中）/ 单帧 / 已播完：没有可恢复的东西（帧表就位时 play() 自己会起表）。
+        guard !self.didFinishPlayback,
+              self.framesTotal > 1,
+              self.delays.count == self.framesTotal
+        else {
+            return
+        }
+        self.startLink()
+    }
+
+    /// 所有存活播放器重新结算「表该不该转」（由 TiebaGIFPauseGate 调用）。
+    static func pauseReasonsDidChange() {
+        for box in self.livePlayers {
+            box.player?.applyPauseState()
+        }
+    }
+
+    /// 停止播放但**保留当前帧**（对齐 Gifu 的 stopAnimatingGIF）。
+    /// 用途：cell 划出屏幕/查看器切到别的页时，图还在，只是不动了。
+    func stop() {
+        self.link?.invalidate()
+        self.link = nil
+    }
+    // MARK: 推进
+
+    /// 每 display link 一拍调一次：把这一拍的真实时长累加进累加器，凑够才翻帧。
+    ///
+    /// 为什么用累加器而不是「按已播时间除以总时长算第几帧」：
+    /// GIF 每帧时延可以完全不同（常见 0.02 / 0.5 / 1.0 混排）。用总时长比例算索引，
+    /// 会让长帧被"抢"给后面的短帧，表现是**节奏整体漂移、关键时刻跳帧**；
+    /// 累加器是逐帧结算，误差不累积。
+    func tick(duration: Double) {
+        // ① 离屏（滚出可视区 / 进了复用池 / 还没上屏的预取单元格）：停解帧并**真释放帧缓存**。
+        //    表不停：这一拍就是"回到屏幕上"的检测点，代价只是一次坐标换算。
+        //    为什么不用 stop() 或 link.isPaused：那样回到屏幕时没有任何人会把表重新装上
+        //    （cell 只会 prepareForReuse，重复上屏时 apply() 因同模型早退、不再走 layoutImages），
+        //    表现就是"滚回来那张 GIF 不动了"。
+        if !self.isOnScreen {
+            self.purgeFramesWhileOffscreen()
+            return
+        }
+        self.didPurgeWhileOffscreen = false
+
+        guard self.frameCount > 1, self.delays.count == self.frameCount else {
+            return
+        }
+        self.accumulatedTime += duration
+
+        var didAdvance = false
+        // while 而不是 if：一拍照不上两帧以上时（后台回来、卡顿），一次性把欠的帧补上，
+        // 否则动画会"变慢"而不是"追上"。
+        while self.accumulatedTime >= self.delays[self.frameIndex] {
+            self.accumulatedTime -= self.delays[self.frameIndex]
+            self.frameIndex += 1
+            didAdvance = true
+            if self.frameIndex >= self.frameCount {
+                self.frameIndex = 0
+                self.completedLoops += 1
+                // loopCount == 0 是无限循环（GIF 约定）。有限次数播完就停住并保留最后一帧。
+                if self.loopCount > 0 && self.completedLoops >= self.loopCount {
+                    self.stop()
+                    break
+                }
+            }
+        }
+
+        guard didAdvance else {
+            return
+        }
+        // ② 低电量降帧：只**少上屏一半**，不动时间线。
+        //    `accumulatedTime` 上面已经照常累加、`frameIndex` 也照常推进，所以动画总时长不变；
+        //    跳掉的只是「这一拍不贴图」，下一拍贴的是更新的一帧。等价 frameSkip = 2（≈30fps）。
+        //    为什么不在累加器上跳：那样每两拍才加一次 duration，动画会整体放慢一半。
+        if self.lowPowerFrameSkipEligible, ProcessInfo.processInfo.isLowPowerModeEnabled {
+            self.lowPowerTickParity &+= 1
+            if self.lowPowerTickParity % 2 == 1 {
+                return
+            }
+        }
+        self.presentFrame(at: self.frameIndex)
+    }
+
+    /// 平均帧间隔 ≥ 0.03s 才值得跳帧。纯静态判据，帧表就位时算一次。
+    static func isFrameSkipWorthwhile(delays: [Double]) -> Bool {
+        guard !delays.isEmpty else { return false }
+        let average = delays.reduce(0, +) / Double(delays.count)
+        return average >= 0.03
+    }
+
+    /// 上屏第 index 帧。主线程**只做两件事**：命中缓存就贴图；没命中就交给后台解，
+    /// 并保持当前帧（不阻塞、不闪白）。帧晚到的代价是"掉一帧"，不是"卡住整条时间线"。
+    func presentFrame(at index: Int) {
+        if let cached = self.frames.object(forKey: NSNumber(value: index)) {
+            self.imageView?.image = cached
+        }
+        // 预解窗口 = 当前帧 + 后两帧。不是越大越好：每多一帧就多一份后台排队
+        //（25 张同屏时排队长度 = 张数 × 窗口），而 GIF 帧本来就按播放顺序到达。
+        for offset in 0 ..< min(3, self.frameCount) {
+            self.requestFrame(at: (index + offset) % self.frameCount)
+        }
+    }
+
+    /// 视图是否还在屏幕上（判定实现见 UIView.tiebaIsVisibleInWindow）。
+    var isOnScreen: Bool {
+        return self.imageView?.tiebaIsVisibleInWindow == true
+    }
+
+    /// 离屏清空（只做一次；回到屏幕由 tick 复位）。
+    func purgeFramesWhileOffscreen() {
+        guard !self.didPurgeWhileOffscreen else {
+            return
+        }
+        self.didPurgeWhileOffscreen = true
+        self.accumulatedTime = 0
+        self.purgeFrameCache()
+    }
+}

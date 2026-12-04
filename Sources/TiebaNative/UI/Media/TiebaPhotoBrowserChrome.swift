@@ -51,7 +51,7 @@ final class TiebaPhotoBrowserActionController {
   }
 
   /// 执行动作（穷举 switch：新增动作必须在这里落地，不再有 default 静默吞掉）。
-  /// save-original 用原图档（originUrl），origin 缺失时菜单不展示该项（对齐旧 JS showOriginalBtn）；
+  /// save-original 用原图档（originUrl），origin 缺失时菜单不展示该项（对齐旧实现 showOriginalBtn）；
   /// view-original 是视图状态（逐页切档），由调用方先行分流，这里只做兜底。
   func perform(action: TiebaPhotoBrowserAction, item: TiebaPhotoItem) {
     switch action {
@@ -66,9 +66,10 @@ final class TiebaPhotoBrowserActionController {
     }
   }
 
-  /// 瞬时失败提示（图片加载失败等；2.2s 自动消失）。
+  /// 瞬时失败提示（图片加载失败等）。M-A 起全 App 一句话反馈统一走 TiebaStatusPill
+  /// （顶部玻璃胶囊，1.8s 自动收起）；底部 pill 只保留保存/分享的进度与结果态。
   func showTransientFailure(_ text: String) {
-    pill.showResult(success: false, text: text)
+    TiebaStatusPill.shared.show(message: text, style: .error)
   }
 
   // MARK: 保存
@@ -96,7 +97,9 @@ final class TiebaPhotoBrowserActionController {
               // 旧查看器 hapticForScene('action-success') → 场景触觉统一入口
               // （档位/波形吃用户的 hapticsSceneStyles 覆盖，与其它页面同一套语义）。
               TiebaSceneHaptics.fire("action-success")
-              self.pill.showResult(success: true, text: "保存成功")
+              // 结果提示统一走全局状态胶囊（底部 pill 只负责保存进度）。
+              self.pill.hide()
+              TiebaStatusPill.shared.show(message: "保存成功", style: .success)
             case .failure(let error):
               self.pill.hide()
               self.handleSaveFailure(error)
@@ -120,8 +123,8 @@ final class TiebaPhotoBrowserActionController {
     presentAlert(title: "保存失败", message: Self.readableMessage(error) ?? "无法保存图片到相册")
   }
 
-  /// 2026-09-12：写入实现抽到 TiebaPhotoLibrary（JS 侧 saveImageToGallery 退场
-  /// expo-media-library 后要与查看器共用同一份 addOnly 授权 + 写入语义）；本方法
+  /// 2026-09-12：写入实现抽到 TiebaPhotoLibrary（上层 saveImageToGallery 退场
+  /// 旧相册库后要与查看器共用同一份 addOnly 授权 + 写入语义）；本方法
   /// 只保留"查看器保存"这个调用点，错误契约不变（permissionDenied → "权限不足"，
   /// completion 恒在主线程回调）。
   private func writeToPhotoLibrary(
@@ -167,7 +170,7 @@ final class TiebaPhotoBrowserActionController {
     guard let presenter, presenter.view.tiebaIsOnScreen else { return }
     do {
       let fileURL = try Self.writeTemporaryFile(data: data, sourceURL: sourceURL)
-      // 呈现收敛到 TiebaShareSheet（与 JS 门面 sharePresent 同一份实现）：
+      // 呈现收敛到 TiebaShareSheet（与上层门面 sharePresent 同一份实现）：
       // iPad 锚点/completion 时序只有一处，成功与否由返回值判断（不在窗口上=false）。
       _ = TiebaShareSheet.present(fileURL: fileURL, from: presenter) {
         // 分享结束即清理临时文件（成功/取消/失败都清）。

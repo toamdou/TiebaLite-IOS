@@ -99,7 +99,7 @@ final class TiebaFormInputCell: TiebaFormBaseCell {
     placeholderLabel.text = row.placeholder
 
     // 受控值：**用户没有正在编辑**且文本确实不同才写回。
-    // 光比较文本不够——JS 侧打字期间不重渲染，一旦它因别的状态重渲染（上传中、
+    // 光比较文本不够——旧实现在打字期间不重渲染，一旦它因别的状态重渲染（上传中、
     // 保存中、性别切换…），下发的仍是打字前的旧值，会把用户刚打的字覆盖掉。
     let value = row.value ?? ""
     if isMultiline {
@@ -362,7 +362,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     subtitleLabel.text = row.subtitle
     subtitleLabel.isHidden = row.subtitle?.isEmpty ?? true
     // 只有头像 + 尾部控件（编辑资料的头像块）：文本列整列移除，尾部按钮紧贴头像
-    // （原 RN 布局 avatarActions 是 flex:1 + alignItems:flex-start）。
+    // （旧实现布局 avatarActions 是 flex:1 + alignItems:flex-start）。
     textStack.isHidden = row.title.isEmpty && (row.subtitle?.isEmpty ?? true)
 
     avatarView(size: avatarSize).configure(url: row.avatarURL ?? "", initial: row.initials ?? "")
@@ -399,8 +399,8 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
       trailingButton.isHidden = true
       trailingLabel.isHidden = true
     }
-    // busy 转圈：原「更换头像」在上传中显示按钮右侧的 ProgressView（按钮文案由 JS
-    // 换成「上传中…」并 disabled），这里保持同一形态。
+    // busy 转圈：旧实现「更换头像」在上传中显示按钮右侧的进度圈（按钮文案在
+    // 上传中换成「上传中…」并置灰），这里保持同一形态。
     if row.trailingBusy {
       spinner.isHidden = false
       spinner.startAnimating()
@@ -436,7 +436,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
 
 /// Form 内的系统按钮（整行宽）：UIButton.Configuration 的玻璃配置
 /// （glassButtonConfiguration / prominentGlassButtonConfiguration，iOS 26 起可用）
-/// 与 plain；JS 的 borderedProminent/bordered/glass/plain 逐名对位。
+/// 与 plain；与旧实现的 borderedProminent/bordered/glass/plain 逐名对位。
 final class TiebaFormActionCell: TiebaFormBaseCell {
   static let reuseID = "TiebaFormActionCell"
 

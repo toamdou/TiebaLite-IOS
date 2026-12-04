@@ -2,20 +2,20 @@
 //  TiebaPhotoBrowser.swift
 //  TiebaNative
 //
-//  原生大图查看器（JXPhotoBrowser + Nuke）——替换 RN 侧
-//  src/components/ImageViewer.tsx（1655 行：Modal + PagerView(SwiftUI TabView) +
-//  Reanimated + 一堆 teardown 崩溃 workaround）。
+//  原生大图查看器（JXPhotoBrowser + Nuke）——替换旧实现
+//  （1655 行：Modal + 分页容器(SwiftUI TabView) + 动画库 + 一堆 teardown 崩溃
+//  workaround）。
 //
-//  全原生（2026-09-12 二期，零 TS/RN 面）：
+//  全原生（2026-09-12 二期，不依赖旧实现）：
 //  - 展示链路：原生列表点击图片 → 本文件 present，items 由行模型 media/图片数组
 //    值类型直构（TiebaPhotoItem），transition 矩形由被点图片视图 convert(to: nil)
-//    得到（TiebaPhotoTransition）。不经 JS、不发事件（旧 TS 门面
-//    TiebaPhotoBrowser.ts 已删除，模块注册同步移除）。
+//    得到（TiebaPhotoTransition）。不经上层、不发事件（旧门面
+//    模块已删除，注册同步移除）。
 //  - 业务动作：保存图片 / 保存原图 / 分享全部在原生完成（PHPhotoLibrary 写
 //    相册、UIActivityViewController 分享、Nuke 数据层下载原件字节）。
-//    动作集合与旧查看器 VIEWER_IMAGE_ACTIONS 完全一致，不增不减。
+//    动作集合与旧查看器完全一致，不增不减。
 //  - 事件出口 = present 的 onClose 回调（查看器完全关闭后回调一次）：宿主用它
-//    恢复打开期间暂停的 Nuke 预取；没有静态事件总线、没有 JS 事件。
+//    恢复打开期间暂停的 Nuke 预取；没有静态事件总线、没有跨层事件。
 //
 //  设计要点：
 //  - 分页/复用/缩放全交给 JXPhotoBrowser：UICollectionView 分页 + 每页
@@ -42,19 +42,19 @@
 //    styles.savePill（rgba(28,28,30,.88) / 圆角 18 / 白 14pt medium /
 //    max(insets.bottom,16)+96 / 成功 2.2s 自动消失），并新增确定进度条。
 //
-//  与 RN 列表的桥（已废弃说明）：一期 JS 给一个窗口坐标矩形（transition.frame*），
-//  原生建临时 UIImageView 当转场源缩略图。二期列表已原生，矩形来自真实图片
-//  视图的窗口 frame（cell.convert），替身视图仍只承担"转场几何 + 垫图"职责
-//  （垫图优先取源图片视图的已解码图，取不到才同步截屏；真缩略图在 Modal 底下、
-//  无需揭示）。
+//  与旧列表的转场桥（已废弃说明）：一期由上层给一个窗口坐标矩形
+//  （transition.frame*），原生建临时 UIImageView 当转场源缩略图。二期列表已原生，
+//  矩形来自真实图片视图的窗口 frame（cell.convert），替身视图仍只承担
+//  "转场几何 + 垫图"职责（垫图优先取源图片视图的已解码图，取不到才同步截屏；
+//  真缩略图在 Modal 底下、无需揭示）。
 //
 //  ── 剩余缺口（原生二期无法闭合，问题与出路都写在这里）────────────────
-//  1. 水印：imageWatermarkEnabled/imageWatermark 偏好只存在于 JS
+//  1. 水印：imageWatermarkEnabled/imageWatermark 偏好只存在于旧实现的设置存储
 //     （preferencesStore → unifiedDb），原生读不到 → 保存/分享不带水印。
 //     出路：原生可读的偏好镜像（UserDefaults 或模块 setter）。TiebaImageWatermark
 //     已有 applyWatermark 原生实现，拿到文本即可接。
 //  2. 视频：视频行没有 media 数组（只有 poster），列表侧不上报图片命中、
-//     仍走 rowTap -> JS 既有视频链路；本查看器不接视频 item。
+//     仍走 rowTap -> 旧实现既有视频链路；本查看器不接视频 item。
 //  3. 大 GIF 峰值内存：Gifu 按帧缓冲窗逐帧解码（查看页 setFrameBufferSize(8)，
 //     不做全帧常驻），内存缓存里存的是首帧位图 + 原始 GIF 字节。超大 GIF 的
 //     峰值 = 单帧位图 × 窗口，已显著低于"全帧常驻"。
@@ -62,10 +62,10 @@
 //     下拉关闭守卫判定为"已缩放"，需点关闭按钮退出（旧查看器长图页同样只在
 //     贴顶/贴底才移交退出）。
 //
-//  历史缺口（已闭合）：转场矩形不再依赖 JS measureInWindow（列表 cell 原生
+//  历史缺口（已闭合）：转场矩形不再依赖旧实现的 measureInWindow（列表 cell 原生
 //  convert）；多图带按下第几张不再丢（行视图 mediaHit + 内部 scroll offset）；
 //  保存进度/胶囊提示、动作执行、GIF 动图均已原生；「保存原图」已接 originUrl
-//  （origin 缺失时菜单不展示，对齐旧 JS showOriginalBtn）。
+//  （origin 缺失时菜单不展示，对齐旧实现 showOriginalBtn）。
 //
 
 //  ── 手势接线（task-13 交付；事故回退后按逐处 edit 重新落盘）────────────

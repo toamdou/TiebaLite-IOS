@@ -1,13 +1,13 @@
 // TiebaSettingsSupport —— 设置群共用的原生偏好读写 + 表单/主题辅助
 //
-// ⚠️ 落盘必须与 JS preferencesStore 的 persist 层逐字节兼容：逐键
+// ⚠️ 落盘必须与旧实现偏好存储的持久化层逐字节兼容：逐键
 // kv["tiebalite_preferences:<key>"] = 该键的 JSON 字面量；坏值回落默认。
 // 读写全走 TiebaPreferenceSnapshot 的类型化 API（不在调用侧手拼字面量）。
 import UIKit
 import os
 
 /// 主题小模型：每个主题一个强调色 + 一个可选底色（其余交给系统语义色）。
-/// 取值与 JS getThemeColors 的 primary/background 一致；未知名回落默认主题。
+/// 取值与旧实现主题色板的 primary/background 一致；未知名回落默认主题。
 enum TiebaThemePalette {
   static let defaultCustomPrimary = "#4477E0"
 
@@ -117,7 +117,7 @@ enum TiebaSettingsForm {
   }
 
   /// 主题/工具栏偏好变更后重刷原生壳（导航栏、底栏、状态栏、窗口底色）。
-  /// ⚠️ JS 侧内存副本不随之更新（过渡期，见批次报告）。
+  /// ⚠️ 旧实现的内存副本不随之更新（过渡期，见批次报告）。
   static func applyTheme(dark: Bool, accentHex: String) {
     let accent = TiebaFormColor.hex(accentHex) ?? .tintColor
     let toolbarPrimary = TiebaPreferences.bool("toolbarPrimaryColor", default: false)
@@ -153,7 +153,7 @@ enum TiebaSettingsForm {
 
 }
 
-/// 轻量 Toast（原 RN Toast 的 pill 形态；TiebaPhotoBrowserPillView 是既有的原生实现）。
+/// 轻量 Toast（沿用旧实现 Toast 的 pill 形态；TiebaPhotoBrowserPillView 是既有的原生实现）。
 @MainActor
 enum TiebaToast {
   static func show(_ text: String, success: Bool = true) {

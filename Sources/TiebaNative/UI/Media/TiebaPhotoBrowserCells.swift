@@ -190,7 +190,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       : nil
     adjustImageViewFrame()
     scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
-    // 旧查看器缩放域 1~5、双击 3x（parts.tsx useZoomGesture maxScale:5 /
+    // 旧查看器缩放域 1~5、双击 3x（旧实现 useZoomGesture maxScale:5 /
     // doubleTapConfig defaultScale:3）；框架默认上限 3.0，这里对齐旧值。
     scrollView.maximumZoomScale = 5
     doubleTapZoomScale = 3
@@ -499,7 +499,7 @@ extension TiebaPhotoBrowserImageCell: UIContextMenuInteractionDelegate {
   ) -> UIContextMenuConfiguration? {
     UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       // 原图档缺失时不展示「保存原图」；「查看原图」还要服务端 showOriginalBtn
-      // 且该页当前没在展示原图（已在展示时切档会把该项摘掉，对齐旧 JS）。
+      // 且该页当前没在展示原图（已在展示时切档会把该项摘掉，对齐旧实现）。
       let showsOrigin = self?.hasOrigin ?? false
       let showsViewOriginal = self?.hasViewOriginal ?? false
       let children = TiebaPhotoBrowserSession.menuActions

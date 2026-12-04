@@ -1,13 +1,13 @@
-// 相册写入（替 expo-media-library 的保存路径）——查看器保存与 JS
+// 相册写入（替旧相册库的保存路径）——查看器保存与上层
 // saveImageToGallery 共用的唯一实现。
 //
 // 为什么抽出来（2026-09-12）：TiebaPhotoBrowserActionController 里已有一份
 // 经过验证的 addOnly 授权 + PHAssetCreationRequest 写入（查看器三种保存动作
-// 都走它）。JS 侧 media.ts 的 saveImageToGallery 原走 expo-media-library，包
+// 都走它）。上层的 saveImageToGallery 原走旧相册库，旧包
 // 退场时必须复用同一份逻辑，否则"同一次保存"会出现两套授权语义/两套错误文案。
 //
-// 为什么是 addOnly：app.json 只声明了 NSPhotoLibraryAddUsageDescription
-// （添加级）。申请 full 读取（requestPermissionsAsync）会因为缺少
+// 为什么是 addOnly：Info.plist 只声明了 NSPhotoLibraryAddUsageDescription
+// （添加级）。申请 full 读取（请求读权限）会因为缺少
 // NSPhotoLibraryUsageDescription 被系统直接终止进程——这正是旧头像网格在
 // 真机上的崩溃面（见 TiebaPhotoPicker.swift 的迁移说明）。
 //
@@ -15,7 +15,7 @@
 //
 // 错误类型复用 TiebaPhotoBrowserError：它已是本仓相册写入错误的既有定义
 // （string 映射 PERMISSION_DENIED，查看器 handleSaveFailure 按它弹"权限不足"，
-// JS 侧 catch 也按这个文案分支）。新定义一套等于把同一条错误拆成两种判定。
+// 上层 catch 也按这个文案分支）。新定义一套等于把同一条错误拆成两种判定。
 import Foundation
 import Photos
 import UIKit
@@ -49,7 +49,7 @@ enum TiebaPhotoLibrary {
     }
   }
 
-  /// 把本地文件写进系统相册（替 expo-media-library 的 saveToLibraryAsync）。
+  /// 把本地文件写进系统相册（替旧相册库的 saveToLibraryAsync）。
   /// 读盘放后台线程：图片可达数 MB，文件 IO 不能压在主线程上。
   static func saveFile(uri: String) async throws {
     let url = try TiebaFileSystem.url(from: uri)
@@ -75,7 +75,7 @@ enum TiebaPhotoLibrary {
 // 与 UI/Media 的相册写入分居两处，看图器只能另写一套）。现在整条链路 —— 水印 → 相册 / 分享 —— 收在这里，
 // 与 TiebaPhotoLibrary 的底层写入、TiebaImageWatermark 的渲染、TiebaShareSheet 的面板同目录。
 // 调用方（6 个页面共 12 处）只认 TiebaFeedImageActions，换文件不改任何调用点。
-/// 信息流图片的「保存照片 / 分享照片」（原 JS PostImageContextMenu 的水印 + 相册 + 分享）。
+/// 信息流图片的「保存照片 / 分享照片」（旧实现图片长按菜单的水印 + 相册 + 分享）。
 @MainActor
 enum TiebaFeedImageActions {
   static func save(url: String, forumName: String?, presenter: UIViewController?) {
@@ -127,7 +127,7 @@ enum TiebaFeedImageActions {
     return url
   }
 
-  /// 与 JS resolveWatermarkText 同判据：username = 当前账号昵称，forum_name = 吧名。
+  /// 与旧实现 resolveWatermarkText 同判据：username = 当前账号昵称，forum_name = 吧名。
   static func watermarkText(forumName: String?) -> String {
     guard TiebaPreferenceSnapshot.bool("imageWatermarkEnabled", default: false) else { return "" }
     switch TiebaPreferenceSnapshot.string("imageWatermark") ?? "none" {
@@ -137,7 +137,7 @@ enum TiebaFeedImageActions {
     }
   }
 
-  /// 账号昵称：冷启动档案缓存（AuthSecureStorage 的无凭据缓存，与 JS 同一份 KV）。
+  /// 账号昵称：冷启动档案缓存（AuthSecureStorage 的无凭据缓存，与旧实现同一份 KV）。
   private static func accountName() -> String {
     guard let raw = TiebaKvStore.shared.get(key: "@tiebalite:account_profile_cache_v1"),
       let data = raw.data(using: .utf8),
@@ -147,18 +147,10 @@ enum TiebaFeedImageActions {
   }
 
   private static func showToast(_ text: String, on presenter: UIViewController?) {
-    guard let presenter else { return }
-    let pill = TiebaPhotoBrowserPillView()
-    presenter.view.addSubview(pill)
-    pill.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      pill.centerXAnchor.constraint(equalTo: presenter.view.centerXAnchor),
-      pill.bottomAnchor.constraint(
-        equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor,
-        constant: -24
-      ),
-    ])
-    pill.showResult(success: true, text: text)
+    // 结果提示统一走全局状态胶囊（M-A TiebaStatusPill，顶部玻璃胶囊 1.8s 自动收起）。
+    // presenter 只作"页面还在屏上"的判据：不在屏就不弹，避免提示挂在别的页面上。
+    guard let presenter, presenter.view.tiebaIsOnScreen else { return }
+    TiebaStatusPill.shared.show(message: text, style: .success)
   }
 
   private static func showAlert(title: String, message: String, on presenter: UIViewController?) {

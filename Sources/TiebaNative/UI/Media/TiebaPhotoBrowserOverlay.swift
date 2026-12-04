@@ -11,7 +11,7 @@ final class TiebaPhotoSourceThumbnailView: UIImageView {}
 
 // MARK: - 顶栏 chrome overlay（关闭 + 页码/标题 + 保存/分享）
 
-/// 旧查看器顶栏（styles.ts topBar / topBarButton）：黑色玻璃条 +
+/// 旧查看器顶栏（旧实现 topBar / topBarButton）：黑色玻璃条 +
 /// 左侧 40pt 圆形关闭钮（xmark 22 bold、白 10% 底、按压 0.55 透明度）+
 /// 中间 "n/N" 16pt semibold 与 13pt 上下文标题 + 右侧保存/分享 40pt 圆钮。
 /// 动作（save/share）由 session 转给原生 ActionController 执行。
@@ -96,12 +96,15 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     shareButton.addTarget(self, action: #selector(handleShare), for: .touchUpInside)
 
     counterLabel.textColor = .white
-    counterLabel.font = .systemFont(ofSize: 16, weight: .semibold)
+    // 页码 = 数字：等宽 tabular + Dynamic Type（与列表数字同一口径）。
+    counterLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .semibold))
+    counterLabel.adjustsFontForContentSizeCategory = true
     counterLabel.textAlignment = .center
 
     titleLabel.text = title
     titleLabel.textColor = UIColor.white.withAlphaComponent(0.85)
-    titleLabel.font = .systemFont(ofSize: 13, weight: .medium)
+    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .medium)
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textAlignment = .center
     titleLabel.numberOfLines = 1
     titleLabel.lineBreakMode = .byTruncatingTail
@@ -155,12 +158,36 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     config.cornerStyle = .capsule
     button.configuration = config
     button.accessibilityLabel = label
+    // M-B：按压液态反馈（只动 layer.transform；高速滚动期 TiebaMotionWiring 直接落终值，
+    // Reduce Motion 由 TiebaLiquidAnimation 内部兜底）。
+    button.addTarget(self, action: #selector(handleButtonPressDown(_:)), for: [.touchDown, .touchDragEnter])
+    button.addTarget(
+      self,
+      action: #selector(handleButtonPressUp(_:)),
+      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
+    )
     // A1：玻璃圆钮进顶栏的玻璃容器（三枚圆钮同一个 UIGlassContainerEffect）。
     glassHost.contentView.addSubview(button)
     NSLayoutConstraint.activate([
       button.widthAnchor.constraint(equalToConstant: Self.buttonSize),
       button.heightAnchor.constraint(equalToConstant: Self.buttonSize),
     ])
+  }
+
+  @objc private func handleButtonPressDown(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control,
+      isPressed: true,
+      animated: TiebaMotionWiring.isPressFeedbackAnimated
+    )
+  }
+
+  @objc private func handleButtonPressUp(_ control: UIControl) {
+    TiebaLiquidAnimation.press(
+      control,
+      isPressed: false,
+      animated: TiebaMotionWiring.isPressFeedbackAnimated
+    )
   }
 
   // MARK: JXPhotoBrowserOverlay
@@ -287,7 +314,7 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   }
 }
 
-/// 圆形按钮：按压 0.55 透明度（styles.ts topBarButtonPressed，旧查看器
+/// 圆形按钮：按压 0.55 透明度（旧实现 topBarButtonPressed，旧查看器
 /// 顶栏按钮无高光，仅按压微降不透明度）。
 /// 顶栏三枚圆钮（关闭 / 保存 / 分享）共用本类 ⇒ 形态与反馈只有一份实现。
 final class TiebaPhotoBrowserCircleButton: UIButton {
@@ -297,7 +324,7 @@ final class TiebaPhotoBrowserCircleButton: UIButton {
   ///     表现就是"按了不变暗"；
   ///   · 松开用 animateAlpha(0.55 → 1, 0.2) 而不是直接赋值 —— 快速点击时按下已经即时可见，
   ///     松开这一下是"回弹"的情绪，两者不对称才是跟手的关键。
-  /// 按压档位 0.55 保持本仓原值（styles.ts topBarButtonPressed），只改时序。
+  /// 按压档位 0.55 保持本仓原值（旧实现 topBarButtonPressed），只改时序。
   override var isHighlighted: Bool {
     didSet {
       if isHighlighted {

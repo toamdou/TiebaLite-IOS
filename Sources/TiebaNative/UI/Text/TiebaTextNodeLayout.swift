@@ -26,7 +26,7 @@
 //     语义逐行照搬。
 //  6) [Swift 6] UIScreen.main 在 iOS 26 SDK 里是 @MainActor 隔离且已弃用；改用
 //     UIGraphicsImageRendererFormat.preferred().scale（SDK 语义即主屏 display scale，非隔离，且与本仓
-//     TiebaUIKitUtils.swift 的同一做法一致），使 floorToScreenPixels / tiebaUIScreenPixel 保持 nonisolated——
+//     TiebaUIKitUtils.swift 的同一做法一致），使 floorToScreenPixels 保持 nonisolated——
 //     文本测量本来就要能在后台线程跑。
 //  7) [Swift 6] 未使用 @preconcurrency / nonisolated(unsafe) / @unchecked Sendable。本文件全是纯数据 + 不可变
 //     快照；CTLine 不是 Sendable，所以这些类型也不声明 Sendable，由调用方保证留在同一隔离域（见 21 号文档说明）。
@@ -35,6 +35,18 @@
 //     （TiebaTextNodeBlockQuoteData/BlockQuote 及专属排版路径）、剧透 TiebaTextNodeSpoiler、内嵌项
 //     TiebaTextNodeEmbeddedItem、挖空 TiebaTextNodeCutout；TiebaTextNodeStrikethrough 类型保留（背景色/
 //     下划线共用），但删除线数据来源（strikethroughStyle 属性）同步删除。下划线、附件矩形保留。
+// 10) [2026-12 二次死代码清理] 全仓仍无调用方、且渲染路径恒不执行的部分已删：
+//     textRangesRects / attributeSubstring / lineAndAttributeRects（TiebaTextView 同名 public 外壳一并删除）
+//     及仅被前者使用的 tiebaTextFindSubstringRanges；块引用底色背景（上游 quote background，属性键
+//     "TiebaBackground" 全仓无任何写入方 → backgrounds 恒空、绘制分支恒不执行）连同
+//     TiebaTextNodeLine.backgrounds 字段、背景绘制块、withMultipliedAlpha、tiebaTextUIScreenPixel 一并删除；
+//     文件末尾零调用的全局 tiebaTextAddAttachment 删除（Renderer 内嵌套同名函数才是在用实现）。
+//     下划线（underlineStyle 由 TiebaPostRowText 写入）、附件表情（.attachment 由 TiebaPostRowText 写入）、
+//     additionalTrailingLine（末行换行裁切时真实产生）保留。
+// 11) [2026-12 三次死代码清理] TiebaTextNodeStrikethrough 的 Style 枚举与 wavy（波浪线）样式删除：
+//     Renderer 只有 underlineStyle == NSUnderlineStyle.patternDot.rawValue 才会走 .wavy，而全仓唯一
+//     underlineStyle 写入方是 TiebaPostRowText.swift:209 的 NSUnderlineStyle.single → wavy 分支不可达，
+//     连同其正弦波绘制一并删除；下划线保留单实线样式（数据仍由 TiebaPostRowText 写入）。
 
 import Foundation
 import UIKit
@@ -52,9 +64,6 @@ func tiebaTextFloorToScreenPixels(_ value: CGFloat) -> CGFloat {
     return floor(value * tiebaTextScreenScale) / tiebaTextScreenScale
 }
 
-// [移植] 上游 Display/Source/UIKitUtils.swift:66 `UIScreenPixel`。
-let tiebaTextUIScreenPixel: CGFloat = 1.0 / tiebaTextScreenScale
-
 // [移植] 上游 CGFloat 的 isEqual(to:)（Display/上游核心模块 提供的浮点容差比较）。本仓没有该扩展，
 // 按同一语义（容差 0.0001）内联。用它的三个场景都是"排版结果是否可复用"与"光标两侧偏移是否重合"，
 // 直接 == 会在浮点尾差上抖动，故保留容差语义。
@@ -68,86 +77,19 @@ func tiebaTextCenter(_ rect: CGRect) -> CGPoint {
     return CGPoint(x: rect.midX, y: rect.midY)
 }
 
-// [移植] 上游 Display/Source/SubstringSearch.swift 全文，逐行照搬（纯字符串处理，无任何 AS* 依赖），
-// 仅函数名加 Tieba 前缀。TextNodeLayout.textRangesRects(text:) 依赖它。
-func tiebaTextFindSubstringRanges(in string: String, query: String) -> ([Range<String.Index>], String) {
-    var ranges: [Range<String.Index>] = []
-    let queryWords = query.split { !$0.isLetter && !$0.isNumber && $0 != "#" && $0 != "@" }.filter { !$0.isEmpty && !["#", "@"].contains($0) }.map { $0.lowercased() }
-
-    let text = string.lowercased()
-    let searchRange = text.startIndex ..< text.endIndex
-    text.enumerateSubstrings(in: searchRange, options: .byWords) { (rawSubstring, rawRange, _, _) in
-        guard let rawSubstring = rawSubstring else {
-            return
-        }
-        var substrings: [(String, Range<String.Index>)] = []
-        if let index = rawSubstring.firstIndex(of: "'") {
-            let leftString = String(rawSubstring[..<index])
-            let rightString = String(rawSubstring[rawSubstring.index(after: index)...])
-            if !leftString.isEmpty {
-                substrings.append((leftString, rawRange.lowerBound ..< text.index(rawRange.lowerBound, offsetBy: leftString.count)))
-            }
-            if !rightString.isEmpty {
-                substrings.append((rightString, text.index(rawRange.lowerBound, offsetBy: leftString.count + 1) ..< rawRange.upperBound))
-            }
-        } else {
-            substrings.append((rawSubstring, rawRange))
-        }
-
-        for (substring, range) in substrings {
-            for var word in queryWords {
-                var count = 0
-                var hasLeadingSymbol = false
-                if word.hasPrefix("#") || word.hasPrefix("@") {
-                    hasLeadingSymbol = true
-                    word.removeFirst()
-                }
-                inner: for (c1, c2) in zip(word, substring) {
-                    if c1 != c2 {
-                        break inner
-                    }
-                    count += 1
-                }
-                if count > 0 {
-                    let length = Double(max(word.count, substring.count))
-                    if length > 0 {
-                        let difference = abs(length - Double(count))
-                        let rating = difference / length
-                        if rating < 0.37 {
-                            var range = range
-                            if hasLeadingSymbol && range.lowerBound > searchRange.lowerBound {
-                                range = text.index(before: range.lowerBound)..<range.upperBound
-                            }
-                            ranges.append(range)
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return (ranges, text)
-}
-
 // MARK: - 上游 :7-1018（类型与 TextNodeLayout）
 
 let tiebaTextDefaultFont = UIFont.systemFont(ofSize: 15.0)
 
 final class TiebaTextNodeStrikethrough {
-    enum Style {
-        case single
-        case wavy
-    }
-    
     let range: NSRange
     let frame: CGRect
     let color: UIColor?
-    let style: Style
     
-    init(range: NSRange, frame: CGRect, color: UIColor?, style: Style) {
+    init(range: NSRange, frame: CGRect, color: UIColor?) {
         self.range = range
         self.frame = frame
         self.color = color
-        self.style = style
     }
 }
 
@@ -182,19 +124,17 @@ final class TiebaTextNodeLine {
     let descent: CGFloat
     let range: NSRange?
     let isRTL: Bool
-    var backgrounds: [TiebaTextNodeStrikethrough]
     var underlines: [TiebaTextNodeStrikethrough]
     var attachments: [TiebaTextNodeAttachment]
     let additionalTrailingLine: (CTLine, Double)?
     
-    init(line: CTLine, frame: CGRect, ascent: CGFloat, descent: CGFloat, range: NSRange?, isRTL: Bool, backgrounds: [TiebaTextNodeStrikethrough], underlines: [TiebaTextNodeStrikethrough], attachments: [TiebaTextNodeAttachment], additionalTrailingLine: (CTLine, Double)?) {
+    init(line: CTLine, frame: CGRect, ascent: CGFloat, descent: CGFloat, range: NSRange?, isRTL: Bool, underlines: [TiebaTextNodeStrikethrough], attachments: [TiebaTextNodeAttachment], additionalTrailingLine: (CTLine, Double)?) {
         self.line = line
         self.frame = frame
         self.ascent = ascent
         self.descent = descent
         self.range = range
         self.isRTL = isRTL
-        self.backgrounds = backgrounds
         self.underlines = underlines
         self.attachments = attachments
         self.additionalTrailingLine = additionalTrailingLine
@@ -577,104 +517,6 @@ public final class TiebaTextNodeLayout: NSObject {
         return nil
     }
     
-    public func textRangesRects(text: String) -> [[CGRect]] {
-        guard let attributedString = self.attributedString else {
-            return []
-        }
-        
-        let (ranges, searchText) = tiebaTextFindSubstringRanges(in: attributedString.string, query: text)
-
-        var result: [[CGRect]] = []
-        for stringRange in ranges {
-            var rects: [CGRect] = []
-            let range = NSRange(stringRange, in: searchText)
-            for line in self.lines {
-                guard let rangeValue = line.range else {
-                    continue
-                }
-                let lineRange = NSIntersectionRange(range, rangeValue)
-                if lineRange.length != 0 {
-                    var leftOffset: CGFloat = 0.0
-                    if lineRange.location != rangeValue.location {
-                        leftOffset = floor(CTLineGetOffsetForStringIndex(line.line, lineRange.location, nil))
-                    }
-                    var rightOffset: CGFloat = line.frame.width
-                    if lineRange.location + lineRange.length != rangeValue.length {
-                        var secondaryOffset: CGFloat = 0.0
-                        let rawOffset = CTLineGetOffsetForStringIndex(line.line, lineRange.location + lineRange.length, &secondaryOffset)
-                        rightOffset = ceil(rawOffset)
-                        if !tiebaTextIsEqual(rawOffset, secondaryOffset) {
-                            rightOffset = ceil(secondaryOffset)
-                        }
-                    }
-                    var lineFrame = CGRect(origin: CGPoint(x: line.frame.origin.x, y: line.frame.origin.y - line.frame.size.height + line.descent), size: line.frame.size)
-                    lineFrame = tiebaTextDisplayLineFrame(frame: lineFrame, isRTL: line.isRTL, boundingRect: CGRect(origin: CGPoint(), size: self.size))
-                    
-                    let width = abs(rightOffset - leftOffset)
-                    rects.append(CGRect(origin: CGPoint(x: lineFrame.minX + min(leftOffset, rightOffset) + self.insets.left, y: lineFrame.minY + self.insets.top), size: CGSize(width: width, height: lineFrame.size.height)))
-                }
-            }
-            if !rects.isEmpty {
-                result.append(rects)
-            }
-        }
-        return result
-    }
-    
-    public func attributeSubstring(name: String, index: Int) -> (String, String)? {
-        if let attributedString = self.attributedString {
-            var range = NSRange()
-            let _ = attributedString.attribute(NSAttributedString.Key(rawValue: name), at: index, effectiveRange: &range)
-            if range.length != 0 {
-                return ((attributedString.string as NSString).substring(with: range), attributedString.string)
-            }
-        }
-        return nil
-    }
-    
-    public func lineAndAttributeRects(name: String, at index: Int) -> [(CGRect, CGRect)]? {
-        if let attributedString = self.attributedString {
-            var range = NSRange()
-            let _ = attributedString.attribute(NSAttributedString.Key(rawValue: name), at: index, effectiveRange: &range)
-            if range.length != 0 {
-                var rects: [(CGRect, CGRect)] = []
-                for line in self.lines {
-                    guard let rangeValue = line.range else {
-                        continue
-                    }
-                    let lineRange = NSIntersectionRange(range, rangeValue)
-                    if lineRange.length != 0 {
-                        var leftOffset: CGFloat = 0.0
-                        if lineRange.location != rangeValue.location || line.isRTL {
-                            leftOffset = floor(CTLineGetOffsetForStringIndex(line.line, lineRange.location, nil))
-                        }
-                        var rightOffset: CGFloat = line.frame.width
-                        if lineRange.location + lineRange.length != rangeValue.length || line.isRTL {
-                            var secondaryOffset: CGFloat = 0.0
-                            let rawOffset = CTLineGetOffsetForStringIndex(line.line, lineRange.location + lineRange.length, &secondaryOffset)
-                            rightOffset = ceil(rawOffset)
-                            if !tiebaTextIsEqual(rawOffset, secondaryOffset) {
-                                rightOffset = ceil(secondaryOffset)
-                            }
-                        }
-                        var lineFrame = CGRect(origin: CGPoint(x: line.frame.origin.x, y: line.frame.origin.y - line.frame.size.height + line.descent), size: line.frame.size)
-                        
-                        lineFrame = tiebaTextDisplayLineFrame(frame: lineFrame, isRTL: line.isRTL, boundingRect: CGRect(origin: CGPoint(), size: self.size))
-                        
-                        let width = abs(rightOffset - leftOffset)
-                        if width > 1.0 {
-                            rects.append((lineFrame, CGRect(origin: CGPoint(x: lineFrame.minX + min(leftOffset, rightOffset) + self.insets.left, y: lineFrame.minY + self.insets.top), size: CGSize(width: width, height: lineFrame.size.height))))
-                        }
-                    }
-                }
-                if !rects.isEmpty {
-                    return rects
-                }
-            }
-        }
-        return nil
-    }
-    
     public func rangeRects(in range: NSRange) -> (rects: [CGRect], start: TiebaTextRangeRectEdge, end: TiebaTextRangeRectEdge)? {
         guard let _ = self.attributedString, range.length != 0 else {
             return nil
@@ -742,24 +584,4 @@ public final class TiebaTextNodeLayout: NSObject {
         }
         return nil
     }
-}
-
-// MARK: - 上游 :1127-1197（排版辅助函数：附件矩形）
-
-func tiebaTextAddAttachment(attachment: UIImage, line: TiebaTextNodeLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, rightInset: CGFloat = 0.0) {
-    var secondaryLeftOffset: CGFloat = 0.0
-    let rawLeftOffset = CTLineGetOffsetForStringIndex(line.line, startIndex, &secondaryLeftOffset)
-    var leftOffset = floor(rawLeftOffset)
-    if !tiebaTextIsEqual(rawLeftOffset, secondaryLeftOffset) {
-        leftOffset = floor(secondaryLeftOffset)
-    }
-    
-    var secondaryRightOffset: CGFloat = 0.0
-    let rawRightOffset = CTLineGetOffsetForStringIndex(line.line, endIndex, &secondaryRightOffset)
-    var rightOffset = ceil(rawRightOffset)
-    if !tiebaTextIsEqual(rawRightOffset, secondaryRightOffset) {
-        rightOffset = ceil(secondaryRightOffset)
-    }
-    
-    line.attachments.append(TiebaTextNodeAttachment(range: NSMakeRange(startIndex, endIndex - startIndex), frame: CGRect(x: min(leftOffset, rightOffset), y: descent - (ascent + descent), width: abs(rightOffset - leftOffset) + rightInset, height: ascent + descent), attachment: attachment))
 }

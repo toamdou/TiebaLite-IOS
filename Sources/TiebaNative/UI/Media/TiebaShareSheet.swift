@@ -1,31 +1,30 @@
-// 系统分享面板（UIActivityViewController）——替代 expo-sharing，同时收编大图
+// 系统分享面板（UIActivityViewController）——替代旧分享库，同时收编大图
 // 查看器原有的分享呈现代码（此前是 TiebaPhotoBrowserActionController 里的
 // private presentShareSheet）。
 //
-// 为什么必须是共享的一份：查看器（下载字节 → 临时文件 → 分享）与 JS 门面
-//（media.ts shareFile / logs.tsx 导出日志，文件已在缓存目录）是同一个系统
+// 为什么必须是共享的一份：查看器（下载字节 → 临时文件 → 分享）与上层门面
+//（分享文件 / 导出日志，文件已在缓存目录）是同一个系统
 // 面板的两种来料，差异只在"谁来准备文件"和"分享结束后删不删"。present 的
 // 三条硬约束完全一样，复制第二份就是下一次"改了一处忘了另一处"：
-//   1. 宿主 VC：查看器用浏览器自身，JS 侧用顶层 VC（TiebaTopViewController）；
+//   1. 宿主 VC：查看器用浏览器自身，上层调用用顶层 VC（TiebaTopViewController）；
 //   2. iPad 必须给 popover 锚点（sourceView/sourceRect），否则 present 崩溃；
-//   3. completion 在"面板真正关闭"后回调——JS 侧 media.ts 是在 await 返回后
-//      删临时文件，提前 resolve 会让文件在面板还开着时消失（旧包 expo-sharing
+//   3. completion 在"面板真正关闭"后回调——上层调用点是在 await 返回后
+//      删临时文件，提前 resolve 会让文件在面板还开着时消失（旧分享库
 //      同样是 completion 回调里 resolve，这是必须保住的行为）。
 //
-// 旧包 iOS 侧只消费 dialogTitle（落到 UIActivityViewController.title），
+// 旧分享库 iOS 侧只消费 dialogTitle（落到 UIActivityViewController.title），
 // mimeType/UTI 是 Android/Web 参数、从未被读；本实现保持同一取舍。
 //
-// 文件校验按旧包语义：只受理可读的本地文件（expo-sharing 的
-// FileSystemUtilities.isReadableFile 对 file:// 就是查 isReadableFile，
-// 失败抛 FilePermissionException）。本仓调用点全是 expo-file-system 落盘的
+// 文件校验按旧实现语义：只受理可读的本地文件（旧实现内部就是对 file://
+// 查 isReadableFile，失败抛 FilePermissionException）。本仓调用点全是本地缓存落盘的
 // file://，非 file 一律报错，不把远程 URL 塞进分享面板（那会让面板先下载、
 // 失败时机不可预期）。
 import PDFKit
 import UIKit
 import LinkPresentation
 
-/// 跨桥抛错用的最小错误类型（与 TiebaCookieError 同形）：errorDescription 会成为
-/// JS 侧 Error.message，文案与旧包 expo-sharing 的 reject 保持同义。
+/// 跨层抛错用的最小错误类型（与 TiebaCookieError 同形）：errorDescription 会成为
+/// 上层 Error.message，文案与旧分享库的 reject 保持同义。
 struct TiebaShareError: LocalizedError {
   let message: String
 
@@ -96,10 +95,10 @@ enum TiebaShareSheet {
   /// 呈现系统分享面板。
   /// - Parameters:
   ///   - fileURL: 本地文件 URL（分享的就是这个文件本身）。
-  ///   - dialogTitle: 面板标题（旧包同名选项）。
-  ///   - presenter: 呈现宿主。查看器传浏览器自身，JS 侧传顶层 VC。
+  ///   - dialogTitle: 面板标题（旧分享库同名选项）。
+  ///   - presenter: 呈现宿主。查看器传浏览器自身，上层调用传顶层 VC。
   ///   - sourceRect: iPad popover 锚点；nil = 底部居中（分享面板习惯）。
-  ///   - completion: 面板关闭后回调（成功/取消/失败都回调；旧包的注释专门
+  ///   - completion: 面板关闭后回调（成功/取消/失败都回调；旧实现的注释专门
   ///     记过一版只在两个分支 resolve 的 bug——用户选了活动又在其后续弹窗里
   ///     取消时 promise 泄漏，所以这里无条件回调）。
   /// - Returns: false = 宿主不在窗口上（调用方自己决定提示文案，这里不弹 UI）。

@@ -2,7 +2,7 @@
 //
 // 纯 UIKit 视图，可被原生 UIViewController 直接使用。
 //
-// 设置页群（settings/*、thread/[id]/more）原先的 SwiftUI 托管形态已整体换掉：
+// 设置页群（设置页、帖子更多页）原先的 SwiftUI 托管形态已整体换掉：
 // 每个 Host 一次 UIHostingController + 一次跨桥下发，且 Form 在二级托管下
 // 有过触摸断链/测量塌缩的前科（见 TiebaSegmentedControlView 头注释）。本视图
 // 改用 UIKit 的 UITableView(.insetGrouped) 直接画同一份分组列表：分组圆角、
@@ -14,21 +14,21 @@
 // .groupedHeader/.groupedFooter（表头脚）——唯一合成图形是行首色块图标（见
 // TiebaFormRowCell.squareIconImage，用系统绘图 API 合成，不引图片资源）。
 //
-// 与页面 JS 的分工（原生化只换渲染层，行为不变）：
+// 与原业务层的分工（原生化只换渲染层，行为不变）：
 //   - 数据**声明式**：调用方算好的 sections/rows 一次性下发，视图不做业务判断
 //     （偏好读写、触觉、Toast、跳转、Alert 全留在调用方）。
 //   - 事件**受控**语义：开关/选择器不在视图内改模型，只上报用户意图；调用方写库
 //     成功后用 setValue(id:value:) 就地回推（不整表 reload），失败就不回推、开关
-//     停回原值。这与 @expo/ui 的受控 Toggle 一致：授权/写库失败时不会出现
+//     停回原值。这与旧实现的受控开关一致：授权/写库失败时不会出现
 //     开关已开、状态仍关的分裂。
 //   - 颜色不抄色板：主色由调用方以 #RRGGBB 下发（tint），「默认」主题下发 nil =
-//     控件保持系统默认色（开关绿、按钮/图标系统蓝）——与 useFormTint() 的语义
+//     控件保持系统默认色（开关绿、按钮/图标系统蓝）——与旧实现主题色的语义
 //     逐字对应（含「Picker 选中值」也随 tint 染色）。
 //   - 深浅不锁在本视图：宿主子页 / 窗口级 override（TiebaChrome.setChromeDarkMode）
 //     已把应用主题下发给整棵树，表单与 cell 全用系统语义色，trait 一变自己跟
 //     上——调用方仍会按旧签名下发 isDark，但写入不再需要（见属性注释）。
 //
-// 行种类与可见形态（与迁移前的 @expo/ui 组件一一对应）：
+// 行种类与可见形态（与迁移前的旧表单组件一一对应）：
 //   link    ListItem：色块图标 + 标题 + 副标题（**无 chevron** —— ListItem 的
 //           iOS 实现是 plain Button + HStack，不画 disclosure）
 //   toggle  Toggle：systemImage 图标 + 标题 +（子 Text = 副标题）+ UISwitch
@@ -45,7 +45,7 @@
 // 2026-09-13 第二批（非列表页原生化：account / block / edit-profile / oksign /
 // (tabs)/profile）新增，仍然全是系统控件：
 //   textField       TextField：UITextField（单行）/ UITextView（axis=vertical），
-//                   placeholder / maxLength / 受控 value（编辑中只上报，落点由 JS
+//                   placeholder / maxLength / 受控 value（编辑中只上报，落点由调用方
 //                   下一次下发决定）。多行占位用 UILabel 叠层——UIKit 的
 //                   UITextView 没有 placeholder 槽（系统也没给），这是唯一自绘处。
 //   segmented       Picker(.segmented)：UISegmentedControl（等宽分档）
@@ -69,13 +69,13 @@
 // 新增事件：onTextChange { id, value }（textField 每次编辑；其余事件语义不变）。
 // 颜色键（color / iconTint / trailingColor）除 #RRGGBB 外还接受系统语义 token：
 // label / secondaryLabel / tertiaryLabel / systemRed / systemGreen / systemOrange /
-// systemBlue / systemGray（JS 侧主题色板里 textSecondary 等是 rgba，转不成 hex）。
+// systemBlue / systemGray（旧实现主题色板里 textSecondary 等是 rgba，转不成 hex）。
 
 import UIKit
 
 // MARK: - 颜色
 
-/// 十六进制 → UIColor。本文件保持零 Expo 依赖，可被原生 UIViewController 直接用。
+/// 十六进制 → UIColor。本文件保持零旧框架依赖，可被原生 UIViewController 直接用。
 enum TiebaFormColor {
   static func hex(_ raw: String?) -> UIColor? {
     guard var s = raw?.trimmingCharacters(in: .whitespacesAndNewlines), s.hasPrefix("#") else {
@@ -94,7 +94,7 @@ enum TiebaFormColor {
 
   /// 颜色键解析：#RRGGBB/#RGB 或系统语义 token。
   ///
-  /// 为什么需要 token：JS 主题色板里次级/三级文字是 `rgba(...)`（如
+  /// 为什么需要 token：旧实现主题色板里次级/三级文字是 `rgba(...)`（如
   /// colors.textSecondary = 'rgba(60,60,67,0.6)'），解析成 hex 会丢掉 alpha 且
   /// 无法表达"跟随深浅色"；直接给系统语义色则与迁移前 SwiftUI 的
   /// `.foregroundStyle(.secondary)` / `.tint` 同源。未知 token 一律 nil（保持
@@ -154,7 +154,7 @@ struct TiebaFormSection {
   var rows: [TiebaFormRow] = []
 }
 
-/// 一行。字段声明即构造入口（memberwise init）：默认值与 JS 解析时期逐字一致，
+/// 一行。字段声明即构造入口（memberwise init）：默认值与旧实现解析时期逐字一致，
 /// 调用方只写自己要覆盖的字段，键名写错是编译错误（以前拼字典只在运行时静默丢行）。
 struct TiebaFormRow {
   enum Kind: String {
@@ -332,7 +332,7 @@ final class TiebaFormListView: UIView {
   /// 属性保留是因为页面仍按旧签名下发它（文件外的调用点，写入无副作用）。
   var isDark: Bool = false
 
-  // MARK: - 回调（纯闭包：不依赖 Expo 的 EventDispatcher，原生 VC 也能直接接）
+  // MARK: - 回调（纯闭包：不依赖旧框架的事件分发器，原生 VC 也能直接接）
 
   /// 可点行（link/button）被按下
   var onRowPress: ((String) -> Void)?
@@ -401,7 +401,7 @@ final class TiebaFormListView: UIView {
     tableView.register(TiebaFormHeroCell.self, forCellReuseIdentifier: TiebaFormHeroCell.reuseID)
     addSubview(tableView)
     // 安全区自适应（.automatic）：内容自动从导航栏下方开始、可滚到栏下，
-    // 与迁移前 SwiftUI Form 在 RN surface 里的行为一致。
+    // 与迁移前 SwiftUI Form 挂在旧宿主里的行为一致。
     tableView.contentInsetAdjustmentBehavior = .automatic
     NSLayoutConstraint.activate([
       tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -549,7 +549,7 @@ final class TiebaFormListView: UIView {
 
   private func presentConfirm(for row: TiebaFormRow) {
     // ConfirmationDialog 在 iPhone 上就是 UIAlertController.actionSheet
-    // （标题/正文/破坏性确认/取消），文案由 JS 给，确认后才回 JS。
+    // （标题/正文/破坏性确认/取消），文案由调用方给，确认后才回调。
     guard let presenter = TiebaTopViewController.find() else { return }
     TiebaSceneHaptics.fire("sheet-present")
     let sheet = UIAlertController(
@@ -716,7 +716,7 @@ extension TiebaFormListView: UITableViewDataSource, UITableViewDelegate {
 struct TiebaFormCellContext {
   /// 主题主色（nil 主题时是系统 tint）
   let tint: UIColor
-  /// 主色是否由 JS 显式下发（「默认」主题下开关保持系统绿、Picker 值保持次级灰）
+  /// 主色是否由调用方显式下发（「默认」主题下开关保持系统绿、Picker 值保持次级灰）
   let explicitTint: Bool
   /// 整行禁用（灰化）
   let rowDisabled: Bool
@@ -837,6 +837,6 @@ class TiebaFormBaseCell: UITableViewCell {
 ///      都是系统控件；
 ///   3. 序列：系统菜单（选择器）与受控开关的回弹。
 /// 行图标（RowIcon 形态）是唯一的合成图形：UIListContentConfiguration 的 image
-/// 槽不支持"底色 + 符号"的富图标，而 RN 侧 RowIcon 就是色块+白符号的合成视图，
+/// 槽不支持"底色 + 符号"的富图标，而旧实现的 RowIcon 就是色块+白符号的合成视图，
 /// 所以用系统绘图 API（UIGraphicsImageRenderer + UIImage(systemName:)）合成一张
 /// 30x30 的图交给 image 槽，按 (symbol, 色) 缓存。不引入任何图片资源。

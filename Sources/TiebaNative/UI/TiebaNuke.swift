@@ -1,4 +1,4 @@
-// TiebaLite RN — Nuke 共享图片管线（TiebaNuke）
+// TiebaLite — Nuke 共享图片管线（TiebaNuke）
 //
 // 全 App 唯一一条图片缓存/请求管线（2026-09-13 完成收敛，原 TiebaImageIO 已删除）。
 // 实际消费方：TiebaPhotoBrowser（大图查看器，GIF 不套处理器保多帧）、
@@ -43,7 +43,7 @@
 // DataCache 与内存 ImageCache（只删目录清不到已解码位图）。
 //
 // ATS：Nuke 默认 DataLoader 走 URLSession，受 ATS 约束，http:// 图片经
-// secureURL(_:) 升级为 https（与 src/utils/thumbnail.ts 同一策略）。
+// secureURL(_:) 升级为 https（与旧实现同一策略）。
 
 import Foundation
 import Nuke
@@ -271,7 +271,7 @@ public enum TiebaNuke {
   /// 贴吧图床防盗链必需的 Referer（全 App 唯一值；改动前先核对图床要求）。
   public static let referer = "https://tieba.baidu.com/"
 
-  /// 磁盘缓存默认上限：400MB（旧 expo-image maxDiskSize 默认档 + 原生缩略图上限）。
+  /// 磁盘缓存默认上限：400MB（沿用旧实现 maxDiskSize 默认档 + 原生缩略图上限）。
   public static let defaultDiskLimitBytes = 400 * 1024 * 1024
 
   /// 内存缓存上限由磁盘上限推出（唯一一份公式：管线初始化 / 启动 / 设置页滑块共用）。
@@ -369,7 +369,7 @@ public enum TiebaNuke {
     configuration.imageCache = imageCache
     // [B6] 见上方 pipeline 注释：只存原始字节，不再把处理器产物编码写盘。
     configuration.dataCachePolicy = .storeOriginalData
-    // 渐进式解码保持关闭：旧 expo-image 路径没有此行为，列表滚动优先省 CPU。
+    // 渐进式解码保持关闭：旧实现路径没有此行为，列表滚动优先省 CPU。
     configuration.isProgressiveDecodingEnabled = false
 
     return ImagePipeline(
@@ -561,7 +561,7 @@ public enum TiebaNuke {
 
   // MARK: 工具
 
-  /// http:// → https://（ATS 禁止明文 HTTP；与 src/utils/thumbnail.ts 同一策略）。
+  /// http:// → https://（ATS 禁止明文 HTTP；与旧实现同一策略）。
   /// 其余 scheme（file/data/…）原样返回。
   public static func secureURL(_ url: URL) -> URL {
     guard url.scheme?.lowercased() == "http",

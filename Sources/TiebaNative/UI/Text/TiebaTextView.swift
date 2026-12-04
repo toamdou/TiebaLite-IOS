@@ -95,13 +95,7 @@ open class TiebaTextView: UIView {
         }
     }
     
-    public func textRangesRects(text: String) -> [[CGRect]] {
-        return self.cachedLayout?.textRangesRects(text: text) ?? []
-    }
     
-    public func attributeSubstring(name: String, index: Int) -> (String, String)? {
-        return self.cachedLayout?.attributeSubstring(name: name, index: index)
-    }
     
     public func rangeRects(in range: NSRange) -> (rects: [CGRect], start: TiebaTextRangeRectEdge, end: TiebaTextRangeRectEdge)? {
         if let cachedLayout = self.cachedLayout {
@@ -111,13 +105,6 @@ open class TiebaTextView: UIView {
         }
     }
     
-    public func lineAndAttributeRects(name: String, at index: Int) -> [(CGRect, CGRect)]? {
-        if let cachedLayout = self.cachedLayout {
-            return cachedLayout.lineAndAttributeRects(name: name, at: index)
-        } else {
-            return nil
-        }
-    }
     
     public override func draw(_ rect: CGRect) {
         // 05-06：只读快照，不直接读 cachedLayout —— 本方法可能在 CA 的异步绘制线程上跑。

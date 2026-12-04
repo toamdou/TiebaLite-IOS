@@ -98,7 +98,7 @@ public struct TiebaPhotoItem: Sendable {
     )
   }
 
-  /// 长图判据（与 RN 侧 ImageViewer.tsx:318-330 同规则，仅在有真实尺寸
+  /// 长图判据（与旧查看器 318-330 同规则，仅在有真实尺寸
   /// 时生效；服务端 isLongPic 对"稍高于屏"的图会误判，故几何为准）：
   /// fit-width 显示高度 > 1.3 倍容器高。尺寸未知时退化为 isLong 标记。
   func isLongImage(in containerSize: CGSize) -> Bool {

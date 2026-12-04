@@ -1,5 +1,5 @@
-// 搜索历史/建议区（原 src/components/search/SearchHistorySection.tsx）：全站搜索与
-// 吧内搜索共用。建议与历史都是自动换行的药丸云（原 tagWrap 的 flexWrap），历史药丸
+// 搜索历史/建议区（旧实现的原生等价）：全站搜索与
+// 吧内搜索共用。建议与历史都是自动换行的药丸云（旧实现按内容自动换行），历史药丸
 // 带相对时间；整块进竖向滚动区，头部「搜索历史 + chevron」整体可点切换展开。
 import UIKit
 
@@ -253,7 +253,7 @@ final class TiebaSearchPill: UIControl {
     label.textColor = palette.base.text
     label.numberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
-    // 收窄时截断关键词，时间标签保持完整（原 RN numberOfLines=1 + flexShrink 同序）。
+    // 收窄时截断关键词，时间标签保持完整（旧实现单行截断 + 可收缩，同序）。
     label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     let row = UIStackView(arrangedSubviews: [label])
     row.axis = .horizontal

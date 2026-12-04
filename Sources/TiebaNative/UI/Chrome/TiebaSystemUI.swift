@@ -1,19 +1,19 @@
-// TiebaSystemUI —— 窗口 / 根视图底色（替代 expo-system-ui 的 setBackgroundColorAsync）
+// TiebaSystemUI —— 窗口 / 根视图底色（替代旧系统 UI 模块的 setBackgroundColorAsync）
 //
-// 逐项对照 expo-system-ui/ios/ExpoSystemUIModule.swift（2026-09-13 核对）：
+// 逐项对照旧系统 UI 模块实现（2026-09-13 核对）：
 //   - 同一个作用对象：window.backgroundColor **加上** window.rootViewController.view
-//     .backgroundColor（expo 注释明写：不设 window 底色时原生 stack 的 modal 会露出
+//     .backgroundColor（旧实现注释明写：不设 window 底色时原生 stack 的 modal 会露出
 //     错色——本仓 login 是原生 formSheet，同一条约束成立）；
-//   - 同一个色值通道：JS 传 processColor 后的 32 位 ARGB（expo 的 setBackgroundColorAsync
-//     收的也是 Int?，iOS 侧 EXUtilities.uiColor 按 ARGB 解）；
+//   - 同一个色值通道：上层传入的 32 位 ARGB（旧实现 setBackgroundColorAsync
+//     收的也是 Int?，iOS 侧按 ARGB 解）；
 //   - color == nil（'transparent'）：还原 window 底色为 nil + 根视图按当前
-//     traitCollection 取黑/白——expo 原样保留。
+//     traitCollection 取黑/白——旧实现原样保留。
 //
-// 不做 UserDefaults 镜像（expo 有）：它的唯一用途是"下次冷启动 OnCreate 时补一次
-// 底色"，而本仓 JS 在 bundle 求值期就下发一次启动底色（useAppBootstrap 顶部），
+// 不做 UserDefaults 镜像（旧实现有）：它的唯一用途是"下次冷启动 OnCreate 时补一次
+// 底色"，而本仓启动引导在 bundle 求值期就下发一次启动底色，
 // 启动到那一刻之间屏幕由 SplashScreen.storyboard 占据——镜像只会变成第二份状态。
 //
-// 线程：UIWindow/UIViewController 都是 UIKit 对象，只在主线程碰。@JS 同步
+// 线程：UIWindow/UIViewController 都是 UIKit 对象，只在主线程碰。旧实现的同步
 // 成员可能从任意线程调用，所以原生
 // 入口经 onMain 收束。
 import UIKit
@@ -41,7 +41,7 @@ enum TiebaSystemUI {
     // 换底色时**在旧、新两份背景之间插值**，而不是瞬切（报告 31 §二-3「克隆出向背景」的思路）：
     // backgroundColor 是 UIView.animate 的可动画属性，隐式动画只补间这两个底色，内容本身
     // 仍由动态色按 trait 立即解析 —— 等价于上游「留一份旧背景与新的插值」，但不需要自己留节点。
-    // 三种情况仍走瞬切：窗口还没有底色（启动首帧，见文件头：JS 在 bundle 求值期就下发一次）、
+    // 三种情况仍走瞬切：窗口还没有底色（启动首帧，见文件头：启动引导在 bundle 求值期就下发一次）、
     // 不在前台（回前台补写不值得补间）、开了减弱动态效果（HIG：颜色位移同样属于动态效果）。
     let previous = window.backgroundColor
     let shouldAnimate = previous != nil && previous != color

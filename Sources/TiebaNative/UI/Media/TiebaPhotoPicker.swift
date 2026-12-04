@@ -1,10 +1,10 @@
-// 头像选择（替 edit-profile.tsx 的自建相册网格 + expo-media-library 读取路径）。
+// 头像选择（替旧实现编辑资料页的自建相册网格 + 旧相册库读取路径）。
 //
 // 为什么是 PHPickerViewController（而不是"原生网格 + PHPhotoLibrary 全量读"）：
 //   1) 系统支持的正解：PHPicker 是 Apple 14 起推荐的选图入口，选择行为在系统
 //      进程完成，app 只拿到用户选中的那一张；
 //   2) **零权限**：不需要任何相册权限，不会弹权限框。原先的自建网格走
-//      MediaLibrary.requestPermissionsAsync()（full 读取）——但 app.json 只声明
+//      旧相册库的 requestPermissionsAsync()（full 读取）——但 Info.plist 只声明
 //      了 NSPhotoLibraryAddUsageDescription（添加级），真机上申请读取权限会被
 //      系统直接终止进程（missing NSPhotoLibraryUsageDescription）；
 //   3) 平台组件自带搜索/相簿切换/多选 UI/无障碍/大图预览，手写网格 48 张
@@ -24,7 +24,7 @@ import PhotosUI
 import UIKit
 
 enum TiebaPhotoPickerError: LocalizedError {
-  /// 已经有选择器在展示（JS 侧同时只应有一个入口，防御并发调用）。
+  /// 已经有选择器在展示（上层同时只应有一个入口，防御并发调用）。
   case alreadyPresenting
   /// 找不到宿主 VC（原生壳未就绪）。
   case noPresenter

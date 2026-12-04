@@ -1,6 +1,6 @@
 // 首屏批次入场（EntranceRow 的原生唯一实现）。
 //
-// 原 JS src/components/feed/EntranceRow.tsx 冻结的参数：
+// 旧实现冻结的参数：
 //   opacity 0→1 + translateY 12→0，220ms（DURATION.enter），
 //   delay = min(index, ENTRANCE_STAGGER_LIMIT - 1) × 35ms（上限 10 ⇒ min(index, 9)），
 //   EASE_OUT，reduceMotion 时**直接静态显示**。
@@ -20,7 +20,7 @@
 import UIKit
 
 enum TiebaEntrance {
-  /// 级联上限（JS ENTRANCE_STAGGER_LIMIT）：index ≥ 9 一律按 9 计。
+  /// 级联上限（旧实现同值常量）：index ≥ 9 一律按 9 计。
   static let staggerLimit = 10
   static let duration: CFTimeInterval = 0.22
   static let stagger: CFTimeInterval = 0.035
@@ -28,7 +28,7 @@ enum TiebaEntrance {
   /// 动画键（各视图的复用复位按它移除，见文件头）。
   static let animationKey = "tieba.entrance"
 
-  /// 该 index 的延迟（钳制语义与 JS 逐字一致：min(index, limit - 1) × stagger）。
+  /// 该 index 的延迟（钳制语义与旧实现逐字一致：min(index, limit - 1) × stagger）。
   static func delay(forIndex index: Int) -> CFTimeInterval {
     CFTimeInterval(min(max(index, 0), staggerLimit - 1)) * stagger
   }
@@ -70,7 +70,7 @@ enum TiebaEntrance {
   }
 }
 
-/// EASE_OUT cubic-bezier(0.32, 0.72, 0, 1)（JS EASE_OUT 同值）。
+/// EASE_OUT cubic-bezier(0.32, 0.72, 0, 1)（沿用旧实现同值）。
 /// nonisolated(unsafe)：CAMediaTimingFunction 是不可变值对象（构造后无 setter），
 /// 与 kCAMediaTimingFunctionEaseOut 同性质的进程级常量，跨线程只读安全。
 private enum TiebaEntranceTiming {

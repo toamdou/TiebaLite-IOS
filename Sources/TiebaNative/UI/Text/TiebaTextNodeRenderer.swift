@@ -32,6 +32,12 @@
     //     TiebaEmbeddedItem、删除线绘制、挖空 TiebaTextNodeCutout 五个特性全仓零设置方（属性无人写、
     //     参数恒 false/nil），已连同专属类型与绘制分支删除；附件（CTRunDelegate 表情图）与下划线绘制
     //     属真实在用功能，保留。
+// 10) [2026-12 二次死代码清理] 块引用底色背景残留删除：属性键 "TiebaBackground" 全仓无任何写入方，
+//     backgrounds 数组恒空、绘制分支恒不执行，故删除 calculateLayout 两处枚举分支对 backgrounds 的收集、
+//     draw 内背景绘制块、withMultipliedAlpha。下划线/附件表情绘制保留。
+// 11) [2026-12 三次死代码清理] 下划线绘制去掉不可达的 wavy（波浪线）分支：全仓无任何
+//     NSUnderlineStyle.patternDot 写入方（唯一 underlineStyle 写入方 TiebaPostRowText.swift:209 写 single），
+//     故只保留单实线绘制；TiebaTextNodeStrikethrough 的 style 字段随机删除。
 
 import Foundation
 import UIKit
@@ -110,18 +116,6 @@ public enum TiebaTextNode {
         return tintedImage
     }
 
-    // [移植] 上游 Display/Source/UIKitUtils.swift:407 的 withMultipliedAlpha（逐行照搬）。
-    static func withMultipliedAlpha(_ color: UIColor, _ alpha: CGFloat) -> UIColor {
-        var r1: CGFloat = 0.0
-        var g1: CGFloat = 0.0
-        var b1: CGFloat = 0.0
-        var a1: CGFloat = 0.0
-        if color.getRed(&r1, green: &g1, blue: &b1, alpha: &a1) {
-            return UIColor(red: r1, green: g1, blue: b1, alpha: max(0.0, min(1.0, a1 * alpha)))
-        }
-        return color
-    }
-
     public static func calculateLayout(attributedString: NSAttributedString?, minimumNumberOfLines: Int, maximumNumberOfLines: Int, truncationType: CTLineTruncationType, backgroundColor: UIColor?, constrainedSize: CGSize, alignment: NSTextAlignment, verticalAlignment: TiebaTextVerticalAlignment, lineSpacingFactor: CGFloat, insets: UIEdgeInsets, lineColor: UIColor?, textShadowColor: UIColor?, textShadowBlur: CGFloat?, textStroke: (UIColor, CGFloat)?, customTruncationToken: NSAttributedString?) -> TiebaTextNodeLayout {
         guard let attributedString else {
             return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: alignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke)
@@ -174,7 +168,6 @@ public enum TiebaTextNode {
         var truncated = false
         var first = true
         while true {
-            var backgrounds: [TiebaTextNodeStrikethrough] = []
             var underlines: [TiebaTextNodeStrikethrough] = []
             var attachments: [TiebaTextNodeAttachment] = []
             
@@ -341,18 +334,12 @@ public enum TiebaTextNode {
                 var headIndent: CGFloat = 0.0
                 if brokenLineRange.location >= 0 && brokenLineRange.length > 0 && brokenLineRange.location + brokenLineRange.length <= attributedString.length {
                     attributedString.enumerateAttributes(in: NSMakeRange(brokenLineRange.location, brokenLineRange.length), options: []) { attributes, range, _ in
-                        if let _ = attributes[NSAttributedString.Key(rawValue: "TiebaBackground")] {
+                        if let _ = attributes[NSAttributedString.Key.underlineStyle] as? Int {
                             let clampedEnd = max(range.location, min(brokenLineRange.location + brokenLineRange.length, range.location + range.length))
                             let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
                             let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
                             let x = lowerX < upperX ? lowerX : upperX
-                            backgrounds.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: nil, style: .single))
-                        } else if let underlineStyle = attributes[NSAttributedString.Key.underlineStyle] as? Int {
-                            let clampedEnd = max(range.location, min(brokenLineRange.location + brokenLineRange.length, range.location + range.length))
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
-                            let x = lowerX < upperX ? lowerX : upperX
-                            underlines.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor, style: underlineStyle == NSUnderlineStyle.patternDot.rawValue ? .wavy : .single))
+                            underlines.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor))
                         } else if let paragraphStyle = attributes[NSAttributedString.Key.paragraphStyle] as? NSParagraphStyle {
                             headIndent = paragraphStyle.headIndent
                         }
@@ -395,7 +382,6 @@ public enum TiebaTextNode {
                     descent: lineDescent,
                     range: NSMakeRange(effectiveLineRange.location, effectiveLineRange.length),
                     isRTL: isRTL,
-                    backgrounds: backgrounds,
                     underlines: underlines,
                     attachments: attachments,
                     additionalTrailingLine: additionalTrailingLine
@@ -422,18 +408,12 @@ public enum TiebaTextNode {
                     
                     var headIndent: CGFloat = 0.0
                     attributedString.enumerateAttributes(in: NSMakeRange(lineRange.location, lineRange.length), options: []) { attributes, range, _ in
-                        if let _ = attributes[NSAttributedString.Key(rawValue: "TiebaBackground")] {
+                        if let _ = attributes[NSAttributedString.Key.underlineStyle] as? Int {
                             let clampedEnd = max(range.location, min(lineRange.location + lineRange.length, range.location + range.length))
                             let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
                             let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
                             let x = lowerX < upperX ? lowerX : upperX
-                            backgrounds.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: nil, style: .single))
-                        } else if let underlineStyle = attributes[NSAttributedString.Key.underlineStyle] as? Int {
-                            let clampedEnd = max(range.location, min(lineRange.location + lineRange.length, range.location + range.length))
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(coreTextLine, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(coreTextLine, clampedEnd, nil))
-                            let x = lowerX < upperX ? lowerX : upperX
-                            underlines.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor, style: underlineStyle == NSUnderlineStyle.patternDot.rawValue ? .wavy : .single))
+                            underlines.append(TiebaTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: fontLineHeight), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor))
                         } else if let paragraphStyle = attributes[NSAttributedString.Key.paragraphStyle] as? NSParagraphStyle {
                             headIndent = paragraphStyle.headIndent
                         }
@@ -470,7 +450,6 @@ public enum TiebaTextNode {
                         descent: lineDescent,
                         range: NSMakeRange(lineRange.location, lineRange.length),
                         isRTL: isRTL,
-                        backgrounds: backgrounds,
                         underlines: underlines,
                         attachments: attachments,
                         additionalTrailingLine: nil
@@ -700,69 +679,13 @@ public enum TiebaTextNode {
                                 textColor = color
                             }
                         }
-                        switch strikethrough.style {
-                        case .single:
-                            if let color = strikethrough.color {
-                                context.setFillColor(color.cgColor)
-                            } else if let textColor {
-                                context.setFillColor(textColor.cgColor)
-                            }
-                            let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                            context.fill(CGRect(x: frame.minX, y: frame.minY + 1.0, width: frame.width, height: 1.0))
-                        case .wavy:
-                            if let color = strikethrough.color {
-                                context.setStrokeColor(color.cgColor)
-                            } else if let textColor {
-                                context.setStrokeColor(textColor.cgColor)
-                            }
-                            context.setLineWidth(1.33)
-                            context.setLineCap(.round)
-                            context.setLineJoin(.round)
-                            let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY - 6.0)
-
-                            let amplitude: CGFloat = 1.2
-                            let period: CGFloat = 8.0
-                            let phase: CGFloat = -0.5
-                            let midY = frame.midY
-                            let step: CGFloat = 1.0
-
-                            context.saveGState()
-                            context.clip(to: frame)
-
-                            var x = frame.minX
-                            context.move(to: CGPoint(x: x, y: midY + amplitude * sin(phase)))
-                            x += step
-                            while x <= frame.maxX + step {
-                                let y = midY + amplitude * sin((x - frame.minX) * 2.0 * .pi / period + phase)
-                                context.addLine(to: CGPoint(x: x, y: y))
-                                x += step
-                            }
-                            context.strokePath()
-                            context.restoreGState()
-                            
-                            /*context.setFillColor(UIColor.red.cgColor)
-                            let frame1 = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                            context.fill(CGRect(x: frame1.minX, y: frame1.minY + 1.0, width: frame1.width, height: 1.0))*/
+                        if let color = strikethrough.color {
+                            context.setFillColor(color.cgColor)
+                        } else if let textColor {
+                            context.setFillColor(textColor.cgColor)
                         }
-                    }
-                }
-                if !line.backgrounds.isEmpty {
-                    for background in line.backgrounds {
-                        guard let lineRange = line.range else {
-                            continue
-                        }
-                        var textColor: UIColor?
-                        layout.attributedString?.enumerateAttributes(in: NSMakeRange(lineRange.location, lineRange.length), options: []) { attributes, range, _ in
-                            if range == background.range, let color = attributes[NSAttributedString.Key.foregroundColor] as? UIColor {
-                                textColor = color
-                            }
-                        }
-                        if let textColor = textColor {
-                            context.setFillColor(withMultipliedAlpha(textColor, 0.1).cgColor)
-                        }
-                        let frame = background.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                        context.addPath(CGPath(roundedRect: CGRect(x: frame.minX, y: frame.minY - frame.height, width: frame.width, height: frame.height).insetBy(dx: -4.0, dy: -2.0 + tiebaTextUIScreenPixel).offsetBy(dx: 0.0, dy: 3.0 + tiebaTextUIScreenPixel), cornerWidth: frame.height * 0.5, cornerHeight: frame.height * 0.5, transform: nil))
-                        context.fillPath()
+                        let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
+                        context.fill(CGRect(x: frame.minX, y: frame.minY + 1.0, width: frame.width, height: 1.0))
                     }
                 }
                 
