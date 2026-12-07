@@ -98,8 +98,14 @@ final class TiebaThreadFloatingBar: UIView {
   /// 边缘高光，`isInteractive` 由 makeEffect 打开），**不再叠卡片色 tint、不再画
   /// 手写黑投影**（style.txt:161-182 / 232-248：悬浮件零手工白边与黑投影）。
   /// 材质只在 init 建一次，滚动路径绝不新建 UIVisualEffectView / mask / shadow。
-  private let glass = TiebaGlassContainerView.makeEffect(interactive: true)
+  /// iOS 27 白底立体悬浮胶囊：纯白底 + 0.5pt 高光边 + shadowPath 柔和阴影（零 120Hz 实时模糊耗电）。
+  private let glass = UIView()
   private static let cornerRadius: CGFloat = 27
+  private static let agreeSymbolConfig = UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+  private static let heartFillIcon = UIImage(systemName: "heart.fill", withConfiguration: agreeSymbolConfig)
+  private static let heartIcon = UIImage(systemName: "heart", withConfiguration: agreeSymbolConfig)
+  private static let starFillIcon = UIImage(systemName: "star.fill")
+  private static let starIcon = UIImage(systemName: "star")
   private let copyButton = TiebaThreadFloatingBar.makeButton("link")
   // 点赞图标与计数水平并排（不再上下堆叠：纵向排布在大字号下会顶出 54pt 胶囊顶边）。
   private let agreeButton = TiebaThreadFloatingBar.makeButton(nil)
@@ -178,17 +184,22 @@ final class TiebaThreadFloatingBar: UIView {
     observedIsCollected = isCollected
     observedZanNum = zanNum
     self.palette = palette
-    // 玻璃材质自适应明暗；只指定 UI style，不再叠 card tint、不勾 hairline、不打投影。
     let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
-    glass.overrideUserInterfaceStyle = darkAppearance ? .dark : .light
-    agreeIcon.image = UIImage(
-      systemName: hasAgree ? "heart.fill" : "heart",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .regular)
+    let surfaceTraits = UITraitCollection(traitsFrom: [
+      traitCollection,
+      UITraitCollection(userInterfaceStyle: darkAppearance ? .dark : .light),
+    ])
+    TiebaGlassContainerView.applyTactileSurface(
+      to: glass,
+      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
+      elevation: .floatingBar,
+      traits: surfaceTraits
     )
+    agreeIcon.image = hasAgree ? Self.heartFillIcon : Self.heartIcon
     agreeIcon.tintColor = hasAgree ? palette.liked : palette.text
     agreeHighlight.backgroundColor = palette.liked.withAlphaComponent(0.12)
     agreeHighlight.isHidden = hasAgree == false
-    collectButton.setImage(UIImage(systemName: isCollected ? "star.fill" : "star"), for: .normal)
+    collectButton.setImage(isCollected ? Self.starFillIcon : Self.starIcon, for: .normal)
     collectButton.tintColor = isCollected ? UIColor.systemYellow : palette.text
     collectHighlight.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.14)
     collectHighlight.isHidden = isCollected == false
@@ -299,7 +310,17 @@ final class TiebaThreadFloatingBar: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     glass.frame = bounds
-    glass.layer.cornerRadius = TiebaThreadFloatingBar.cornerRadius
+    let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
+    let surfaceTraits = UITraitCollection(traitsFrom: [
+      traitCollection,
+      UITraitCollection(userInterfaceStyle: darkAppearance ? .dark : .light),
+    ])
+    TiebaGlassContainerView.applyTactileSurface(
+      to: glass,
+      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
+      elevation: .floatingBar,
+      traits: surfaceTraits
+    )
     // 先让 stack 落位：下面 layoutAgreeContent 读的是 agreeButton.frame（箭头/计数）。
     buttonStack.frame = bounds
     buttonStack.layoutIfNeeded()

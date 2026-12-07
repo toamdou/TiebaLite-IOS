@@ -86,8 +86,9 @@ extension TiebaPostRowView {
       titleLabel.attributedText = nil
     }
     configureAvatar(model: model, frame: plan.avatarFrame)
-    avatarControl.isAccessibilityElement = true
-    avatarControl.accessibilityLabel = "查看\(model.nameText)的头像"
+    let voiceOver = UIAccessibility.isVoiceOverRunning
+    avatarControl.isAccessibilityElement = voiceOver
+    avatarControl.accessibilityLabel = voiceOver ? "查看\(model.nameText)的头像" : nil
     avatarControl.accessibilityTraits = .button
     nameLabel.frame = plan.nameFrame
     nameLabel.font = plan.role == .hero
@@ -175,12 +176,11 @@ extension TiebaPostRowView {
     likeIcon.isHidden = !showsLike
     likeControl.isHidden = !showsLike
     likeIcon.frame = plan.likeIconFrame
-    // SF Symbol 走 TiebaSymbols 缓存：每次 apply 现建一张会走 CoreGlyphs（滚动时每行两次）。
-    likeIcon.image = TiebaSymbols.image(
-      model.post.isAgree ? "heart.fill" : "heart",
-      pointSize: 18,
-      weight: .regular
-    )
+    let likeSymbol = model.post.isAgree ? "heart.fill" : "heart"
+    if lastLikeSymbolName != likeSymbol {
+      lastLikeSymbolName = likeSymbol
+      likeIcon.image = TiebaSymbols.image(likeSymbol, pointSize: 18, weight: .regular)
+    }
     // 高赞回复用主色而非更淡的 tertiary 提示"这条值得先读"，只在未点赞时生效。
     let quietActionColor = isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
     likeIcon.tintColor = model.post.isAgree ? model.palette.liked : quietActionColor
@@ -192,16 +192,24 @@ extension TiebaPostRowView {
       // 小号操作文字始终走 ≥4.5:1 的 metadata；点赞状态由 heart.fill 与 accessibility 传达。
       likeLabel.textColor = TiebaAccessibleColors.metadata
     }
-    likeControl.isAccessibilityElement = true
-    likeControl.accessibilityLabel = model.post.isAgree ? "取消点赞" : "点赞"
-    likeControl.accessibilityHint = model.post.isAgree ? "双击取消点赞" : "双击点赞"
-    likeControl.accessibilityValue = model.likeText.isEmpty ? nil : model.likeText
-    likeControl.accessibilityTraits = model.post.isAgree ? [.button, .selected] : .button
-    menuButton.isHidden = plan.menuFrame == .zero
-    menuButton.frame = plan.menuFrame
-    menuButton.setImage(TiebaSymbols.image("ellipsis", pointSize: 18, weight: .bold), for: .normal)
-    menuButton.tintColor = TiebaAccessibleColors.icon
-    menuButton.accessibilityHint = "复制、分享或复制链接"
+    if voiceOver {
+      likeControl.isAccessibilityElement = true
+      likeControl.accessibilityLabel = model.post.isAgree ? "取消点赞" : "点赞"
+      likeControl.accessibilityHint = model.post.isAgree ? "双击取消点赞" : "双击点赞"
+      likeControl.accessibilityValue = model.likeText.isEmpty ? nil : model.likeText
+      likeControl.accessibilityTraits = model.post.isAgree ? [.button, .selected] : .button
+    }
+    let showsMenu = plan.menuFrame != .zero
+    menuButton.isHidden = !showsMenu
+    if showsMenu {
+      menuButton.frame = plan.menuFrame
+      if !hasConfiguredMenuIcon {
+        hasConfiguredMenuIcon = true
+        menuButton.setImage(TiebaSymbols.image("ellipsis", pointSize: 18, weight: .bold), for: .normal)
+        menuButton.accessibilityHint = "复制、分享或复制链接"
+      }
+      menuButton.tintColor = TiebaAccessibleColors.icon
+    }
 
     layoutInlineExtension(model: model, plan: plan, isHotReply: isHotReply, quietActionColor: quietActionColor)
 

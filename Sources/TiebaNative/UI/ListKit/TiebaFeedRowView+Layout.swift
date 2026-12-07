@@ -9,10 +9,22 @@ extension TiebaFeedRowView {
   func updateFeedSurfaceAppearance() {
     let flat = TiebaListAppearance.isFlat
     let scale = max(traitCollection.displayScale, 1)
-    cardView.backgroundColor = flat ? .systemBackground : palette.card
     cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
-    cardView.layer.borderWidth = 0
-    cardView.layer.borderColor = UIColor.clear.cgColor
+    if flat {
+      cardView.backgroundColor = .systemBackground
+      cardView.layer.borderWidth = 0
+      cardView.layer.borderColor = nil
+      cardView.layer.shadowOpacity = 0
+      cardView.layer.shadowPath = nil
+    } else {
+      // iOS 27 卡片档：高质感白底 + 极细描边 + shadowPath 烘焙柔和阴影（仅布局期更新一次，不逐帧重算）。
+      TiebaGlassContainerView.applyTactileSurface(
+        to: cardView,
+        cornerRadius: TiebaFeedRowLayout.cardRadius,
+        elevation: .card,
+        traits: traitCollection
+      )
+    }
     rowHairline.backgroundColor = palette.separator
     let hairlineVisible = flat && isCollapsing == false && model != nil
     rowHairline.isHidden = hairlineVisible == false
@@ -69,6 +81,12 @@ extension TiebaFeedRowView {
     }
 
     cardView.frame = plan.cardFrame
+    if !TiebaListAppearance.isFlat, cardView.bounds.width > 1, cardView.bounds.height > 1 {
+      cardView.layer.shadowPath = UIBezierPath(
+        roundedRect: cardView.bounds,
+        cornerRadius: TiebaFeedRowLayout.cardRadius
+      ).cgPath
+    }
     // P0-2（perf.txt 第 30 行）：画布**只覆盖文字区**（头像右侧的昵称/元信息/标题/摘要/
     // 引用帖三段），不再铺满整卡。旧实现 `cardView.bounds` 把最高 420pt 的媒体区与底部
     // 操作栏也包进同一张透明位图：390pt 宽 @3x 单卡 8.42MB，直接超过 Store 的 8MB 单条
@@ -77,13 +95,20 @@ extension TiebaFeedRowView {
     // 画布坐标 = 卡片坐标（画布是 cardView 子视图）；紧凑帧由 runs 的**并集包围盒**得出
     // （有引用卡/多段正文时就是它们的外接矩形），上下边界随实际 run 走，不写死任何测量
     // 常量。存入缓存的键只含尺寸，原点由同一个 runs 决定 → 同模型必然同帧，无需进键。
-    let canvas = Self.makeTextCanvasInput(
-      runs: runs,
-      in: CGRect(origin: .zero, size: plan.cardFrame.size)
+    let cardBounds = CGRect(origin: .zero, size: plan.cardFrame.size)
+    let quoteVisible = Self.isQuoteVisible(model: model)
+    let canvasFrame = Self.textCanvasFrame(
+      for: model,
+      quoteVisible: quoteVisible,
+      in: cardBounds
     )
-    textCanvas.frame = canvas.frame
+    textCanvas.frame = canvasFrame
     place(avatarContainer, plan.avatarFrame)
-    avatarContainer.layer.cornerRadius = avatarContainer.bounds.width / 2
+    let avatarRadius = avatarContainer.bounds.width / 2
+    if avatarView.layer.cornerRadius != avatarRadius {
+      avatarView.layer.cornerRadius = avatarRadius
+      avatarInitialLabel.layer.cornerRadius = avatarRadius
+    }
     avatarInitialLabel.frame = avatarContainer.bounds
     avatarView.frame = avatarContainer.bounds
     place(menuButton, plan.menuButtonFrame)
@@ -132,9 +157,16 @@ extension TiebaFeedRowView {
       chipInitialLabel.frame = .zero
       chipLabel.frame = .zero
     }
-    chipAvatarView.layer.cornerRadius = chipAvatarView.bounds.width / 2
+    let chipAvatarRadius = chipAvatarView.bounds.width / 2
+    if chipAvatarView.layer.cornerRadius != chipAvatarRadius {
+      chipAvatarView.layer.cornerRadius = chipAvatarRadius
+      chipInitialLabel.layer.cornerRadius = chipAvatarRadius
+    }
     // 药丸端头半径 = 实际高的一半（帧高固定 ~28pt，写死会随字号档漂移）。
-    chipView.layer.cornerRadius = chipView.bounds.height / 2
+    let chipRadius = chipView.bounds.height / 2
+    if chipView.layer.cornerRadius != chipRadius {
+      chipView.layer.cornerRadius = chipRadius
+    }
 
     for (index, item) in actionItems.enumerated() {
       guard index < plan.actionButtonFrames.count,
@@ -152,10 +184,22 @@ extension TiebaFeedRowView {
       )
     }
 
-    // 静态文字一次性交给画布（runs 已在 configure 时按模型+色板生成）。
-    // 传模型身份 + 色板：画布据此取缓存位图，命中则完全跳过光栅化。
-    // P0-2：画布挪到了文字区原点，runs 必须同步换成**画布局部坐标**（减 canvas 原点）。
-    textCanvas.update(runs: canvas.runs, model: model, palette: palette)
+    // 静态文字走零分配快路径：无转发引用卡时启用不透明 RGBX 位图消除整块 GPU Alpha 混合；
+    // 优先查 TiebaFeedBitmapStore，命中即 0ms 贴图、完全跳过 makeRuns。
+    let canvasOpaqueBg: UIColor? = quoteVisible
+      ? nil
+      : (TiebaListAppearance.isFlat ? .systemBackground : palette.card)
+    textCanvas.updateLazy(model: model, palette: palette, opaqueBackground: canvasOpaqueBg) { [self] in
+      let rawRuns = Self.makeRuns(model: model, palette: palette, quoteVisible: quoteVisible)
+      guard !rawRuns.isEmpty else { return [] }
+      return rawRuns.map { run in
+        TiebaFeedRowTextCanvas.Run(
+          attributed: run.attributed,
+          frame: run.frame.offsetBy(dx: -canvasFrame.minX, dy: -canvasFrame.minY),
+          naturalHeight: run.naturalHeight
+        )
+      }
+    }
   }
 
   /// P0-2：把「卡片坐标的 runs」裁成「紧包文字区的画布帧 + 画布局部 runs」。
@@ -166,6 +210,38 @@ extension TiebaFeedRowView {
   /// - runs 为空或整体退化时返回 `.zero`，调用方的 `applyBitmap` 会走 setContents(nil)。
   ///
   /// 注意：这里**只做几何**，不碰 isOpaque（画布恒 false，圆的卡面/引用卡底在它下面）。
+  /// 纯几何计算文字画布包围盒（与 makeRuns 的各段矩形逐像素同源，零属性串分配）。
+  static func textCanvasFrame(
+    for model: TiebaFeedRowModel,
+    quoteVisible: Bool,
+    in cardBounds: CGRect
+  ) -> CGRect {
+    guard cardBounds.width > 1, cardBounds.height > 1 else { return .zero }
+    let plan = model.plan
+    var union: CGRect?
+    func include(_ frame: CGRect?, when present: Bool) {
+      guard present, let rect = Self.cardRect(frame) else { return }
+      union = union.map { $0.union(rect) } ?? rect
+    }
+    include(plan.displayNameFrame, when: !model.displayName.isEmpty)
+    include(plan.metaFrame, when: (model.metaAttributed?.length ?? 0) > 0)
+    include(plan.titleFrame, when: (model.titleAttributed?.length ?? 0) > 0)
+    include(plan.abstractFrame, when: (model.abstractAttributed?.length ?? 0) > 0)
+    include(
+      plan.showMoreTextFrame,
+      when: model.isCollapsible && !model.expanded && !model.showMoreText.isEmpty
+    )
+    if quoteVisible {
+      include(plan.quoteForumFrame, when: (model.quoteForumAttributed?.length ?? 0) > 0)
+      include(plan.quoteTitleFrame, when: (model.quoteTitleAttributed?.length ?? 0) > 0)
+      include(plan.quoteContentFrame, when: (model.quoteContentAttributed?.length ?? 0) > 0)
+    }
+    guard var frame = union else { return .zero }
+    frame = frame.insetBy(dx: -1, dy: -1).intersection(cardBounds)
+    guard !frame.isNull, frame.width > 1, frame.height > 1 else { return .zero }
+    return frame.integral.intersection(cardBounds)
+  }
+
   static func makeTextCanvasInput(
     runs: [TiebaFeedRowTextCanvas.Run],
     in cardBounds: CGRect
@@ -202,6 +278,30 @@ extension TiebaFeedRowView {
   /// 预热会永远不命中（还要白烘一整卡）。列表侧必须改走本函数（或等价的
   /// `makeTextCanvasInput` + 本函数的键字段），否则 P0-2 的命中率收益归零。
   /// 传 epoch: 0（纯预取）；可见画布走画布自己的 update。
+  /// 零属性串分配的缓存键构造：供预热路径在调用 `makeRuns` 之前先查 `isCachedOrPending`，
+  /// 已命中或已在途的行直接 O(1) 跳过，主线程零分配。
+  static func makeTextBitmapKey(
+    model: TiebaFeedRowModel,
+    palette: TiebaFeedRowPalette,
+    traits: UITraitCollection
+  ) -> TiebaFeedBitmapKey? {
+    let cardBounds = CGRect(origin: .zero, size: model.plan.cardFrame.size)
+    let frame = textCanvasFrame(
+      for: model,
+      quoteVisible: isQuoteVisible(model: model),
+      in: cardBounds
+    )
+    guard frame.width > 1, frame.height > 1 else { return nil }
+    let scale = max(traits.displayScale, 1)
+    return TiebaFeedBitmapKey(
+      model: ObjectIdentifier(model),
+      size: frame.size,
+      scale: scale,
+      styleRaw: traits.userInterfaceStyle.rawValue,
+      paletteFingerprint: palette.bitmapFingerprint(in: traits)
+    )
+  }
+
   static func makeTextBitmapJob(
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette,
@@ -228,12 +328,17 @@ extension TiebaFeedRowView {
       styleRaw: traits.userInterfaceStyle.rawValue,
       paletteFingerprint: palette.bitmapFingerprint(in: traits)
     )
+    let quoteVisible = isQuoteVisible(model: model)
+    let opaqueBg: UIColor? = quoteVisible
+      ? nil
+      : (TiebaListAppearance.isFlat ? .systemBackground : palette.card)
     return TiebaFeedBitmapJob(
       key: key,
       runs: canvas.runs,
       size: canvas.frame.size,
       scale: scale,
-      opaque: false,
+      opaque: opaqueBg != nil,
+      backgroundColor: opaqueBg,
       epoch: epoch
     )
   }

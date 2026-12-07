@@ -402,7 +402,10 @@ extension TiebaPostRowView {
       ? max(plan.imageItemFrames.count, 1)
       : TiebaPostRowLayout.maxImages
     let shownCount = min(model.images.count, mountedCap)
-    while imageViews.count > shownCount {
+    // 复用池保留上限内实例：楼层复用到纯文字回复时只隐藏并取消任务，不再反复销毁/重建
+    // TiebaGIFImageView + UITapGestureRecognizer + UIContextMenuInteraction。
+    let poolCap = max(shownCount, TiebaPostRowLayout.maxImages)
+    while imageViews.count > poolCap {
       let view = imageViews.removeLast()
       cancelRequest(for: view)
       view.prepareForGIFReuse()
