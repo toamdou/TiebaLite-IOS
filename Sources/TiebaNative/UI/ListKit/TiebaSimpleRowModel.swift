@@ -36,6 +36,8 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   /// 「单行同步补测」——内容键含宽度，换宽后旧测量不命中，留着源字典就能当场按新宽度重测，
   /// 而不是让布局拿一个假高度。
   private let raws = TiebaRowStore<TiebaRowDiff.Entry.Identity, [String: Any]>(maxRows: 512)
+  /// 强类型通用行源（零 [String: Any] 路径专用，支持换宽同步补测）。
+  private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedSimpleRow>(maxRows: 512)
 
   /// 页索引缓存（LRU + 在显页跳过）：四族度量缓存共用 TiebaPageStore。
   /// [精简] 预算 8 → 32 页：索引不含几何、很轻，位置查询不该因为别的屏又插了几页就查不到。
@@ -102,6 +104,24 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     // 顺序有讲究：先保证内容在、再发布索引（索引一发布，位置查询就必须取得到内容）。
     let index = measureAndIndex(rows: rows, width: width, identities: identities)
     publish(pageKey: pageKey, width: width, index: index)
+  }
+
+  /// 纯强类型通用行后台测量（零 [String: Any]、零 SendableRows 装箱）。
+  public func prepareTypedRowsBlocking(
+    pageKey: String,
+    rows inputs: [TiebaTypedSimpleRow],
+    containerWidth: CGFloat,
+    identities: [TiebaRowDiff.Entry.Identity]
+  ) {
+    guard let width = gate(pageKey: pageKey, containerWidth: containerWidth), !inputs.isEmpty else { return }
+    let keys = identities.map { TiebaRowCacheKey(identity: $0, width: width) }
+    for (offset, identity) in identities.enumerated() where offset < inputs.count {
+      typedRaws.insert(inputs[offset], forKey: identity)
+    }
+    _ = self.rows.resolve(Array(inputs.enumerated()), keys: keys) { pair in
+      TiebaSimpleRowModel(pageKey: pageKey, index: pair.offset, typed: pair.element, containerWidth: width)
+    }
+    publish(pageKey: pageKey, width: width, index: keys)
   }
 
   /// 页内**位置**行数（索引在就算，不代表内容还在）。
@@ -179,8 +199,17 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     index: Int,
     containerWidth: CGFloat
   ) -> TiebaSimpleRowModel? {
-    // 判定与写回顺序与 feed 族共用 TiebaRowSyncRemeasure（见该类型的注释）。
-    TiebaRowSyncRemeasure.ensure(
+    let width = TiebaSimpleRowMetrics.quantize(containerWidth)
+    if width > 0 {
+      let key = TiebaRowCacheKey(identity: identity, width: width)
+      if let cached = rows.value(forKey: key) { return cached }
+      if let typed = typedRaws.value(forKey: identity) {
+        let model = TiebaSimpleRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
+        rows.insert(model, forKey: key)
+        return model
+      }
+    }
+    return TiebaRowSyncRemeasure.ensure(
       identity: identity, pageKey: pageKey, index: index, containerWidth: containerWidth,
       rows: rows, raws: raws
     ) { raw, pageKey, index, width in
@@ -341,14 +370,16 @@ public final class TiebaSimpleRowView: UIView {
     // marginH/marginV ≠ 0 的行（搜索吧卡 10/6、分组标题 28/0）就卡片内留白、不居中。
     addSubview(cardView)
 
-    avatarView.clipsToBounds = true
-    avatarView.contentMode = .scaleAspectFill
-    addSubview(avatarView)
+    // 消除离屏渲染：avatarInitialLabel 与 avatarView 平级（首字在下、头像图在上），
+    // 两者均为无子视图的叶子层，圆形裁切走 GPU 单趟着色器，不再触发离屏渲染。
     avatarInitialLabel.textAlignment = .center
     avatarInitialLabel.numberOfLines = 1
     avatarInitialLabel.isHidden = true
     avatarInitialLabel.clipsToBounds = true
-    avatarView.addSubview(avatarInitialLabel)
+    addSubview(avatarInitialLabel)
+    avatarView.clipsToBounds = true
+    avatarView.contentMode = .scaleAspectFill
+    addSubview(avatarView)
 
     for label in [titleLabel, subtitleLabel, threadLabel, timeLabel, badgeLabel, countChipLabel] {
       label.numberOfLines = 1
@@ -361,7 +392,7 @@ public final class TiebaSimpleRowView: UIView {
     addSubview(timeLabel)
 
     badgeView.isHidden = true
-    badgeView.clipsToBounds = true
+    badgeView.clipsToBounds = false
     addSubview(badgeView)
     badgeView.addSubview(badgeLabel)
 
@@ -380,13 +411,13 @@ public final class TiebaSimpleRowView: UIView {
     addSubview(sectionDotView)
 
     countChipView.isHidden = true
-    countChipView.clipsToBounds = true
+    countChipView.clipsToBounds = false
     addSubview(countChipView)
     countChipLabel.isHidden = true
     countChipView.addSubview(countChipLabel)
 
     iconBoxView.isHidden = true
-    iconBoxView.clipsToBounds = true
+    iconBoxView.clipsToBounds = false
     addSubview(iconBoxView)
     iconView.contentMode = .scaleAspectFit
     iconBoxView.addSubview(iconView)
@@ -596,7 +627,7 @@ public final class TiebaSimpleRowView: UIView {
     )
     avatarView.frame = avatarFrame
     avatarView.layer.cornerRadius = avatar / 2
-    avatarInitialLabel.frame = avatarView.bounds
+    avatarInitialLabel.frame = avatarFrame
     avatarInitialLabel.layer.cornerRadius = avatar / 2
 
     var textRight = content.maxX
@@ -652,9 +683,10 @@ public final class TiebaSimpleRowView: UIView {
     let card = model.cardFrame
     let content = model.contentFrame
     let avatar = model.avatarSize
-    avatarView.frame = CGRect(x: content.minX, y: content.minY, width: avatar, height: avatar)
+    let avatarFrame = CGRect(x: content.minX, y: content.minY, width: avatar, height: avatar)
+    avatarView.frame = avatarFrame
     avatarView.layer.cornerRadius = avatar / 2
-    avatarInitialLabel.frame = avatarView.bounds
+    avatarInitialLabel.frame = avatarFrame
     avatarInitialLabel.layer.cornerRadius = avatar / 2
 
     // 未读红点：行内边距 12 + 头像 40 → 头像右缘 x=52，圆点 8×8 骑右上角

@@ -542,4 +542,34 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
       ))
     }
   }
+
+  init(
+    pageKey: String,
+    index: Int,
+    variant: TiebaSimpleRowVariant,
+    containerWidth: CGFloat,
+    measuredHeight: CGFloat,
+    accessibilityLabel: String,
+    marginH: CGFloat,
+    bottomMargin: CGFloat,
+    gap: CGFloat,
+    titleBlock: TiebaSimpleTextBlock?,
+    chevronWeight: UIFont.Weight,
+    sectionDotSize: CGSize,
+    payload: TiebaSimpleRowPayload
+  ) {
+    self.pageKey = pageKey
+    self.index = index
+    self.variant = variant
+    self.containerWidth = containerWidth
+    self.measuredHeight = measuredHeight
+    self.accessibilityLabel = accessibilityLabel
+    self.marginH = marginH
+    self.bottomMargin = bottomMargin
+    self.gap = gap
+    self.titleBlock = titleBlock
+    self.chevronWeight = chevronWeight
+    self.sectionDotSize = sectionDotSize
+    self.payload = payload
+  }
 }

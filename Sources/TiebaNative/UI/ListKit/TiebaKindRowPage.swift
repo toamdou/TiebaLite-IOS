@@ -378,6 +378,66 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
 
   /// 原生页面直接推入整页行种类（帖子页：post 行；数据由 TiebaPostRowMetrics
   /// 在调用前自行 prepare，本方法只发布页记录）。
+  /// 强类型信息流整页后台测量与发布（零 [String: Any]、零 SendableRows 包装）。
+  public func prepareTypedFeedBlocking(
+    pageKey: String,
+    inputs: [TiebaTypedFeedRowInput],
+    containerWidth: CGFloat,
+    identities: [TiebaRowDiff.Entry.Identity]
+  ) {
+    guard !pageKey.isEmpty, !inputs.isEmpty, containerWidth > 0 else { return }
+    TiebaRowMetrics.shared.prepareTypedFeedRowsBlocking(
+      pageKey: pageKey,
+      inputs: inputs,
+      containerWidth: containerWidth,
+      identities: identities
+    )
+    publish(TiebaKindRowPage(pageKey: pageKey, kinds: Array(repeating: .feed, count: inputs.count)))
+  }
+
+  /// 纯强类型混合行族（.feed + .simple）整页后台测量与发布（零 [String: Any]）。
+  public func prepareTypedRowsBlocking(
+    pageKey: String,
+    rows: [TiebaTypedKindRow],
+    containerWidth: CGFloat,
+    identities: [TiebaRowDiff.Entry.Identity]
+  ) {
+    guard !pageKey.isEmpty, containerWidth > 0 else { return }
+    let kinds = rows.map(\.kind)
+    let page = TiebaKindRowPage(pageKey: pageKey, kinds: kinds)
+    var feedInputs: [TiebaTypedFeedRowInput] = []
+    var feedIds: [TiebaRowDiff.Entry.Identity] = []
+    var simpleInputs: [TiebaTypedSimpleRow] = []
+    var simpleIds: [TiebaRowDiff.Entry.Identity] = []
+    for (idx, row) in rows.enumerated() where idx < identities.count {
+      switch row {
+      case .feed(let input):
+        feedInputs.append(input)
+        feedIds.append(identities[idx])
+      case .simple(let simple):
+        simpleInputs.append(simple)
+        simpleIds.append(identities[idx])
+      }
+    }
+    if !feedInputs.isEmpty {
+      TiebaRowMetrics.shared.prepareTypedFeedRowsBlocking(
+        pageKey: pageKey,
+        inputs: feedInputs,
+        containerWidth: containerWidth,
+        identities: feedIds
+      )
+    }
+    if !simpleInputs.isEmpty {
+      TiebaSimpleRowMetrics.shared.prepareTypedRowsBlocking(
+        pageKey: pageKey,
+        rows: simpleInputs,
+        containerWidth: containerWidth,
+        identities: simpleIds
+      )
+    }
+    publish(page)
+  }
+
   public func publish(pageKey: String, kinds: [TiebaKindRowKind]) {
     guard !pageKey.isEmpty, !kinds.isEmpty else { return }
     publish(TiebaKindRowPage(pageKey: pageKey, kinds: kinds))

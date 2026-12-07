@@ -39,6 +39,9 @@ public final class TiebaRowPageDriver {
   /// 上次的造行闭包：宽度变化（旋转/分屏）时用它以同页键重推。
   /// 调用方必须传 `[weak self]` 闭包，否则 page → driver → 闭包 → page 成环。
   private var lastMakeRows: (() -> [[String: Any]])?
+  private var lastMakeTypedInputs: (() -> [TiebaTypedFeedRowInput])?
+  private var lastMakeTypedKindRows: (() -> [TiebaTypedKindRow])?
+  private var lastTypedIdentities: [TiebaRowDiff.Entry.Identity] = []
   /// 上次发布带的"落地钩子"（搜索页的 reveal 用它）。与 lastMakeRows 同生命周期：
   /// 宽度未就位而被推迟的那次发布，补发落地时也要补跑它 —— 否则首屏会停在隐藏状态。
   private var lastOnLanded: (@MainActor () -> Void)?
@@ -132,6 +135,14 @@ public final class TiebaRowPageDriver {
         fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
       return
     }
+    if !pageKey.isEmpty, let makeTyped = lastMakeTypedInputs {
+      publishTypedFeed(fresh: false, onLanded: lastOnLanded, makeInputs: makeTyped)
+      return
+    }
+    if !pageKey.isEmpty, let makeTypedRows = lastMakeTypedKindRows {
+      publishTypedRows(fresh: false, onLanded: lastOnLanded, makeRows: makeTypedRows)
+      return
+    }
     guard !pageKey.isEmpty, let makeRows = lastMakeRows else { return }
     publish(fresh: false, onLanded: lastOnLanded, makeRows: makeRows)
   }
@@ -146,6 +157,14 @@ public final class TiebaRowPageDriver {
     if let prepared = lastPrepared {
       publishPrepared(
         fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
+      return
+    }
+    if let makeTyped = lastMakeTypedInputs {
+      publishTypedFeed(fresh: false, onLanded: lastOnLanded, makeInputs: makeTyped)
+      return
+    }
+    if let makeTypedRows = lastMakeTypedKindRows {
+      publishTypedRows(fresh: false, onLanded: lastOnLanded, makeRows: makeTypedRows)
       return
     }
     guard let makeRows = lastMakeRows else { return }
@@ -176,6 +195,8 @@ public final class TiebaRowPageDriver {
     // 补发用的闭包固定成字典形态（强类型载荷只在本方法内降级一次）。放在任何 early
     // return 之前记下：宽度变化 / 缺页自愈的重推都靠它，异步化后更不能丢。
     lastMakeRows = { makeRows().map(\.tiebaRowDictionary) }
+    lastMakeTypedInputs = nil
+    lastMakeTypedKindRows = nil
     lastOnLanded = onLanded
     lastPrepared = nil
     // [perf P0-5] 宽度未就位（首屏第一次发布，还没进滚动热路径）：整页指纹照旧同步
@@ -309,6 +330,8 @@ public final class TiebaRowPageDriver {
     guard !pageKey.isEmpty else { return }
     // 两条发布路径互斥：谁发布谁就把另一条的重推闭包清掉，避免宽度变化时回放到旧路径。
     lastMakeRows = nil
+    lastMakeTypedInputs = nil
+    lastMakeTypedKindRows = nil
     lastOnLanded = nil
     lastPrepared = (prepare, land)
     // 宽度未就位：直接返回，由 updateWidth 用 lastPrepared 以同页键补发（与字典路径同款）。
@@ -334,6 +357,8 @@ public final class TiebaRowPageDriver {
     let seq = publishSeq
     // 两条发布路径互斥：同页增量也占住"最近一次发布"，避免宽度变化时回放到旧路径。
     lastMakeRows = nil
+    lastMakeTypedInputs = nil
+    lastMakeTypedKindRows = nil
     lastOnLanded = nil
     lastPrepared = (prepare, land)
     guard lastWidth > 0 else { return }
@@ -373,6 +398,136 @@ public final class TiebaRowPageDriver {
   /// 外部语义与旧实现逐字一致：lastRows 为空（首次发布）不算追加、行数变少不算追加、
   /// 判据仍是"整行内容逐字段相同"（不是"渲染输入相同"——后者会改变页键决策，见
   /// TiebaRowDiff 文件头）。
+  /// 纯强类型信息流发布通道：零 [String: Any]、零 @unchecked Sendable 包装、零字典递归哈希。
+  public func publishTypedFeed(
+    fresh: Bool,
+    onLanded: (@MainActor () -> Void)? = nil,
+    makeInputs: @escaping () -> [TiebaTypedFeedRowInput]
+  ) {
+    publishSeq += 1
+    let seq = publishSeq
+    let inputs = makeInputs()
+    lastMakeTypedInputs = makeInputs
+    lastMakeTypedKindRows = nil
+    lastMakeRows = nil
+    lastOnLanded = onLanded
+    lastPrepared = nil
+    guard lastWidth > 0 else {
+      let identities = TiebaTypedFeedRowInput.identities(for: inputs)
+      let appendOnly = !lastTypedIdentities.isEmpty
+        && TiebaTypedFeedRowInput.isPrefix(left: lastTypedIdentities, right: identities)
+      if fresh, !appendOnly {
+        pageSeq += 1
+        pageKey = "\(keyPrefix)-\(pageSeq)"
+      }
+      guard !pageKey.isEmpty else { return }
+      lastTypedIdentities = identities
+      return
+    }
+    let previous = lastTypedIdentities
+    let offscreen = list.isOffScreen
+    Task { @MainActor [weak self] in
+      let identities = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        TiebaTypedFeedRowInput.identities(for: inputs)
+      }.value
+      guard let self, seq == self.publishSeq else { return }
+      let appendOnly = !previous.isEmpty
+        && TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities)
+      if fresh, !appendOnly {
+        self.pageSeq += 1
+        self.pageKey = "\(self.keyPrefix)-\(self.pageSeq)"
+      }
+      guard !self.pageKey.isEmpty else { return }
+      let key = self.pageKey
+      let width = self.lastWidth
+      guard width > 0 else {
+        self.lastTypedIdentities = identities
+        return
+      }
+      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        TiebaKindRowPages.shared.prepareTypedFeedBlocking(
+          pageKey: key,
+          inputs: inputs,
+          containerWidth: width,
+          identities: identities
+        )
+      }.value
+      guard self.pageKey == key, seq > self.landedSeq else { return }
+      self.landedSeq = seq
+      #if DEBUG
+      self.logReuseStatsIfNeeded()
+      #endif
+      self.lastTypedIdentities = identities
+      self.list.setPage(pageKey: key, identities: identities)
+      onLanded?()
+    }
+  }
+
+  /// 纯强类型混合行族（.feed + .simple）发布通道：零 [String: Any]、零 @unchecked Sendable 装箱。
+  public func publishTypedRows(
+    fresh: Bool,
+    onLanded: (@MainActor () -> Void)? = nil,
+    makeRows: @escaping () -> [TiebaTypedKindRow]
+  ) {
+    publishSeq += 1
+    let seq = publishSeq
+    let rows = makeRows()
+    lastMakeTypedKindRows = makeRows
+    lastMakeTypedInputs = nil
+    lastMakeRows = nil
+    lastOnLanded = onLanded
+    lastPrepared = nil
+    guard lastWidth > 0 else {
+      let identities = TiebaTypedKindRow.identities(for: rows)
+      let appendOnly = !lastTypedIdentities.isEmpty
+        && TiebaTypedFeedRowInput.isPrefix(left: lastTypedIdentities, right: identities)
+      if fresh, !appendOnly {
+        pageSeq += 1
+        pageKey = "\(keyPrefix)-\(pageSeq)"
+      }
+      guard !pageKey.isEmpty else { return }
+      lastTypedIdentities = identities
+      return
+    }
+    let previous = lastTypedIdentities
+    let offscreen = list.isOffScreen
+    Task { @MainActor [weak self] in
+      let identities = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        TiebaTypedKindRow.identities(for: rows)
+      }.value
+      guard let self, seq == self.publishSeq else { return }
+      let appendOnly = !previous.isEmpty
+        && TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities)
+      if fresh, !appendOnly {
+        self.pageSeq += 1
+        self.pageKey = "\(self.keyPrefix)-\(self.pageSeq)"
+      }
+      guard !self.pageKey.isEmpty else { return }
+      let key = self.pageKey
+      let width = self.lastWidth
+      guard width > 0 else {
+        self.lastTypedIdentities = identities
+        return
+      }
+      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+        TiebaKindRowPages.shared.prepareTypedRowsBlocking(
+          pageKey: key,
+          rows: rows,
+          containerWidth: width,
+          identities: identities
+        )
+      }.value
+      guard self.pageKey == key, seq > self.landedSeq else { return }
+      self.landedSeq = seq
+      #if DEBUG
+      self.logReuseStatsIfNeeded()
+      #endif
+      self.lastTypedIdentities = identities
+      self.list.setPage(pageKey: key, identities: identities)
+      onLanded?()
+    }
+  }
+
   private func isAppend(_ entries: [TiebaRowDiff.Entry]) -> Bool {
     guard !lastRows.isEmpty else { return false }
     return TiebaRowDiff.isPrefix(left: lastRows, right: entries)
