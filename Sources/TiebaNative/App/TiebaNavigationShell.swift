@@ -438,6 +438,8 @@ public final class TiebaRouteHostViewController: UIViewController {
   /// 原生页面。用 addChild 承载而不是取其 view 直接 addSubview——页面要拿得到
   /// viewDidLoad/viewWillAppear 这些正常生命周期。
   private let nativeChild: UIViewController
+  /// 原生页面的协议视图（导航代理要读它的栏隐藏/标题声明）。
+  var nativeScreen: TiebaNativeScreen? { nativeChild as? TiebaNativeScreen }
   private var content: UIView?
 
   public init(route: TiebaRoute, hostId: Int, nativeChild: UIViewController) {
@@ -493,6 +495,17 @@ public final class TiebaRouteHostViewController: UIViewController {
   public override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     syncNativeScreenChrome()
+    // 自绘顶栏的根屏（动态页）：切 tab / 冷启动不会触发导航代理的 willShow，
+    // 这里按屏兜一次系统栏显隐；压栈子页与其它根屏保持系统栏可见。
+    if let screen = nativeScreen,
+      let barHidden = navigationController?.isNavigationBarHidden,
+      barHidden != screen.screenPrefersNavigationBarHidden
+    {
+      navigationController?.setNavigationBarHidden(
+        screen.screenPrefersNavigationBarHidden,
+        animated: false
+      )
+    }
   }
 
   /// 转场落定后再校一次（同一职责放在动画结束后，避免在转场中触发栏内 item 重建）。

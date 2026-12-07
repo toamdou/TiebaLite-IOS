@@ -757,6 +757,9 @@ extension TiebaNavigator: UINavigationControllerDelegate {
   private func shouldHideBar(in viewController: UIViewController) -> Bool {
     if viewController is TiebaMainTabBarController { return true }
     guard let host = viewController as? TiebaRouteHostViewController else { return false }
+    // 自绘顶栏的根屏（动态页悬浮分段胶囊）：整条系统栏隐藏，内容从状态栏下开始，
+    // 否则空导航栏会实打实占掉 54pt，表现为「分段栏离灵动岛很远」。
+    if host.nativeScreen?.screenPrefersNavigationBarHidden == true { return true }
     return (TiebaRouteTable.entry(named: host.route.name)?.chrome ?? .standard) == .hidden
   }
 

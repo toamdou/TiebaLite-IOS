@@ -41,6 +41,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   var screenTitle: String? { "" }
   var screenTitleView: UIView? { nil }
   var screenPrefersLargeTitle: Bool { false }
+  /// 顶栏就是本屏的悬浮分段胶囊：整条系统栏隐藏，胶囊贴在状态栏/灵动岛下方。
+  var screenPrefersNavigationBarHidden: Bool { true }
 
   override func viewDidLoad() {
     super.viewDidLoad()
