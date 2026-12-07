@@ -99,13 +99,13 @@ extension TiebaForumViewController {
       let grew = end - last.end
       if moved < 3, grew < 6 { return }
     }
-    let rows = cachedRows()
-    guard !rows.isEmpty else { return }
-    let lower = max(0, min(start, rows.count))
-    let upper = max(lower, min(end, rows.count))
+    let inputs = cachedInputs()
+    guard !inputs.isEmpty else { return }
+    let lower = max(0, min(start, inputs.count))
+    let upper = max(lower, min(end, inputs.count))
     guard lower < upper else { return }
-    let ids = rows[lower..<upper].compactMap { row in
-      TiebaSimpleRowParser.nonEmpty(row["id"])
+    let ids = inputs[lower..<upper].compactMap { input -> String? in
+      input.item.id.isEmpty ? nil : input.item.id
     }
     guard !ids.isEmpty else { return }
     lastWarmupRange = (start, end)
@@ -153,84 +153,72 @@ extension TiebaForumViewController {
   }
 
   func handleRowTap(index: Int, region: String, actionIndex: Int?) {
-    // 只读发布期缓存（不再在点击路径全量重派）。
-    let rows = cachedRows()
-    guard rows.indices.contains(index) else { return }
-    let row = rows[index]
-    func value(_ key: String) -> String { TiebaSimpleRowParser.string(row[key]) ?? "" }
+    let inputs = cachedInputs()
+    guard inputs.indices.contains(index) else { return }
+    let item = inputs[index].item
     switch region {
     case "avatar":
-      let uid = value("authorId")
-      guard !uid.isEmpty else { return }
+      guard !item.authorId.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.user(uid: uid))
+      TiebaNavigator.shared.navigate(.user(uid: item.authorId))
     case "chip":
-      let forum = value("forumName")
-      guard !forum.isEmpty else { return }
+      guard !item.forumName.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.forum(name: forum))
+      TiebaNavigator.shared.navigate(.forum(name: item.forumName))
     case "showMore":
-      let id = value("id")
-      guard !id.isEmpty, expandedIds.insert(id).inserted else { return }
+      guard !item.id.isEmpty, expandedIds.insert(item.id).inserted else { return }
       rowInputsVersion += 1
       TiebaSceneHaptics.fire("toggle")
       publish(fresh: false)
     case "action":
       switch actionIndex {
-      case 0: openThread(row)
-      case 1: shareThread(row)
-      case 2: toggleLike(row)
+      case 0: openThread(item)
+      case 1: shareThread(item)
+      case 2: toggleLike(item)
       default: break
       }
     case "media":
-      // 真图点击已由原生查看器直开；到这里的只有视频 poster（进帖）。
-      openThread(row)
+      openThread(item)
     case "quote":
-      // 转发引用卡 → 原帖；老数据缺 tid 退回整卡进帖。
-      if let quoteId = TiebaFeedRowInteraction.quotedThreadId(in: row) {
+      if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
-        openThread(row)
+        openThread(item)
       }
     default:
-      openThread(row)
+      openThread(item)
     }
   }
 
   func handleMenuAction(index: Int, action: String) {
-    let rows = cachedRows()
-    guard rows.indices.contains(index) else { return }
-    let row = rows[index]
+    let inputs = cachedInputs()
+    guard inputs.indices.contains(index) else { return }
+    let item = inputs[index].item
     switch action {
     case "share":
-      // 长按卡片菜单的「分享帖子」：与操作栏分享同一份实现（同一入口，不另写一套）。
-      shareThread(row)
+      shareThread(item)
     case "copy-content":
-      copyPostContent(row)
+      copyPostContent(item)
     case "block":
-      blockAuthor(row)
+      blockAuthor(item)
     case "dislike":
-      presentDislikeSheet(row, index: index)
+      presentDislikeSheet(item, index: index)
     case "copy-title":
-      let title = TiebaSimpleRowParser.string(row["title"]) ?? ""
-      guard !title.isEmpty else { return }
-      TiebaClipboard.setString(title)
+      guard !item.title.isEmpty else { return }
+      TiebaClipboard.setString(item.title)
     default:
       break
     }
   }
 
-  /// 行内图片长按菜单（保存照片 / 分享照片）：url 优先 originURL（空串按缺省，
-  /// 与旧 payload 判读同）。
   func handleMediaAction(index: Int, action: String, url: String?, originURL: String?) {
-    let rows = makeRows()
-    guard rows.indices.contains(index) else { return }
-    let row = rows[index]
-    let source = TiebaSimpleRowParser.nonEmpty(originURL)
-      ?? TiebaSimpleRowParser.string(url) ?? ""
+    let inputs = cachedInputs()
+    guard inputs.indices.contains(index) else { return }
+    let item = inputs[index].item
+    let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
     guard !source.isEmpty else { return }
-    let forum = TiebaSimpleRowParser.string(row["forumName"])
+    let forum: String? = item.forumName.isEmpty ? nil : item.forumName
     if action == "save-image" {
       TiebaFeedImageActions.save(url: source, forumName: forum, presenter: presenterViewController)
     } else {
@@ -245,17 +233,16 @@ extension TiebaForumViewController {
 
   // MARK: - 行动作
 
-  /// 不感兴趣：原因面板 → 上报 → 折叠退场（与动态流同一面板类/上报接口）。
-  func presentDislikeSheet(_ row: [String: Any], index: Int) {
+  func presentDislikeSheet(_ item: TiebaTypedFeedItem, index: Int) {
     TiebaSceneHaptics.fire("sheet-present")
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
-      self?.submitDislike(row, index: index, ids: ids)
+      self?.submitDislike(item, index: index, ids: ids)
     }
     present(sheet, animated: true)
   }
 
-  func submitDislike(_ row: [String: Any], index: Int, ids: String) {
-    let threadId = TiebaSimpleRowParser.string(row["id"]) ?? ""
+  func submitDislike(_ item: TiebaTypedFeedItem, index: Int, ids: String) {
+    let threadId = item.id
     guard !threadId.isEmpty else { return }
     Task { @MainActor in
       do {
@@ -265,15 +252,14 @@ extension TiebaForumViewController {
           forumId: card?.forumId ?? ""
         )
         TiebaSceneHaptics.fire("action-success")
-        // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：三个桶一起摘，下面卡片补位。
         self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
           guard let self else { return }
           for tab in buckets.indices {
-            buckets[tab].removeAll { TiebaSimpleRowParser.string($0["id"]) == threadId }
+            buckets[tab].removeAll { $0.id == threadId }
             rowInputsVersion += 1
           }
           publish(fresh: true)
-          if makeRows().isEmpty { showState(.empty) }
+          if makeTypedInputs().isEmpty { showState(.empty) }
         }
       } catch {
         TiebaSceneHaptics.fire("action-fail")
@@ -282,50 +268,44 @@ extension TiebaForumViewController {
     }
   }
 
-  func openThread(_ row: [String: Any]) {
-    let id = TiebaSimpleRowParser.string(row["id"]) ?? ""
-    guard !id.isEmpty else { return }
+  func openThread(_ item: TiebaTypedFeedItem) {
+    guard !item.id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    TiebaNavigator.shared.navigate(.thread(id: id))
+    TiebaNavigator.shared.navigate(.thread(id: item.id))
   }
 
-  func shareThread(_ row: [String: Any]) {
-    let id = TiebaSimpleRowParser.string(row["id"]) ?? ""
-    guard !id.isEmpty else { return }
+  func shareThread(_ item: TiebaTypedFeedItem) {
+    guard !item.id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(id)"
-    let title = TiebaSimpleRowParser.string(row["title"]) ?? ""
+    let url = "https://tieba.baidu.com/p/\(item.id)"
     TiebaShareSheet.present(
-      text: title.isEmpty ? url : "\(title)\n\(url)",
+      text: item.title.isEmpty ? url : "\(item.title)\n\(url)",
       from: presenterViewController
     )
   }
 
-  /// 复制帖子内容（长按卡片菜单）：标题 + 正文纯文本，**不含图片**。
-  /// 取段与拼接的唯一定义在 TiebaFeedRowInteraction.postPlainText（动态流共用）。
-  func copyPostContent(_ row: [String: Any]) {
-    let text = TiebaFeedRowInteraction.postPlainText(row)
+  func copyPostContent(_ item: TiebaTypedFeedItem) {
+    let text = item.plainTextForCopy
     guard !text.isEmpty else { return }
     TiebaClipboard.setString(text)
     TiebaSceneHaptics.fire("action-success")
     TiebaStatusPill.shared.show(message: "已复制帖子内容", style: .success)
   }
 
-  /// 点赞：乐观翻转 + 失败回滚（旧实现的三桶更新收成本页）。
-  func toggleLike(_ row: [String: Any]) {
-    let id = TiebaSimpleRowParser.string(row["id"]) ?? ""
+  func toggleLike(_ item: TiebaTypedFeedItem) {
+    let id = item.id
     guard !id.isEmpty else { return }
     guard isLoggedIn else {
       promptLogin("请先登录后再操作")
       return
     }
-    let latest = likeMirror[id] ?? (TiebaSimpleRowParser.bool(row["hasAgree"]) ?? false)
+    let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
     TiebaSceneHaptics.fire("like")
     applyLike(id: id, liked: next)
-    let threadId = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
-    let firstPostId = TiebaSimpleRowParser.string(row["firstPostId"]) ?? ""
+    let threadId = item.threadId
+    let firstPostId = item.firstPostId
     Task { @MainActor in
       do {
         try await TiebaThreadActionAPI.setAgree(
@@ -336,7 +316,6 @@ extension TiebaForumViewController {
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
-        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
@@ -350,27 +329,21 @@ extension TiebaForumViewController {
     }
   }
 
-  /// 三桶 + 置顶行统一改（原 updateAllBuckets）。
   func applyLike(id: String, liked: Bool) {
-    // 桶数随服务端板块数变化（可能 <3）：按实际下标遍历，固定 0..<3 会越界崩溃。
     for tab in buckets.indices {
-      for index in buckets[tab].indices
-      where TiebaSimpleRowParser.string(buckets[tab][index]["id"]) == id {
-        buckets[tab][index]["hasAgree"] = liked
+      for index in buckets[tab].indices where buckets[tab][index].id == id {
+        buckets[tab][index].hasAgree = liked
         rowInputsVersion += 1
-        let count = TiebaSimpleRowParser.double(buckets[tab][index]["zanNum"]) ?? 0
-        buckets[tab][index]["zanNum"] = max(0, count + (liked ? 1 : -1))
+        buckets[tab][index].zanNum = max(0, buckets[tab][index].zanNum + (liked ? 1 : -1))
       }
     }
     publish(fresh: false)
   }
 
-  /// 屏蔽作者：只写逐 uid 键（不整表重写，避免与旧实现内存副本互相覆盖），并移除其行。
-  func blockAuthor(_ row: [String: Any]) {
-    let uid = TiebaSimpleRowParser.string(row["authorId"]) ?? ""
+  func blockAuthor(_ item: TiebaTypedFeedItem) {
+    let uid = item.authorId
     guard !uid.isEmpty else { return }
-    let name = TiebaSimpleRowParser.nonEmpty(row["authorNameShow"])
-      ?? TiebaSimpleRowParser.string(row["authorName"]) ?? ""
+    let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
     do {
       try TiebaBlockStore.add(
         user: TiebaBlockedUser(id: uid, uid: uid, username: name.isEmpty ? nil : name)
@@ -381,11 +354,11 @@ extension TiebaForumViewController {
     }
     TiebaSceneHaptics.fire("action-success")
     for tab in buckets.indices {
-      buckets[tab].removeAll { TiebaSimpleRowParser.string($0["authorId"]) == uid }
+      buckets[tab].removeAll { $0.authorId == uid }
       rowInputsVersion += 1
     }
     publish(fresh: true)
-    if makeRows().isEmpty { showState(.empty) }
+    if makeTypedInputs().isEmpty { showState(.empty) }
   }
 
   // MARK: - 关注 / 签到

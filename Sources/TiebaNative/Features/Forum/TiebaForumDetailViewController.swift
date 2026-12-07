@@ -668,6 +668,7 @@ private final class TiebaForumSparklineView: UIView {
   private let signDot = CAShapeLayer()
   private var activity: [CGFloat] = []
   private var signRate: [CGFloat] = []
+  private var lastRebuiltSize: CGSize = .zero
   private let chartInsets = UIEdgeInsets(top: 6, left: 3, bottom: 6, right: 3)
 
   override init(frame: CGRect) {
@@ -678,7 +679,7 @@ private final class TiebaForumSparklineView: UIView {
       layer.fillColor = nil
       self.layer.addSublayer(layer)
     }
-    gridLayer.lineWidth = 1 / UIScreen.main.scale
+    gridLayer.lineWidth = 1 / max(traitCollection.displayScale, 1)
     gridLayer.lineDashPattern = [2, 3]
     for layer in [activityLayer, signLayer] {
       layer.lineWidth = 2
@@ -693,11 +694,15 @@ private final class TiebaForumSparklineView: UIView {
   func configure(activity: [CGFloat], signRate: [CGFloat]) {
     self.activity = activity
     self.signRate = signRate
+    lastRebuiltSize = .zero
     setNeedsLayout()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    guard bounds.size != lastRebuiltSize else { return }
+    lastRebuiltSize = bounds.size
+    gridLayer.lineWidth = 1 / max(traitCollection.displayScale, 1)
     rebuild()
   }
 
@@ -809,7 +814,7 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
     label.textColor = TiebaAccessibleColors.metadata
     label.numberOfLines = 0
     label.text = "等级头衔由各吧自定义；升级经验门槛为累计值（Lv.2 需 5 经验，之后逐级递增）。当前等级已高亮。"
-    let width = UIScreen.main.bounds.width
+    let width = max(view.bounds.width, 320)
     let size = label.sizeThatFits(CGSize(width: width - 48, height: .greatestFiniteMagnitude))
     label.frame = CGRect(x: 20, y: 8, width: width - 40, height: size.height + 12)
     let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: size.height + 20))

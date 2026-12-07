@@ -4,7 +4,7 @@
 import Foundation
 
 /// 吧名片数据（forum 字典 → 类型化）。
-struct TiebaForumCard {
+struct TiebaForumCard: Sendable {
   var forumId = ""
   var name = ""
   var avatar = ""
@@ -22,14 +22,14 @@ struct TiebaForumCard {
   var tbs = ""
 }
 
-struct TiebaForumClassify {
+struct TiebaForumClassify: Sendable {
   var id = ""
   var name = ""
 }
 
-struct TiebaForumFeedPage {
-  /// mapProtoThread 行字典（含置顶帖；广告帖已由投影剔除）。
-  var threads: [[String: Any]] = []
+struct TiebaForumFeedPage: Sendable {
+  /// 纯强类型帖子列表（含置顶帖；广告帖已由直解剔除；零 [String: Any]）。
+  var threads: [TiebaTypedFeedItem] = []
   var hasMore = false
   /// 仅 page == 1 且有 forum 时非空。
   var card: TiebaForumCard?
@@ -230,47 +230,30 @@ enum TiebaForumFeedAPI {
     }
   }
 
-  private struct PageCacheBox: @unchecked Sendable {
-    let page: TiebaForumFeedPage
-  }
-
   private static func decodePageData(
     _ data: Data,
     page: Int,
     forumName: String
   ) async throws -> TiebaForumFeedPage {
     let started = DispatchTime.now().uptimeNanoseconds
-    let box = try await Task.detached(priority: .userInitiated) { () throws -> PageCacheBox in
-      // 热路径：生成类型直解（不再 jsonUTF8Bytes → JSONSerialization → 反射归一化 → Mapper）。
-      // 行协议不变，仍是 [String: Any] 交给 ListKit；返回结构对齐旧语义。
-      let mapped = try TiebaForumAPI.decodeFrsPageList(
+    let result = try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumFeedPage in
+      var decoded = try TiebaForumAPI.decodeFrsPageTyped(
         data: data,
         page: page,
         forumName: forumName
       )
-
-      var result = TiebaForumFeedPage()
-      result.threads = mapped["threads"] as? [[String: Any]] ?? []
-      result.hasMore = TiebaSimpleRowParser.bool(mapped["hasMore"]) ?? false
-      if let raw = mapped["forum"] as? [String: Any] {
-        var card = card(from: raw)
+      if var card = decoded.page.card {
         applyFollowedCacheFallback(
           to: &card,
-          rawIsLike: mapped["rawIsLike"],
-          rawUserLevel: mapped["rawUserLevel"]
+          rawIsLike: decoded.rawIsLike,
+          rawUserLevel: decoded.rawUserLevel
         )
-        result.card = card
+        decoded.page.card = card
       }
-      result.classifies = (mapped["goodClassify"] as? [[String: Any]] ?? []).compactMap { item in
-        let id = TiebaSimpleRowParser.string(item["classId"]) ?? ""
-        let name = TiebaSimpleRowParser.string(item["className"]) ?? ""
-        guard id.isEmpty == false, name.isEmpty == false else { return nil }
-        return TiebaForumClassify(id: id, name: name)
-      }
-      return PageCacheBox(page: result)
+      return decoded.page
     }.value
     TiebaPageCache.debugDidDecode(kind: .forum, pageKey: forumName, started: started)
-    return box.page
+    return result
   }
 
   // MARK: - 关注 / 取消关注
@@ -368,8 +351,8 @@ enum TiebaForumFeedAPI {
   /// 签到态取并集。绝不覆盖服务端明确给出的 0。
   private static func applyFollowedCacheFallback(
     to card: inout TiebaForumCard,
-    rawIsLike: Any?,
-    rawUserLevel: Any?
+    rawIsLike: Bool?,
+    rawUserLevel: Int?
   ) {
     guard !card.forumId.isEmpty,
       let raw = TiebaKvStore.shared.get(key: "followed_forums_cache_v1"),
@@ -387,8 +370,8 @@ enum TiebaForumFeedAPI {
       TiebaSimpleRowParser.string($0["forumId"]) == card.forumId
     }) else { return }
 
-    let isLikeKnown = !(rawIsLike == nil || rawIsLike is NSNull)
-    let levelKnown = !(rawUserLevel == nil || rawUserLevel is NSNull)
+    let isLikeKnown = rawIsLike != nil
+    let levelKnown = rawUserLevel != nil
     if !isLikeKnown, !card.isLike { card.isLike = true }
     let entryLevel = Int(TiebaSimpleRowParser.double(entry["levelId"]) ?? 0)
     if !levelKnown, card.levelId == 0, entryLevel > 0 {
@@ -403,28 +386,7 @@ enum TiebaForumFeedAPI {
     }
   }
 
-  // MARK: - 解析 / 传输
-
-  private static func card(from raw: [String: Any]) -> TiebaForumCard {
-    var card = TiebaForumCard()
-    card.forumId = TiebaSimpleRowParser.string(raw["forumId"]) ?? ""
-    card.name = TiebaSimpleRowParser.string(raw["forumName"]) ?? ""
-    card.avatar = TiebaSimpleRowParser.string(raw["avatar"]) ?? ""
-    card.intro = TiebaSimpleRowParser.string(raw["intro"]) ?? ""
-    card.memberCount = Int(TiebaSimpleRowParser.double(raw["memberCount"]) ?? 0)
-    card.threadCount = Int(TiebaSimpleRowParser.double(raw["threadCount"]) ?? 0)
-    card.isLike = TiebaSimpleRowParser.bool(raw["isLike"]) ?? false
-    card.levelId = Int(TiebaSimpleRowParser.double(raw["levelId"]) ?? 0)
-    card.levelName = TiebaSimpleRowParser.string(raw["levelName"]) ?? ""
-    card.curScore = Int(TiebaSimpleRowParser.double(raw["curScore"]) ?? 0)
-    card.levelupScore = Int(TiebaSimpleRowParser.double(raw["levelupScore"]) ?? 0)
-    card.tbs = TiebaSimpleRowParser.string(raw["tbs"]) ?? ""
-    if let signIn = raw["signInInfo"] as? [String: Any] {
-      card.isSignIn = TiebaSimpleRowParser.bool(signIn["isSignIn"]) ?? false
-      card.contSignNum = Int(TiebaSimpleRowParser.double(signIn["contSignNum"]) ?? 0)
-    }
-    return card
-  }
+  // MARK: - 传输
 
   /// 签名 JSON 表单（common params + sign）。
   private static func postForm(

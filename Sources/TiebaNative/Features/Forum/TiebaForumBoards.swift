@@ -189,40 +189,6 @@ enum TiebaForumBoards {
     }
   }
 
-  // MARK: 吧名片 / 精品分类（bootstrap 响应解析）
-
-  /// 与服务端响应 `forum` 字典的契约对齐（TiebaForumFeedAPI.card(from:) 同规则，
-  /// 该方法为 private，故在此保留一份投影）。
-  static func card(from raw: [String: Any]) -> TiebaForumCard {
-    var card = TiebaForumCard()
-    card.forumId = TiebaSimpleRowParser.string(raw["forumId"]) ?? ""
-    card.name = TiebaSimpleRowParser.string(raw["forumName"]) ?? ""
-    card.avatar = TiebaSimpleRowParser.string(raw["avatar"]) ?? ""
-    card.intro = TiebaSimpleRowParser.string(raw["intro"]) ?? ""
-    card.memberCount = Int(TiebaSimpleRowParser.double(raw["memberCount"]) ?? 0)
-    card.threadCount = Int(TiebaSimpleRowParser.double(raw["threadCount"]) ?? 0)
-    card.isLike = TiebaSimpleRowParser.bool(raw["isLike"]) ?? false
-    card.levelId = Int(TiebaSimpleRowParser.double(raw["levelId"]) ?? 0)
-    card.levelName = TiebaSimpleRowParser.string(raw["levelName"]) ?? ""
-    card.curScore = Int(TiebaSimpleRowParser.double(raw["curScore"]) ?? 0)
-    card.levelupScore = Int(TiebaSimpleRowParser.double(raw["levelupScore"]) ?? 0)
-    card.tbs = TiebaSimpleRowParser.string(raw["tbs"]) ?? ""
-    if let signIn = raw["signInInfo"] as? [String: Any] {
-      card.isSignIn = TiebaSimpleRowParser.bool(signIn["isSignIn"]) ?? false
-      card.contSignNum = Int(TiebaSimpleRowParser.double(signIn["contSignNum"]) ?? 0)
-    }
-    return card
-  }
-
-  static func classifies(from raw: Any?) -> [TiebaForumClassify] {
-    (raw as? [[String: Any]] ?? []).compactMap { item in
-      let id = TiebaSimpleRowParser.string(item["classId"]) ?? ""
-      let name = TiebaSimpleRowParser.string(item["className"]) ?? ""
-      guard !id.isEmpty, !name.isEmpty else { return nil }
-      return TiebaForumClassify(id: id, name: name)
-    }
-  }
-
   private static func firstNonEmpty(_ values: String...) -> String {
     for value in values where !value.isEmpty { return value }
     return ""
@@ -270,15 +236,12 @@ enum TiebaForumBoardAPI {
       return wrapper
     }
 
-    let mapped = try TiebaForumAPI.decodeFrsPageList(data: data, page: 1, forumName: forumName)
-    let response = try Tieba_FrsPage_FrsPageResponse(serializedBytes: data)
-    let boards = TiebaForumBoards.resolve(
-      navTabInfo: response.data.navTabInfo,
-      frsTabInfo: response.data.frsTabInfo
-    ) ?? TiebaForumBoards.fallback
-    let card = (mapped["forum"] as? [String: Any]).map(TiebaForumBoards.card(from:))
-    let classifies = TiebaForumBoards.classifies(from: mapped["goodClassify"])
-    return TiebaForumBoardBootstrap(boards: boards, card: card, classifies: classifies)
+    let decoded = try TiebaForumAPI.decodeFrsPageTyped(data: data, page: 1, forumName: forumName)
+    return TiebaForumBoardBootstrap(
+      boards: decoded.boards ?? TiebaForumBoards.fallback,
+      card: decoded.page.card,
+      classifies: decoded.page.classifies
+    )
   }
 
   /// 单板块分页请求。标准档复用 `TiebaForumFeedAPI.page`（含 SWR 缓存）；
@@ -361,36 +324,34 @@ enum TiebaForumBoardAPI {
     guard response.hasData else { return TiebaForumFeedPage() }
     let payload = response.data
 
-    // 行字典：复用 TiebaFeedAPI.threadRow（逐字段对齐 mapProtoThread），
-    // 再用 user_list 补齐 thread 内嵌 author 缺失的昵称/头像/等级。
+    // 纯强类型直解（零 [String: Any]）：直接构造 TiebaTypedFeedItem 并用 user_list 补齐作者信息。
     var users: [String: Tieba_User] = [:]
+    users.reserveCapacity(payload.userList.count)
     for user in payload.userList where user.id != 0 {
       users[String(user.id)] = user
     }
-    var rows: [[String: Any]] = []
-    rows.reserveCapacity(payload.generalList.count)
+    var items: [TiebaTypedFeedItem] = []
+    items.reserveCapacity(payload.generalList.count)
     for thread in payload.generalList {
-      var row = TiebaFeedAPI.threadRow(thread)
-      guard !row.isEmpty else { continue }
-      if row["forumName"] as? String == "" || row["forumName"] == nil {
-        row["forumName"] = forumName
-      }
-      let authorId = row["authorId"] as? String ?? ""
-      if let user = users[authorId] {
-        if (row["authorName"] as? String ?? "").isEmpty { row["authorName"] = user.name }
-        if (row["authorNameShow"] as? String ?? "").isEmpty {
-          row["authorNameShow"] = user.nameShow.isEmpty ? user.name : user.nameShow
+      guard !thread.hasAlaInfo else { continue }
+      var item = TiebaFeedDirectDecoder.typedThread(thread)
+      guard !item.id.isEmpty || !item.title.isEmpty else { continue }
+      if item.forumName.isEmpty { item.forumName = forumName }
+      if let user = users[item.authorId] {
+        if item.authorName.isEmpty { item.authorName = user.name }
+        if item.authorNameShow.isEmpty {
+          item.authorNameShow = user.nameShow.isEmpty ? user.name : user.nameShow
         }
-        if (row["authorPortrait"] as? String ?? "").isEmpty { row["authorPortrait"] = user.portrait }
-        if (row["authorLevelId"] as? NSNumber)?.intValue ?? 0 == 0, user.levelID != 0 {
-          row["authorLevelId"] = NSNumber(value: Double(user.levelID))
+        if item.authorPortrait.isEmpty { item.authorPortrait = user.portrait }
+        if item.authorLevelId == 0, user.levelID != 0 {
+          item.authorLevelId = Double(user.levelID)
         }
       }
-      rows.append(row)
+      items.append(item)
     }
 
     var result = TiebaForumFeedPage()
-    result.threads = rows
+    result.threads = items
     result.hasMore = payload.hasMore_p > 0
     return result
   }

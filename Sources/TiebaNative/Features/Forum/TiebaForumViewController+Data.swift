@@ -110,7 +110,7 @@ extension TiebaForumViewController {
     }
     updateHeader()
     refreshMoreMenu()
-    if makeRows().isEmpty {
+    if makeTypedInputs().isEmpty {
       publish(fresh: page == 1)
       // 分页就绪后空态不再全屏盖住吧头/吸顶栏（板块可继续切）。
       if !pagingBuilt { showState(.empty) }
@@ -166,106 +166,74 @@ extension TiebaForumViewController {
   // MARK: - 行数据
 
   /// 置顶帖跨桶按 id 去重（原 topThreads：热门/最新/精品都可能带同一批）。
-  func pinnedThreads() -> [[String: Any]] {
+  func pinnedThreads() -> [TiebaTypedFeedItem] {
     var seen = Set<String>()
-    var result: [[String: Any]] = []
+    var result: [TiebaTypedFeedItem] = []
     for bucket in buckets {
-      for thread in bucket where TiebaSimpleRowParser.bool(thread["isTop"]) == true {
-        let id = TiebaSimpleRowParser.string(thread["id"]) ?? ""
-        guard !id.isEmpty, seen.insert(id).inserted else { continue }
+      for thread in bucket where thread.isTop {
+        guard !thread.id.isEmpty, seen.insert(thread.id).inserted else { continue }
         result.append(thread)
       }
     }
     return result
   }
 
-
   /// 行派发的输入版本串（偏好/屏蔽表/字号/网格开关都会让它变）。
-  /// 抽出来给「点击路径只读缓存」判定用，保证两处同一口径。
   func rowVersionString() -> String {
-    "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(TiebaPreferenceSnapshot.bool("hideMedia", default: false))|\(TiebaPreferenceSnapshot.bool("showIpLocation", default: true))|\(TiebaPreferenceSnapshot.bool("imageGridLayout", default: false))|\(TiebaTypography.snapshot().bodyScale)"
+    let options = TiebaTypedFeedRowOptions.current(closeMenuOptions: ["dislike", "block"])
+    return "\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(options.hideMedia)|\(options.showIpLocation)|\(options.imageGridLayout)|\(options.fontScale)|\(options.showBothUsername)|\(options.timestampStyle)"
   }
 
-  func makeRows() -> [[String: Any]] {
-    // 版本串里的字号 = **正文级当前倍率**（新两级体系）。不能再读旧键 fontScale：
-    // 新体系只写 bodyFontSize，旧键不跟着动，版本串不变 ⇒ 行缓存把旧字号的整页行
-    // 原样吐回来，用户拖完滑杆回吧页"没反应"。
-    // Issue #5：网格开关必须进版本串。只把键塞进行字典、不更新版本串的话，
-    // 切完开关回来版本串没变 ⇒ 命中旧 rowCache ⇒ 整页行原样吐回（"设置开了没反应"）。
+  func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
     let version = rowVersionString()
-    if let cached = rowCache, cached.version == version { return cached.rows }
-    let hideMedia = TiebaPreferenceSnapshot.bool("hideMedia", default: false)
-    let showIp = TiebaPreferenceSnapshot.bool("showIpLocation", default: true)
-    let imageGrid = TiebaPreferenceSnapshot.bool("imageGridLayout", default: false)
-    let fontScale = TiebaTypography.snapshot().bodyScale
+    if let cached = rowCache, cached.version == version { return cached.inputs }
+    let options = TiebaTypedFeedRowOptions.current(
+      closeMenuOptions: ["dislike", "block"],
+      imageContextMenu: true,
+      cardContextMenu: true
+    )
     let blockFilter = TiebaPostBlockFilter.load()
     let timeType = semantics(currentTab).timeType
-    var rows: [[String: Any]] = []
-    for thread in pinnedThreads() {
-      if let row = row(thread, timeType: "last", hideMedia: hideMedia, showIp: showIp,
-                       fontScale: fontScale, imageGrid: imageGrid, blockFilter: blockFilter) {
-        rows.append(row)
-      }
-    }
-    for thread in buckets[currentTab] {
-      guard TiebaSimpleRowParser.bool(thread["isTop"]) != true else { continue }
-      if let row = row(thread, timeType: timeType, hideMedia: hideMedia, showIp: showIp,
-                       fontScale: fontScale, imageGrid: imageGrid, blockFilter: blockFilter) {
-        rows.append(row)
-      }
-    }
-    rowCache = (version, rows)
-    return rows
-  }
+    var inputs: [TiebaTypedFeedRowInput] = []
+    inputs.reserveCapacity(buckets[currentTab].count + 4)
 
-  /// 行字典 = 投影字典 + feed 行契约键（屏蔽词/用户命中返回 nil）。
-  func row(
-    _ thread: [String: Any],
-    timeType: String,
-    hideMedia: Bool,
-    showIp: Bool,
-    fontScale: Double,
-    imageGrid: Bool,
-    blockFilter: TiebaPostBlockFilter
-  ) -> [String: Any]? {
-    let text = "\(TiebaSimpleRowParser.string(thread["title"]) ?? "") \(TiebaSimpleRowParser.string(thread["abstract"]) ?? "")"
-    if blockFilter.isContentBlocked(text) { return nil }
-    if blockFilter.isUserBlocked(
-      uid: TiebaSimpleRowParser.string(thread["authorId"]) ?? "",
-      name: TiebaSimpleRowParser.string(thread["authorName"]) ?? ""
-    ) { return nil }
-    var row = thread
-    row["kind"] = TiebaKindRowKind.feed.rawValue
-    row["timeType"] = timeType
-    row["expanded"] = expandedIds.contains(TiebaSimpleRowParser.string(thread["id"]) ?? "")
-    row["hideMedia"] = hideMedia
-    row["showIpLocation"] = showIp
-    row["fontScale"] = fontScale
-    // 旧实现的卡片未传 closeMenuOptions → 默认只有「屏蔽作者」；不感兴趣按用户要求
-    // 与动态流对齐（同一原因面板 + submitDislike + 折叠退场）。
-    row["closeMenuOptions"] = ["dislike", "block"]
-    // 卡片长按菜单（分享帖子/复制帖子内容/不感兴趣/屏蔽作者）：接线在本页
-    // handleMenuAction，与行字典开关同生同灭（见 TiebaFeedRowModel）。
-    row["cardContextMenu"] = true
-    row["imageGridLayout"] = imageGrid
-    // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
-    row["flushContent"] = true
-    return row
+    @inline(__always) func appendIfVisible(_ thread: TiebaTypedFeedItem, timeType: String) {
+      if !blockFilter.isEmpty {
+        let text = "\(thread.title) \(thread.abstractText)"
+        if blockFilter.isContentBlocked(text) { return }
+      }
+      if !blockFilter.users.isEmpty,
+         blockFilter.isUserBlocked(uid: thread.authorId, name: thread.authorName) {
+        return
+      }
+      inputs.append(TiebaTypedFeedRowInput(
+        item: thread,
+        options: options,
+        expanded: expandedIds.contains(thread.id),
+        timeType: timeType,
+        flushContent: true
+      ))
+    }
+
+    for thread in pinnedThreads() {
+      appendIfVisible(thread, timeType: "last")
+    }
+    for thread in buckets[currentTab] where !thread.isTop {
+      appendIfVisible(thread, timeType: timeType)
+    }
+    rowCache = (version, inputs)
+    return inputs
   }
 
   func publish(fresh: Bool) {
-    // 行字典在主线程**发布路径**一次性构建并写回 rowCache：之后的点击/菜单/预热
-    // 路径都只读缓存，不再在主线程重跑屏蔽表扫描 + 逐行字典拷贝
-    //（style/perf 的「点击时主线程 makeRows」条目 → 预算从点击挪到发布）。
-    let rows = makeRows()
-    driver(for: currentTab).publish(fresh: fresh) { rows }
+    let inputs = makeTypedInputs()
+    driver(for: currentTab).publishTypedFeed(fresh: fresh) { inputs }
   }
 
-  /// 点击/菜单/预热路径的行数据读取口：命中发布期写好的缓存就直接复用，
-  /// 版本不匹配才回退重派（例如偏好刚变、下一次 publish 还没到）。
-  func cachedRows() -> [[String: Any]] {
-    if let rowCache, rowCache.version == rowVersionString() { return rowCache.rows }
-    return makeRows()
+  /// 点击/菜单/预热路径的强类型读取口：命中发布期写好的缓存直接复用。
+  func cachedInputs() -> [TiebaTypedFeedRowInput] {
+    if let rowCache, rowCache.version == rowVersionString() { return rowCache.inputs }
+    return makeTypedInputs()
   }
 
   // MARK: - 列表头

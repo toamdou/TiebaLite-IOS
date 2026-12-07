@@ -29,7 +29,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   // ── 数据（原 forumStore 的分桶，按 tab 各一份）──
   var card: TiebaForumCard?
-  var buckets: [[[String: Any]]] = [[], [], []]
+  var buckets: [[TiebaTypedFeedItem]] = [[], [], []]
   var pages = [1, 1, 1]
   var hasMores = [true, true, true]
   var currentTab = 0
@@ -252,7 +252,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   // 变更点 bump（apply/换 tab/切排序/展开/不感兴趣/点赞 patch/屏蔽/精品重置），
   // 偏好与屏蔽表变更则进版本串（读侧现已是内存缓存，廉价）。
   var rowInputsVersion = 0
-  var rowCache: (version: String, rows: [[String: Any]])?
+  var rowCache: (version: String, inputs: [TiebaTypedFeedRowInput])?
 
 }
 
