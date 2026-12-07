@@ -134,7 +134,8 @@ extension TiebaForumViewController {
 
   /// 切板块：同步吸顶栏/页头，程序化横滑到目标子页；已加载过的板块保留数据与滚动位置。
   func switchBoard(to index: Int, animated: Bool) {
-    guard boards.indices.contains(index), pagingBuilt else { return }
+    guard pagingBuilt, !boards.isEmpty else { return }
+    let index = boards.indices.contains(index) ? index : 0
     let container = pagingView.listContainerView
     if index != currentTab {
       currentTab = index
@@ -161,7 +162,11 @@ extension TiebaForumViewController {
 
   /// 横滑落位（JXPagingListContainerView 回调 listDidAppear）：同步选中态并补首次加载。
   func handleBoardDidAppear(_ index: Int) {
-    guard pagingBuilt, boards.indices.contains(index) else { return }
+    guard pagingBuilt else { return }
+    // 分页器可能先于板块表更新回调（索引来自它的 numberOfLists 快照）；
+    // 越界一律落回 0 号板块，绝不把越界 tab 写进 currentTab。
+    let index = boards.indices.contains(index) ? index : 0
+    guard boards.indices.contains(index) else { return }
     if index != currentTab {
       currentTab = index
       lastWarmupRange = nil
@@ -213,7 +218,10 @@ extension TiebaForumViewController: JXPagingViewDelegate {
   }
 
   func numberOfLists(in pagingView: JXPagingView) -> Int {
-    boards.count
+    // 兜底：分页器内部按 numberOfLists 建子页与索引，0 会让它的容器在首次
+    // reloadData 时拿不到任何 list（内部断言/索引越界）。板块表恒有服务端或回退三档，
+    // 这里再兜一次，防 bootstrap 竞态下 boards 短暂为空。
+    max(boards.count, 1)
   }
 
   func pagingView(_ pagingView: JXPagingView, initListAtIndex index: Int) -> JXPagingViewListViewDelegate {
