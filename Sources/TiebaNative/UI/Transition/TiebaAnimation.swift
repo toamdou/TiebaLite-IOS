@@ -83,20 +83,19 @@ enum TiebaAnimationDuration {
     static let stateChange: TimeInterval = 0.18
     /// 点按反馈（chrome 显隐等「被手指直接触发」的淡入淡出）。
     static let tapFeedback: TimeInterval = 0.2
-    /// 浮层出现（toast / 面板进场）。
-    static let overlayAppear: TimeInterval = 0.25
-    /// 浮层消失（比出现略久：退场要看得清）。
-    static let overlayDismiss: TimeInterval = 0.3
+    /// 浮层出现（toast / 面板进场，120Hz 下更干脆利落）。
+    static let overlayAppear: TimeInterval = 0.22
+    /// 浮层消失（迅速让出视线，不拖泥带水）。
+    static let overlayDismiss: TimeInterval = 0.22
     /// 整块滑入（跨屏位移的面板）。
-    static let largeSlide: TimeInterval = 0.35
+    static let largeSlide: TimeInterval = 0.28
     /// 模态出现（action sheet / 大面板进场）。
-    static let modalAppear: TimeInterval = 0.4
+    static let modalAppear: TimeInterval = 0.32
     /// 有质量的弹入（配合弹簧曲线的整块动作）。
-    static let springMass: TimeInterval = 0.5
+    static let springMass: TimeInterval = 0.42
 
-    /// 弹簧默认阻尼比。0.82 是「有回弹但不过冲」的一档：面板/浮条这类有质量的位移
-    /// 用 1.0 会显得发死，用 0.6 会晃得轻浮。
-    static let springDamping: CGFloat = 0.82
+    /// iOS 27 默认阻尼比 0.86：收敛更稳重高级，消除多余余震。
+    static let springDamping: CGFloat = 0.86
 }
 
 @MainActor

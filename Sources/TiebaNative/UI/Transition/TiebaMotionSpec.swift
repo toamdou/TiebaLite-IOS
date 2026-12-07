@@ -288,13 +288,12 @@ extension TiebaMotionSpec {
     /// Snappy：`springDuration 0.20 / bounce 0` —— 对照 SwiftUI `.snappy`（response 0.2、dampingFraction 1）。
     /// 手感："按下去就到"；0.2 是"看得见但几乎感觉不到时长"的那一档，比微反馈档 0.12 略从容。
     /// 调用方：UI/Components/TiebaAnimatedCountLabel.swift（数字滚轮）、UI/Components/TiebaStatusPill.swift（收起）。
-    static let snappyDuration: TimeInterval = 0.20
+    static let snappyDuration: TimeInterval = 0.18
     static let snappyBounce: CGFloat = 0.0
 
-    /// Playful：`0.34 / bounce 0.24` —— 落定前会明显弹一下（ζ ≈ 0.76）。
-    /// 只在"成功的情绪"上用：收藏成功、签到成功、空态插画入场。日常交互别用，会显得轻浮。
-    static let playfulDuration: TimeInterval = 0.34
-    static let playfulBounce: CGFloat = 0.24
+    /// Playful：`0.32 / bounce 0.18` —— 克制微弹（ζ ≈ 0.82），保留庆祝情绪但绝不轻浮晃动。
+    static let playfulDuration: TimeInterval = 0.32
+    static let playfulBounce: CGFloat = 0.18
 
     /// Fluid：iOS 26 系统弹簧（上游 UIKitUtils.m:70-72），**直接复用既有 Spring.ios26* 常量**，不复制数字。
     /// 手感：ζ = 1.000 临界、ω0 = 23.56；起步快、收尾干净、完全不过冲 —— "系统在跑"的那条曲线。
@@ -314,8 +313,9 @@ extension TiebaMotionSpec {
     /// 上游：UI/Gestures/TiebaGlassTouchEffect.Parameters.liftOn / liftOff（1.36/568/39.7、2.0/460/21.8）。
     /// 手感：按下 ζ ≈ 0.71（按得动、回弹轻）；回弹 ζ ≈ 0.36 且 ω0 更大 —— 松手那一下"弹回来"更明显。
     /// 注意：这一档动的是 sublayerTransform（形变），不是 view.transform —— 入口在 TiebaLiquidAnimation。
-    static let liquidPressLiftOn = SpringParameters(mass: 1.36, stiffness: 568.0, damping: 39.7)
-    static let liquidPressLiftOff = SpringParameters(mass: 2.0, stiffness: 460.0, damping: 21.8)
+    /// iOS 27 旗舰级按压手感：按下 ζ≈0.84（干脆利落），松手 ζ≈0.79（~0.28s 干净收势，彻底消除旧版 ζ=0.36 长达 0.95s 的橡皮筋余震）。
+    static let liquidPressLiftOn = SpringParameters(mass: 1.0, stiffness: 620.0, damping: 42.0)
+    static let liquidPressLiftOff = SpringParameters(mass: 1.0, stiffness: 520.0, damping: 36.0)
 
     /// 某一档的物理表示（文档 / 测试 / CA 场景的统一入口）。
     static func springParameters(for tier: SpringTier) -> SpringParameters {

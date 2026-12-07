@@ -144,8 +144,8 @@ public final class TiebaStatusPill {
 
 /// 真正的胶囊视图：内部手摆 frame（不用约束 → 动画期间绝不可能因约束变化触发重排）。
 private final class TiebaStatusPillView: UIView {
-    /// 玻璃底：每次换 style 用对应语义色重建（UIVisualEffectView 的 tint 只在创建时生效）。
-    private var glassBackground = TiebaGlassContainerView.makeEffect(clear: true)
+    /// iOS 27 白底立体胶囊底板（常驻复用，换语义只改色，零实时背景模糊与视图重建）。
+    private let glassBackground = UIView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
 
@@ -176,12 +176,9 @@ private final class TiebaStatusPillView: UIView {
         isUserInteractionEnabled = false
         clipsToBounds = false
 
-        // 与 TiebaPhotoBrowserPillView 同口径的悬浮阴影：看起来像"贴了块玻璃在上面"。
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.18
-        layer.shadowRadius = 10.0
-        layer.shadowOffset = CGSize(width: 0, height: 4)
-
+        glassBackground.isUserInteractionEnabled = false
+        glassBackground.layer.cornerCurve = .continuous
+        insertSubview(glassBackground, at: 0)
         configureGlassBackground()
 
         iconView.contentMode = .scaleAspectFit
@@ -202,17 +199,15 @@ private final class TiebaStatusPillView: UIView {
         addSubview(titleLabel)
     }
 
-    /// 按当前 style 重建玻璃底（旧的移除、新的插到最底层）。只在 show/configure 时发生，不在动画期间。
+    /// 按当前 style 与明暗主题更新 iOS 27 白底立体表面（零视图重建）。
     private func configureGlassBackground() {
-        let previous = glassBackground
-        let tint = styleTintColor.withAlphaComponent(0.18)
-        let next = TiebaGlassContainerView.makeEffect(tint: tint, clear: true)
-        next.isUserInteractionEnabled = false
-        next.clipsToBounds = true
-        previous.removeFromSuperview()
-        insertSubview(next, at: 0)
-        glassBackground = next
-        setNeedsLayout()
+        let radius = max(bounds.height / 2.0, minimumHeight / 2.0)
+        TiebaGlassContainerView.applyTactileSurface(
+            to: glassBackground,
+            cornerRadius: radius,
+            elevation: .floatingBar,
+            traits: traitCollection
+        )
     }
 
     /// 语义色（放在主 actor 隔离的视图里，避免在嵌套 enum 里调 UIKit 颜色）。
@@ -254,13 +249,13 @@ private final class TiebaStatusPillView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let radius = bounds.height / 2.0
-        layer.cornerRadius = radius
-        layer.cornerCurve = .continuous
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
-
         glassBackground.frame = bounds
-        glassBackground.layer.cornerRadius = radius
-        glassBackground.layer.cornerCurve = .continuous
+        TiebaGlassContainerView.applyTactileSurface(
+            to: glassBackground,
+            cornerRadius: radius,
+            elevation: .floatingBar,
+            traits: traitCollection
+        )
 
         let iconY = (bounds.height - iconSize) / 2.0
         iconView.frame = CGRect(x: contentInset, y: iconY, width: iconSize, height: iconSize)

@@ -40,14 +40,14 @@ import NukeExtensions
 // 访问级 private → internal（H10 拆分，Lead 裁决 B）：nonisolated 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，
 // 拆分后跨文件 private 不可见；只放宽这一处，其余成员访问级不动。
 nonisolated enum TiebaFeedRowMotion {
-  /// LikeButton pop：withSpring(1.35, {damping:12, stiffness:380, mass:0.6})
-  static let likePop = TiebaSpringParams(mass: 0.6, stiffness: 380, damping: 12)
-  /// MOMENTUM（松手/计数回落）：damping 16, stiffness 220, mass 1
-  static let momentum = TiebaSpringParams(mass: 1, stiffness: 220, damping: 16)
-  /// 计数跳动首段：withSpring(1.28, {damping:11, stiffness:320, mass:0.5})
-  static let countBump = TiebaSpringParams(mass: 0.5, stiffness: 320, damping: 11)
-  /// CollapseRow：280ms + EASE_OUT cubic-bezier(0.32,0.72,0,1)
-  static let collapseDuration: CFTimeInterval = 0.28
+  /// LikeButton pop：更紧致的 120Hz 微弹，减少余震拖尾
+  static let likePop = TiebaSpringParams(mass: 0.6, stiffness: 440, damping: 14.5)
+  /// MOMENTUM（松手/计数回落）：更高刚度与阻尼，落位干脆
+  static let momentum = TiebaSpringParams(mass: 1, stiffness: 280, damping: 21)
+  /// 计数跳动首段
+  static let countBump = TiebaSpringParams(mass: 0.5, stiffness: 380, damping: 13.5)
+  /// CollapseRow：240ms + EASE_OUT cubic-bezier(0.32,0.72,0,1)
+  static let collapseDuration: CFTimeInterval = 0.24
   /// nonisolated(unsafe)：CAMediaTimingFunction 不是 Sendable，但它是 Core
   /// Animation 的**不可变值对象**——由控制点构造后没有任何 setter，Apple 自家
   /// 的 kCAMediaTimingFunctionEaseIn/EaseOut 就是进程级共享常量；这里只被本文件

@@ -147,6 +147,8 @@ final class TiebaPostRowView: UIView {
   /// 上一次真正贴上的互动态：只在状态变化时放飞一只弹簧，首屏/重复 apply 不播。
   var observedIsAgree: Bool?
   var observedLikeText = ""
+  var lastLikeSymbolName = ""
+  var hasConfiguredMenuIcon = false
   var observedToolbarSeeLz: Bool?
   var observedToolbarSort: TiebaThreadSort?
   /// F-C 点踩：与 observedIsAgree 同口径，只在踩态/计数变化时播一只弹簧。
@@ -239,17 +241,20 @@ final class TiebaPostHitControl: UIControl {
 /// 现在 pill 是「白底玻璃 + 柔和阴影」的浮层（见 TiebaGlassContainerView.makeLightGlassSurface），
 /// 选中态仍用主色极淡 tint 表达，不再换底色。
 final class TiebaPostPillButton: UIButton {
+  /// iOS 27 白底立体药丸（彻底移除滚动楼层 cell 内的实时 UIGlassEffect 背景模糊，大幅降低帖子页 120Hz 滑动 GPU 功耗）。
   private let pill = UIView()
-  private let glass = TiebaGlassContainerView.makeLightGlassSurface(cornerRadius: 15)
-  private var solidBackground: UIColor = .clear
+  private let tintOverlay = UIView()
+  private var lastPillSize: CGSize = .zero
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     pill.isUserInteractionEnabled = false
     pill.layer.cornerCurve = .continuous
     insertSubview(pill, at: 0)
-    glass.isUserInteractionEnabled = false
-    pill.addSubview(glass)
+    tintOverlay.isUserInteractionEnabled = false
+    tintOverlay.layer.cornerCurve = .continuous
+    tintOverlay.clipsToBounds = true
+    pill.addSubview(tintOverlay)
   }
 
   convenience init(type: UIButton.ButtonType) {
@@ -261,36 +266,32 @@ final class TiebaPostPillButton: UIButton {
   }
 
   func setPill(background: UIColor) {
-    solidBackground = background
-    if #available(iOS 26.0, *) {
-      // 材质交给白底玻璃，旧底色降级成极淡 tint（保留选中态的主色暗示）。
-      (glass.effect as? UIGlassEffect)?.tintColor = background
-    } else {
-      // 降级系统没有 UIGlassEffect：仍用 blur + 底色，行为与旧版一致。
-      glass.contentView.backgroundColor = background
-    }
+    tintOverlay.backgroundColor = background
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     let fontLine = titleLabel?.font.lineHeight ?? 16
     let visualHeight = min(bounds.height, max(30, ceil(fontLine) + 10))
-    pill.frame = CGRect(
+    let nextFrame = CGRect(
       x: 0,
       y: (bounds.height - visualHeight) / 2,
       width: bounds.width,
       height: visualHeight
     )
-    pill.layer.cornerRadius = visualHeight / 2
-    glass.frame = pill.bounds
-    glass.layer.cornerRadius = visualHeight / 2
-    TiebaGlassContainerView.applySoftShadow(
-      to: pill,
-      cornerRadius: visualHeight / 2,
-      opacity: 0.10,
-      radius: 7,
-      offsetY: 2
-    )
+    pill.frame = nextFrame
+    tintOverlay.frame = pill.bounds
+    let radius = visualHeight / 2
+    tintOverlay.layer.cornerRadius = radius
+    if nextFrame.size != lastPillSize {
+      lastPillSize = nextFrame.size
+      TiebaGlassContainerView.applyTactileSurface(
+        to: pill,
+        cornerRadius: radius,
+        elevation: .pill,
+        traits: traitCollection
+      )
+    }
   }
 }
 

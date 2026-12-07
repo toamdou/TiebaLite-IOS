@@ -21,10 +21,10 @@ import UIKit
 
 enum TiebaEntrance {
   /// 级联上限（旧实现同值常量）：index ≥ 9 一律按 9 计。
-  static let staggerLimit = 10
-  static let duration: CFTimeInterval = 0.22
-  static let stagger: CFTimeInterval = 0.035
-  static let offset: CGFloat = 12
+  static let staggerLimit = 6
+  static let duration: CFTimeInterval = 0.19
+  static let stagger: CFTimeInterval = 0.022
+  static let offset: CGFloat = 8
   /// 动画键（各视图的复用复位按它移除，见文件头）。
   static let animationKey = "tieba.entrance"
 
