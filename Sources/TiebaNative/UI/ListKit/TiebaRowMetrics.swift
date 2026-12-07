@@ -64,6 +64,8 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   /// 与 rows 同量级的行预算；进列表的原始行字典本来就在内存里（发布方持有），
   /// 这里只是让**列表**也能拿到它。
   private let raws = TiebaRowStore<TiebaRowDiff.Entry.Identity, [String: Any]>(maxRows: 512)
+  /// 强类型信息流行源（零 [String: Any] 路径专用，支持换宽度同步补测）。
+  private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedFeedRowInput>(maxRows: 512)
 
   /// 页索引缓存（LRU + 在显页跳过）：四族度量缓存共用 TiebaPageStore。
   /// [精简] 预算 8 → 32 页：索引不含几何、很轻，而旧预算原本是给"整页模型"定的 ——
@@ -111,6 +113,32 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
       ?? TiebaRowDiff.entries(for: rows).map(\.identity)
     let index = measureAndIndex(pageKey: pageKey, raws: rows, width: width, identities: ids)
     pages.publish(index, forKey: PageKey(pageKey: pageKey, width: width))
+  }
+
+  /// 强类型整页后台测量（零 [String: Any] 装箱/拆箱、零字典哈希）。
+  public func prepareTypedFeedRowsBlocking(
+    pageKey: String,
+    inputs: [TiebaTypedFeedRowInput],
+    containerWidth: CGFloat,
+    identities: [TiebaRowDiff.Entry.Identity]? = nil
+  ) {
+    guard !pageKey.isEmpty, !inputs.isEmpty, containerWidth > 0 else { return }
+    let width = TiebaLayout.quantize(containerWidth)
+    let ids = (identities?.count == inputs.count ? identities : nil)
+      ?? TiebaTypedFeedRowInput.identities(for: inputs)
+    let keys = ids.map { TiebaRowCacheKey(identity: $0, width: width) }
+    for (offset, identity) in ids.enumerated() where offset < inputs.count {
+      typedRaws.insert(inputs[offset], forKey: identity)
+    }
+    _ = rows.resolve(Array(inputs.enumerated()), keys: keys) { pair in
+      TiebaFeedRowModel(
+        pageKey: pageKey,
+        index: pair.offset,
+        typed: pair.element,
+        containerWidth: width
+      )
+    }
+    pages.publish(keys, forKey: PageKey(pageKey: pageKey, width: width))
   }
 
   /// 页内行数（按显式宽度取页；未测量/未知 → 0）：**位置行数**（索引在就算），
@@ -179,7 +207,17 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     index: Int,
     containerWidth: CGFloat
   ) -> TiebaFeedRowModel? {
-    TiebaRowSyncRemeasure.ensure(
+    let width = TiebaLayout.quantize(containerWidth)
+    if width > 0 {
+      let key = TiebaRowCacheKey(identity: identity, width: width)
+      if let cached = rows.value(forKey: key) { return cached }
+      if let typed = typedRaws.value(forKey: identity) {
+        let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
+        rows.insert(model, forKey: key)
+        return model
+      }
+    }
+    return TiebaRowSyncRemeasure.ensure(
       identity: identity, pageKey: pageKey, index: index, containerWidth: containerWidth,
       rows: rows, raws: raws
     ) { raw, pageKey, index, width in

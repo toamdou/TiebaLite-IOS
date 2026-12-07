@@ -687,4 +687,127 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.plan = plan
     self.measuredHeight = plan.rowHeight
   }
+
+  init(
+    pageKey: String,
+    index: Int,
+    threadId: String,
+    containerWidth: CGFloat,
+    bodyColumnWidth: CGFloat,
+    fontScale: CGFloat,
+    avatarURL: URL?,
+    avatarInitial: String,
+    displayName: String,
+    timeText: String?,
+    ipText: String?,
+    metaAttributed: NSAttributedString?,
+    titleText: String,
+    titlePrefix: String?,
+    titleBadgeText: String?,
+    abstractText: String,
+    highlightQuery: String,
+    isCollapsible: Bool,
+    showMoreText: String,
+    expanded: Bool,
+    titleLineLimit: Int,
+    abstractLineLimit: Int,
+    media: [TiebaFeedRowMedia],
+    videoPosterURL: URL?,
+    singleMediaHeight: CGFloat?,
+    stripHeight: CGFloat?,
+    mediaIsStrip: Bool,
+    mediaIsGrid: Bool,
+    showsVideoPoster: Bool,
+    showsMedia: Bool,
+    quoteForumText: String?,
+    quoteTitleText: String?,
+    quoteContentText: String?,
+    quoteThreadId: String?,
+    showsForumChip: Bool,
+    isForumIdentity: Bool,
+    forumName: String,
+    forumAvatarURL: URL?,
+    forumChipInitial: String,
+    showsActions: Bool,
+    replyText: String,
+    shareText: String,
+    likeText: String,
+    isLiked: Bool,
+    likeCount: Double,
+    isTopBanner: Bool,
+    bannerText: String,
+    menuOptions: [String],
+    showsImageContextMenu: Bool,
+    showsCardContextMenu: Bool,
+    geometry: TiebaFeedRowLayout.Geometry,
+    blocks: TiebaFeedRowBlocks,
+    plan: TiebaFeedRowLayoutPlan,
+    titleAttributed: NSAttributedString?,
+    abstractAttributed: NSAttributedString?,
+    quoteForumAttributed: NSAttributedString?,
+    quoteTitleAttributed: NSAttributedString?,
+    quoteContentAttributed: NSAttributedString?,
+    bannerAttributed: NSAttributedString?
+  ) {
+    self.pageKey = pageKey
+    self.index = index
+    self.threadId = threadId
+    self.containerWidth = containerWidth
+    self.bodyColumnWidth = bodyColumnWidth
+    self.fontScale = fontScale
+    self.measuredHeight = plan.rowHeight
+    self.avatarURL = avatarURL
+    self.avatarInitial = avatarInitial
+    self.displayName = displayName
+    self.timeText = timeText
+    self.ipText = ipText
+    self.metaAttributed = metaAttributed
+    self.titleText = titleText
+    self.titlePrefix = titlePrefix
+    self.titleBadgeText = titleBadgeText
+    self.abstractText = abstractText
+    self.highlightQuery = highlightQuery
+    self.isCollapsible = isCollapsible
+    self.showMoreText = showMoreText
+    self.expanded = expanded
+    self.titleLineLimit = titleLineLimit
+    self.abstractLineLimit = abstractLineLimit
+    self.media = media
+    self.videoPosterURL = videoPosterURL
+    self.singleMediaHeight = singleMediaHeight
+    self.stripHeight = stripHeight
+    self.mediaIsStrip = mediaIsStrip
+    self.mediaIsGrid = mediaIsGrid
+    self.showsVideoPoster = showsVideoPoster
+    self.showsMedia = showsMedia
+    self.quoteForumText = quoteForumText
+    self.quoteTitleText = quoteTitleText
+    self.quoteContentText = quoteContentText
+    self.quoteThreadId = quoteThreadId
+    self.showsForumChip = showsForumChip
+    self.isForumIdentity = isForumIdentity
+    self.forumName = forumName
+    self.forumAvatarURL = forumAvatarURL
+    self.forumChipInitial = forumChipInitial
+    self.showsActions = showsActions
+    self.replyText = replyText
+    self.shareText = shareText
+    self.likeText = likeText
+    self.isLiked = isLiked
+    self.likeCount = likeCount
+    self.isTopBanner = isTopBanner
+    self.bannerText = bannerText
+    self.menuOptions = menuOptions
+    self.showsImageContextMenu = showsImageContextMenu
+    self.showsCardContextMenu = showsCardContextMenu
+    self.geometry = geometry
+    self.blocks = blocks
+    self.plan = plan
+    self.titleAttributed = titleAttributed
+    self.abstractAttributed = abstractAttributed
+    self.quoteForumAttributed = quoteForumAttributed
+    self.quoteTitleAttributed = quoteTitleAttributed
+    self.quoteContentAttributed = quoteContentAttributed
+    self.bannerAttributed = bannerAttributed
+  }
 }

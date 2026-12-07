@@ -42,8 +42,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var topAnchorGeneration = 0
   weak var observedListScrollView: UIScrollView?
 
-  /// FeedItem 形状（{type, threadInfo}），index 与列表行一一对应。
-  var items: [[String: Any]] = []
+  /// 强类型信息流条目（零 [String: Any] 字典装箱），index 与列表行一一对应。
+  var items: [TiebaTypedFeedItem] = []
   var expandedIds: Set<String> = []
   var likeMirror: [String: Bool] = [:]
   var pageTag = ""
