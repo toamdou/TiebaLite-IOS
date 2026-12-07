@@ -112,6 +112,8 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
     levelLabel.adjustsFontForContentSizeCategory = true
     checkIcon.contentMode = .center
+    checkIcon.image = TiebaSymbols.image("checkmark", pointSize: 10, weight: .semibold)
+    checkIcon.tintColor = .systemGreen
     let textColumn = UIStackView(arrangedSubviews: [nameLabel, metaLabel])
     textColumn.axis = .vertical
     textColumn.spacing = 2
@@ -174,10 +176,18 @@ final class TiebaHomeForumCell: UICollectionViewCell {
       height: thickness
     )
     if TiebaListAppearance.isFlat == false {
-      card.layer.borderColor = UIColor.separator
-        .withAlphaComponent(0.45)
-        .resolvedColor(with: traitCollection)
-        .cgColor
+      let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
+      TiebaGlassContainerView.applyTactileSurface(
+        to: card,
+        cornerRadius: radius,
+        elevation: .card,
+        traits: traitCollection
+      )
+    } else {
+      card.layer.borderWidth = 0
+      card.layer.borderColor = nil
+      card.layer.shadowOpacity = 0
+      card.layer.shadowPath = nil
     }
   }
 
@@ -187,64 +197,59 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   /// - Parameter showsHairline: 扁平档 + 单列时才画行底发际线（双列由 4pt 网格间距
   ///   分隔，画半宽线反而像断线）。
   func configure(forum: TiebaForumInfo, showsHairline: Bool) {
+    let flat = TiebaListAppearance.isFlat
+    if card.isOpaque != flat { card.isOpaque = flat }
     card.backgroundColor = TiebaListAppearance.rowSurface(card: .systemBackground)
-    card.layer.cornerRadius = TiebaListAppearance.surfaceRadius(20)
-    // 不再在 configure 里把 borderWidth 归零：卡片档的 1px 分隔线由 layoutSubviews 统一画，
-    // 改前这里覆盖掉它 ⇒ 每行成了孤立白药丸。
+    let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
+    if card.layer.cornerRadius != radius { card.layer.cornerRadius = radius }
     rowHairline.backgroundColor = .separator
     rowHairline.isHidden = !showsHairline
-    let tint = TiebaChromeTheme.current.tint
     avatar.configure(
       url: TiebaSimpleRowParser.avatarURL(forum.avatar)?.absoluteString ?? "",
       initial: forum.displayName.isEmpty ? "吧" : String(forum.displayName.prefix(1))
     )
     let accessibilityLayout = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-    nameLabel.numberOfLines = accessibilityLayout ? 2 : 1
+    let lines = accessibilityLayout ? 2 : 1
+    if nameLabel.numberOfLines != lines { nameLabel.numberOfLines = lines }
     nameLabel.text = "\(forum.displayName)吧"
-    metaLabel.text = forum.memberCount > 0 ? "\(TiebaForumFormat.count(forum.memberCount)) 关注" : nil
-    metaLabel.isHidden = forum.memberCount <= 0
-    textToChip?.isActive = accessibilityLayout == false
-    textToEdge?.isActive = accessibilityLayout
+    let memberText = forum.memberCount > 0 ? TiebaForumFormat.count(forum.memberCount) : nil
+    metaLabel.text = memberText.map { "\($0) 关注" }
+    metaLabel.isHidden = memberText == nil
+    let wantChip = !accessibilityLayout
+    if textToChip?.isActive != wantChip { textToChip?.isActive = wantChip }
+    if textToEdge?.isActive != accessibilityLayout { textToEdge?.isActive = accessibilityLayout }
     levelLabel.text = forum.levelId > 0 ? "Lv.\(forum.levelId)" : nil
-    // D2-6：单屏一种强调色 —— 等级数字不再一人一色（8 色彩虹的来源），统一次级前景；
-    // 已签只在数字旁给 10pt 柔和绿勾。
     levelLabel.textColor = TiebaHomeAccessibleColor.secondaryText
-    checkIcon.image = UIImage(
-      systemName: "checkmark",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
-    )
-    checkIcon.tintColor = .systemGreen
     checkIcon.isHidden = !forum.isSign
     chip.isHidden = accessibilityLayout || (forum.levelId <= 0 && forum.isSign == false)
     chip.backgroundColor = UIColor.tertiarySystemFill.withAlphaComponent(0.72)
-    var spoken: [String] = ["\(forum.displayName)吧"]
-    if forum.memberCount > 0 {
-      spoken.append("\(TiebaForumFormat.count(forum.memberCount))关注")
+    if UIAccessibility.isVoiceOverRunning {
+      var spoken: [String] = ["\(forum.displayName)吧"]
+      if let memberText { spoken.append("\(memberText)关注") }
+      if forum.levelId > 0 { spoken.append("等级\(forum.levelId)") }
+      if forum.isSign { spoken.append("已签到") }
+      accessibilityLabel = spoken.joined(separator: "，")
+      accessibilityHint = "打开贴吧"
+    } else {
+      accessibilityLabel = nil
+      accessibilityHint = nil
     }
-    if forum.levelId > 0 { spoken.append("等级\(forum.levelId)") }
-    if forum.isSign { spoken.append("已签到") }
-    accessibilityLabel = spoken.joined(separator: "，")
-    accessibilityHint = "打开贴吧"
   }
 
   override var isHighlighted: Bool {
     didSet {
+      guard oldValue != isHighlighted else { return }
       let apply = {
-        self.card.alpha = self.isHighlighted ? 0.82 : 1
+        self.card.alpha = self.isHighlighted ? 0.86 : 1
         self.card.transform = self.isHighlighted
-          ? CGAffineTransform(scaleX: 0.985, y: 0.985)
+          ? CGAffineTransform(scaleX: 0.975, y: 0.975)
           : .identity
       }
-      guard UIAccessibility.isReduceMotionEnabled == false else {
+      guard TiebaMotionWiring.isPressFeedbackAnimated else {
         apply()
         return
       }
-      TiebaAnimation.animate(
-        curve: .easeOut,
-        duration: TiebaAnimationDuration.microFeedback,
-        options: [.beginFromCurrentState, .allowUserInteraction],
-        animations: apply
-      )
+      TiebaMotionSpec.snappy(apply)
     }
   }
 
@@ -536,13 +541,24 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private var lastExpandedState: Bool?
+  private var lastForumSignature: [String] = []
+  private static let chevronUpIcon = UIImage(systemName: "chevron.up")
+  private static let chevronDownIcon = UIImage(systemName: "chevron.down")
+
   func configure(recentForums: [TiebaHomeViewController.RecentForum], expanded: Bool) {
     pillsScroll.isHidden = expanded == false
-    var toggle = toggleButton.configuration ?? .plain()
-    toggle.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
-    toggle.title = expanded ? "收起" : "展开"
-    toggleButton.configuration = toggle
-    toggleButton.accessibilityLabel = expanded ? "收起最近访问" : "展开最近访问"
+    if lastExpandedState != expanded {
+      lastExpandedState = expanded
+      var toggle = toggleButton.configuration ?? .plain()
+      toggle.image = expanded ? Self.chevronUpIcon : Self.chevronDownIcon
+      toggle.title = expanded ? "收起" : "展开"
+      toggleButton.configuration = toggle
+      toggleButton.accessibilityLabel = expanded ? "收起最近访问" : "展开最近访问"
+    }
+    let signature = recentForums.map { "\($0.forumName)|\($0.avatar)" }
+    guard signature != lastForumSignature else { return }
+    lastForumSignature = signature
     pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
     pillHeightConstraints.removeAll()
     let pillHeight = Self.pillRowHeight()

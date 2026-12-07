@@ -45,6 +45,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   // 吧名片（头像 + 标题列 + 关注/签到按钮行 = 与用户主页共用的行几何）
   private let root = UIStackView()
   private let card = UIView()
+  /// 吧头顶部极克制漫射氛围光（单层静态 CAGradientLayer，零实时模糊耗电）。
+  private let ambientGlowLayer = CAGradientLayer()
   private let cardStack = UIStackView()
   private let headerRow = TiebaAvatarHeaderRow(
     avatarSize: TiebaForumHeaderMetrics.avatarSize,
@@ -170,6 +172,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     card.layer.shadowOpacity = 0
     card.layer.shadowRadius = 0
     card.layer.shadowOffset = .zero
+    ambientGlowLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+    ambientGlowLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+    card.layer.insertSublayer(ambientGlowLayer, at: 0)
     cardStack.axis = .vertical
     cardStack.spacing = 0
     cardStack.translatesAutoresizingMaskIntoConstraints = false
@@ -258,10 +263,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     cardStack.setCustomSpacing(6, after: headerRow)
     cardStack.setCustomSpacing(8, after: axActionStack)
 
-    // 等级进度：有升级阈值画进度条，否则一行"经验 N"（旧页同判据）
-    levelTrack.layer.cornerRadius = 3
-    levelTrack.clipsToBounds = true
-    levelFill.layer.cornerRadius = 3
+    // 等级进度：4pt 极简胶囊条（圆角 2pt，levelFill 严格在轨道内不再开容器离屏裁切）。
+    levelTrack.layer.cornerRadius = 2.5
+    levelTrack.layer.cornerCurve = .continuous
+    levelTrack.clipsToBounds = false
+    levelFill.layer.cornerRadius = 2.5
+    levelFill.layer.cornerCurve = .continuous
     // 等宽数字：先走 TiebaSimpleText（应用内界面字号×Dynamic Type），再换 tabular。
     levelLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 11, weight: .semibold))
     levelLabel.adjustsFontForContentSizeCategory = true
@@ -270,8 +277,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     levelFill.translatesAutoresizingMaskIntoConstraints = false
     levelTrack.addSubview(levelFill)
     NSLayoutConstraint.activate([
-      levelTrack.heightAnchor.constraint(equalToConstant: 6),
-      levelFill.heightAnchor.constraint(equalToConstant: 6),
+      levelTrack.heightAnchor.constraint(equalToConstant: 5),
+      levelFill.heightAnchor.constraint(equalToConstant: 5),
       levelFill.leadingAnchor.constraint(equalTo: levelTrack.leadingAnchor),
       levelFill.topAnchor.constraint(equalTo: levelTrack.topAnchor),
     ])
@@ -402,10 +409,18 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   private func configureCapsuleButton(_ button: UIButton, style: CapsuleStyle) {
     var config: UIButton.Configuration
-    switch style {
-    case .prominent: config = .filled()
-    case .tinted: config = .tinted()
-    case .quiet: config = .gray()
+    if #available(iOS 26.0, *) {
+      switch style {
+      case .prominent: config = .prominentGlass()
+      case .tinted: config = .glass()
+      case .quiet: config = .glass()
+      }
+    } else {
+      switch style {
+      case .prominent: config = .filled()
+      case .tinted: config = .tinted()
+      case .quiet: config = .gray()
+      }
     }
     config.cornerStyle = .capsule
     // 视觉高 30：文字行高约 18 + 上下 5 → 28~30；命中区由子类外扩到 44。
@@ -446,6 +461,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     card.layer.shadowOpacity = 0
     card.layer.shadowRadius = 0
     card.layer.shadowOffset = .zero
+    let glowAlpha: CGFloat = traitCollection.userInterfaceStyle == .dark ? 0.09 : 0.055
+    ambientGlowLayer.colors = [
+      palette.base.primary.withAlphaComponent(glowAlpha).cgColor,
+      palette.base.primary.withAlphaComponent(0.0).cgColor,
+    ]
+    ambientGlowLayer.frame = CGRect(x: 0, y: 0, width: max(card.bounds.width, bounds.width), height: 96)
     hairline.backgroundColor = palette.base.separator
     let forumName = TiebaSimpleRowParser.nonEmpty(cardSpec["name"])
       ?? TiebaSimpleRowParser.string(spec["forumName"])

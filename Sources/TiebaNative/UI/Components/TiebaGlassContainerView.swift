@@ -185,6 +185,97 @@ extension TiebaGlassContainerView {
     return view
   }
 
+  /// iOS 27 白底立体层级：以高质感不透明白底 + 0.5pt 极细高光边 + shadowPath 烘焙阴影替代高耗电实时模糊。
+  enum TactileElevation {
+    /// 列表卡片（柔和抬升，保持高信息密度不喧宾夺主）
+    case card
+    /// 顶部/底部悬浮胶囊栏（清晰层次阴影，零 120Hz Metal 背景重采样）
+    case floatingBar
+    /// 选中态滑块/药丸（紧致接触阴影）
+    case pill
+  }
+
+  static func tactileSurfaceColor(
+    for elevation: TactileElevation,
+    traits: UITraitCollection
+  ) -> UIColor {
+    let isDark = traits.userInterfaceStyle == .dark
+    let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+    switch elevation {
+    case .card:
+      return isDark ? UIColor(white: 0.11, alpha: 1) : .white
+    case .floatingBar:
+      // iOS 27 瓷白微玻璃悬浮感：浅色 92% 透光瓷白 / 深色 90% 抬升炭黑，既有玻璃通透呼吸感又避免 120Hz 实时模糊耗电。
+      let alpha: CGFloat = reduceTransparency ? 1.0 : (isDark ? 0.90 : 0.92)
+      return isDark
+        ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: alpha)
+        : UIColor(white: 1.0, alpha: alpha)
+    case .pill:
+      return isDark ? UIColor(red: 0.20, green: 0.205, blue: 0.235, alpha: 1) : .white
+    }
+  }
+
+  /// 静态顶部渐隐面纱：在无实时模糊前提下让滚动内容柔和溶入悬浮分段/板块栏下方（纯单层 CAGradientLayer，零 GPU 模糊成本）。
+  static func configureTopFadeGradient(
+    _ layer: CAGradientLayer,
+    traits: UITraitCollection
+  ) {
+    let base = TiebaListAppearance.pageBackground.resolvedColor(with: traits)
+    layer.colors = [
+      base.withAlphaComponent(0.96).cgColor,
+      base.withAlphaComponent(0.82).cgColor,
+      base.withAlphaComponent(0.0).cgColor,
+    ]
+    layer.locations = [0.0, 0.58, 1.0]
+    layer.startPoint = CGPoint(x: 0.5, y: 0.0)
+    layer.endPoint = CGPoint(x: 0.5, y: 1.0)
+  }
+
+  /// 一键装配 iOS 27 瓷白微玻璃+立体阴影表面（仅在 bounds 有效时烘焙 shadowPath，零离屏阴影光栅化）。
+  static func applyTactileSurface(
+    to view: UIView,
+    cornerRadius: CGFloat,
+    elevation: TactileElevation,
+    traits: UITraitCollection
+  ) {
+    let isDark = traits.userInterfaceStyle == .dark
+    let scale = max(traits.displayScale, 1)
+    view.backgroundColor = tactileSurfaceColor(for: elevation, traits: traits)
+    view.layer.cornerRadius = cornerRadius
+    view.layer.cornerCurve = .continuous
+    view.layer.borderWidth = 1 / scale
+    view.layer.borderColor = (
+      isDark
+        ? UIColor.white.withAlphaComponent(elevation == .pill ? 0.16 : 0.12)
+        : UIColor.black.withAlphaComponent(elevation == .card ? 0.05 : 0.065)
+    ).cgColor
+
+    let opacity: Float
+    let radius: CGFloat
+    let offsetY: CGFloat
+    switch elevation {
+    case .card:
+      opacity = isDark ? 0.28 : 0.055
+      radius = isDark ? 12 : 10
+      offsetY = isDark ? 4 : 3
+    case .floatingBar:
+      opacity = isDark ? 0.38 : 0.11
+      radius = isDark ? 20 : 16
+      offsetY = isDark ? 7 : 5
+    case .pill:
+      opacity = isDark ? 0.24 : 0.09
+      radius = isDark ? 8 : 6
+      offsetY = 2
+    }
+    applySoftShadow(
+      to: view,
+      cornerRadius: cornerRadius,
+      opacity: opacity,
+      radius: radius,
+      offsetY: offsetY
+    )
+  }
+
   /// 浮层柔和阴影：不裁剪宿主（裁剪会把阴影切掉），只在尺寸变化时更新 path。
   static func applySoftShadow(
     to view: UIView,
@@ -198,9 +289,14 @@ extension TiebaGlassContainerView {
     view.layer.shadowOpacity = opacity
     view.layer.shadowRadius = radius
     view.layer.shadowOffset = CGSize(width: 0, height: offsetY)
+    guard view.bounds.width > 1, view.bounds.height > 1 else {
+      view.layer.shadowPath = nil
+      return
+    }
     view.layer.shadowPath = UIBezierPath(
       roundedRect: view.bounds,
       cornerRadius: cornerRadius
     ).cgPath
   }
 }
+

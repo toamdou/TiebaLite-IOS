@@ -229,15 +229,15 @@ nonisolated enum TiebaFeedRowLayout {
     init(fontScale: CGFloat) {
       // 字阶（style.txt 信息流）：昵称 13.5 medium、标题 16 semibold/22、摘要 14.5/20、
       // 作者 13.5、元信息 12 等宽数字。原 17/15 的排版在通栏密度下太松。
-      displayName = Self.scaled(size: 14.5, weight: .medium, style: .subheadline, scale: fontScale)
+      displayName = Self.scaled(size: 13.5, weight: .medium, style: .subheadline, scale: fontScale)
       handle = Self.scaled(size: 12, weight: .regular, style: .footnote, scale: fontScale)
       // 时间 / 吧名 / IP / 计数：等宽数字，滚动时数字宽度恒定不抖。
       time = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
       ip = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
       // 用户反馈（2026-12-04）「动态页标题和正文太小」：标题 16→17、摘要 14.5→15.5、
       // 昵称 13.5→14.5，仍保持信息流密度（一行标题 + 两行摘要）。
-      title = Self.scaled(size: 17, weight: .semibold, style: .headline, scale: fontScale)
-      abstract = Self.scaled(size: 15.5, weight: .regular, style: .subheadline, scale: fontScale)
+      title = Self.scaled(size: 16.5, weight: .semibold, style: .headline, scale: fontScale)
+      abstract = Self.scaled(size: 14.5, weight: .regular, style: .subheadline, scale: fontScale)
       showMore = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
       quoteForum = Self.scaled(size: 12, weight: .semibold, style: .footnote, scale: fontScale)
       quoteTitle = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
@@ -285,8 +285,8 @@ nonisolated enum TiebaFeedRowLayout {
 
     init(fontScale: CGFloat) {
       subhead = Self.scaled(18, style: .subheadline, scale: fontScale)
-      title = Self.scaled(22, style: .headline, scale: fontScale)
-      abstract = Self.scaled(20, style: .subheadline, scale: fontScale)
+      title = Self.scaled(22.5, style: .headline, scale: fontScale)
+      abstract = Self.scaled(20.5, style: .subheadline, scale: fontScale)
       quoteForum = Self.scaled(17, style: .footnote, scale: fontScale)
       quoteTitle = Self.scaled(20, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(20, style: .subheadline, scale: fontScale)

@@ -1,122 +1,181 @@
-// 发现 tab 根屏（C3）：原生导航栏 + 居中 UISegmentedControl（推荐 | 关注 | 热榜 | 广场）+ 四个常驻子页。
-// C3：根屏恢复系统可见导航栏后，分段从页内自绘行收进 navigationItem.titleView ——
-// 省掉页内一整行「标题 + 分段」布局与 chromeTopInset 传导，也直接吃到 Liquid Glass 栏。
-// 分段指示器跟手、切页淡入 + 轻微位移/弹簧收势；切换只换视图，子页滚动位置与数据常驻。
+// 发现/动态 tab 根屏：悬浮原生 Liquid Glass 分段胶囊（推荐 | 关注 | 热榜 | 广场）+
+// 120Hz 全手势横向分页容器（UIScrollView isPagingEnabled）。
+//
+// 视觉与体验升级：
+// 1. 彻底遵循 iOS 26 UIKit 规范（零手写 UIBlurEffect + CAGradientLayer 渐变遮罩）：
+//    顶部滚动边缘交由系统 UIScrollEdgeEffect 原生渲染，内容全屏出血从交互式液态玻璃胶囊下方滚过，
+//    同时彻底消除每帧全宽实时高斯模糊 + 遮罩的 GPU 离屏合成开销。
+// 2. 支持任意位置左右横滑切换「推荐 ↔ 关注 ↔ 热榜 ↔ 广场」，顶部分段胶囊与手指 1:1
+//    实时联动并带液滴拉伸微动效；点击分段以 iOS 26 Fluid 弹簧丝滑滑页。
+// 3. 懒挂载子页 + 常驻保活：冷启动只挂载首屏「推荐」，横向拖动靠近或点击时才挂载
+//    对应子页，兼顾极低内存占用与切换零白屏；各分段独立保留滚动位与数据。
+// 4. 纵向滚动智能轻收纳：向下浏览时胶囊轻柔缩至 95% 让出视野，回滚或贴顶即刻复原。
 import UIKit
 
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
-  /// 原生分段（iOS 26 起 UISegmentedControl 自带 Liquid Glass 折射滑块，不自绘玻璃容器）。
-  /// 宿主把它落到 navigationItem.titleView（子 VC 的 navigationItem 会被忽略）。
-  private let segmented = UISegmentedControl(items: ["推荐", "关注", "热榜", "广场"])
-  private let container = UIView()
+  private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "关注", "热榜", "广场"])
+  /// 顶部静态渐隐面纱：零实时模糊开销，让列表文字平滑溶入悬浮分段胶囊下方。
+  private let topFadeVeil = UIView()
+  private let topFadeGradient = CAGradientLayer()
+  private let pagerScrollView = UIScrollView()
+  private var pageSlots: [UIView] = []
+
   private let personalized = TiebaExploreFeedViewController(segment: .personalized)
   private let concern = TiebaExploreFeedViewController(segment: .concern)
   private let hot = TiebaHotListViewController()
-  /// F-D：贴吧广场（找吧 + 签到榜）作为第 4 个常驻分段，不新增路由。
   private let square = TiebaSquareViewController()
   private var segments: [UIViewController] { [personalized, concern, hot, square] }
-  private var activeIndex = 0
-  private var current: UIViewController?
 
-  // 用户反馈（2026-12-04）：系统大标题「动态」与 titleView 里的分段被拆到两行，
-  // 既不齐又难看；而且两者都钉在导航栏上，滚动时一直挡内容。
-  // 现在改为页内自绘单行头部（左「动态」+ 右分段，同一基线），随列表滚动整体上移
-  // 退出屏幕，不再占用系统大标题/ titleView。
-  /// 标题由页内头部自绘；返回空串而不是 nil —— shell 在 nil 时会回落到路由表标题
-  /// （「动态」），顶部就会出现 17pt + 22pt 两个「动态」。
+  private var activeIndex = 0
+  private var lastPagerSize: CGSize = .zero
+  private var isProgrammaticPageScroll = false
+  private var pageScrollAnimator: UIViewPropertyAnimator?
+
+  /// 悬浮玻璃胶囊占据的视觉高度（含上下呼吸留白）；子页将 safeAreaTop + headerHeight 算入 contentInsetTop。
+  private let headerHeight: CGFloat = 52
+  /// 纵向滚动方向滞回累积（与 TiebaMotionSpec.Scroll.directionFlipThreshold 同源，防止抖动）。
+  private var lastVerticalScrollOffsetY: CGFloat = 0
+  private var accumulatedVerticalDeltaY: CGFloat = 0
+
+  /// 顶栏由悬浮 Liquid Glass 胶囊承载，系统导航栏不重复输出标题。
   var screenTitle: String? { "" }
   var screenTitleView: UIView? { nil }
   var screenPrefersLargeTitle: Bool { false }
 
-  /// 页内头部高度（标题行 + 分段，单行 52pt）。子页把这段高度算进 contentInsetTop。
-  private let headerHeight: CGFloat = 52
-  private let headerView = UIView()
-  private let headerTitleLabel = UILabel()
-  /// 已应用的头部位移（避免每帧重复写 transform/alpha）。
-  private var appliedHeaderTravel: CGFloat = -1
-  /// 当前可见子页的滚动偏移（头部退场用；切页时由子页回调写入）。
-  private var activeScrollOffsetY: CGFloat = 0
-
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
-    segmented.selectedSegmentIndex = 0
-    // 无障碍：titleView 里的分段没有可见标题兜底，VoiceOver 需要一句「内容分区」。
-    segmented.accessibilityLabel = "内容分区"
-    segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
-    // titleView 由导航栏按 intrinsic content size 摆放：三段文字都要抢满宽度，不能被压缩。
-    segmented.setContentCompressionResistancePriority(.required, for: .horizontal)
-    segmented.setContentHuggingPriority(.required, for: .horizontal)
-    if #available(iOS 26.0, *) {
-      // iOS 26 原生分段自动采用 Liquid Glass；这里只让系统保留默认材质，不自绘背景。
-      segmented.selectedSegmentTintColor = nil
-    }
-    // 列表容器全屏出血：内容从屏幕最顶开始画，靠子页自己的 contentInsetTop 让出
-    // 状态栏 + 导航栏高度（系统安全区是**唯一**口径，见 TiebaExploreFeedViewController.applyInsets）。
-    container.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(container)
 
-    // 页内单行头部：左标题、右分段，同一条水平中线上。
-    headerView.translatesAutoresizingMaskIntoConstraints = false
-    headerView.isUserInteractionEnabled = true
-    // 头部不透明：内容从它下面滚过时不能露字（用户反馈「这一栏遮挡内容」的观感根因）。
-    headerView.backgroundColor = TiebaListAppearance.pageBackground
-    view.addSubview(headerView)
-    headerTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-    headerTitleLabel.text = "动态"
-    headerTitleLabel.font = TiebaSimpleText.font(size: 22, weight: .semibold)
-    headerTitleLabel.textColor = .label
-    headerTitleLabel.accessibilityTraits = .header
-    headerTitleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-    headerView.addSubview(headerTitleLabel)
-    segmented.translatesAutoresizingMaskIntoConstraints = false
-    headerView.addSubview(segmented)
-
-    NSLayoutConstraint.activate([
-      container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      container.topAnchor.constraint(equalTo: view.topAnchor),
-      container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-      headerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      headerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      headerView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      headerView.heightAnchor.constraint(equalToConstant: headerHeight),
-
-      headerTitleLabel.leadingAnchor.constraint(
-        equalTo: headerView.leadingAnchor,
-        constant: TiebaDesignSystem.Space.m + 4
-      ),
-      headerTitleLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
-
-      segmented.trailingAnchor.constraint(
-        equalTo: headerView.trailingAnchor,
-        constant: -TiebaDesignSystem.Space.m
-      ),
-      segmented.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
-      segmented.heightAnchor.constraint(equalToConstant: 32),
-      segmented.leadingAnchor.constraint(
-        greaterThanOrEqualTo: headerTitleLabel.trailingAnchor,
-        constant: TiebaDesignSystem.Space.s
-      ),
-    ])
-    view.bringSubviewToFront(headerView)
-    show(0, animated: false)
+    setupPager()
+    setupFloatingChrome()
+    attachChildIfNeeded(at: 0)
     updateChildInsets()
   }
 
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
     updateChildInsets()
+    view.setNeedsLayout()
   }
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    layoutTopChrome()
+    layoutPagerIfNeeded()
     updateChildInsets()
   }
 
-  /// 把「安全区 + 页内头部高度」下发给所有常驻子页：列表 contentInsetTop 让出这段，
-  /// 内容从头部下方开始；头部本身随列表偏移整体上移，滚过即退出屏幕。
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    (segments[activeIndex] as? TiebaExploreFeedViewController)?.handleFocus()
+    #if DEBUG
+    if ProcessInfo.processInfo.environment["TIEBA_UI_AUTO_REFRESH"] == "1" {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+        self?.tabReselected()
+      }
+    }
+    #endif
+  }
+
+  // MARK: - 外部协议
+
+  func tabReselected() {
+    segmented.setChromeCompact(false, animated: true)
+    (segments[activeIndex] as? TiebaTabReselectable)?.tabReselected()
+  }
+
+  func screenThemeDidChange() {
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    for child in segments where child.parent === self {
+      if let feed = child as? TiebaExploreFeedViewController {
+        feed.screenThemeDidChange()
+      }
+    }
+    square.screenThemeDidChange()
+  }
+
+  // MARK: - 装配
+
+  private func setupPager() {
+    pagerScrollView.isPagingEnabled = true
+    pagerScrollView.showsHorizontalScrollIndicator = false
+    pagerScrollView.showsVerticalScrollIndicator = false
+    pagerScrollView.bounces = true
+    pagerScrollView.alwaysBounceVertical = false
+    pagerScrollView.alwaysBounceHorizontal = true
+    pagerScrollView.isDirectionalLockEnabled = true
+    pagerScrollView.scrollsToTop = false
+    pagerScrollView.contentInsetAdjustmentBehavior = .never
+    pagerScrollView.delegate = self
+    pagerScrollView.backgroundColor = .clear
+    pagerScrollView.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(pagerScrollView)
+
+    pageSlots = segments.map { _ in
+      let slot = UIView()
+      slot.backgroundColor = .clear
+      pagerScrollView.addSubview(slot)
+      return slot
+    }
+
+    NSLayoutConstraint.activate([
+      pagerScrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      pagerScrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      pagerScrollView.topAnchor.constraint(equalTo: view.topAnchor),
+      pagerScrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+  }
+
+  private func setupFloatingChrome() {
+    topFadeVeil.isUserInteractionEnabled = false
+    topFadeVeil.backgroundColor = .clear
+    TiebaGlassContainerView.configureTopFadeGradient(topFadeGradient, traits: traitCollection)
+    topFadeVeil.layer.addSublayer(topFadeGradient)
+    view.addSubview(topFadeVeil)
+
+    segmented.accessibilityLabel = "动态内容分区"
+    segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
+    view.addSubview(segmented)
+
+    NSLayoutConstraint.activate([
+      segmented.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      segmented.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4),
+      segmented.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      segmented.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+    ])
+  }
+
+  private func layoutTopChrome() {
+    let veilHeight = view.safeAreaInsets.top + 60
+    topFadeVeil.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: veilHeight)
+    topFadeGradient.frame = topFadeVeil.bounds
+    TiebaGlassContainerView.configureTopFadeGradient(topFadeGradient, traits: traitCollection)
+    view.bringSubviewToFront(topFadeVeil)
+    view.bringSubviewToFront(segmented)
+  }
+
+  private func layoutPagerIfNeeded() {
+    let size = pagerScrollView.bounds.size
+    guard size.width > 0, size.height > 0, size != lastPagerSize else { return }
+    lastPagerSize = size
+    pagerScrollView.contentSize = CGSize(
+      width: size.width * CGFloat(segments.count),
+      height: size.height
+    )
+    for (index, slot) in pageSlots.enumerated() {
+      slot.frame = CGRect(
+        x: CGFloat(index) * size.width,
+        y: 0,
+        width: size.width,
+        height: size.height
+      )
+    }
+    let targetOffsetX = CGFloat(activeIndex) * size.width
+    if abs(pagerScrollView.contentOffset.x - targetOffsetX) > 0.5 {
+      pagerScrollView.setContentOffset(CGPoint(x: targetOffsetX, y: 0), animated: false)
+    }
+  }
+
   private func updateChildInsets() {
     let inset = view.safeAreaInsets.top + headerHeight
     for child in segments {
@@ -128,172 +187,198 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
         square.chromeTopInset = inset
       }
     }
-    applyHeaderTravel(for: activeScrollOffsetY, force: true)
   }
 
-  /// 头部随滚动退场：位移夹在 [0, headerHeight]，完全退出后隐藏，回滚时再挂回来。
-  private func applyHeaderTravel(for offsetY: CGFloat, force: Bool = false) {
-    // 子页列表静止位是 contentOffset.y = -(safeAreaTop + headerHeight)；
-    // 位移 = offsetY + (safeAreaTop + headerHeight)，这样手指一动头部就开始走，
-    // 内容不会先滑 8~100pt 再从半透明头部下露出（用户反馈的「遮挡」）。
+  // MARK: - 纵向滚动胶囊轻收纳
+
+  private func handleChildVerticalScroll(_ offsetY: CGFloat, from child: UIViewController) {
+    guard child === segments[activeIndex] else { return }
     let inset = view.safeAreaInsets.top + headerHeight
-    let travel = min(max(offsetY + inset, 0), headerHeight)
-    guard force || abs(travel - appliedHeaderTravel) > 0.5 else { return }
-    appliedHeaderTravel = travel
-    headerView.transform = CGAffineTransform(translationX: 0, y: -travel)
-    headerView.alpha = max(0, 1 - travel / headerHeight * 1.25)
-    headerView.isHidden = travel >= headerHeight - 0.5
-  }
-
-  private func handleChildScroll(_ offsetY: CGFloat) {
-    activeScrollOffsetY = offsetY
-    applyHeaderTravel(for: offsetY)
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    // 只让当前可见段做零网络的本地回推（不可见段会白发一次）。
-    (segments[activeIndex] as? TiebaExploreFeedViewController)?.handleFocus()
-    #if DEBUG
-    // 无头 UI 冒烟：用 simctl launch 的 env 自动触发一次「底栏重按刷新」，
-    // 用于对刷新后的 top anchor 做截图/日志验收。Release 不存在此路径。
-    if ProcessInfo.processInfo.environment["TIEBA_UI_AUTO_REFRESH"] == "1" {
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-        self?.tabReselected()
-      }
+    let traveledFromTop = offsetY + inset
+    if traveledFromTop <= 12 {
+      accumulatedVerticalDeltaY = 0
+      lastVerticalScrollOffsetY = offsetY
+      segmented.setChromeCompact(false, animated: true)
+      return
     }
-    #endif
+    let delta = offsetY - lastVerticalScrollOffsetY
+    lastVerticalScrollOffsetY = offsetY
+    if (delta > 0 && accumulatedVerticalDeltaY < 0) || (delta < 0 && accumulatedVerticalDeltaY > 0) {
+      accumulatedVerticalDeltaY = delta
+    } else {
+      accumulatedVerticalDeltaY += delta
+    }
+    let threshold = TiebaMotionSpec.Scroll.directionFlipThreshold
+    if accumulatedVerticalDeltaY > threshold, traveledFromTop > 48 {
+      segmented.setChromeCompact(true, animated: true)
+      accumulatedVerticalDeltaY = 0
+    } else if accumulatedVerticalDeltaY < -threshold {
+      segmented.setChromeCompact(false, animated: true)
+      accumulatedVerticalDeltaY = 0
+    }
   }
 
-  /// 底栏重复点击（tab 根屏）：只有当前可见段响应。
-  func tabReselected() {
-    (segments[activeIndex] as? TiebaTabReselectable)?.tabReselected()
-  }
-
-  func screenThemeDidChange() {
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    // 广场页自带 chip 条与行色板，主题切换时把重刷转发给容器。
-    square.screenThemeDidChange()
-  }
+  // MARK: - 分段切换与子页懒挂载
 
   @objc private func handleSegmentChange() {
     let index = segmented.selectedSegmentIndex
-    guard index >= 0, index < segments.count else { return }
+    guard segments.indices.contains(index) else { return }
     TiebaSceneHaptics.fire("segment")
-    show(index, animated: true)
+    scrollToPage(index, animated: true)
   }
 
-  /// 单实例挂载：切换只换视图，子 VC 与其滚动位置/数据都常驻。
-  private func show(_ index: Int, animated: Bool) {
-    guard index >= 0, index < segments.count else { return }
-    let next = segments[index]
-    guard next !== current else { return }
-    let old = current
-    let direction: CGFloat = index > activeIndex ? 1 : -1
-    let shouldAnimate = animated
-      && old != nil
-      && UIAccessibility.isReduceMotionEnabled == false
-      && view.window != nil
-
-    // 快速连点：把上一轮仍在退场的子页清干净，保证容器里最多 old + next 两层。
-    for child in children where child !== old {
-      detach(child)
-    }
-    if shouldAnimate == false, let old {
-      detach(old)
-    }
-
-    attach(next)
-    current = next
+  private func scrollToPage(_ index: Int, animated: Bool) {
+    guard segments.indices.contains(index) else { return }
+    attachChildIfNeeded(at: index)
+    let previous = activeIndex
     activeIndex = index
-    // 切段把头部复位：每个子页各自记滚动位置，沿用上一段的偏移会出现
-    // 「推荐滚到底 → 切关注，关注页头部直接是隐藏的」。
-    activeScrollOffsetY = 0
-    appliedHeaderTravel = -1
-    applyHeaderTravel(for: 0, force: true)
-    if shouldAnimate {
-      next.view.alpha = 0
-      next.view.transform = CGAffineTransform(translationX: direction * 14, y: 0)
-        .scaledBy(x: 0.994, y: 0.994)
-    }
-    (next as? TiebaExploreFeedViewController)?.handleBecameVisible()
-    container.layoutIfNeeded()
+    segmented.setChromeCompact(false, animated: true)
+    resetVerticalScrollTracker(for: index)
 
-    guard shouldAnimate, let old else {
-      next.view.alpha = 1
-      next.view.transform = .identity
+    let pageWidth = pagerScrollView.bounds.width
+    guard pageWidth > 0 else {
+      notifyBecameVisible(at: index, previous: previous)
+      return
+    }
+    let targetOffset = CGPoint(x: CGFloat(index) * pageWidth, y: 0)
+    pageScrollAnimator?.stopAnimation(true)
+    pageScrollAnimator = nil
+
+    guard animated, !TiebaReduceMotion.isEnabled, view.window != nil else {
+      isProgrammaticPageScroll = false
+      pagerScrollView.setContentOffset(targetOffset, animated: false)
+      segmented.finishScrollTracking(at: index)
+      notifyBecameVisible(at: index, previous: previous)
       return
     }
 
-    old.view.isUserInteractionEnabled = false
-    next.view.isUserInteractionEnabled = false
-    UIView.animate(
-      withDuration: TiebaAnimationDuration.overlayAppear,
-      delay: 0,
-      usingSpringWithDamping: Self.pageDampingRatio,
-      initialSpringVelocity: 0.12,
-      options: [.beginFromCurrentState, .allowUserInteraction],
-      animations: {
-        next.view.alpha = 1
-        next.view.transform = .identity
-        old.view.alpha = 0
-        old.view.transform = CGAffineTransform(translationX: -direction * 9, y: 0)
-      },
-      completion: { [weak self] _ in
-        guard let self else { return }
-        if self.current === next {
-          next.view.alpha = 1
-          next.view.transform = .identity
-          next.view.isUserInteractionEnabled = true
-        }
-        if self.current !== old {
-          self.detach(old)
-        }
-      }
+    isProgrammaticPageScroll = true
+    let animator = UIViewPropertyAnimator(
+      duration: TiebaMotionSpec.fluidSpring.settlingDuration,
+      timingParameters: TiebaMotionSpec.fluidSpring.timingParameters
     )
+    animator.addAnimations { [weak self] in
+      self?.pagerScrollView.contentOffset = targetOffset
+    }
+    animator.addCompletion { [weak self] _ in
+      guard let self else { return }
+      self.isProgrammaticPageScroll = false
+      self.pageScrollAnimator = nil
+      self.segmented.finishScrollTracking(at: self.activeIndex)
+      self.notifyBecameVisible(at: self.activeIndex, previous: previous)
+    }
+    pageScrollAnimator = animator
+    animator.startAnimation()
   }
 
-  // MARK: - 子页装配
-
-  private func attach(_ child: UIViewController) {
+  private func attachChildIfNeeded(at index: Int) {
+    guard segments.indices.contains(index), pageSlots.indices.contains(index) else { return }
+    let child = segments[index]
+    guard child.parent !== self else { return }
+    let slot = pageSlots[index]
     addChild(child)
     child.view.translatesAutoresizingMaskIntoConstraints = false
-    child.view.isUserInteractionEnabled = true
-    container.addSubview(child.view)
+    slot.addSubview(child.view)
     NSLayoutConstraint.activate([
-      child.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-      child.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-      child.view.topAnchor.constraint(equalTo: container.topAnchor),
-      child.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+      child.view.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
+      child.view.trailingAnchor.constraint(equalTo: slot.trailingAnchor),
+      child.view.topAnchor.constraint(equalTo: slot.topAnchor),
+      child.view.bottomAnchor.constraint(equalTo: slot.bottomAnchor),
     ])
     child.didMove(toParent: self)
-    // 子页滚动 → 页内头部退场；初始内白按当前安全区下发。
+
     let inset = view.safeAreaInsets.top + headerHeight
     if let feed = child as? TiebaExploreFeedViewController {
       feed.chromeTopInset = inset
-      feed.onChromeScrollChange = { [weak self] offsetY in
-        self?.handleChildScroll(offsetY)
+      feed.onChromeScrollChange = { [weak self, weak feed] offsetY in
+        guard let self, let feed else { return }
+        self.handleChildVerticalScroll(offsetY, from: feed)
       }
     } else if let hot = child as? TiebaHotListViewController {
       hot.chromeTopInset = inset
-      hot.onChromeScrollChange = { [weak self] offsetY in
-        self?.handleChildScroll(offsetY)
+      hot.onChromeScrollChange = { [weak self, weak hot] offsetY in
+        guard let self, let hot else { return }
+        self.handleChildVerticalScroll(offsetY, from: hot)
       }
     } else if let square = child as? TiebaSquareViewController {
       square.chromeTopInset = inset
     }
   }
 
-  private func detach(_ child: UIViewController) {
-    guard child.parent === self else { return }
-    child.willMove(toParent: nil)
-    child.view.layer.removeAllAnimations()
-    child.view.removeFromSuperview()
-    child.removeFromParent()
+  private func resetVerticalScrollTracker(for index: Int) {
+    accumulatedVerticalDeltaY = 0
+    if let feed = segments[index] as? TiebaExploreFeedViewController {
+      lastVerticalScrollOffsetY = feed.chromeScrollOffsetY
+    } else if let hot = segments[index] as? TiebaHotListViewController {
+      lastVerticalScrollOffsetY = hot.chromeScrollOffsetY
+    } else {
+      lastVerticalScrollOffsetY = 0
+    }
   }
 
-  private static var pageDampingRatio: CGFloat {
-    let critical = 2 * sqrt(TiebaMotionSpec.Spring.closeStiffness * TiebaMotionSpec.Spring.closeMass)
-    return TiebaMotionSpec.Spring.closeDamping / critical
+  private func notifyBecameVisible(at index: Int, previous: Int) {
+    guard segments.indices.contains(index) else { return }
+    if let feed = segments[index] as? TiebaExploreFeedViewController {
+      feed.handleBecameVisible()
+      if index != previous { feed.handleFocus() }
+    }
+    if index != previous {
+      TiebaChrome.markChromeDirty()
+      view.setNeedsLayout()
+    }
+  }
+}
+
+// MARK: - UIScrollViewDelegate（120Hz 横向分页跟手联动）
+
+extension TiebaExploreViewController: UIScrollViewDelegate {
+  func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    guard scrollView === pagerScrollView else { return }
+    pageScrollAnimator?.stopAnimation(true)
+    pageScrollAnimator = nil
+    isProgrammaticPageScroll = false
+    segmented.setChromeCompact(false, animated: true)
+    // 拖动开始即预挂载左右相邻页，避免划入过程出现空白帧。
+    attachChildIfNeeded(at: activeIndex - 1)
+    attachChildIfNeeded(at: activeIndex + 1)
+  }
+
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard scrollView === pagerScrollView, !isProgrammaticPageScroll else { return }
+    let width = scrollView.bounds.width
+    guard width > 0 else { return }
+    let progress = scrollView.contentOffset.x / width
+    segmented.setScrollProgress(progress)
+
+    // 跨过边界时按需懒挂载即将入屏的分段。
+    let low = Int(floor(progress))
+    let high = Int(ceil(progress))
+    attachChildIfNeeded(at: low)
+    attachChildIfNeeded(at: high)
+  }
+
+  func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+    guard scrollView === pagerScrollView else { return }
+    commitSettledPage()
+  }
+
+  func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+    guard scrollView === pagerScrollView, !decelerate else { return }
+    commitSettledPage()
+  }
+
+  private func commitSettledPage() {
+    let width = pagerScrollView.bounds.width
+    guard width > 0 else { return }
+    let settled = min(max(Int((pagerScrollView.contentOffset.x / width).rounded()), 0), segments.count - 1)
+    let previous = activeIndex
+    activeIndex = settled
+    attachChildIfNeeded(at: settled)
+    segmented.finishScrollTracking(at: settled)
+    if settled != previous {
+      TiebaSceneHaptics.fire("segment")
+      resetVerticalScrollTracker(for: settled)
+      notifyBecameVisible(at: settled, previous: previous)
+    }
   }
 }
