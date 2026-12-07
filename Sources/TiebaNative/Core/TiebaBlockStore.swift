@@ -87,6 +87,9 @@ enum TiebaBlockStore {
       if let cached = regexCache[pattern] { return cached }
       // NSRegularExpression 未标 Sendable 但线程安全（Apple 文档），跨线程只读。
       let compiled = try? NSRegularExpression(pattern: pattern) as NSRegularExpression?
+      if regexCache.count >= 256 {
+        regexCache.removeAll(keepingCapacity: true)
+      }
       regexCache[pattern] = compiled
       return compiled
     }

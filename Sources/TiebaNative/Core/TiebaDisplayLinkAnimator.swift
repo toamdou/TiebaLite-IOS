@@ -207,7 +207,7 @@ private let isIpad: Bool = {
                 displayLink.add(to: .main, forMode: .common)
             }
             if #available(iOS 15.0, *) {
-                let maxFps = Float(UIScreen.main.maximumFramesPerSecond)
+                let maxFps = Float(Self.activeScreenMaximumFramesPerSecond())
                 if maxFps > 61.0 {
                     var frameRateRange: CAFrameRateRange
                     switch maxFramesPerSecond {
@@ -248,6 +248,21 @@ private let isIpad: Bool = {
         }
     }
     
+    private static func activeScreenMaximumFramesPerSecond() -> Int {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            if windowScene.activationState == .foregroundActive {
+                return windowScene.screen.maximumFramesPerSecond
+            }
+        }
+        for scene in UIApplication.shared.connectedScenes {
+            if let windowScene = scene as? UIWindowScene {
+                return windowScene.screen.maximumFramesPerSecond
+            }
+        }
+        return 60
+    }
+
     @objc private func displayLinkEvent(displayLink: CADisplayLink) {
         self.isProcessingEvent = true
         

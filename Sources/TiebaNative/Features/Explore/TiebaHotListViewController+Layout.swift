@@ -97,6 +97,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     let fonts = TiebaHotMetrics.fonts
 
     cardView.backgroundColor = palette.card
+    cardView.isOpaque = true
     cardView.layer.cornerRadius = 0
     cardView.layer.borderWidth = 0
     rowHairline.backgroundColor = palette.separator.withAlphaComponent(0.55)
@@ -260,8 +261,10 @@ final class TiebaHotListCell: UICollectionViewCell {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    rowHairlineHeight?.constant = 1 / max(traitCollection.displayScale, 1)
-    rowHairline.backgroundColor = TiebaHotMetrics.palette.separator.withAlphaComponent(0.55)
+    let expectedHeight = 1 / max(traitCollection.displayScale, 1)
+    if let h = rowHairlineHeight, abs(h.constant - expectedHeight) > 0.01 {
+      h.constant = expectedHeight
+    }
   }
 
   func configure(rank: Int, thread: TiebaFeedAPI.Hot.Thread) {
@@ -271,46 +274,45 @@ final class TiebaHotListCell: UICollectionViewCell {
     cardView.layer.cornerRadius = 0
     cardView.layer.borderWidth = 0
     rowHairline.backgroundColor = palette.separator.withAlphaComponent(0.55)
-    let row = thread.row
+    let item = thread.item
     rankColor = rank <= 3 ? Self.topColors[rank - 1] : palette.textTertiary
     rankLabel.text = "\(rank)"
-    // 20pt bold 等宽排名：仅 Top3 用单一语义色（红/橙/琥珀），其余走三级灰；
-    // 不再叠一层 8% 彩色圆底（旧版 Top3 底色与语义色互相打架）。
     rankLabel.textColor = rankColor
     rankBadge.backgroundColor = .clear
 
-    titleLabel.text = TiebaSimpleRowParser.string(row["title"]) ?? ""
-    let author = TiebaSimpleRowParser.string(row["authorNameShow"])
-      ?? TiebaSimpleRowParser.string(row["authorName"]) ?? ""
+    titleLabel.text = item.title
+    let author = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
     authorLabel.text = author.isEmpty ? "吧友" : author
     avatarView.configure(
-      url: TiebaSimpleRowParser.avatarURL(TiebaSimpleRowParser.string(row["authorPortrait"]) ?? "")?
-        .absoluteString ?? "",
+      url: TiebaSimpleRowParser.avatarURL(item.authorPortrait)?.absoluteString ?? "",
       initial: author.isEmpty ? "吧" : author
     )
-    // 吧名/吧头像兜底（同一份 TiebaFeedRowFallback：服务端热榜行同样可能缺名/缺图）。
-    let forum = TiebaFeedRowFallback.resolve(row)
-    forumLabel.text = forum.name
-    forumChip.isHidden = forum.name.isEmpty
+    forumLabel.text = item.forumName
+    forumChip.isHidden = item.forumName.isEmpty
     forumChip.backgroundColor = palette.placeholder
 
-    replyLabel.text = TiebaForumFormat.count(Int(TiebaSimpleRowParser.double(row["replyNum"]) ?? 0))
+    replyLabel.text = TiebaForumFormat.count(Int(item.replyNum))
     agreeLabel.text = TiebaForumFormat.count(Int(thread.agreeNum))
     hotLabel.text = TiebaForumFormat.count(Int(thread.hotNum))
     hotLabel.textColor = palette.warning
     flameIcon.tintColor = palette.warning
 
-    accessibilityLabel = [
-      "第\(rank)名", titleLabel.text ?? "", authorLabel.text ?? "",
-      forum.name.isEmpty ? "" : "\(forum.name)吧",
-      "回复\(replyLabel.text ?? "")", "赞\(agreeLabel.text ?? "")",
-      "热度\(hotLabel.text ?? "")",
-    ].filter { !$0.isEmpty }.joined(separator: "，")
+    if UIAccessibility.isVoiceOverRunning {
+      accessibilityLabel = [
+        "第\(rank)名", titleLabel.text ?? "", authorLabel.text ?? "",
+        item.forumName.isEmpty ? "" : "\(item.forumName)吧",
+        "回复\(replyLabel.text ?? "")", "赞\(agreeLabel.text ?? "")",
+        "热度\(hotLabel.text ?? "")",
+      ].filter { !$0.isEmpty }.joined(separator: "，")
+    } else {
+      accessibilityLabel = nil
+    }
   }
 
   /// 按压态（旧实现 pressed：opacity 0.9 + scale 0.98）。
   override var isHighlighted: Bool {
     didSet {
+      guard oldValue != isHighlighted else { return }
       let apply = {
         self.cardView.alpha = self.isHighlighted ? 0.86 : 1
         self.cardView.transform = self.isHighlighted

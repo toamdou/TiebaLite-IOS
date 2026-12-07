@@ -93,15 +93,16 @@ final class TiebaFormRowCell: UITableViewCell {
     selectionStyle = .none
     toggle.isHidden = true
     toggle.isEnabled = true
-    var pickerConfig = UIButton.Configuration.plain()
-    pickerConfig.image = UIImage(systemName: "chevron.up.chevron.down")
-    pickerConfig.imagePlacement = .trailing
-    // 「值 + 箭头」整块靠右：箭头恒在文字右边（各自排布，不会叠字）。
-    pickerConfig.imagePadding = 6
-    pickerConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16)
-    pickerMenuButton.configuration = pickerConfig
-    pickerMenuButton.contentHorizontalAlignment = .trailing
-    pickerMenuButton.showsMenuAsPrimaryAction = true
+    if row.kind == .picker {
+      var pickerConfig = UIButton.Configuration.plain()
+      pickerConfig.image = TiebaSymbols.image("chevron.up.chevron.down", pointSize: 13, weight: .medium)
+      pickerConfig.imagePlacement = .trailing
+      pickerConfig.imagePadding = 6
+      pickerConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 16)
+      pickerMenuButton.configuration = pickerConfig
+      pickerMenuButton.contentHorizontalAlignment = .trailing
+      pickerMenuButton.showsMenuAsPrimaryAction = true
+    }
     pickerMenuButton.isHidden = true
     pickerMenuButton.isEnabled = true
     colorWell.isHidden = true

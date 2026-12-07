@@ -237,14 +237,24 @@ enum TiebaPostRowLayout {
     return parts.joined(separator: " · ")
   }
 
-  /// 截止时间：同年只显示「M月d日 HH:mm」，跨年补年份（Unix 秒）。
+  /// 截止时间：同年只显示「M月d日 HH:mm」，跨年补年份（Unix 秒；POSIX localtime_r 零 Calendar/DateFormatter 开销）。
   static func pollDeadlineText(endTime: Int32) -> String {
-    let date = Date(timeIntervalSince1970: TimeInterval(endTime))
-    let calendar = Calendar.current
-    if calendar.component(.year, from: date) == calendar.component(.year, from: Date()) {
-      return TiebaDateFormats.fixed("M月d日 HH:mm").string(from: date)
+    var target = time_t(endTime)
+    var now = time_t(Date().timeIntervalSince1970)
+    var tTm = tm()
+    var nTm = tm()
+    localtime_r(&target, &tTm)
+    localtime_r(&now, &nTm)
+    let month = Int(tTm.tm_mon) + 1
+    let day = Int(tTm.tm_mday)
+    let hour = Int(tTm.tm_hour)
+    let minute = Int(tTm.tm_min)
+    let hStr = hour < 10 ? "0\(hour)" : "\(hour)"
+    let mStr = minute < 10 ? "0\(minute)" : "\(minute)"
+    if tTm.tm_year == nTm.tm_year {
+      return "\(month)月\(day)日 \(hStr):\(mStr)"
     }
-    return TiebaDateFormats.fixed("yyyy年M月d日 HH:mm").string(from: date)
+    return "\(Int(tTm.tm_year) + 1900)年\(month)月\(day)日 \(hStr):\(mStr)"
   }
 
   /// 选项右侧明细：「45% · 123票」（总票数为 0 时只显示「0票」）。
