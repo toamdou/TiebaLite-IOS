@@ -63,13 +63,14 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     }
   }
 
-  /// 赋值 (pageKey, index)：从 TiebaRowMetrics 同步取模型并重置绘制状态。
-  public func apply(pageKey: String, index: Int) {
+  /// 赋值 (pageKey, index)：优先消费列表侧已按内容身份 O(1) 取好的模型，
+  /// 跳过 TiebaRowMetrics.pages 的线性扫描与二次加锁；未传入时回落旧查询。
+  public func apply(pageKey: String, index: Int, preloadedModel: TiebaFeedRowModel? = nil) {
     applying = true
     self.pageKey = pageKey
     self.rowIndex = index
     applying = false
-    loadModel(pageKey: pageKey, index: index)
+    loadModel(pageKey: pageKey, index: index, preloadedModel: preloadedModel)
   }
 
   /// 右上角「更多」菜单选中项（dislike / block / copy-title）：业务动作全在上层
@@ -137,6 +138,8 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   // MARK: - 状态
 
   var model: TiebaFeedRowModel?
+  /// 避免 prepareForReuse() 与紧随其后的 loadModel() 连续两次执行 resetContent()。
+  var isContentResetClean = true
   /// 折叠退场的视觉高度（TiebaApparentHeight：布局高度不动，只收视觉高度）。
   var collapseState = TiebaApparentHeight(layoutHeight: 0)
   var collapseAnimator: UIViewPropertyAnimator?
@@ -234,20 +237,22 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     cardView.isAccessibilityElement = false
     addSubview(cardView)
 
-    // 头部
-    avatarContainer.backgroundColor = palette.avatarFallback
-    avatarContainer.clipsToBounds = true
+    // 头部：容器不开启 cornerRadius + clipsToBounds（避免每行头像触发一次离屏渲染），
+    // 圆形裁切直接落在两个叶子视图（avatarInitialLabel / avatarView）上，走 GPU 单趟快路径。
+    avatarContainer.backgroundColor = .clear
+    avatarContainer.clipsToBounds = false
+    avatarInitialLabel.backgroundColor = palette.avatarFallback
+    avatarInitialLabel.layer.masksToBounds = true
     avatarInitialLabel.textAlignment = .center
     avatarInitialLabel.font = .systemFont(ofSize: 44 * 0.38, weight: .semibold)
     avatarInitialLabel.textColor = .white
     avatarContainer.addSubview(avatarInitialLabel)
     // 图片层必须真的挂上：首字色块在下、头像图在上（图片命中即盖住首字）。
     // 这一行在"9 个 UILabel 改直接绘制"那轮被误删 ⇒ 头像永远是首字色块、图片不显示。
-    avatarContainer.addSubview(avatarView)
     avatarView.contentMode = .scaleAspectFill
-    cardView.addSubview(avatarContainer)
-
-    // 转发引用帖：卡片本体（底 + 描边）先挂，让引用文字压在上面。
+    avatarView.layer.masksToBounds = true
+    avatarContainer.addSubview(avatarView)
+    // 转发引用帖：卡片本体（底 + 描边）最先挂，让引用文字压在上面。
     quoteCard.isHidden = true
     quoteCard.layer.cornerRadius = 12 // Radius.input
     quoteCard.layer.cornerCurve = .continuous
@@ -255,9 +260,10 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     quoteCard.layer.borderWidth = 0
     quoteCard.layer.borderColor = UIColor.clear.cgColor
     cardView.addSubview(quoteCard)
-    // 画布只画文字、背景透明：压在引用卡底之上（引用文字才看得见），又在菜单钮/
-    // 图片/徽章/操作栏之下（那些之后才挂，且都是不透明的实内容）。
+    // 文字画布位于引用卡之上、头像/菜单钮/图片/徽章/操作栏之下：
+    // 这样无引用卡的 95%+ 帖子可直接走不透明 RGBX 位图（零 GPU Alpha 混合），绝不遮挡头像与菜单钮。
     cardView.addSubview(textCanvas)
+    cardView.addSubview(avatarContainer)
 
     // 右上角菜单钮（与帖子页同形的「更多」）：26×26 槽位、ellipsis、textTertiary；
     // 无菜单项的行（menuOptions 空）保持隐藏。
@@ -288,18 +294,20 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     stripCountLabel.isHidden = true
     cardView.addSubview(stripCountLabel)
 
-    // 吧名徽章
+    // 吧名徽章：子视图（吧头像/首字/吧名）全部严格落在药丸内缩范围内，
+    // 容器不再开 clipsToBounds（避免动态页每张信息流卡片的吧徽章触发一趟 GPU 离屏渲染）。
     chipView.isHidden = true
     chipView.backgroundColor = palette.chip
     // 药丸型（用户口径）：正圆端头 = circular 曲线 + 半径=半高（在 layout 里随
     // 实际高度落定）。continuous 曲线在半径超半高时叠成"橄榄型"，已否。
     chipView.layer.cornerCurve = .circular
-    chipView.clipsToBounds = true
+    chipView.clipsToBounds = false
     chipAvatarView.contentMode = .scaleAspectFill
     chipAvatarView.clipsToBounds = true
     chipInitialLabel.textAlignment = .center
     chipInitialLabel.font = .systemFont(ofSize: 20 * 0.38, weight: .semibold)
     chipInitialLabel.textColor = palette.onChip
+    chipInitialLabel.layer.masksToBounds = true
     chipView.addSubview(chipInitialLabel)
     chipView.addSubview(chipAvatarView)
     chipLabel.isHidden = true

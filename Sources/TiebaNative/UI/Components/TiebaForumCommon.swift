@@ -9,30 +9,46 @@ final class TiebaForumAvatarView: UIView {
   private let initialLabel = UILabel()
   /// 固定显示边长（init 约束死了宽高；下采样目标不依赖布局时机）。
   private let side: CGFloat
+  private var loadedURL = ""
+  private var loadedInitial = ""
+
+  /// 背景色转发给叶子首字底块（外部如 TiebaPostRowView 设置 avatarView.backgroundColor 仍完全生效），
+  /// 容器本身保持透明且不开 clipsToBounds + cornerRadius，彻底消除全 App 头像的 GPU 离屏渲染。
+  override var backgroundColor: UIColor? {
+    get { initialLabel.backgroundColor }
+    set { initialLabel.backgroundColor = newValue }
+  }
 
   init(size: CGFloat) {
     side = size
     super.init(frame: .zero)
-    clipsToBounds = true
-    layer.cornerRadius = size / 2
-    backgroundColor = .secondarySystemFill
-    imageView.contentMode = .scaleAspectFill
-    imageView.translatesAutoresizingMaskIntoConstraints = false
+    super.backgroundColor = .clear
+    clipsToBounds = false
+    let radius = size / 2
+    initialLabel.backgroundColor = .secondarySystemFill
+    initialLabel.layer.cornerRadius = radius
+    initialLabel.layer.masksToBounds = true
     initialLabel.font = .systemFont(ofSize: max(size * 0.4, 10), weight: .semibold)
     initialLabel.textColor = .secondaryLabel
     initialLabel.textAlignment = .center
     initialLabel.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(imageView)
+    imageView.contentMode = .scaleAspectFill
+    imageView.layer.cornerRadius = radius
+    imageView.layer.masksToBounds = true
+    imageView.translatesAutoresizingMaskIntoConstraints = false
     addSubview(initialLabel)
+    addSubview(imageView)
     NSLayoutConstraint.activate([
       widthAnchor.constraint(equalToConstant: size),
       heightAnchor.constraint(equalToConstant: size),
+      initialLabel.leadingAnchor.constraint(equalTo: leadingAnchor),
+      initialLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+      initialLabel.topAnchor.constraint(equalTo: topAnchor),
+      initialLabel.bottomAnchor.constraint(equalTo: bottomAnchor),
       imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
       imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
       imageView.topAnchor.constraint(equalTo: topAnchor),
       imageView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      initialLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-      initialLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
   }
 
@@ -40,22 +56,27 @@ final class TiebaForumAvatarView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func configure(url: String, initial: String) {
-    initialLabel.text = String(initial.prefix(1))
+    let prefix = String(initial.prefix(1))
+    if loadedInitial != prefix {
+      loadedInitial = prefix
+      initialLabel.text = prefix
+    }
+    if url == loadedURL, (!url.isEmpty && imageView.image != nil) || url.isEmpty {
+      return
+    }
+    loadedURL = url
     initialLabel.isHidden = false
     guard !url.isEmpty, let target = URL(string: url) else {
-      // 无图/换人：取消在途请求并清旧图（NukeExtensions 关联的取消/清图）。
       cancelRequest(for: imageView)
       imageView.image = nil
       return
     }
-    // 下采样目标 = 固定边长 × 视图 displayScale（不读 bounds：configure 常早于
-    // 首次布局；UIScreen.main 自 iOS 26 废弃）。
     loadImage(
       with: TiebaNuke.secureURL(target),
-      options: TiebaNuke.options(maxPixel: side * traitCollection.displayScale),
+      options: TiebaNuke.options(maxPixel: side * max(traitCollection.displayScale, 1)),
       into: imageView
     ) { [weak self] result in
-      guard let self, case .success = result else { return }
+      guard let self, self.loadedURL == url, case .success = result else { return }
       self.initialLabel.isHidden = true
     }
   }

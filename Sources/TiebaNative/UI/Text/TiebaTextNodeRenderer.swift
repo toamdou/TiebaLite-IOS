@@ -86,34 +86,34 @@ public enum TiebaTextNode {
     // [移植] 上游 Display/Source/GenerateImage.swift:302 generateTintedImage(image:color:backgroundColor:)，
     // 逐行照搬（纯 UIKit/CoreGraphics）。draw(:2621) 用它给附件表情按当前文字色着色。
     static func tiebaTextGenerateTintedImage(image: UIImage?, color: UIColor, backgroundColor: UIColor? = nil) -> UIImage? {
-        guard let image = image else {
+        guard let image = image, let cgImage = image.cgImage else {
             return nil
         }
 
         let imageSize = image.size
+        guard imageSize.width > 0, imageSize.height > 0 else { return nil }
 
-        UIGraphicsBeginImageContextWithOptions(imageSize, backgroundColor != nil, image.scale)
-        if let context = UIGraphicsGetCurrentContext() {
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = backgroundColor != nil
+        format.scale = image.scale
+        let renderer = UIGraphicsImageRenderer(size: imageSize, format: format)
+        return renderer.image { rendererContext in
+            let context = rendererContext.cgContext
             if let backgroundColor = backgroundColor {
                 context.setFillColor(backgroundColor.cgColor)
-                context.fill(CGRect(origin: CGPoint(), size: imageSize))
+                context.fill(CGRect(origin: .zero, size: imageSize))
             }
 
-            let imageRect = CGRect(origin: CGPoint(), size: imageSize)
+            let imageRect = CGRect(origin: .zero, size: imageSize)
             context.saveGState()
             context.translateBy(x: imageRect.midX, y: imageRect.midY)
             context.scaleBy(x: 1.0, y: -1.0)
             context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
-            context.clip(to: imageRect, mask: image.cgImage!)
+            context.clip(to: imageRect, mask: cgImage)
             context.setFillColor(color.cgColor)
             context.fill(imageRect)
             context.restoreGState()
         }
-
-        let tintedImage = UIGraphicsGetImageFromCurrentImageContext()!
-        UIGraphicsEndImageContext()
-
-        return tintedImage
     }
 
     public static func calculateLayout(attributedString: NSAttributedString?, minimumNumberOfLines: Int, maximumNumberOfLines: Int, truncationType: CTLineTruncationType, backgroundColor: UIColor?, constrainedSize: CGSize, alignment: NSTextAlignment, verticalAlignment: TiebaTextVerticalAlignment, lineSpacingFactor: CGFloat, insets: UIEdgeInsets, lineColor: UIColor?, textShadowColor: UIColor?, textShadowBlur: CGFloat?, textStroke: (UIColor, CGFloat)?, customTruncationToken: NSAttributedString?) -> TiebaTextNodeLayout {

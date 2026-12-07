@@ -27,9 +27,9 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 播放徽章的深色底衬（style.txt：white 图标直接压亮图不可读，黑色 0.48 圆底）。
   private let playBackdrop = UIView()
 
-  /// 行下发的主题色板（占位底色）。
+  /// 行下发的主题色板（占位底色落在叶子 imageView 上，容器保持透明不触发离屏裁切）。
   var palette: TiebaFeedRowPalette = .default {
-    didSet { backgroundColor = palette.placeholder }
+    didSet { imageView.backgroundColor = palette.placeholder }
   }
 
   /// 长按菜单上下文（行下发）：媒体序号、是否启用、动作回调。
@@ -48,15 +48,25 @@ final class TiebaFeedRowMediaItemView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    // 圆角裁切改由本层硬件完成（style/perf：不再把圆角烘焙进位图）：
-    // clipsToBounds + 叶子 imageView 的 layer.cornerRadius，静态图与 GIF 帧吃同一刀；
-    // 因此图片加载参数统一传 cornerRadius 0（见 loadDisplay/loadFitDisplay）。
-    clipsToBounds = true
-    layer.cornerCurve = .continuous
-    backgroundColor = palette.placeholder
+    // 消除离屏渲染：容器带有多个角标/遮罩子视图，绝不在容器层开 cornerRadius + masksToBounds
+    // （Core Animation 会对带子视图的圆角裁切容器强制走 GPU 离屏渲染，多图卡片每帧叠加 6–9 次）。
+    // 圆角与裁切只落在无子视图的叶子 imageView（及仅末格可见的 moreOverlay）上，走单趟硬件着色器零离屏。
+    clipsToBounds = false
+    layer.masksToBounds = false
+    layer.cornerRadius = 0
+    backgroundColor = .clear
     imageView.contentMode = .scaleAspectFill
-    imageView.layer.masksToBounds = true
+    imageView.backgroundColor = palette.placeholder
     imageView.layer.cornerCurve = .continuous
+    imageView.layer.masksToBounds = true
+    imageView.isOpaque = true
+    let scale = max(traitCollection.displayScale, 1)
+    imageView.layer.borderWidth = 1 / scale
+    imageView.layer.borderColor = (
+      traitCollection.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.08)
+        : UIColor.black.withAlphaComponent(0.06)
+    ).cgColor
     addSubview(imageView)
     addSubview(longBadge)
     addSubview(gifBadge)
@@ -134,14 +144,15 @@ final class TiebaFeedRowMediaItemView: UIView {
     onMenuAction: ((Int, String) -> Void)?,
     onPreviewCommit: ((Int) -> Void)?
   ) {
-    layer.cornerRadius = cornerRadius
-    layer.cornerCurve = .continuous
-    layer.masksToBounds = true
-    // 圆角统一落在叶子层（图片与 "+N" 遮罩同步；加载参数传 0 不再烘焙）。
-    imageView.layer.cornerRadius = cornerRadius
-    moreOverlay.layer.cornerRadius = cornerRadius
+    if imageView.layer.cornerRadius != cornerRadius {
+      imageView.layer.cornerRadius = cornerRadius
+    }
+    if moreOverlay.layer.cornerRadius != cornerRadius {
+      moreOverlay.layer.cornerRadius = cornerRadius
+      moreOverlay.layer.cornerCurve = .continuous
+    }
     imageView.contentMode = contentMode
-    backgroundColor = palette.placeholder
+    imageView.backgroundColor = palette.placeholder
 
     mediaIndex = contextMenuIndex
     self.onMenuAction = onMenuAction
@@ -189,7 +200,13 @@ final class TiebaFeedRowMediaItemView: UIView {
     guard candidates.contains(where: { $0 != nil }) else { return }
     gifProbeGeneration += 1
     let generation = gifProbeGeneration
+    let delayDuringScroll = TiebaFeedScrollGate.shared.isScrolling
     Task { [weak self] in
+      // 滚动中延迟 140ms 再探测：高速划过的卡片在复用时 generation 已变，直接跳过零开销。
+      if delayDuringScroll {
+        try? await Task.sleep(nanoseconds: 140_000_000)
+        guard let self, self.gifProbeGeneration == generation else { return }
+      }
       guard await TiebaNuke.firstGIFURL(among: candidates) != nil else { return }
       guard let self, self.gifProbeGeneration == generation,
             self.gifProbeCandidates == candidates else { return }
@@ -206,7 +223,9 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 显示档取图：位图按视图尺寸裁切（cover），圆角交给叶子 layer 硬件裁切
   ///（参数传 0：不再每帧把圆角烘进离屏合成，见 style/perf 的圆角处理器条目）。
   func loadDisplay(url: URL?, targetSize: CGSize, cornerRadius: CGFloat, scale: CGFloat) {
-    imageView.layer.cornerRadius = cornerRadius
+    if imageView.layer.cornerRadius != cornerRadius {
+      imageView.layer.cornerRadius = cornerRadius
+    }
     tiebaPostLoadDisplayImage(
       url,
       targetSize: targetSize,
