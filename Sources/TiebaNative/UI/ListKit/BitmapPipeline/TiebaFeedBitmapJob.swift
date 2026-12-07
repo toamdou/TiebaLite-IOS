@@ -130,8 +130,11 @@ public struct TiebaFeedBitmapJob: @unchecked Sendable {
   public let runs: [Run]
   public let size: CGSize
   public let scale: CGFloat
-  /// 位图是否不透明。卡内文字画布是透明的（圆角/引用卡底在下面），恒 false。
+  /// 位图是否不透明：无转发引用卡时（95%+ 帖子），画布下方只有卡片纯色底，
+  /// 走不透明 RGBX 位图 + `layer.isOpaque = true` 可让 Core Animation 完全跳过整块文字区 GPU Alpha 混合。
   public let opaque: Bool
+  /// 不透明模式下的填充底色（在后台绘制线程随 `traits.performAsCurrent` 解析动态色）。
+  public let backgroundColor: UIColor?
   /// 取消代次：由画布在**主线程**单调递增后写进来，结果原样带回，主线程比对。
   public let epoch: UInt64
 
@@ -141,6 +144,7 @@ public struct TiebaFeedBitmapJob: @unchecked Sendable {
     size: CGSize,
     scale: CGFloat,
     opaque: Bool,
+    backgroundColor: UIColor? = nil,
     epoch: UInt64
   ) {
     self.key = key
@@ -148,6 +152,7 @@ public struct TiebaFeedBitmapJob: @unchecked Sendable {
     self.size = size
     self.scale = scale
     self.opaque = opaque
+    self.backgroundColor = backgroundColor
     self.epoch = epoch
   }
 

@@ -54,31 +54,19 @@ extension TiebaHomeViewController {
     installPressFeedback(on: avatarControl)
   }
 
+  private static let barSymbolConfig = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+  private static let signActiveIcon = UIImage(systemName: "checkmark.seal.fill", withConfiguration: barSymbolConfig)
+  private static let signIdleIcon = UIImage(systemName: "checkmark.seal", withConfiguration: barSymbolConfig)
+  private static let sortLevelIcon = UIImage(systemName: "arrow.up.arrow.down", withConfiguration: barSymbolConfig)
+  private static let sortNameIcon = UIImage(systemName: "textformat.abc", withConfiguration: barSymbolConfig)
+
   func applySignButton() {
     let signing = TiebaSignService.shared.isSigning
-    var sign = signButton.configuration ?? .gray()
-    sign.image = UIImage(
-      systemName: signing ? "checkmark.seal.fill" : "checkmark.seal",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    )
-    sign.baseForegroundColor = signing ? TiebaChromeTheme.current.tint : TiebaHomeAccessibleColor.secondaryText
-    signButton.configuration = sign
-    signButton.accessibilityLabel = "一键签到"
-    var sort = sortButton.configuration ?? .gray()
-    sort.image = UIImage(
-      systemName: sortMode == .level ? "arrow.up.arrow.down" : "textformat.abc",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-    )
-    sort.baseForegroundColor = TiebaHomeAccessibleColor.secondaryText
-    sortButton.configuration = sort
-    sortButton.isEnabled = isLoggedIn
-    sortButton.accessibilityLabel = sortMode == .level ? "按等级排序" : "按名称排序"
-    // C3：真正渲染在系统栏里的是这两个 item —— 与上面（已停用的浮动按钮）同一状态。
-    signBarItem.image = sign.image
+    signBarItem.image = signing ? Self.signActiveIcon : Self.signIdleIcon
     signBarItem.tintColor =
       signing ? TiebaChromeTheme.current.tint : TiebaHomeAccessibleColor.secondaryText
     signBarItem.accessibilityLabel = "一键签到"
-    sortBarItem.image = sort.image
+    sortBarItem.image = sortMode == .level ? Self.sortLevelIcon : Self.sortNameIcon
     sortBarItem.isEnabled = isLoggedIn
     sortBarItem.tintColor = TiebaHomeAccessibleColor.secondaryText
     sortBarItem.accessibilityLabel = sortMode == .level ? "按等级排序" : "按名称排序"

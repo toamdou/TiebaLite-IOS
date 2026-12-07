@@ -100,10 +100,15 @@ public enum TiebaFeedGraphics {
     )
     var image: UIImage?
     do {
-      try renderer.runDrawingActions({ _ in
+      try renderer.runDrawingActions({ rendererContext in
         // 要点 3：trait 注入。Swift 名是 performAsCurrent(_:)，
         // 不是 ObjC 的 performAsCurrentTraitCollection:（报告 §1.2 探针 C）。
         traits.performAsCurrent {
+          if job.opaque, let bg = job.backgroundColor {
+            let cg = rendererContext.cgContext
+            cg.setFillColor(bg.resolvedColor(with: traits).cgColor)
+            cg.fill(CGRect(origin: .zero, size: job.size))
+          }
           draw(job, isCancelled: isCancelled)
         }
       }, completionActions: { context in
