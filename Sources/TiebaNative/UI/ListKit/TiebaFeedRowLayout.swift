@@ -148,9 +148,10 @@ nonisolated enum TiebaFeedRowLayout {
       : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPaddingX)
   }
 
-  // ── 头部（紧凑单行：24pt 头像 + 13.5pt 昵称 + 12pt 等宽元信息）──
-  static let avatarSize: CGFloat = 24
-  static let avatarCornerRadius: CGFloat = 12
+  // ── 头部（单行：36pt 头像 + 15.5pt 昵称 + 12pt 等宽元信息）──
+  // 用户反馈（2026-12-07）「动态页吧头像和吧名太小，要贴吧应有尺寸」：24→36、13.5→15.5。
+  static let avatarSize: CGFloat = 36
+  static let avatarCornerRadius: CGFloat = 18
   static let avatarGap: CGFloat = 8
   static let contentIndent: CGFloat = avatarSize + avatarGap // 32
   /// 帖内块间距（style.txt：帖内 4–6pt）。
@@ -229,7 +230,7 @@ nonisolated enum TiebaFeedRowLayout {
     init(fontScale: CGFloat) {
       // 字阶（style.txt 信息流）：昵称 13.5 medium、标题 16 semibold/22、摘要 14.5/20、
       // 作者 13.5、元信息 12 等宽数字。原 17/15 的排版在通栏密度下太松。
-      displayName = Self.scaled(size: 13.5, weight: .medium, style: .subheadline, scale: fontScale)
+      displayName = Self.scaled(size: 15.5, weight: .medium, style: .subheadline, scale: fontScale)
       handle = Self.scaled(size: 12, weight: .regular, style: .footnote, scale: fontScale)
       // 时间 / 吧名 / IP / 计数：等宽数字，滚动时数字宽度恒定不抖。
       time = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
