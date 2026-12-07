@@ -278,47 +278,44 @@ final class TiebaSignRankViewController: UIViewController {
         list.isHidden = false
       }
     }
-    driver.publish(fresh: fresh, onLanded: onLanded) { [weak self] in
-      self?.rows() ?? []
+    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] in
+      self?.typedRows() ?? []
     }
   }
 
-  private func rows() -> [[String: Any]] {
-    items.map { forum in
+  private func typedRows() -> [TiebaTypedKindRow] {
+    let theme = TiebaTypedSimpleRowColors.currentTheme()
+    return items.map { forum in
       let followed = likedForums.contains(forum.name)
-      var row: [String: Any] = [
-        "kind": "simple",
-        "variant": "user",
-        "a11y": "第 \(forum.rank) 名，\(forum.name)，签到 \(forum.signCount) 人",
-        "avatarInitial": String(forum.name.prefix(1)),
-        "avatarSize": 46,
-        "title": "\(forum.rank). \(forum.name)",
-        "titleSize": 16,
-        "titleWeight": 600,
-        "titleLineHeight": 21,
-        "subtitle": "签到 \(self.formatted(forum.signCount)) 人 · 会员 \(self.formatted(forum.memberCount))",
-        "subtitleSize": 13,
-        "subtitleLineHeight": 18,
-        "subtitleMarginTop": 2,
-        "chevron": false,
-        "marginH": 14,
-        "marginV": 4,
-        "paddingH": 14,
-        "paddingV": 11,
-        "radius": 20,
-        "gap": 12,
-        "borderWidth": 0.5,
-      ]
-      if followed {
-        row["badge"] = "我关注"
-        row["badgeSize"] = 12
-        row["badgeWeight"] = 600
-        row["badgePaddingH"] = 7
-        row["badgePaddingV"] = 3
-        row["badgeRadius"] = 8
-      }
-      row["colors"] = TiebaRowTheme.colors()
-      return row
+      return .simple(TiebaTypedSimpleRow(
+        variant: .user,
+        a11y: "第 \(forum.rank) 名，\(forum.name)，签到 \(forum.signCount) 人",
+        title: "\(forum.rank). \(forum.name)",
+        subtitle: "签到 \(self.formatted(forum.signCount)) 人 · 会员 \(self.formatted(forum.memberCount))",
+        badge: followed ? "我关注" : "",
+        avatarInitial: String(forum.name.prefix(1)),
+        showsChevron: false,
+        marginH: 14,
+        marginV: 4,
+        paddingH: 14,
+        paddingV: 11,
+        gap: 12,
+        radius: 20,
+        borderWidth: 0.5,
+        avatarSize: 46,
+        subtitleMarginTop: 2,
+        badgePaddingH: 7,
+        badgePaddingV: 3,
+        badgeRadius: 8,
+        titleSize: 16,
+        titleWeight: 600,
+        titleLineHeight: 21,
+        subtitleSize: 13,
+        subtitleLineHeight: 18,
+        badgeSize: 12,
+        badgeWeight: 600,
+        colors: theme
+      ))
     }
   }
 

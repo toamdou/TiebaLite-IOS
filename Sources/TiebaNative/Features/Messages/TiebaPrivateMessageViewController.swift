@@ -109,7 +109,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     label.textAlignment = .center
     label.numberOfLines = 0
     label.text = "只读模式 · 不提供发送"
-    label.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 56)
+    label.frame = CGRect(x: 0, y: 0, width: max(view.bounds.width, 320), height: 56)
     return label
   }
 

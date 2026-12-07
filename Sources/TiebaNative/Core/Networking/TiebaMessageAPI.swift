@@ -149,39 +149,39 @@ enum TiebaMessageAPI {
   }
 
   /// 行字典（TiebaSimpleRows 的 message 变体；字号/色板键与旧 MessageRow 一致）。
-  static func row(for item: TiebaMessageItem, palette: TiebaSimpleRowPalette) -> [String: Any] {
+  static func typedRow(for item: TiebaMessageItem, palette: TiebaSimpleRowPalette) -> TiebaTypedSimpleRow {
     let icon = typeIcon(item.tab, palette: palette)
-    return [
-      "variant": "message",
-      "a11y": "\(item.fromUserName) \(item.content)",
-      "avatar": TiebaSimpleRowParser.avatarURL(item.fromUserPortrait)?.absoluteString ?? "",
-      "avatarInitial": item.fromUserName.isEmpty ? "吧" : String(item.fromUserName.prefix(1)),
-      "unread": !item.isRead,
-      "name": item.fromUserName,
-      "nameSize": 15,
-      "nameWeight": 600,
-      "nameLineHeight": 20,
-      "icon": icon.name,
-      "iconSize": 13,
-      "content": item.content.isEmpty ? "..." : item.content,
-      "contentSize": 15,
-      "contentWeight": 400,
-      "contentLineHeight": 20,
-      "contentLines": 2,
-      "threadTitle": item.threadTitle.isEmpty ? "" : "原贴: \(item.threadTitle)",
-      "threadSize": 12,
-      "threadWeight": 400,
-      "threadLineHeight": 16,
-      "time": TiebaTimeText.label(ms: item.createTime),
-      "timeSize": 11,
-      "timeWeight": 400,
-      "timeLineHeight": 13,
-      "colors": [
-        "bg": hex(palette.base.card),
-        "unreadDotColor": hex(palette.base.primary),
-        "iconColor": hex(icon.color),
-      ],
-    ]
+    return TiebaTypedSimpleRow(
+      variant: .message,
+      a11y: "\(item.fromUserName) \(item.content)",
+      name: item.fromUserName,
+      content: item.content.isEmpty ? "..." : item.content,
+      threadTitle: item.threadTitle.isEmpty ? "" : "原贴: \(item.threadTitle)",
+      time: TiebaTimeText.label(ms: item.createTime),
+      avatar: TiebaSimpleRowParser.avatarURL(item.fromUserPortrait)?.absoluteString ?? "",
+      avatarInitial: item.fromUserName.isEmpty ? "吧" : String(item.fromUserName.prefix(1)),
+      icon: icon.name,
+      isUnread: !item.isRead,
+      iconSize: 13,
+      contentLines: 2,
+      nameSize: 15,
+      nameWeight: 600,
+      nameLineHeight: 20,
+      contentSize: 15,
+      contentWeight: 400,
+      contentLineHeight: 20,
+      threadTitleSize: 12,
+      threadTitleWeight: 400,
+      threadTitleLineHeight: 16,
+      timeSize: 11,
+      timeWeight: 400,
+      timeLineHeight: 13,
+      colors: TiebaTypedSimpleRowColors(
+        bg: hex(palette.base.card),
+        unreadDotColor: hex(palette.base.primary),
+        iconColor: hex(icon.color)
+      )
+    )
   }
 
   private static func typeIcon(_ tab: TiebaMessageTab, palette: TiebaSimpleRowPalette) -> (name: String, color: UIColor) {

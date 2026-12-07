@@ -241,9 +241,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   // MARK: - 发布
 
   private func publish(fresh: Bool) {
-    driver.publish(fresh: fresh) { [weak self] () -> [[String: Any]] in
+    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
-      return visibleItems.map { Self.row(for: $0, palette: palette) }
+      return visibleItems.map { .simple(Self.typedRow(for: $0, palette: palette)) }
     }
   }
 
@@ -258,10 +258,10 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   /// 行字典：message 变体（与 TiebaMessageAPI.row 同键同字号，只换图标/副标题）。
-  static func row(
+  static func typedRow(
     for item: TiebaMessageExtraAPI.AgreeItem,
     palette: TiebaSimpleRowPalette
-  ) -> [String: Any] {
+  ) -> TiebaTypedSimpleRow {
     let subtitle: String
     if !item.threadTitle.isEmpty, !item.forumName.isEmpty {
       subtitle = "【\(item.objectType.title)】\(item.forumName)吧 · \(item.threadTitle)"
@@ -273,37 +273,37 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       subtitle = "【\(item.objectType.title)】"
     }
     let content = item.postText.isEmpty ? item.threadTitle : item.postText
-    return [
-      "variant": "message",
-      "a11y": "\(item.displayName) 赞了\(item.objectType.title)",
-      "avatar": item.avatarURL?.absoluteString ?? "",
-      "avatarInitial": item.displayName.isEmpty ? "吧" : String(item.displayName.prefix(1)),
-      "unread": false,
-      "name": item.displayName,
-      "nameSize": 15,
-      "nameWeight": 600,
-      "nameLineHeight": 20,
-      "icon": "hand.thumbsup.fill",
-      "iconSize": 13,
-      "content": content.isEmpty ? "..." : content,
-      "contentSize": 15,
-      "contentWeight": 400,
-      "contentLineHeight": 20,
-      "contentLines": 2,
-      "threadTitle": subtitle,
-      "threadSize": 12,
-      "threadWeight": 400,
-      "threadLineHeight": 16,
-      "time": TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000),
-      "timeSize": 11,
-      "timeWeight": 400,
-      "timeLineHeight": 13,
-      "colors": [
-        "bg": TiebaMessageAPI.hex(palette.base.card),
-        "unreadDotColor": TiebaMessageAPI.hex(palette.base.primary),
-        "iconColor": TiebaMessageAPI.hex(palette.success),
-      ],
-    ]
+    return TiebaTypedSimpleRow(
+      variant: .message,
+      a11y: "\(item.displayName) 赞了\(item.objectType.title)",
+      name: item.displayName,
+      content: content.isEmpty ? "..." : content,
+      threadTitle: subtitle,
+      time: TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000),
+      avatar: item.avatarURL?.absoluteString ?? "",
+      avatarInitial: item.displayName.isEmpty ? "吧" : String(item.displayName.prefix(1)),
+      icon: "hand.thumbsup.fill",
+      isUnread: false,
+      iconSize: 13,
+      contentLines: 2,
+      nameSize: 15,
+      nameWeight: 600,
+      nameLineHeight: 20,
+      contentSize: 15,
+      contentWeight: 400,
+      contentLineHeight: 20,
+      threadTitleSize: 12,
+      threadTitleWeight: 400,
+      threadTitleLineHeight: 16,
+      timeSize: 11,
+      timeWeight: 400,
+      timeLineHeight: 13,
+      colors: TiebaTypedSimpleRowColors(
+        bg: TiebaMessageAPI.hex(palette.base.card),
+        unreadDotColor: TiebaMessageAPI.hex(palette.base.primary),
+        iconColor: TiebaMessageAPI.hex(palette.success)
+      )
+    )
   }
 
   // MARK: - 状态

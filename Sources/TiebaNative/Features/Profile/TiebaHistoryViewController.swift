@@ -22,13 +22,17 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private var entries: [TiebaHistoryEntry] = []
   /// 页面行 = 行字典 + 该行指向的条目（分组标题行/占位行为 nil）。单一数组，
   /// 下标与 rows 一一对应，不再维护平行数组（两处更新漏一处会错位半屏）。
+  private struct HistoryBackfill: Sendable {
+    let mediaList: [TiebaTypedFeedMedia]
+    let forumAvatar: String
+  }
   private struct PageRow {
-    let row: [String: Any]
+    let row: TiebaTypedKindRow
     let entry: TiebaHistoryEntry?
   }
   private var pageRows: [PageRow] = []
   private var expandedKeys: Set<String> = []
-  private var backfillExtra: [String: [String: Any]] = [:]
+  private var backfillExtra: [String: HistoryBackfill] = [:]
   private var backfillBusy: Set<String> = []
   private var backfillFailedAt: [String: Int] = [:]
   private var loadSeq = 0
@@ -239,91 +243,77 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 分组标题行（原 styles.sectionHeader：13/600/18、上 6 下 4、无色条）。
   /// 横向对齐 16pt 栅格：扁平档 feed 行内容列从 cardPaddingX = 16 起画，
   /// 分组标题原先 10pt 会与下方行错开 6pt，且 16 与数据行/页面其余部分同列。
-  private func sectionRow(_ title: String) -> [String: Any] {
-    [
-      "variant": "section",
-      "a11y": title,
-      "title": title,
-      "titleSize": 13,
-      "titleWeight": 600,
-      "titleLineHeight": 18,
-      "marginH": 16,
-      "marginTop": 6,
-      "marginBottom": 4,
-      "dotWidth": 0,
-      "dotHeight": 0,
-      "dotSpacing": 0,
-    ]
-  }
-
-  private func emptyRow() -> [String: Any] {
-    let title = isLoadingRows ? "加载中…" : "暂无记录"
-    return TiebaEmptyPlaceholderRow.make(
+  private func sectionRow(_ title: String) -> TiebaTypedKindRow {
+    .simple(TiebaTypedSimpleRow(
+      variant: .section,
       a11y: title,
-      icon: "clock.arrow.circlepath",
       title: title,
-      subtitle: isLoadingRows ? "" : (activeTab == "thread" ? "还没有浏览过贴子" : "还没有浏览过贴吧")
-    )
+      marginH: 16,
+      marginTop: 6,
+      marginBottom: 4,
+      dotWidth: 0,
+      dotHeight: 0,
+      dotSpacing: 0,
+      titleSize: 13,
+      titleWeight: 600,
+      titleLineHeight: 18
+    ))
   }
 
-  /// 帖记录 / 吧记录 → 信息流卡片行（原 historyThreadToThreadInfo /
-  /// historyForumToThreadInfo：历史只落标题+作者+时间，计数全缺置 0）。
-  private func entryRow(_ entry: TiebaHistoryEntry) -> [String: Any] {
+  private func emptyRow() -> TiebaTypedKindRow {
+    let title = isLoadingRows ? "加载中…" : "暂无记录"
+    return .simple(TiebaTypedSimpleRow(
+      variant: .summary,
+      a11y: title,
+      title: title,
+      subtitle: isLoadingRows ? "" : (activeTab == "thread" ? "还没有浏览过贴子" : "还没有浏览过贴吧"),
+      icon: "clock.arrow.circlepath"
+    ))
+  }
+
+  private func entryRow(_ entry: TiebaHistoryEntry) -> TiebaTypedKindRow {
     let extra = entry.threadId.isEmpty ? nil : backfillExtra[entry.threadId]
-    let media = (extra?["mediaList"] as? [[String: Any]]) ?? []
+    let media = extra?.mediaList ?? []
     let cachedAvatar = TiebaForumAvatarCache.shared.cached(
       key: TiebaForumAvatarCache.key(forumId: entry.forumId, forumName: entry.forumName) ?? ""
     )
     let isForumRow = entry.type == "forum"
-    var row: [String: Any] = [
-      "kind": TiebaKindRowKind.feed.rawValue,
-      "id": isForumRow ? "forum-\(entry.id)" : entry.id,
-      "threadId": isForumRow ? "" : entry.threadId,
-      "title": isForumRow ? "" : entry.title,
-      "forumId": entry.forumId,
-      "forumName": isForumRow ? "" : entry.forumName,
-      "forumAvatar": isForumRow ? "" : ((extra?["forumAvatar"] as? String) ?? cachedAvatar),
-      "authorId": "",
-      "authorName": isForumRow
-        ? (entry.forumName.isEmpty ? "未知" : entry.forumName)
-        : entry.authorName,
-      "authorNameShow": "",
-      "authorPortrait": isForumRow
-        ? (entry.avatar.isEmpty ? cachedAvatar : entry.avatar)
-        : entry.authorPortrait,
-      "authorIP": "",
-      "replyNum": 0,
-      "viewNum": 0,
-      "zanNum": 0,
-      "shareNum": 0,
-      "hasAgree": false,
-      "lastTime": entry.timestamp,
-      "createTime": isForumRow ? 0 : entry.timestamp,
-      "isVideo": media.contains { (TiebaSimpleRowParser.string($0["type"]) ?? "image") == "video" },
-      "mediaList": media,
-      "abstract": isForumRow ? "浏览过这个吧" : "",
-      "expanded": expandedKeys.contains(entryKey(entry)),
-      "isShareThread": false,
-      "timeType": "create",
-      "showForumPill": !isForumRow,
-      // 正文列与头像左对齐（与动态流/搜索同一档；吧行无头像缩进，标记也无副作用）
-      "flushContent": true,
-      "hideActions": true,
-      "imageContextMenu": !isForumRow,
-      // 旧实现的卡片未传 onMenuAction → 不渲染右上角的更多钮。
-      "closeMenuOptions": [] as [String],
-    ]
-    row.merge(TiebaFeedRowPreferences.current()) { _, new in new }
-    return row
+    let item = TiebaTypedFeedItem(
+      id: isForumRow ? "forum-\(entry.id)" : entry.id,
+      threadId: isForumRow ? "" : entry.threadId,
+      title: isForumRow ? "" : entry.title,
+      abstractText: isForumRow ? "浏览过这个吧" : "",
+      forumId: entry.forumId,
+      forumName: isForumRow ? "" : entry.forumName,
+      forumAvatar: isForumRow ? "" : (extra?.forumAvatar ?? cachedAvatar),
+      authorName: isForumRow ? (entry.forumName.isEmpty ? "未知" : entry.forumName) : entry.authorName,
+      authorPortrait: isForumRow ? (entry.avatar.isEmpty ? cachedAvatar : entry.avatar) : entry.authorPortrait,
+      lastTime: entry.timestamp,
+      createTime: isForumRow ? 0 : entry.timestamp,
+      mediaList: media,
+      showForumPill: !isForumRow
+    )
+    let options = TiebaTypedFeedRowOptions.current(
+      closeMenuOptions: [],
+      imageContextMenu: !isForumRow,
+      cardContextMenu: false,
+      hideActions: true
+    )
+    return .feed(TiebaTypedFeedRowInput(
+      item: item,
+      options: options,
+      expanded: expandedKeys.contains(entryKey(entry)),
+      timeType: "create",
+      flushContent: true
+    ))
   }
 
   private func entryKey(_ entry: TiebaHistoryEntry) -> String {
     "\(entry.type)-\(entry.threadId.isEmpty ? entry.forumName : entry.threadId)-\(Int(entry.timestamp))"
   }
 
-  /// fresh = 换页键（数据集合变了）；false = 同页重推（展开态/回填/换色，保留滚动位置）。
   private func publish(fresh: Bool) {
-    driver.publish(fresh: fresh) { [weak self] in
+    driver.publishTypedRows(fresh: fresh) { [weak self] in
       self?.pageRows.map(\.row) ?? []
     }
   }
@@ -375,15 +365,16 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
           backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
           return
         }
-        let images = (page.posts.first?.images ?? []).map { image -> [String: Any] in
-          [
-            "type": "image", "src": image.src, "originSrc": image.originSrc,
-            // smallSrc = 动图档（big_cdn_src）——feed 行模型拿它做 GIF 探测/播放
-            // （见 TiebaRowMetrics.parseMedia 与 TiebaNuke「GIF 三档」注）。
-            "smallSrc": image.bigSrc, "width": image.width, "height": image.height,
-          ]
+        let images = (page.posts.first?.images ?? []).map { image in
+          TiebaTypedFeedMedia(
+            src: image.src,
+            smallSrc: image.bigSrc,
+            originSrc: image.originSrc,
+            width: Double(image.width),
+            height: Double(image.height)
+          )
         }
-        backfillExtra[threadId] = ["mediaList": images, "forumAvatar": thread.forumAvatar]
+        backfillExtra[threadId] = HistoryBackfill(mediaList: images, forumAvatar: thread.forumAvatar)
         backfillFailedAt[threadId] = nil
         await TiebaVisitHistoryStore.updateAuthorInfo(
           threadId: threadId,
