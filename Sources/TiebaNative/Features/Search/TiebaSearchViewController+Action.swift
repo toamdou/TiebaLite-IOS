@@ -44,9 +44,8 @@ extension TiebaSearchViewController {
       let thread = threadHits[index]
       switch region {
       case "chip":
-        let forumName = TiebaSimpleRowParser.string(thread.row["forumName"]) ?? ""
-        guard !forumName.isEmpty else { return }
-        TiebaNavigator.shared.navigate(.forum(name: forumName))
+        guard !thread.item.forumName.isEmpty else { return }
+        TiebaNavigator.shared.navigate(.forum(name: thread.item.forumName))
       case "action":
         switch actionIndex {
         case 1: shareThread(thread)
@@ -58,8 +57,7 @@ extension TiebaSearchViewController {
         TiebaSceneHaptics.fire("toggle")
         publish(fresh: true)
       case "quote":
-        // 转发引用卡 → 原帖；老数据缺 tid 退回整卡进帖。
-        if let quoteId = TiebaFeedRowInteraction.quotedThreadId(in: thread.row) {
+        if let quoteId = thread.item.originThread?.threadId, !quoteId.isEmpty {
           TiebaSceneHaptics.fire("press")
           TiebaNavigator.shared.navigate(.thread(id: quoteId))
         } else {
@@ -101,9 +99,8 @@ extension TiebaSearchViewController {
     case "dislike":
       presentDislikeSheet(thread, index: index)
     case "copy-title":
-      let title = TiebaSimpleRowParser.string(thread.row["title"]) ?? ""
-      guard !title.isEmpty else { return }
-      TiebaClipboard.setString(title)
+      guard !thread.item.title.isEmpty else { return }
+      TiebaClipboard.setString(thread.item.title)
     default:
       break
     }
@@ -115,7 +112,7 @@ extension TiebaSearchViewController {
     guard activeTab == .thread, threadHits.indices.contains(index) else { return }
     let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
     guard !source.isEmpty else { return }
-    let forumName = TiebaSimpleRowParser.string(threadHits[index].row["forumName"]) ?? ""
+    let forumName = threadHits[index].item.forumName
     if action == "save-image" {
       TiebaFeedImageActions.save(url: source, forumName: forumName, presenter: self)
     } else {
@@ -139,7 +136,7 @@ extension TiebaSearchViewController {
 
   private func submitDislike(_ hit: TiebaSearchAPI.ThreadHit, index: Int, ids: String) {
     guard !hit.id.isEmpty else { return }
-    let forumId = TiebaSimpleRowParser.string(hit.row["forumId"]) ?? ""
+    let forumId = hit.item.forumId
     Task { @MainActor in
       do {
         try await TiebaFeedAPI.submitDislike(
@@ -173,7 +170,7 @@ extension TiebaSearchViewController {
 
   private func shareThread(_ hit: TiebaSearchAPI.ThreadHit) {
     let url = "https://tieba.baidu.com/p/\(hit.id)"
-    let title = TiebaSimpleRowParser.string(hit.row["title"]) ?? ""
+    let title = hit.item.title
     TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self)
   }
 
@@ -183,7 +180,7 @@ extension TiebaSearchViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let latest = likeMirror[hit.id] ?? (TiebaSimpleRowParser.bool(hit.row["hasAgree"]) ?? false)
+    let latest = likeMirror[hit.id] ?? hit.item.hasAgree
     let next = !latest
     likeMirror[hit.id] = next
     TiebaSceneHaptics.fire("like")
@@ -208,18 +205,15 @@ extension TiebaSearchViewController {
 
   private func applyLike(_ index: Int, _ liked: Bool) {
     guard threadHits.indices.contains(index) else { return }
-    var row = threadHits[index].row
-    row["hasAgree"] = liked
-    let count = TiebaSimpleRowParser.double(row["zanNum"]) ?? 0
-    row["zanNum"] = max(0, count + (liked ? 1 : -1))
-    threadHits[index].row = row
+    threadHits[index].item.hasAgree = liked
+    threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum + (liked ? 1 : -1))
     publish(fresh: false)
   }
 
   private func blockAuthor(_ hit: TiebaSearchAPI.ThreadHit) {
-    let uid = TiebaSimpleRowParser.string(hit.row["authorId"]) ?? ""
+    let uid = hit.item.authorId
     guard !uid.isEmpty else { return }
-    let name = TiebaSimpleRowParser.string(hit.row["authorName"]) ?? ""
+    let name = hit.item.authorName
     let user = TiebaBlockedUser(
       id: String(Int(Date().timeIntervalSince1970 * 1000)),
       uid: uid,

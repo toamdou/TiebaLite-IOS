@@ -3,21 +3,18 @@
 // TiebaViewModelMapper.mapProtoThread 生成 —— 与 info 流卡片同一份映射。
 import Foundation
 
-struct TiebaTopicDetail {
-  struct Forum {
+struct TiebaTopicDetail: Sendable {
+  struct Forum: Sendable {
     var name = ""
     var avatar = ""
   }
 
-  /// 话题信息（proto 原始字段 snake_case；缺失 = 降级成居中标题页头）。
   var hasInfo = false
   var discussNum: Double?
   var desc: String?
 
   var forums: [Forum] = []
-  /// 行视图模型（mapProtoThread 输出，视图键名与信息流行字典契约一致）。
-  var threads: [[String: Any]] = []
-  /// 与旧页同判据：本页条数 >= 10（rn）即认为还有下一页。
+  var threads: [TiebaTypedFeedItem] = []
   var hasMore = false
 }
 
@@ -52,9 +49,10 @@ enum TiebaTopicAPI {
     let rawThreads = (relate?["thread_list"] as? [Any]) ?? (data["thread_list"] as? [Any]) ?? []
     for item in rawThreads {
       guard let raw = item as? [String: Any] else { continue }
-      let model = TiebaViewModelMapper.mapProtoThread(raw["thread_info"] ?? raw)
-      guard !model.isEmpty else { continue }
-      detail.threads.append(model)
+      let mapped = TiebaViewModelMapper.mapProtoThread(raw["thread_info"] ?? raw)
+      if let typed = TiebaTypedFeedItem.fromLegacyDict(mapped) {
+        detail.threads.append(typed)
+      }
     }
     detail.hasMore = detail.threads.count >= 10
     return detail

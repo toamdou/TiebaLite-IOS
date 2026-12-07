@@ -28,7 +28,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var lastWarmupRange: (start: Int, end: Int)?
 
   /// mapProtoThread 输出（行字典来源；点赞/屏蔽直接改这份）。
-  private var threads: [[String: Any]] = []
+  private var threads: [TiebaTypedFeedItem] = []
   /// 上次发布时的行指纹（偏好变化才重推；与发现页同款）。
   private var lastRowSignature = ""
   private var detail: TiebaTopicDetail?
@@ -104,8 +104,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       controller.view.setNeedsLayout()
       guard !controller.threads.isEmpty else { return }
       controller.lastRowSignature = controller.rowSignature()
-      controller.driver.publish(
-        fresh: true, makeRows: { [weak controller] in controller?.makeRows() ?? [] })
+      controller.driver.publishTypedFeed(
+        fresh: true, makeInputs: { [weak controller] in controller?.makeTypedInputs() ?? [] })
     }
     // 偏好广播订阅：隐藏媒体/显示 IP/图片网格/字号任一变 → 页头重排；行指纹变了
     // 再整页重推（与 viewWillAppear 同一判据），不用等用户离开再回来。
@@ -121,7 +121,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       }
       guard !self.threads.isEmpty, self.rowSignature() != self.lastRowSignature else { return }
       self.lastRowSignature = self.rowSignature()
-      self.driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+      self.driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
     }
     reload()
   }
@@ -185,7 +185,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   /// 但两页**没有继承关系**，跨类调不到 —— 所以本页保留自己这一份（各 3 行，逻辑同构）。
   private func publishInPlace() {
     lastRowSignature = rowSignature()
-    driver.publish(fresh: false, makeRows: { [weak self] in self?.makeRows() ?? [] })
+    driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -195,7 +195,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // 指纹变了才整页重测（fresh: true）。
     guard !threads.isEmpty, rowSignature() != lastRowSignature else { return }
     lastRowSignature = rowSignature()
-    driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+    driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
   @objc private func reload() {
@@ -224,7 +224,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         page = 2
         isLoadingMore = false
         list.headerSpec = headerSpec(for: result)
-        driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+        driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
         lastRowSignature = rowSignature()
         if threads.isEmpty {
           showEmpty()
@@ -260,7 +260,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         page += 1
         hasMore = result.hasMore
         threads.append(contentsOf: visibleThreads(result.threads))
-        driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+        driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
       } catch {
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
@@ -268,24 +268,20 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  private func makeRows() -> [[String: Any]] {
-    let hideMedia = TiebaPreferenceSnapshot.bool("hideMedia", default: false)
-    let showIp = TiebaPreferenceSnapshot.bool("showIpLocation", default: true)
-    let fontScale = TiebaTypography.snapshot().bodyScale
-    return threads.map { thread in
-      var row = thread
-      row["kind"] = TiebaKindRowKind.feed.rawValue
-      // 话题页按发帖时间排序；长文展开态由本页持有（原生行无行内状态）。
-      row["timeType"] = "create"
-      row["expanded"] = expandedIds.contains(TiebaSimpleRowParser.string(thread["id"]) ?? "")
-      row["hideMedia"] = hideMedia
-      row["showIpLocation"] = showIp
-      row["fontScale"] = fontScale
-      // 旧实现的卡片未传 closeMenuOptions → 默认只有「屏蔽作者」。
-      row["closeMenuOptions"] = ["block"]
-      // 正文列与头像左对齐（与动态流/搜索同一档；偏好 cardContentFlush 是总开关）
-      row["flushContent"] = true
-      return row
+  private func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
+    let options = TiebaTypedFeedRowOptions.current(
+      closeMenuOptions: ["block"],
+      imageContextMenu: false,
+      cardContextMenu: false
+    )
+    return threads.map { item in
+      TiebaTypedFeedRowInput(
+        item: item,
+        options: options,
+        expanded: expandedIds.contains(item.id),
+        timeType: "create",
+        flushContent: true
+      )
     }
   }
 
@@ -402,7 +398,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     let lower = max(0, min(start, threads.count))
     let upper = max(lower, min(end, threads.count))
     guard lower < upper else { return }
-    let ids = threads[lower..<upper].compactMap { value($0, "id").isEmpty ? nil : value($0, "id") }
+    let ids = threads[lower..<upper].compactMap { $0.id.isEmpty ? nil : $0.id }
     guard !ids.isEmpty else { return }
     lastWarmupRange = (start, end)
     TiebaThreadWarmup.schedule(ids)
@@ -417,20 +413,18 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   private func handleRowTap(index: Int, region: String, actionIndex: Int?) {
     guard threads.indices.contains(index) else { return }
+    let item = threads[index]
     switch region {
     case "avatar":
-      let uid = value(index, "authorId")
-      guard !uid.isEmpty else { return }
+      guard !item.authorId.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.user(uid: uid))
+      TiebaNavigator.shared.navigate(.user(uid: item.authorId))
     case "chip":
-      let forumName = value(index, "forumName")
-      guard !forumName.isEmpty else { return }
+      guard !item.forumName.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.forum(name: forumName))
+      TiebaNavigator.shared.navigate(.forum(name: item.forumName))
     case "showMore":
-      let id = value(index, "id")
-      guard !id.isEmpty, expandedIds.insert(id).inserted else { return }
+      guard !item.id.isEmpty, expandedIds.insert(item.id).inserted else { return }
       TiebaSceneHaptics.fire("toggle")
       publishInPlace()
     case "action":
@@ -441,12 +435,10 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       default: break
       }
     case "media":
-      // 真图点击已由原生查看器直开；到这里的只有视频 poster（进帖）。
-      guard !hasImageMedia(index) else { return }
+      guard !item.hasImageMedia else { return }
       openThread(index)
     case "quote":
-      // 转发引用卡 → 原帖；老数据缺 tid 退回整卡进帖。
-      if let quoteId = TiebaFeedRowInteraction.quotedThreadId(in: threads[index]) {
+      if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
@@ -459,11 +451,11 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   private func handleMenuAction(index: Int, action: String) {
     guard threads.indices.contains(index) else { return }
+    let item = threads[index]
     switch action {
     case "copy-title":
-      let title = value(index, "title")
-      guard !title.isEmpty else { return }
-      TiebaClipboard.setString(title)
+      guard !item.title.isEmpty else { return }
+      TiebaClipboard.setString(item.title)
     case "block":
       blockAuthor(index)
     default:
@@ -474,38 +466,40 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 动作
 
   private func openThread(_ index: Int) {
-    let id = value(index, "id")
+    guard threads.indices.contains(index) else { return }
+    let id = threads[index].id
     guard !id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.thread(id: id))
   }
 
   private func shareThread(_ index: Int) {
-    let id = value(index, "id")
-    guard !id.isEmpty else { return }
+    guard threads.indices.contains(index) else { return }
+    let item = threads[index]
+    guard !item.id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(id)"
-    let title = value(index, "title")
-    let text = title.isEmpty ? url : "\(title)\n\(url)"
+    let url = "https://tieba.baidu.com/p/\(item.id)"
+    let text = item.title.isEmpty ? url : "\(item.title)\n\(url)"
     TiebaShareSheet.present(text: text, from: self)
   }
 
-  /// 点赞：乐观翻转 + 失败回滚（与旧实现的点赞动作同一竞态策略，镜像表防连点）。
   private func toggleLike(_ index: Int) {
-    let id = value(index, "id")
+    guard threads.indices.contains(index) else { return }
+    let item = threads[index]
+    let id = item.id
     guard !id.isEmpty else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let latest = likeMirror[id] ?? (TiebaSimpleRowParser.bool(threads[index]["hasAgree"]) ?? false)
+    let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
 
-    let threadId = value(index, "threadId")
-    let firstPostId = value(index, "firstPostId")
+    let threadId = item.threadId
+    let firstPostId = item.firstPostId
     Task { @MainActor in
       do {
         try await TiebaThreadActionAPI.setAgree(
@@ -517,7 +511,6 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         TiebaStatusPill.shared.show(
           message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
-        // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(
@@ -526,7 +519,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         }
         TiebaSceneHaptics.fire("action-fail")
         likeMirror[id] = latest
-        if let current = threads.firstIndex(where: { TiebaSimpleRowParser.string($0["id"]) == id }) {
+        if let current = threads.firstIndex(where: { $0.id == id }) {
           applyLike(current, latest)
         }
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
@@ -536,19 +529,17 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   private func applyLike(_ index: Int, _ liked: Bool) {
     guard threads.indices.contains(index) else { return }
-    threads[index]["hasAgree"] = liked
-    let count = TiebaSimpleRowParser.double(threads[index]["zanNum"]) ?? 0
-    threads[index]["zanNum"] = max(0, count + (liked ? 1 : -1))
-    driver.publish(fresh: false, makeRows: { [weak self] in self?.makeRows() ?? [] })
+    threads[index].hasAgree = liked
+    threads[index].zanNum = max(0, threads[index].zanNum + (liked ? 1 : -1))
+    driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
-  /// 屏蔽作者：走屏蔽存储的逐 uid 键（同键同形状，顺带按 uid 去重）。
   private func blockAuthor(_ index: Int) {
-    let uid = value(index, "authorId")
+    guard threads.indices.contains(index) else { return }
+    let item = threads[index]
+    let uid = item.authorId
     guard !uid.isEmpty else { return }
-    let name = value(index, "authorNameShow").isEmpty
-      ? value(index, "authorName")
-      : value(index, "authorNameShow")
+    let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
     let user = TiebaBlockedUser(
       id: String(Int(Date().timeIntervalSince1970 * 1000)),
       uid: uid,
@@ -561,49 +552,26 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       return
     }
     TiebaSceneHaptics.fire("action-success")
-    threads.removeAll { value($0, "authorId") == uid }
+    threads.removeAll { $0.authorId == uid }
     if threads.isEmpty {
       showEmpty()
     } else {
-      driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+      driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
     }
   }
 
-  /// 拉黑/屏蔽词过滤（审计 B8）：话题列表落地前过 TiebaPostBlockFilter。
-  /// 屏蔽作者只删本地行不够——重新拉取/翻页时同一批内容会复活，必须在落地处过滤。
-  private func visibleThreads(_ threads: [[String: Any]]) -> [[String: Any]] {
+  private func visibleThreads(_ threads: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
     let filter = TiebaPostBlockFilter.load()
     guard !filter.isEmpty || !filter.users.isEmpty else { return threads }
-    return threads.filter { thread in
+    return threads.filter { item in
       if !filter.isEmpty {
-        let title = value(thread, "title")
-        let abstract = value(thread, "abstract")
-        if filter.isContentBlocked("\(title) \(abstract)") { return false }
+        if filter.isContentBlocked("\(item.title) \(item.abstractText)") { return false }
       }
       if !filter.users.isEmpty {
-        let name = value(thread, "authorNameShow").isEmpty
-          ? value(thread, "authorName")
-          : value(thread, "authorNameShow")
-        if filter.isUserBlocked(uid: value(thread, "authorId"), name: name) { return false }
+        let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
+        if filter.isUserBlocked(uid: item.authorId, name: name) { return false }
       }
       return true
     }
-  }
-
-  // MARK: - 取值
-
-  private func value(_ index: Int, _ key: String) -> String {
-    guard threads.indices.contains(index) else { return "" }
-    return value(threads[index], key)
-  }
-
-  private func value(_ thread: [String: Any], _ key: String) -> String {
-    TiebaSimpleRowParser.string(thread[key]) ?? ""
-  }
-
-  private func hasImageMedia(_ index: Int) -> Bool {
-    guard threads.indices.contains(index) else { return false }
-    let media = threads[index]["mediaList"] as? [[String: Any]] ?? []
-    return media.contains { ($0["type"] as? String ?? "image") == "image" }
   }
 }
