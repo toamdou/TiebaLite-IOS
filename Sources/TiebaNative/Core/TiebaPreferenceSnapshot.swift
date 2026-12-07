@@ -60,21 +60,30 @@ enum TiebaPreferenceSnapshot {
     return legacyValue(key)
   }
 
-  /// 字符串偏好。值按 JSON 串解析；解析失败（历史坏值/裸串）回落原始串
-  /// ——与旧实现解析存储偏好的语义一致。
+  /// 字符串偏好。快路径：无转义字符的 JSON 字面量直接切片剥引号（零 JSONDecoder / Data 分配）；
+  /// 含反斜杠转义时再回落 JSONDecoder，解析失败（历史裸串）原样返回。
   static func string(_ key: String) -> String? {
     guard let raw = rawValue(key) else { return nil }
-    if let data = raw.data(using: .utf8),
-      let decoded = try? JSONDecoder().decode(String.self, from: data)
-    {
-      return decoded
+    let utf8 = raw.utf8
+    if utf8.count >= 2, utf8.first == 0x22, utf8.last == 0x22 {
+      if !utf8.contains(0x5c) {
+        return String(raw.dropFirst().dropLast())
+      }
+      if let data = raw.data(using: .utf8),
+        let decoded = try? JSONDecoder().decode(String.self, from: data)
+      {
+        return decoded
+      }
     }
     return raw
   }
 
-  /// 布尔偏好。非 `true`/`false` 字面量（历史坏值，含带引号的字符串）→ nil。
+  /// 布尔偏好。直判字面量，零 JSONDecoder / Data 堆分配。
   static func bool(_ key: String) -> Bool? {
-    decoded(Bool.self, key)
+    guard let raw = rawValue(key) else { return nil }
+    if raw == "true" { return true }
+    if raw == "false" { return false }
+    return nil
   }
 
   /// 布尔偏好 + 默认值（调用面最广的签名）。坏值/缺失 → fallback。
@@ -82,16 +91,12 @@ enum TiebaPreferenceSnapshot {
     bool(key) ?? fallback
   }
 
-  /// 数字偏好（整型/小数同一条解码路径）。非有限值（越界坏值）→ nil。
+  /// 数字偏好：直接由 Double(_:) 解析纯数字字面量，零 JSONDecoder 分配。
   static func number(_ key: String) -> Double? {
-    guard let value = decoded(Double.self, key), value.isFinite else { return nil }
+    guard let raw = rawValue(key), !raw.isEmpty else { return nil }
+    let first = raw.utf8.first
+    guard first != 0x22, let value = Double(raw), value.isFinite else { return nil }
     return value
-  }
-
-  /// JSON 字面量 → 类型值（不抛：坏值即 nil，默认值由调用方给）。
-  private static func decoded<T: Decodable>(_ type: T.Type, _ key: String) -> T? {
-    guard let raw = rawValue(key), let data = raw.data(using: .utf8) else { return nil }
-    return try? JSONDecoder().decode(type, from: data)
   }
 
   // MARK: - 写（类型化：唯一落盘点 + 唯一广播点）

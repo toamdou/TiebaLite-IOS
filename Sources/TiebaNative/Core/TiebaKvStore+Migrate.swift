@@ -57,6 +57,8 @@ extension TiebaKvStore {
         Self.log.error("legacy mmkv import failed: \(failure, privacy: .public)")
       } else {
         Self.log.notice("imported \(entries.count, privacy: .public) legacy mmkv entries into kv table")
+        // 导入落库后清空 L1，避免导入窗口前的 miss 缓存盖住刚导入的旧数据。
+        memoryCache.removeAll(keepingCapacity: true)
         legacyImportState = .done
         // item 5：数据与标记同事务已落库，旧 MMKV 文件不再需要（后台删除，幂等）。
         discardLegacyMmkvFilesLocked(reason: "imported \(entries.count) entries")

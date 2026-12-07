@@ -173,6 +173,12 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 共 7 条左右（clear/scan 的文本随参数个数变化），留一倍余量。
   let statementCache = TiebaStatementCache(capacity: 12, label: "kv")
 
+  /// L1 进程内读写穿透缓存（归 `lock` 保护）：避免热点键（偏好/会话/客户端标识/头像缓存）
+  /// 在主线程反复触发 SQLite 点查与 GZip 解压。上限 256 条，超限时整体重置防碎片；
+  /// 仅缓存明文解码后的值或确证缺失（.some(nil)），内存告警时清空。
+  static let memoryCacheCapacity = 256
+  var memoryCache: [String: String?] = [:]
+
   /// 旧 MMKV 导入状态（见文件头）。idle → running → done / failed 单向流转；
   /// failed 本进程不重试（下次启动再来），但 lookup 会如实报 unavailable。
   enum LegacyImportState {
@@ -204,9 +210,30 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 一次磁盘级故障不该把无关流程一起打断；写路径才抛错（写失败必须被看见）。
   func get(key: String) -> String? {
     lock.withLock {
+      if let cached = memoryCache[key] {
+        return cached
+      }
       guard let db = openLocked() else { return nil }
-      return queryStringLocked(db, key: key)
+      let value = queryStringLocked(db, key: key)
+      if value != nil || legacyImportState == .done || legacyImportState == .idle {
+        cacheMemoryValueLocked(key: key, value: value)
+      }
+      return value
     }
+  }
+
+  /// 内存告警时释放 L1 缓存（纯可重建数据，下次读按需回填）。
+  func clearMemoryCache() {
+    lock.withLock {
+      memoryCache.removeAll(keepingCapacity: true)
+    }
+  }
+
+  func cacheMemoryValueLocked(key: String, value: String?) {
+    if memoryCache.count >= Self.memoryCacheCapacity, memoryCache[key] == nil {
+      memoryCache.removeAll(keepingCapacity: true)
+    }
+    memoryCache[key] = value
   }
 
   /// 读一个键并区分「确证没有」与「读不出来」（112）。会做破坏性决策的调用方
@@ -245,6 +272,7 @@ final class TiebaKvStore: @unchecked Sendable {
     defer { lock.unlock() }
     let db = try writableHandleLocked()
     try upsertLocked(db, key: key, value: value)
+    cacheMemoryValueLocked(key: key, value: value)
     recordLegacyImportOverridesLocked([key])
   }
 
@@ -254,6 +282,7 @@ final class TiebaKvStore: @unchecked Sendable {
     defer { lock.unlock() }
     let db = try writableHandleLocked()
     try deleteLocked(db, key: key)
+    cacheMemoryValueLocked(key: key, value: nil)
     recordLegacyImportOverridesLocked([key])
   }
 

@@ -22,6 +22,10 @@ extension TiebaKvStore {
         }
       }
     }
+    // 提交成功后同步更新 L1 内存缓存，保证后续读取立即可见且不回落旧值。
+    for write in writes {
+      cacheMemoryValueLocked(key: write.key, value: write.value)
+    }
     // [B5] 提交成功后才登记：整批回滚时这些键并没有被窗口内写过，导入照常。
     recordLegacyImportOverridesLocked(writes.map(\.key))
   }
@@ -66,6 +70,12 @@ extension TiebaKvStore {
     // [B5] DELETE 成功后才登记：失败会抛出，导入照常（没有"该清而未清"的假象）。
     // 全清置 all、前缀清记前缀；导入侧的 apply 会跳过命中的旧条目——效果等价于
     // 原来的"先等导入完成再清"，但不再让同步调用方阻塞在导入上。
+    // 清理成功后同步失效 L1 缓存（前缀清按前缀删，全清直接清空）。
+    if let prefix {
+      memoryCache = memoryCache.filter { !$0.key.hasPrefix(prefix) }
+    } else {
+      memoryCache.removeAll(keepingCapacity: true)
+    }
     recordLegacyImportClearLocked(prefix: prefix)
     // “清除全部数据”还必须清掉同库里的派生缓存；否则页面缓存/吧头像表会在
     // 用户明确清数据后继续提供旧内容（账号隔离挡不住同一账号的旧页面）。
@@ -264,6 +274,7 @@ extension TiebaKvStore {
   func closeConnectionLocked(_ db: OpaquePointer) {
     // uninstall 会 finalize 缓存里的全部语句并摘掉注册表映射；顺序不能反。
     TiebaStatementCaches.uninstall(for: db)
+    memoryCache.removeAll(keepingCapacity: true)
     sqlite3_close_v2(db)
   }
 

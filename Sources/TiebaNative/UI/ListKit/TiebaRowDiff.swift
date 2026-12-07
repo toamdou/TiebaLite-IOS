@@ -136,17 +136,25 @@ public nonisolated enum TiebaRowDiff {
     static let other: UInt64 = 8
   }
 
-  /// 字典：键**排序**后逐项混。Swift 字典的迭代序取决于插入历史与每进程哈希种子，
-  /// 不排序 = 同一份内容可能算出两个指纹（"没变"被判成"变了" → 无谓整页重载）。
+  /// 字典：顺序无关的零分配交换混入。
+  /// 每个 `(key, value)` 独立用局部 Mixer 计算并经 splitmix64 雪崩终混后，以可交换的
+  /// `sum &+= h` 与 `xor ^= rotl(h, 13)` 汇总——完全独立于 Swift 字典迭代序，跨进程逐位稳定，
+  /// 同时彻底消除每行嵌套字典的 `Array(dict.keys)` 堆分配与 O(K log K) UTF-8 排序。
   private static func mixDictionary(_ dict: [String: Any], into mixer: inout Mixer) {
     mixer.mix(Tag.dictionary)
     mixer.mix(UInt64(dict.count))
-    var keys = Array(dict.keys)
-    keys.sort { $0.utf8.lexicographicallyPrecedes($1.utf8) }
-    for key in keys {
-      mixer.mix(key)                       // 键名先混：两个字段互换值不会撞
-      mixValue(dict[key], into: &mixer)    // 缺席（absent）与 NSNull 不同档
+    var sum: UInt64 = 0
+    var xor: UInt64 = 0
+    for (key, value) in dict {
+      var entryMixer = Mixer()
+      entryMixer.mix(key)
+      mixValue(value, into: &entryMixer)
+      let h = entryMixer.value
+      sum &+= h
+      xor ^= (h << 13) | (h >> 51)
     }
+    mixer.mix(sum)
+    mixer.mix(xor)
   }
 
   private static func mixValue(_ value: Any?, into mixer: inout Mixer) {
