@@ -217,7 +217,7 @@ enum TiebaProfileAPI {
     page: Int,
     isThread: Bool,
     detail: TiebaProfileDetail?
-  ) async throws -> (rows: [[String: Any]], hasMore: Bool) {
+  ) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
     guard !uid.isEmpty else { return ([], false) }
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/u/feed/userpost",
@@ -249,8 +249,8 @@ enum TiebaProfileAPI {
     }
     guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
     let list = response.data.postList
-    let rows = list.compactMap { postRow($0, uid: uid, detail: detail) }
-    return (rows, list.count >= postPageSize)
+    let items = list.compactMap { typedPost($0, uid: uid, detail: detail) }
+    return (items, list.count >= postPageSize)
   }
 
   // MARK: 关注的吧
@@ -321,7 +321,7 @@ enum TiebaProfileAPI {
 
   // MARK: 收藏
 
-  static func favorites(page: Int) async throws -> (rows: [[String: Any]], hasMore: Bool) {
+  static func favorites(page: Int) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
     let offset = max(0, page - 1) * favoritePageSize
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/f/post/threadstore",
@@ -336,7 +336,7 @@ enum TiebaProfileAPI {
       ?? (body["store_list"] as? [[String: Any]])
       ?? (body["store_thread"] as? [[String: Any]])
       ?? []
-    return (list.map(favoriteRow), TiebaJSON.int(data, "has_more", "hasMore") == 1)
+    return (list.map(typedFavorite), TiebaJSON.int(data, "has_more", "hasMore") == 1)
   }
 
   static func removeFavorite(tid: String) async throws {

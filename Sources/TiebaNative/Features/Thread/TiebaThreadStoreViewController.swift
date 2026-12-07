@@ -15,14 +15,14 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private let pill = TiebaPhotoBrowserPillView()
   private let undoBar = TiebaThreadStoreUndoBar()
 
-  private var rows: [[String: Any]] = []
+  private var items: [TiebaTypedFeedItem] = []
   private var page = 1
   private var hasMore = false
   private var isLoading = false
   private var isLoadingMore = false
   private var loadSeq = 0
   private var appeared = false
-  private var removed: (row: [String: Any], index: Int)?
+  private var removed: (item: TiebaTypedFeedItem, index: Int)?
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "threadstore")
 
@@ -96,7 +96,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   private func reload() {
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
-      rows = []
+      items = []
       showLoginState()
       return
     }
@@ -107,7 +107,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     isLoading = true
     loadSeq += 1
     let seq = loadSeq
-    if rows.isEmpty { showState(.loading) }
+    if items.isEmpty { showState(.loading) }
     Task { @MainActor in
       defer {
         isLoading = false
@@ -116,7 +116,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       do {
         let result = try await TiebaProfileAPI.favorites(page: 1)
         guard seq == loadSeq else { return }
-        rows = decorate(result.rows)
+        items = decorate(result.items)
         page = 1
         hasMore = result.hasMore
         // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
@@ -130,7 +130,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         ensureAvatars()
       } catch {
         guard seq == loadSeq else { return }
-        if rows.isEmpty {
+        if items.isEmpty {
           showState(.error(error.localizedDescription))
         } else {
           pill.showResult(success: false, text: "刷新失败")
@@ -159,7 +159,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         guard seq == loadSeq else { return }
         page = target
         hasMore = result.hasMore
-        rows.append(contentsOf: decorate(result.rows))
+        items.append(contentsOf: decorate(result.items))
         // 分页同页键重推（换页键会整页重测）。
         publish(fresh: false)
         ensureAvatars()
@@ -170,57 +170,64 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   }
 
   /// 行补充：本地图片快照（服务端不带图）+ 吧头像（全站统一缓存）。
-  private func decorate(_ items: [[String: Any]]) -> [[String: Any]] {
+  private func decorate(_ source: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
     let images = TiebaVisitHistoryStore.favoriteImagesMap()
-    return items.map { item in
-      var row = item
-      let tid = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
-      row["mediaList"] = (images[tid] ?? []).enumerated().map { index, src in
-        ["type": "image", "src": src, "originSrc": src, "index": index] as [String: Any]
+    return source.map { item in
+      var next = item
+      next.mediaList = (images[item.threadId] ?? []).map { src in
+        TiebaTypedFeedMedia(src: src, originSrc: src)
       }
-      let forumId = TiebaSimpleRowParser.string(row["forumId"]) ?? ""
-      let forumName = TiebaSimpleRowParser.string(row["forumName"]) ?? ""
-      if let key = TiebaForumAvatarCache.key(forumId: forumId, forumName: forumName) {
-        row["forumAvatar"] = TiebaForumAvatarCache.shared.cached(key: key)
+      if let key = TiebaForumAvatarCache.key(forumId: item.forumId, forumName: item.forumName) {
+        next.forumAvatar = TiebaForumAvatarCache.shared.cached(key: key)
       }
-      return row
+      return next
     }
   }
 
   private func ensureAvatars() {
     let pending = TiebaForumAvatarCache.entries(
-      from: rows.map {
-        (
-          forumId: TiebaSimpleRowParser.string($0["forumId"]) ?? "",
-          forumName: TiebaSimpleRowParser.string($0["forumName"]) ?? ""
-        )
-      }
+      from: items.map { (forumId: $0.forumId, forumName: $0.forumName) }
     )
     guard !pending.isEmpty else { return }
     TiebaForumAvatarCache.shared.ensure(entries: pending) { [weak self] in
-      guard let self, !self.rows.isEmpty else { return }
-      self.rows = self.decorate(self.rows)
+      guard let self, !self.items.isEmpty else { return }
+      self.items = self.decorate(self.items)
       self.publish(fresh: false)
     }
   }
 
-  // MARK: - 发布
+  // MARK: - 强类型发布
 
   private func publish(fresh: Bool) {
-    driver.publish(fresh: fresh) { [weak self] () -> [[String: Any]] in
+    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
-      return rows.isEmpty ? emptyRows() : rows
+      if items.isEmpty { return emptyRows() }
+      let options = TiebaTypedFeedRowOptions.current(
+        closeMenuOptions: [],
+        imageContextMenu: true,
+        cardContextMenu: false,
+        hideActions: true
+      )
+      return items.map { item in
+        .feed(TiebaTypedFeedRowInput(
+          item: item,
+          options: options,
+          timeType: "last",
+          flushContent: true
+        ))
+      }
     }
   }
 
-  private func emptyRows() -> [[String: Any]] {
+  private func emptyRows() -> [TiebaTypedKindRow] {
     [
-      TiebaEmptyPlaceholderRow.make(
+      .simple(TiebaTypedSimpleRow(
+        variant: .summary,
         a11y: "暂无收藏",
-        icon: "star.fill",
         title: "暂无收藏",
-        subtitle: "浏览帖子时点击收藏即可添加到此处"
-      )
+        subtitle: "浏览帖子时点击收藏即可添加到此处",
+        icon: "star.fill"
+      ))
     ]
   }
 
@@ -280,18 +287,18 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     case .reachEnd, .footerTap:
       loadMore()
     case .rowTap(let index, let region, _):
-      guard rows.indices.contains(index) else { return }
-      // 转发引用卡 → 原帖；老数据缺 tid 或非引用区退回整卡进帖。
-      if region == "quote", let quoteId = TiebaFeedRowInteraction.quotedThreadId(in: rows[index]) {
+      guard items.indices.contains(index) else { return }
+      let item = items[index]
+      if region == "quote", let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
-        openThread(rows[index])
+        openThread(item)
       }
     case .swipeAction(let index, let action):
-      guard action == "uncollect", rows.indices.contains(index) else { return }
+      guard action == "uncollect", items.indices.contains(index) else { return }
       TiebaSceneHaptics.fire("destructive")
-      uncollect(rows[index])
+      uncollect(items[index])
     case .mediaAction(let index, _, let action, let url, let originURL):
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     default:
@@ -305,8 +312,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     let source = TiebaSimpleRowParser.string(originURL)
       ?? TiebaSimpleRowParser.string(url) ?? ""
     guard !source.isEmpty else { return }
-    guard rows.indices.contains(index) else { return }
-    let forumName = TiebaSimpleRowParser.string(rows[index]["forumName"]) ?? ""
+    guard items.indices.contains(index) else { return }
+    let forumName = items[index].forumName
     switch action {
     case "save-image":
       TiebaFeedImageActions.save(url: source, forumName: forumName, presenter: self)
@@ -320,22 +327,21 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     }
   }
 
-  private func openThread(_ row: [String: Any]) {
-    let id = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
-    guard !id.isEmpty else { return }
+  private func openThread(_ item: TiebaTypedFeedItem) {
+    guard !item.threadId.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    TiebaNavigator.shared.navigate(.thread(id: id, fromFavorites: true))
+    TiebaNavigator.shared.navigate(.thread(id: item.threadId, fromFavorites: true))
   }
 
   // MARK: - 取消收藏 / 撤销
 
-  private func uncollect(_ row: [String: Any]) {
-    let tid = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
+  private func uncollect(_ item: TiebaTypedFeedItem) {
+    let tid = item.threadId
     guard !tid.isEmpty else { return }
-    let index = rows.firstIndex { (TiebaSimpleRowParser.string($0["threadId"]) ?? "") == tid }
-    rows.removeAll { (TiebaSimpleRowParser.string($0["threadId"]) ?? "") == tid }
+    let index = items.firstIndex { $0.threadId == tid }
+    items.removeAll { $0.threadId == tid }
     publish(fresh: true)
-    removed = (row, index ?? rows.count)
+    removed = (item, index ?? items.count)
     undoBar.show(text: "已取消收藏")
     Task { @MainActor in
       do {
@@ -343,14 +349,11 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         TiebaVisitHistoryStore.removeFavoriteImages(tid: tid)
         TiebaSceneHaptics.fire("action-success")
       } catch {
-        // 回滚：按原下标插回（防重复行）。
-        if !rows.contains(where: { (TiebaSimpleRowParser.string($0["threadId"]) ?? "") == tid }) {
-          let target = min(max(removed?.index ?? rows.count, 0), rows.count)
-          rows.insert(row, at: target)
+        if !items.contains(where: { $0.threadId == tid }) {
+          let target = min(max(removed?.index ?? items.count, 0), items.count)
+          items.insert(item, at: target)
         }
         publish(fresh: true)
-        // 数据已还原：撤销入口不复存在（留着再点一次会对仍在收藏中的帖子再发 setStore），
-        // 且撤销条底边更贴屏、恒在上层，会把失败提示整个盖住。
         undoBar.hide()
         TiebaSceneHaptics.fire("action-fail")
         pill.showResult(success: false, text: "取消收藏失败")
@@ -360,20 +363,17 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   private func undoRemoval() {
     guard let pending = removed else { return }
-    let tid = TiebaSimpleRowParser.string(pending.row["threadId"]) ?? ""
+    let tid = pending.item.threadId
     guard !tid.isEmpty else { return }
     removed = nil
     undoBar.hide()
-    if !rows.contains(where: { (TiebaSimpleRowParser.string($0["threadId"]) ?? "") == tid }) {
-      let target = min(max(pending.index, 0), rows.count)
-      rows.insert(pending.row, at: target)
+    if !items.contains(where: { $0.threadId == tid }) {
+      let target = min(max(pending.index, 0), items.count)
+      items.insert(pending.item, at: target)
       publish(fresh: true)
     }
     TiebaSceneHaptics.fire("action-success")
-    // 撤销 = 重新收藏（旧实现只做本地插回，服务端仍是取消态；这里补上真实回写）。
-    // post_id 拿不到就传空（服务端按 0 收）——传帖子 id 会被当"楼层不存在"（见
-    // TiebaThreadViewController.firstFloorPostId 的说明）。
-    let postId = TiebaSimpleRowParser.string(pending.row["firstPostId"]) ?? ""
+    let postId = pending.item.firstPostId
     let safePostId = postId == tid ? "" : postId
     Task { @MainActor in
       do {

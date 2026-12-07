@@ -119,7 +119,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
           var avatar = ""
           if let hits = try? await TiebaSearchAPI.forums(keyword: entry.name), hits.isEmpty == false {
             let hit = hits.first { $0.name == entry.name } ?? hits[0]
-            avatar = TiebaSimpleRowParser.string(hit.row["avatar"]) ?? ""
+            avatar = hit.row.avatar
           }
           if self.commit(key: entry.key, avatar: avatar) {
             await MainActor.run { onUpdate() }

@@ -21,7 +21,11 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var isBlocked = false
   var isOwn = false
   var activeTab: String
-  var rows: [[String: Any]] = []
+  enum ProfileRowItem {
+    case post(TiebaTypedFeedItem)
+    case forum(TiebaProfileForum)
+  }
+  var rows: [TiebaTypedKindRow] = []
   var page = 1
   var hasMore = false
   var isLoading = false
@@ -40,7 +44,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var forumCardRequested = false
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
-  var rowItems: [Any] = []
+  var rowItems: [ProfileRowItem] = []
 
   static let tabs: [(label: String, value: String)] = [
     ("贴子", "threads"), ("回复", "replies"), ("关注的吧", "forums"),

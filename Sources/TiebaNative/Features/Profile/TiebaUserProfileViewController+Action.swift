@@ -152,48 +152,47 @@ extension TiebaUserProfileViewController {
     }
     let contentIndex = index - (forumCardRow == nil ? 0 : 1)
     guard rows.indices.contains(contentIndex) else { return }
-    let row = rows[contentIndex]
     if activeTab == "forums" {
-      guard let forum = rowItems[safe: contentIndex] as? TiebaProfileForum else { return }
+      guard case .forum(let forum) = rowItems[safe: contentIndex] else { return }
       openForum(forum.forumName)
       return
     }
+    guard case .feed(var input) = rows[contentIndex] else { return }
+    let item = input.item
     switch region {
     case "chip":
-      openForum(TiebaSimpleRowParser.string(row["forumName"]) ?? "")
+      openForum(item.forumName)
     case "avatar":
-      openUser(TiebaSimpleRowParser.string(row["authorId"]) ?? "")
+      openUser(item.authorId)
     case "showMore":
-      let key = rowKey(row)
+      let key = rowKey(item)
       guard expandedKeys.insert(key).inserted else { return }
       TiebaSceneHaptics.fire("toggle")
-      // publish(fresh: false) 复用已存的 rows：必须就地写入 expanded 才会被重新量高。
-      rows[contentIndex]["expanded"] = true
+      input.expanded = true
+      rows[contentIndex] = .feed(input)
       publish(fresh: false)
     case "action":
       switch actionIndex {
-      case 1: shareThread(row)
+      case 1: shareThread(item)
       case 2: toggleLike(contentIndex)
-      default: openThread(row)
+      default: openThread(item)
       }
     case "quote":
-      // 转发引用卡 → 原帖；老数据缺 tid 退回整卡进帖。
-      if let quoteId = TiebaFeedRowInteraction.quotedThreadId(in: row) {
+      if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
-        openThread(row)
+        openThread(item)
       }
     default:
-      openThread(row)
+      openThread(item)
     }
   }
 
-  func openThread(_ row: [String: Any]) {
-    let id = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
-    guard !id.isEmpty else { return }
+  func openThread(_ item: TiebaTypedFeedItem) {
+    guard !item.threadId.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    TiebaNavigator.shared.navigate(.thread(id: id))
+    TiebaNavigator.shared.navigate(.thread(id: item.threadId))
   }
 
   func openForum(_ name: String) {
@@ -208,31 +207,28 @@ extension TiebaUserProfileViewController {
     TiebaNavigator.shared.navigate(.user(uid: uid))
   }
 
-  func shareThread(_ row: [String: Any]) {
-    let id = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
-    guard !id.isEmpty else { return }
+  func shareThread(_ item: TiebaTypedFeedItem) {
+    guard !item.threadId.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(id)"
-    let title = TiebaSimpleRowParser.string(row["title"]) ?? ""
-    TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self)
+    let url = "https://tieba.baidu.com/p/\(item.threadId)"
+    TiebaShareSheet.present(text: item.title.isEmpty ? url : "\(item.title)\n\(url)", from: self)
   }
 
-  /// 点赞：乐观翻转 + 失败回滚（镜像表防连点）。
   func toggleLike(_ index: Int) {
-    guard rows.indices.contains(index) else { return }
-    let row = rows[index]
-    let id = TiebaSimpleRowParser.string(row["threadId"]) ?? ""
+    guard rows.indices.contains(index), case .feed(let input) = rows[index] else { return }
+    let item = input.item
+    let id = item.threadId
     guard !id.isEmpty else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let latest = likeMirror[id] ?? (TiebaSimpleRowParser.bool(row["hasAgree"]) ?? false)
+    let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
-    let postId = TiebaSimpleRowParser.string(row["firstPostId"]) ?? ""
+    let postId = item.firstPostId
     Task { @MainActor in
       do {
         try await TiebaThreadActionAPI.setAgree(
@@ -249,7 +245,10 @@ extension TiebaUserProfileViewController {
         }
         TiebaSceneHaptics.fire("action-fail")
         likeMirror[id] = latest
-        if let current = rows.firstIndex(where: { (TiebaSimpleRowParser.string($0["threadId"]) ?? "") == id }) {
+        if let current = rows.firstIndex(where: {
+          if case .feed(let r) = $0 { return r.item.threadId == id }
+          return false
+        }) {
           applyLike(current, latest)
         }
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
@@ -258,10 +257,10 @@ extension TiebaUserProfileViewController {
   }
 
   func applyLike(_ index: Int, _ liked: Bool) {
-    guard rows.indices.contains(index) else { return }
-    rows[index]["hasAgree"] = liked
-    let count = TiebaSimpleRowParser.double(rows[index]["zanNum"]) ?? 0
-    rows[index]["zanNum"] = max(0, count + (liked ? 1 : -1))
+    guard rows.indices.contains(index), case .feed(var input) = rows[index] else { return }
+    input.item.hasAgree = liked
+    input.item.zanNum = max(0, input.item.zanNum + (liked ? 1 : -1))
+    rows[index] = .feed(input)
     publish(fresh: false)
   }
 
