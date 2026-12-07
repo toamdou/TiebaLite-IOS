@@ -1,7 +1,7 @@
 // TiebaLite — 信息流行模型 / 高度缓存（TiebaRowMetrics）
 //
 // 唯一形态：原生列表容器（TiebaKindRowPages / TiebaRowPageDriver）在后台线程调
-// prepareFeedRowsBlocking 一次性推整页行字典并同步测完（返回即可查）；行视图只拿
+// prepareTypedFeedRowsBlocking 一次性推整页强类型行并同步测完（返回即可查）；行视图只拿
 // (pageKey, index) 两个原始 prop 从本缓存同步取模型（与测量同一实例，
 // NSAttributedString 已在测量期构建，绘制期零重建）。
 //
@@ -58,12 +58,6 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   /// 行预算 512 ≈ 旧整页 LRU(8) × 每页 64 行的量级；内容去重后覆盖的实际屏数更多。
   private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaFeedRowModel>(maxRows: 512)
 
-  /// 内容键 → **原始行字典**（宽度无关）。存在的唯一理由是"单行同步补测"：
-  /// 内容键里含宽度 ⇒ 换宽度（旋转/分屏/首帧宽度未定）后旧测量不再命中，
-  /// 布局那一趟就会拿不到高度。留着源字典就能当场按新宽度重测，而不是编一个假高度。
-  /// 与 rows 同量级的行预算；进列表的原始行字典本来就在内存里（发布方持有），
-  /// 这里只是让**列表**也能拿到它。
-  private let raws = TiebaRowStore<TiebaRowDiff.Entry.Identity, [String: Any]>(maxRows: 512)
   /// 强类型信息流行源（零 [String: Any] 路径专用，支持换宽度同步补测）。
   private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedFeedRowInput>(maxRows: 512)
 
@@ -96,24 +90,6 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   }
 
   // MARK: - 公共契约
-
-  /// 同步测量整页：调用线程完成解析 + TextKit 测量并发布，返回即可查模型。
-  /// 调用线程 = 列表页的后台队列（不得在主线程调用：整页 TextKit 测量）。
-  /// - Parameter identities: 每行的内容身份（与 rows 同序）—— **行级缓存键的一半**，
-  ///   由发布方（TiebaKindRowPages）传下来；缺省/长度不符时按 TiebaRowDiff 的同一规则现算。
-  public func prepareFeedRowsBlocking(
-    pageKey: String,
-    rows: [[String: Any]],
-    containerWidth: CGFloat,
-    identities: [TiebaRowDiff.Entry.Identity]? = nil
-  ) {
-    guard !pageKey.isEmpty, !rows.isEmpty, containerWidth > 0 else { return }
-    let width = TiebaLayout.quantize(containerWidth)
-    let ids = (identities?.count == rows.count ? identities : nil)
-      ?? TiebaRowDiff.entries(for: rows).map(\.identity)
-    let index = measureAndIndex(pageKey: pageKey, raws: rows, width: width, identities: ids)
-    pages.publish(index, forKey: PageKey(pageKey: pageKey, width: width))
-  }
 
   /// 强类型整页后台测量（零 [String: Any] 装箱/拆箱、零字典哈希）。
   public func prepareTypedFeedRowsBlocking(
@@ -192,14 +168,11 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     return rows.value(forKey: TiebaRowCacheKey(identity: identity, width: width))
   }
 
-  /// **单行同步补测**：见 TiebaRowSyncRemeasure（三族度量共用一份实现，本方法只是它对本族
-  /// 存储的绑定）。
+  /// **单行同步补测**（强类型源）：内容键里含宽度 ⇒ 换宽度（旋转/分屏/首帧宽度未定）后
+  /// 旧测量不再命中，布局那一趟就会拿不到高度。这里用内容键对应的强类型源按新宽度当场重测，
+  /// 而不是编一个假高度。
   ///
-  /// 为什么必须有它：`frameHeight(at:width:)` 原来在"同一内容还没在新宽度下测过"时返回一个
-  /// 假高度（160），整行高度与内容对不上——症状是换宽度后可见行高度跳一下，而且这个假高度
-  /// 会被布局当成真高度用于滚动定位。补测把"没测过的新宽度"当场变成"已测"，窗口不再存在。
-  ///
-  /// - Returns: nil = 连源行字典都不在了（这一行确实没有数据）。调用方应触发缺页重推，
+  /// - Returns: nil = 这一行确实没有强类型源可重测。调用方应触发缺页重推，
   ///   **不要**再退回假高度。
   public func ensureFeedRow(
     identity: TiebaRowDiff.Entry.Identity,
@@ -208,21 +181,13 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     containerWidth: CGFloat
   ) -> TiebaFeedRowModel? {
     let width = TiebaLayout.quantize(containerWidth)
-    if width > 0 {
-      let key = TiebaRowCacheKey(identity: identity, width: width)
-      if let cached = rows.value(forKey: key) { return cached }
-      if let typed = typedRaws.value(forKey: identity) {
-        let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
-        rows.insert(model, forKey: key)
-        return model
-      }
-    }
-    return TiebaRowSyncRemeasure.ensure(
-      identity: identity, pageKey: pageKey, index: index, containerWidth: containerWidth,
-      rows: rows, raws: raws
-    ) { raw, pageKey, index, width in
-      TiebaFeedRowModel(pageKey: pageKey, index: index, raw: raw, containerWidth: width)
-    }
+    guard width > 0 else { return nil }
+    let key = TiebaRowCacheKey(identity: identity, width: width)
+    if let cached = rows.value(forKey: key) { return cached }
+    guard let typed = typedRaws.value(forKey: identity) else { return nil }
+    let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
+    rows.insert(model, forKey: key)
+    return model
   }
 
   // MARK: - 内部
@@ -233,71 +198,6 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     pages.newest { $0.pageKey == pageKey }
   }
 
-  /// 整页解析 + TextKit 测量 + **写内容缓存**，返回该页的页索引（位置 → 内容键）。
-  /// 顺序有讲究：先保证内容在、再发布索引 —— 索引一旦发布，位置查询就必须取得到内容。
-  ///
-  /// 逐行复用判据 = **内容键命中**（同页重推、跨页、跨屏都命中），未命中才解析 + 测量。
-  /// [精简] 原判据 =「同一页同一宽度的上一份快照里、同下标的行指纹相同」，为此还得把整页
-  /// 原始行字典一起缓存成 Page.raws 当比对基准。内容键把这件事降成一次字典查询：不再需要
-  /// 页内快照，也不再有「同一行内容换个页就得重测」的重复测量。
-  /// 内容身份（TiebaRowDiff.Entry.Identity）覆盖全部渲染输入 ⇒ 同身份 = 同渲染结果，复用安全；
-  /// 宽度也在键里 ⇒ 命中必然是同宽测得的那一份。
-  private func measureAndIndex(
-    pageKey: String,
-    raws: [[String: Any]],
-    width: CGFloat,
-    identities: [TiebaRowDiff.Entry.Identity]
-  ) -> [TiebaRowCacheKey] {
-    let keys = identities.map { TiebaRowCacheKey(identity: $0, width: width) }
-    // 源字典与模型一起留一份（宽度无关的键）：换宽度时才有东西可重测，见 self.raws 的注释。
-    for (offset, identity) in identities.enumerated() where offset < raws.count {
-      self.raws.insert(raws[offset], forKey: identity)
-    }
-    _ = rows.resolve(Array(raws.enumerated()), keys: keys) { pair in
-      TiebaFeedRowModel(
-        pageKey: pageKey,
-        // [精简] 位置字段（pageKey/index）在内容键下不再唯一（模型可能是在别的页、别的下标
-        // 上测出来的，值身份共享），且全仓无消费方（身份看 fingerprint/threadId）：这里按
-        // 本次下标写入，只作备查。
-        index: pair.offset,
-        raw: pair.element,
-        containerWidth: width
-      )
-    }
-    return keys
-  }
-
-  // [精简] 原 measureRows（按页内快照逐行复用）与 publish（Page(rows:raws:) 挂 (pageKey,width) 键上）已删除：
-  // 复用判据改成内容键命中（见 measureAndIndex），发布拆成 TiebaRowStore（内容键）+ TiebaPageStore（位置索引）。
-}
-
-// MARK: - 行级共享工具（TextKit 测量 / 字典取值，全仓唯一实现）
-
-/// **单行同步补测**的公共实现：三族度量（feed / simple / post 的宽度闸门失配）共用同一套
-/// 判定与写回顺序，不再各写一遍（原来 feed 与 simple 两份逐行相同）。
-///
-/// 它存在的理由：内容键里含宽度 ⇒ 换宽度（旋转/分屏/首帧宽度未定）后旧测量不再命中。
-/// 留着源行字典就能当场按新宽度重测，而不是让布局拿一个与这一行无关的假高度。
-nonisolated enum TiebaRowSyncRemeasure {
-  /// - Returns: nil = 源行字典也不在了（这一行确实没数据）→ 调用方应触发重推，不要编高度。
-  static func ensure<Model>(
-    identity: TiebaRowDiff.Entry.Identity,
-    pageKey: String,
-    index: Int,
-    containerWidth: CGFloat,
-    rows: TiebaRowStore<TiebaRowCacheKey, Model>,
-    raws: TiebaRowStore<TiebaRowDiff.Entry.Identity, [String: Any]>,
-    make: ([String: Any], String, Int, CGFloat) -> Model
-  ) -> Model? {
-    let width = TiebaLayout.quantize(containerWidth)
-    guard width > 0 else { return nil }
-    let key = TiebaRowCacheKey(identity: identity, width: width)
-    if let cached = rows.value(forKey: key) { return cached }
-    guard let raw = raws.value(forKey: identity) else { return nil }
-    let model = make(raw, pageKey, index, width)
-    rows.insert(model, forKey: key)
-    return model
-  }
 }
 
 /// 行文本测量：TextKit 单次测量 + 单行宽度。TiebaFeedRowLayout / TiebaSimpleText

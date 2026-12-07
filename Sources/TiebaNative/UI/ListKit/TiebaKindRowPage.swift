@@ -26,12 +26,6 @@ public nonisolated final class TiebaKindRowPage: @unchecked Sendable {
   /// 页内下标 → 该行在自己族页里的下标。
   private let subIndices: [Int]
 
-  convenience init(pageKey: String, rows: [[String: Any]]) {
-    // 只认 "feed"/"post"；缺省/"simple"/未知值都按 simple（variant 解析不了不新增族）。
-    let kinds = rows.map { TiebaKindRowKind(rawValue: $0["kind"] as? String ?? "") ?? .simple }
-    self.init(pageKey: pageKey, kinds: kinds)
-  }
-
   init(pageKey: String, kinds: [TiebaKindRowKind]) {
     self.pageKey = pageKey
     self.kinds = kinds
@@ -41,7 +35,8 @@ public nonisolated final class TiebaKindRowPage: @unchecked Sendable {
     subIndices.reserveCapacity(kinds.count)
     var counters: [TiebaKindRowKind: Int] = [:]
     // 三族的"族内下标 → 页内下标"反向表。各族度量页 = **按页序切片的行子集**
-    //（TiebaKindRowPages.prepareBlocking 用 feedIndices 去 rows 里切片），
+    //（TiebaKindRowPages.prepareTypedFeedBlocking / prepareTypedRowsBlocking 用
+    // feedIndices/simpleIndices 去 inputs 里切片），
     // 所以这里必须是"这一族的行各自的页内位置"，不能写成 Array(0..<count)。
     // 改前症状（2026-10-06 用户报「浏览记录不同记录之间大片空白、错位严重」，真机口径）：
     // 浏览记录页 = 1 个分组标题（simple）+ N 张卡片（feed），feedIndices 被算成
@@ -314,12 +309,6 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
     let page: TiebaKindRowPage
   }
 
-  /// prepareBlocking 的入参快照盒：行字典非 Sendable，投递后调用方不再持有/改写
-  ///（与 TiebaRowMetrics 的 SendableRows 同约定）。
-  private struct SendableRows: @unchecked Sendable {
-    let rows: [[String: Any]]
-  }
-
   /// 整页缓存（LRU + 在显页跳过）：与其余三族度量缓存共用 TiebaPageStore。
   private let pages = TiebaPageStore<String, Entry>(pinKey: { $0 })
 
@@ -332,53 +321,9 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
 
   // MARK: - 公共契约
 
-  /// 整页发布 + 两族分别整页同步测量。调用线程 = 后台（不得在主线程调用：整页
-  /// TextKit 测量）。返回即可查行数与两族模型。
-  /// - Parameter identities: 每行的**内容身份**（与 rows 同序）。[精简] 新增（默认 nil，
-  ///   既有调用点不变）：它正是行级度量缓存的键，由发布方一次算好传下来 —— 度量侧不再
-  ///   为同一批行重算一遍指纹；缺省时本方法按 TiebaRowDiff.entries 的同一规则现算
-  ///   （与列表拿到的那份逐位一致）。
-  public func prepareBlocking(
-    pageKey: String,
-    rows: [[String: Any]],
-    containerWidth: CGFloat,
-    identities: [TiebaRowDiff.Entry.Identity]? = nil
-  ) {
-    guard !pageKey.isEmpty, !rows.isEmpty, containerWidth > 0 else { return }
-    let page = TiebaKindRowPage(pageKey: pageKey, rows: rows)
-    let box = SendableRows(rows: rows)
-    // 身份与行必须同序同长；对不上（长度不符）时按同一规则现算，绝不按错位使用。
-    let ids = (identities?.count == rows.count ? identities : nil)
-      ?? TiebaRowDiff.entries(for: rows).map(\.identity)
-    // ⚠️ 顺序：**先测量、后发布**（Q6-6）。发布是"这一页可用了"的信号，而列表在
-    // rowCount>0 时就会去取度量；两步之间任何一次主线程布局趟都会读到"有行数、没模型"，
-    // 画出一帧兜底高占位并触发一次缺页自愈重推（又一次完整后台测量）。
-    // 对调安全：两族测量只吃下方 rows 数组切片，不回读页记录。
-    // 族内下标把**整页身份**切片传下去：度量缓存键因此与列表的 TiebaKindItem.identity
-    // 完全同一个数（同一行内容在页面记录、列表身份、度量缓存三处同键）。
-    if !page.feedIndices.isEmpty {
-      TiebaRowMetrics.shared.prepareFeedRowsBlocking(
-        pageKey: pageKey,
-        rows: page.feedIndices.map { box.rows[$0] },
-        containerWidth: containerWidth,
-        identities: page.feedIndices.map { ids[$0] }
-      )
-    }
-    if !page.simpleIndices.isEmpty {
-      TiebaSimpleRowMetrics.shared.prepareRowsBlocking(
-        pageKey: pageKey,
-        rows: page.simpleIndices.map { box.rows[$0] },
-        containerWidth: containerWidth,
-        identities: page.simpleIndices.map { ids[$0] }
-      )
-    }
-    // 两族都测完才发布（见上方顺序说明）：发布之后调用方读到的行数一定配得上模型。
-    publish(page)
-  }
-
   /// 原生页面直接推入整页行种类（帖子页：post 行；数据由 TiebaPostRowMetrics
   /// 在调用前自行 prepare，本方法只发布页记录）。
-  /// 强类型信息流整页后台测量与发布（零 [String: Any]、零 SendableRows 包装）。
+  /// 强类型信息流整页后台测量与发布（零 [String: Any] 包装）。
   public func prepareTypedFeedBlocking(
     pageKey: String,
     inputs: [TiebaTypedFeedRowInput],
