@@ -52,7 +52,7 @@ extension TiebaHotListViewController {
 
   func openThread(_ index: Int) {
     guard threads.indices.contains(index) else { return }
-    let id = TiebaSimpleRowParser.string(threads[index].row["id"]) ?? ""
+    let id = threads[index].item.id
     guard !id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.thread(id: id))
@@ -60,7 +60,7 @@ extension TiebaHotListViewController {
 
   func openForum(_ index: Int) {
     guard threads.indices.contains(index) else { return }
-    let name = TiebaFeedRowFallback.resolve(threads[index].row).name
+    let name = threads[index].item.forumName
     guard !name.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.forum(name: name))
@@ -68,7 +68,7 @@ extension TiebaHotListViewController {
 
   func openAuthor(_ index: Int) {
     guard threads.indices.contains(index) else { return }
-    let uid = TiebaSimpleRowParser.string(threads[index].row["authorId"]) ?? ""
+    let uid = threads[index].item.authorId
     guard !uid.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.user(uid: uid))
@@ -76,10 +76,9 @@ extension TiebaHotListViewController {
 
   // MARK: - 长按卡片菜单的四个动作（分享 / 复制内容 / 不感兴趣 / 屏蔽作者）
 
-  /// 帖子 id → 当前下标。菜单动作一律按 id 现查（期间可能已删行/换 tab）。
   func hotIndex(ofThread id: String) -> Int? {
     guard !id.isEmpty else { return nil }
-    return threads.firstIndex { TiebaSimpleRowParser.string($0.row["id"]) == id }
+    return threads.firstIndex { $0.item.id == id }
   }
 
   func openAuthor(ofThread id: String) {
@@ -92,27 +91,23 @@ extension TiebaHotListViewController {
     openForum(index)
   }
 
-  /// 分享帖子：标题 + 帖子链接（与动态流/吧页同一条文案与同一分享面板）。
   func shareThread(_ id: String) {
     guard let index = hotIndex(ofThread: id) else { return }
     TiebaSceneHaptics.fire("press")
     let url = "https://tieba.baidu.com/p/\(id)"
-    let title = TiebaSimpleRowParser.string(threads[index].row["title"]) ?? ""
+    let title = threads[index].item.title
     TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self)
   }
 
-  /// 复制帖子内容：标题 + 正文纯文本（不含图片）。取段与拼接复用
-  /// TiebaFeedRowInteraction.postPlainText（动态流/吧页同一实现）。
   func copyPostContent(_ id: String) {
     guard let index = hotIndex(ofThread: id) else { return }
-    let text = TiebaFeedRowInteraction.postPlainText(threads[index].row)
+    let text = threads[index].item.plainTextForCopy
     guard !text.isEmpty else { return }
     TiebaClipboard.setString(text)
     TiebaSceneHaptics.fire("action-success")
     TiebaStatusPill.shared.show(message: "已复制帖子内容", style: .success)
   }
 
-  /// 不感兴趣：原因面板（与动态流/吧页同一个面板类）→ 上报 → 移除本行。
   func presentDislikeSheet(_ id: String) {
     guard hotIndex(ofThread: id) != nil else { return }
     TiebaSceneHaptics.fire("sheet-present")
@@ -124,13 +119,13 @@ extension TiebaHotListViewController {
 
   func submitDislike(_ id: String, ids: String) {
     guard let index = hotIndex(ofThread: id) else { return }
-    let forumId = TiebaSimpleRowParser.string(threads[index].row["forumId"]) ?? ""
+    let forumId = threads[index].item.forumId
     Task { @MainActor in
       do {
         try await TiebaFeedAPI.submitDislike(threadId: id, dislikeIds: ids, forumId: forumId)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
-        threads.removeAll { TiebaSimpleRowParser.string($0.row["id"]) == id }
+        threads.removeAll { $0.item.id == id }
         applyThreadRemoval()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
@@ -139,14 +134,12 @@ extension TiebaHotListViewController {
     }
   }
 
-  /// 屏蔽作者：写本地屏蔽表（逐 uid 键，同吧页）→ 其所有行立即从本页移除。
   func blockAuthor(ofThread id: String) {
     guard let index = hotIndex(ofThread: id) else { return }
-    let row = threads[index].row
-    let uid = TiebaSimpleRowParser.string(row["authorId"]) ?? ""
+    let item = threads[index].item
+    let uid = item.authorId
     guard !uid.isEmpty else { return }
-    let name = TiebaSimpleRowParser.nonEmpty(row["authorNameShow"])
-      ?? TiebaSimpleRowParser.string(row["authorName"]) ?? ""
+    let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
     do {
       try TiebaBlockStore.add(
         user: TiebaBlockedUser(id: uid, uid: uid, username: name.isEmpty ? nil : name)
@@ -156,7 +149,7 @@ extension TiebaHotListViewController {
       return
     }
     TiebaSceneHaptics.fire("action-success")
-    threads.removeAll { TiebaSimpleRowParser.string($0.row["authorId"]) == uid }
+    threads.removeAll { $0.item.authorId == uid }
     applyThreadRemoval()
   }
 }
@@ -274,7 +267,7 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
     guard threads.indices.contains(indexPath.item) else { return nil }
     // 长按那一刻的帖子 id（不是下标）：菜单是异步的，动作触发时列表可能已经删行/
     // 换 tab，下标会指到别人 —— 下面所有动作一律按 id 现查（hotIndex(ofThread:)）。
-    let threadId = TiebaSimpleRowParser.string(threads[indexPath.item].row["id"]) ?? ""
+    let threadId = threads[indexPath.item].item.id
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       guard let self, self.hotIndex(ofThread: threadId) != nil else { return nil }
       let author = UIAction(title: "查看作者", image: UIImage(systemName: "person.crop.circle")) { _ in

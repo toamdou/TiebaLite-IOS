@@ -6,37 +6,32 @@ import SwiftProtobuf
 import UIKit
 
 enum TiebaFeedAPI {
-  /// 单条 ThreadInfo → 行字典（供吧页通用 tab 等外部复用；实现在文件尾部解码器里）。
-  static func threadRow(_ thread: Tieba_ThreadInfo) -> [String: Any] {
-    TiebaFeedDirectDecoder.threadRow(thread)
-  }
-
-  struct FeedPage {
-    var items: [[String: Any]] = []
+  struct FeedPage: Sendable {
+    var items: [TiebaTypedFeedItem] = []
     var hasMore = false
   }
 
-  struct UserLikePage {
-    var items: [[String: Any]] = []
+  struct UserLikePage: Sendable {
+    var items: [TiebaTypedFeedItem] = []
     var pageTag = ""
     var hasMore = false
   }
 
-  struct Hot {
-    struct Topic {
+  struct Hot: Sendable {
+    struct Topic: Sendable {
       var id = ""
       var name = ""
     }
 
-    struct Tab {
+    struct Tab: Sendable {
       var code = ""
       var name = ""
     }
 
-    struct Thread {
-      var row: [String: Any] = [:]
-      var hotNum = 0.0
-      var agreeNum = 0.0
+    struct Thread: Sendable {
+      var item: TiebaTypedFeedItem = TiebaTypedFeedItem()
+      var hotNum: Double = 0
+      var agreeNum: Double = 0
     }
 
     var topics: [Topic] = []
@@ -112,14 +107,13 @@ enum TiebaFeedAPI {
       request.data = body
       return request
     }
-    // 上游列表直解：整条「wire → 生成类型 → 行字典」链路在后台线程完成，
-    // 不再经过 jsonUTF8Bytes / JSONSerialization / TiebaProtoRegistry 归一化的中转。
-    let box = try await Task.detached(priority: .userInitiated) { () throws -> TiebaFeedItemsBox in
+    // 纯强类型直解：Wire → SwiftProtobuf → [TiebaTypedFeedItem]（零 [String: Any]、零 @unchecked Sendable）。
+    let items = try await Task.detached(priority: .userInitiated) { () throws -> [TiebaTypedFeedItem] in
       let response = try Tieba_PersonalizedResponse(serializedBytes: data)
       try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
-      return TiebaFeedItemsBox(items: TiebaFeedDirectDecoder.feedItems(response))
+      return TiebaFeedDirectDecoder.typedFeedItems(response)
     }.value
-    return FeedPage(items: box.items, hasMore: box.items.count >= personalizedPageSize)
+    return FeedPage(items: items, hasMore: items.count >= personalizedPageSize)
   }
 
   static func userLike(pageTag: String, loadType: Int) async throws -> UserLikePage {
@@ -135,15 +129,15 @@ enum TiebaFeedAPI {
       request.data = body
       return request
     }
-    let box = try await Task.detached(priority: .userInitiated) { () throws -> TiebaFeedUserLikeBox in
+    let decoded = try await Task.detached(priority: .userInitiated) {
       let response = try Tieba_UserLike_UserLikeResponse(serializedBytes: data)
       try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
-      return TiebaFeedDirectDecoder.userLikePage(response)
+      return TiebaFeedDirectDecoder.typedUserLikePage(response)
     }.value
-    if box.requestUnix.doubleValue > 0 {
-      advanceUserLikeUnix(Int(box.requestUnix.doubleValue))
+    if decoded.requestUnix > 0 {
+      advanceUserLikeUnix(Int(decoded.requestUnix))
     }
-    return UserLikePage(items: box.items, pageTag: box.pageTag, hasMore: box.hasMore)
+    return UserLikePage(items: decoded.items, pageTag: decoded.pageTag, hasMore: decoded.hasMore)
   }
 
   // MARK: - 热榜
@@ -158,17 +152,11 @@ enum TiebaFeedAPI {
       request.data = body
       return request
     }
-    let box = try await Task.detached(priority: .userInitiated) { () throws -> TiebaFeedHotBox in
+    return try await Task.detached(priority: .userInitiated) { () throws -> Hot in
       let response = try Tieba_HotThreadList_HotThreadListResponse(serializedBytes: data)
       try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
-      return TiebaFeedDirectDecoder.hotList(response)
+      return TiebaFeedDirectDecoder.typedHotList(response)
     }.value
-    return Hot(
-      topics: box.topics,
-      tabs: box.tabs,
-      threads: box.threads,
-      hasMoreTopics: box.hasMoreTopics
-    )
   }
 
   // MARK: - 不感兴趣
@@ -203,29 +191,27 @@ enum TiebaFeedAPI {
   /// 快照条数上限（沿用旧取值）：序列化体积 ~40KB，避免 KV 常驻膨胀。
   private static let snapshotMaxItems = 25
 
-  private static func snapshotKey(segment: String, uid: String) -> String {
-    "@tiebalite:feed_snapshot_v2_\(segment)_\(uid.isEmpty ? "anon" : uid)"
+  private struct TypedSnapshot: Codable, Sendable {
+    let ts: Double
+    let items: [TiebaTypedFeedItem]
   }
 
-  /// 读快照（按分段 + 账号）：过期 / 跨天 / 脏行一律丢弃。
-  static func cachedSnapshot(segment: String) -> [[String: Any]] {
+  private static func snapshotKey(segment: String, uid: String) -> String {
+    "@tiebalite:feed_snapshot_v3_\(segment)_\(uid.isEmpty ? "anon" : uid)"
+  }
+
+  /// 读强类型 Codable 快照（按分段 + 账号）：零 JSONSerialization / 零 [String: Any]。
+  static func cachedSnapshot(segment: String) -> [TiebaTypedFeedItem] {
     let key = snapshotKey(segment: segment, uid: TiebaBackgroundSnapshot.shared.uid)
     guard let raw = TiebaKvStore.shared.get(key: key),
       let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let list = object["items"] as? [[String: Any]]
+      let snapshot = try? JSONDecoder().decode(TypedSnapshot.self, from: data),
+      snapshot.ts > 0,
+      TiebaMonotonicTime.now * 1000 - snapshot.ts <= snapshotMaxAge * 1000
     else { return [] }
-    let ts = TiebaJSON.doubleValue(object["ts"]) ?? 0
-    // 快照存活时长改用单调时钟：这个 ts 会跨进程/跨重启存进 KV，而墙上时钟会被
-    // 对时或手动改时间拨动——往回拨一次，过期快照就能"续命"很久；往回拨之后写的
-    // 新快照又会被判成过期。TiebaMonotonicTime 以本次开机时刻为锚，重启后仍连续，
-    // 正是给这种"持久化下来的间隔"用的（同机同钟，历史值由 Date 写成也照常可比）。
-    guard ts > 0, TiebaMonotonicTime.now * 1000 - ts <= snapshotMaxAge * 1000 else { return [] }
-    let visible = list.filter { ($0["threadInfo"] as? [String: Any])?["id"] is String }
-    // seed 行马上会被 ListKit publish；先异步发起首图 raw-data 预取。Nuke 会先查
-    // DataCache 并与展示请求的无处理器依赖合并，已有数据不会重复下载。
+    let visible = snapshot.items.filter { !$0.id.isEmpty }
     let imageURLs = firstImageURLs(in: visible, limit: 6)
-    if imageURLs.isEmpty == false {
+    if !imageURLs.isEmpty {
       Task.detached(priority: .utility) {
         TiebaNuke.prefetchFirstImageData(urls: imageURLs)
       }
@@ -233,31 +219,22 @@ enum TiebaFeedAPI {
     return visible
   }
 
-  /// 写快照（页面 page=1 成功后调用；失败静默——快照是加速手段，不影响主流程）。
-  /// 序列化（~1ms 级）留在调用线程，KV 写事务（含 fsync）挪后台：首屏成功路径
-  /// 不被一条写事务拖住。旧死键的清理 DELETE 随写同批进后台（此后每次都命中
-  /// 0 行，只花后台线程）。
-  static func saveSnapshot(_ items: [[String: Any]], segment: String) {
+  /// 写强类型 Codable 快照：切片、编码、首图预取与写盘全在后台 utility 队列完成（主线程 0ms）。
+  static func saveSnapshot(_ items: [TiebaTypedFeedItem], segment: String) {
     guard !items.isEmpty else { return }
-    let payload: [String: Any] = [
-      // 与 cachedSnapshot 的读数同源（TiebaMonotonicTime），见那里的注释。
-      "ts": Int(TiebaMonotonicTime.now * 1000),
-      "items": Array(items.prefix(snapshotMaxItems)),
-    ]
-    guard let data = try? JSONSerialization.data(withJSONObject: payload),
-      let text = String(data: data, encoding: .utf8)
-    else { return }
+    let slice = Array(items.prefix(snapshotMaxItems))
+    let nowMs = TiebaMonotonicTime.now * 1000
     let key = snapshotKey(segment: segment, uid: TiebaBackgroundSnapshot.shared.uid)
     let legacyKey = snapshotKey
     let cacheScope = TiebaPageCache.scope(kind: .feed, pageKey: segment)
-    // 只抽 URL（Sendable），真正的 Nuke 磁盘预取在 worker 上发起；首图是否已在
-    // Nuke DataCache 由 Nuke 自己判断，URL/处理器参数不改写，不会绕开展示键。
-    let firstImageURLs = firstImageURLs(in: items, limit: 6)
     Task.detached(priority: .utility) {
+      let snapshot = TypedSnapshot(ts: nowMs, items: slice)
+      guard let data = try? JSONEncoder().encode(snapshot),
+        let text = String(data: data, encoding: .utf8)
+      else { return }
+      let firstImageURLs = Self.firstImageURLs(in: slice, limit: 6)
       try? TiebaKvStore.shared.set(key: key, value: text)
       try? TiebaKvStore.shared.remove(key: legacyKey)
-      // 新表同步落一份 account-scoped 原始 JSON：冷启动 KV 同步 seed 保持兼容，
-      // 新调用方可用 TiebaPageCache 的异步读/LRU 预算路径。
       TiebaPageCache.shared.store(
         scope: cacheScope,
         payload: data,
@@ -267,20 +244,14 @@ enum TiebaFeedAPI {
     }
   }
 
-  /// 快照行=feedThreadList 容器（threadInfo.mediaList），按帖子取第一张图片的
-  /// 展示档 src（取不到退 smallSrc），转 secureURL 后交给 Nuke raw-data 预取。
-  private static func firstImageURLs(in items: [[String: Any]], limit: Int) -> [URL] {
+  private static func firstImageURLs(in items: [TiebaTypedFeedItem], limit: Int) -> [URL] {
     var urls: [URL] = []
     for item in items.prefix(limit) {
-      guard let thread = item["threadInfo"] as? [String: Any],
-            let mediaList = thread["mediaList"] as? [[String: Any]],
-            let media = mediaList.first(where: { ($0["type"] as? String) == "image" })
-      else { continue }
-      let raw = (media["src"] as? String) ?? (media["smallSrc"] as? String) ?? ""
-      guard raw.isEmpty == false, let url = TiebaRowDict.sanitizedURL(raw) else { continue }
+      guard let first = item.mediaList.first else { continue }
+      let raw = first.src.isEmpty ? first.smallSrc : first.src
+      guard !raw.isEmpty, let url = TiebaRowDict.sanitizedURL(raw) else { continue }
       urls.append(url)
     }
     return urls
   }
 }
-

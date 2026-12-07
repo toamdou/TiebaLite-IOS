@@ -206,14 +206,18 @@ extension TiebaHotListViewController {
   /// 取回（不按 id 去重，避免同 id 重复行或空 id 行被误删）。
   func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [TiebaFeedAPI.Hot.Thread] {
     guard !threads.isEmpty else { return [] }
-    let wrapped: [[String: Any]] = threads.enumerated().map { index, thread in
-      ["threadInfo": thread.row, "_hotListIndex": index]
+    let filter = TiebaPostBlockFilter.load()
+    let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
+    let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
+    return threads.filter { thread in
+      TiebaFeedFilter.isVisible(
+        thread.item,
+        filterAds: false,
+        filterDeleted: filterDeleted,
+        filterReply: filterReply,
+        filter: filter
+      )
     }
-    let kept = TiebaFeedFilter.visible(wrapped, filterAds: false).compactMap {
-      $0["_hotListIndex"] as? Int
-    }
-    guard kept.count != threads.count else { return threads }
-    return kept.compactMap { threads.indices.contains($0) ? threads[$0] : nil }
   }
 
   /// 删行后的收尾：还有内容刷新列表（名次随之重排），空了给空状态。
@@ -246,7 +250,8 @@ extension TiebaHotListViewController {
       .sorted { $0.item < $1.item }
       .compactMap { indexPath -> String? in
         guard threads.indices.contains(indexPath.item) else { return nil }
-        return TiebaSimpleRowParser.string(threads[indexPath.item].row["id"])
+        let id = threads[indexPath.item].item.id
+        return id.isEmpty ? nil : id
       }
     guard !ids.isEmpty else { return }
     TiebaThreadWarmup.schedule(ids)
