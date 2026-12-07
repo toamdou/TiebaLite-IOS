@@ -91,7 +91,7 @@ public final class TiebaFeedBitmapBaker: Sendable {
 
   /// 预热队列深度上限（P0-3 要求 ≤4）：多出来的预热没有展示价值 —— 等它们跑完，
   /// 用户早就滚过去了。只留最近一批里的最后 4 个。
-  private static let maxPrewarmPending = 4
+  private static let maxPrewarmPending = 6
 
   private let state = TiebaMutex(State())
   /// 并发队列（对应 _ASDisplayLayer.mm:124-135 的 displayQueue）。

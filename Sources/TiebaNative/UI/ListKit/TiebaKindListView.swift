@@ -207,6 +207,7 @@ public final class TiebaKindListContentView: UIView {
   var itemCount = 0
   var reachEndArmed = true
   var lastVisibleRange: (start: Int, end: Int)?
+  var visibleRangeUpdateScheduled = false
   private var lastLaidOutSize: CGSize = .zero
   var entrancePending = false
   var entrancePlayed = false
@@ -240,11 +241,7 @@ public final class TiebaKindListContentView: UIView {
   /// 判定"甩起来了"的竖直速度阈值（pt/s）。取高值：正常拖动/慢滑不受影响，
   /// 只有真甩动（每秒掠过好几行）才闸。
   static let flingVelocityThreshold: CGFloat = 2500
-  static let onScrollMinimumInterval: CFTimeInterval = 1.0 / 60.0
-  var lastOnScrollEmitTime: CFTimeInterval = 0
   var lastOnScrollOffsetY: CGFloat?
-  var onScrollEmitPending = false
-  var onScrollEmitScheduled = false
 
   var lastScrollSampleTime: CFTimeInterval = 0
   var lastScrollSampleOffsetY: CGFloat = 0
@@ -436,10 +433,8 @@ public final class TiebaKindListContentView: UIView {
       // [精简] 族内下标改从**自持页记录**取（subIndex(at:)）：共享存储的页记录被整页淘汰
       // 不再让这里退化成「取不到下标 → 空行 + 重推」。
       if let sub = self.subIndex(at: item.index) {
-        cell.apply(pageKey: item.pageKey, index: sub)
-        // 行视图仍按 (pageKey, 族内下标) 取模型（TiebaFeedRowView 的契约，本次不动）：
-        // 取不到才是内容真不在 —— 请宿主重推；查询与行视图完全一致，判据不漂移。
-        if TiebaRowMetrics.shared.feedRow(pageKey: item.pageKey, index: sub) == nil {
+        let resolved = self.feedModel(at: item.index)
+        if !cell.apply(pageKey: item.pageKey, index: sub, preloadedModel: resolved) {
           self.notifyPageDataMissing()
         }
       } else {

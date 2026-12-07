@@ -11,6 +11,10 @@ import UIKit
 final class TiebaFeedRowActionView: UIControl {
   private let iconView = UIImageView()
   private let label = UILabel()
+  private var lastSystemImage = ""
+  private var lastText = ""
+  private var lastFont: UIFont?
+  private var lastTint: UIColor?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -39,16 +43,27 @@ final class TiebaFeedRowActionView: UIControl {
   }
 
   func configure(systemImage: String, text: String, tint: UIColor, font: UIFont) {
-    // 图标尺寸与行布局常量同源（15pt，style.txt 底栏 28pt 视觉高）。
-    iconView.image = TiebaSymbols.image(
-      systemImage,
-      pointSize: TiebaFeedRowLayout.actionIconSize,
-      weight: .regular
-    )
-    iconView.tintColor = tint
-    label.text = text
-    label.font = font
-    label.textColor = tint
+    if lastSystemImage != systemImage {
+      lastSystemImage = systemImage
+      iconView.image = TiebaSymbols.image(
+        systemImage,
+        pointSize: TiebaFeedRowLayout.actionIconSize,
+        weight: .regular
+      )
+    }
+    if lastText != text {
+      lastText = text
+      label.text = text
+    }
+    if lastFont != font {
+      lastFont = font
+      label.font = font
+    }
+    if lastTint != tint {
+      lastTint = tint
+      iconView.tintColor = tint
+      label.textColor = tint
+    }
   }
 
   /// 由行的帧计划直接摆放（frame 为按钮局部坐标）。

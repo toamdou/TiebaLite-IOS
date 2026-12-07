@@ -10,12 +10,12 @@ extension TiebaFeedRowView {
     loadModel(pageKey: pageKey, index: rowIndex)
   }
 
-  func loadModel(pageKey: String, index: Int) {
+  func loadModel(pageKey: String, index: Int, preloadedModel: TiebaFeedRowModel? = nil) {
     // 先取旧身份再复位：同一行重配（点赞/展开/主题重刷）必须保留在途图片与
     // 图片带位置，只有换行才整体复位（resetContent 会清掉 configuredIdentity，
     // 放在复位后比较会恒不相等 → 图片每次计数变化都取消重发）。
     var sameRow = configuredIdentity != nil && configuredIdentity == identityKey
-    guard let fetched = TiebaRowMetrics.shared.feedRow(pageKey: pageKey, index: index) else {
+    guard let fetched = preloadedModel ?? TiebaRowMetrics.shared.feedRow(pageKey: pageKey, index: index) else {
       // 页还没测完（或宽度刚变被清掉）：保持空白；列表拿到高度后会重新 apply。
       resetContent()
       model = nil
@@ -42,6 +42,8 @@ extension TiebaFeedRowView {
 
   /// 复用/换行复位：取消在途图片、清空全部文本与图片、横滑带归零。
   func resetContent() {
+    guard !isContentResetClean else { return }
+    isContentResetClean = true
     cancelRequest(for: avatarView)
     cancelRequest(for: chipAvatarView)
     for item in stripItems {
@@ -51,11 +53,13 @@ extension TiebaFeedRowView {
     avatarView.image = nil
     chipAvatarView.image = nil
     // 先清计数状态再归零偏移：setContentOffset 会同步回调 scrollViewDidScroll，
-    // 带着旧帧列表会算出错误序号写进角标。
+    // 带着旧帧列表会算出错误序号写进角标。已在零点时不调用，省去多余委托回调。
     stripActiveIndex = 0
     stripFrames = []
     stripTotalCount = 0
-    stripScrollView.setContentOffset(.zero, animated: false)
+    if stripScrollView.contentOffset != .zero {
+      stripScrollView.setContentOffset(.zero, animated: false)
+    }
     resetBlockVisibility()
     configuredIdentity = nil
     accessibilityElements = nil
@@ -202,7 +206,7 @@ extension TiebaFeedRowView {
   func applyPalette() {
     cardView.backgroundColor = TiebaListAppearance.isFlat ? .systemBackground : palette.card
     cardView.layer.borderColor = palette.borderCard.resolvedColor(with: traitCollection).cgColor
-    avatarContainer.backgroundColor = palette.avatarFallback
+    avatarInitialLabel.backgroundColor = palette.avatarFallback
     bannerHairline.backgroundColor = palette.borderCard
     bannerIconView.tintColor = palette.primary
     bannerBadgeLabel.textColor = palette.primary
@@ -230,6 +234,7 @@ extension TiebaFeedRowView {
   // MARK: - 配置
 
   private func configure(with model: TiebaFeedRowModel) {
+    isContentResetClean = false
     if model.isTopBanner {
       configureBanner(with: model)
     } else {
@@ -238,7 +243,8 @@ extension TiebaFeedRowView {
     // 卡片长按菜单开关随模型走（换行/换页/同页重配都在这里收敛）。
     syncCardMenuInteraction()
     configuredIdentity = identityKey
-    accessibilityLabel = makeAccessibilityLabel(for: model)
+    // VoiceOver 关闭时跳过每行无障碍大串拼接（避免滚动复用期间在主线程反复分配数组与长串）。
+    accessibilityLabel = UIAccessibility.isVoiceOverRunning ? makeAccessibilityLabel(for: model) : nil
     updateAccessibilityElements()
   }
 
@@ -262,8 +268,12 @@ extension TiebaFeedRowView {
 
     // 头像：首字色块在下、图片在上（图片命中即盖住首字，无需回调切显隐）。
     avatarInitialLabel.text = String(model.avatarInitial.prefix(2)).uppercased()
-    // 紧凑头部：24pt 头像 + 12pt 圆角（style.txt 信息流字阶/密度）。
-    avatarContainer.layer.cornerRadius = TiebaFeedRowLayout.avatarCornerRadius
+    // 紧凑头部：24pt 头像 + 12pt 圆角（落在叶子视图上，零离屏渲染）。
+    let avatarRadius = TiebaFeedRowLayout.avatarCornerRadius
+    if avatarView.layer.cornerRadius != avatarRadius {
+      avatarView.layer.cornerRadius = avatarRadius
+      avatarInitialLabel.layer.cornerRadius = avatarRadius
+    }
     avatarView.isHidden = false
     if !isSameRowReconfigure {
       tiebaLoadRowImage(
@@ -275,8 +285,9 @@ extension TiebaFeedRowView {
 
     // 引用卡显隐必须先定：它决定引用帖三段文字进不进画布（见 makeRuns）。
     configureQuote(with: model)
-    // 卡内 9 段静态文字（原 9 个 UILabel）→ 绘制项。
-    runs = makeRuns(model: model)
+    // 静态文字 runs 延后到 layoutSubviews 且仅在位图缓存未命中时才惰性构造，
+    // 缓存命中路径（滚动主流）彻底跳过每行 5–9 次 NSAttributedString 堆分配。
+    runs = []
 
     configureMedia(with: model)
     configureChip(with: model)
@@ -532,10 +543,10 @@ extension TiebaFeedRowView {
 
   /// 外观档变化时重解析 CGColor（由 styleRegistration 触发；换色板时也直接调）。
   func refreshDynamicLayerColors() {
-    // 画布位图里烘的是具体颜色：深浅档一变，旧位图必须整表作废，否则深色下仍贴浅色字形。
-    // 同时清 placedToken 强制下一次布局重摆——**不在这里就地重烘**：调用方（applyPalette /
-    // trait 回调）此刻还没 configure，label 上可能仍是旧色，重烘会把旧色存进新键。
-    TiebaFeedRowTextCanvas.invalidateCache()
+    // ⚠️ 不再调用全局 TiebaFeedRowTextCanvas.invalidateCache()：
+    // TiebaFeedBitmapKey 已经同时包含 styleRaw 与 paletteFingerprint（13 色分量 + isNight），
+    // 不同外观/色板天然隔离绝不碰撞；此前每个新创建 cell 调 applyPalette 都会清空全 App 位图缓存，
+    // 直接把动态页与吧页滚动期的预烘命中率打穿为 0%，是 120Hz 滑动卡顿的头号元凶。
     placedToken = nil
     setNeedsLayout()
     cardView.layer.borderColor = UIColor.clear.cgColor

@@ -93,9 +93,11 @@ public final class TiebaFeedScrollGate: Sendable {
   /// 主线程该拿的时间没被抢走（ASDK 自己也只是「--maxThreads」，不是砍到 1）。
   public var limit: Int {
     if state.withLock({ $0.paused }) { return 1 }
+    let cores = ProcessInfo.processInfo.activeProcessorCount
     if isScrolling {
-      return ProcessInfo.processInfo.activeProcessorCount >= 4 ? 2 : 1
+      if cores >= 6 { return 3 }
+      return cores >= 4 ? 2 : 1
     }
-    return max(ProcessInfo.processInfo.activeProcessorCount - 1, 2)
+    return max(cores - 1, 2)
   }
 }

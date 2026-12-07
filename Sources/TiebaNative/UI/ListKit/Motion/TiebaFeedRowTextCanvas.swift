@@ -89,14 +89,30 @@ final class TiebaFeedRowTextCanvas: UIView {
   }
 
   /// 收集本轮要画的文字，并按 (模型, 色板, 尺寸, 缩放, 深浅档) 取或烘位图。
-  /// frame 已在 plan 里算好（卡片坐标），画布与 labelHost 同在 (0,0) 同尺寸，零换算。
   func update(runs: [Run], model: AnyObject, palette: TiebaFeedRowPalette) {
     self.runs = runs
     bakedModel = model
     bakedPalette = palette
-    // 先自增代次再取/烘：上一次的在途结果即使回来也不认（对应 _ASDisplayLayer.mm:188-193
-    // 的 setNeedsDisplay → cancelAsyncDisplay）。
-    applyBitmap(epoch: epochBox.next())
+    applyBitmap(epoch: epochBox.next(), opaqueBackground: nil, lazyRuns: nil)
+  }
+
+  /// 零分配快路径：先按 (model, bounds.size, scale, styleRaw, paletteFingerprint) 查缓存，
+  /// 命中时直接写 layer.contents，完全不调用 `lazyRuns` 构造属性串。
+  func updateLazy(
+    model: AnyObject,
+    palette: TiebaFeedRowPalette,
+    opaqueBackground: UIColor? = nil,
+    lazyRuns: @escaping () -> [Run]
+  ) {
+    self.runs = []
+    bakedModel = model
+    bakedPalette = palette
+    let wantsOpaque = opaqueBackground != nil
+    if isOpaque != wantsOpaque {
+      isOpaque = wantsOpaque
+    }
+    backgroundColor = opaqueBackground ?? .clear
+    applyBitmap(epoch: epochBox.next(), opaqueBackground: opaqueBackground, lazyRuns: lazyRuns)
   }
 
   /// 清空（无模型 / 置顶横幅行：卡片整体隐藏，内容不该留着上一行的位图）。
@@ -123,21 +139,26 @@ final class TiebaFeedRowTextCanvas: UIView {
   /// 取缓存 / 烘位图 / attach。三个分支与旧实现一一对应，只是"未命中"这一支
   /// 拆成了滚动中（后台）与静止（同步兜底）—— 对应 ASDK 的 range controller 与
   /// displayImmediately 的分工。**不要无条件异步化**：那会让每张新卡空窗 1-2 帧。
-  private func applyBitmap(epoch: UInt64) {
+  private func applyBitmap(
+    epoch: UInt64,
+    opaqueBackground: UIColor?,
+    lazyRuns: (() -> [Run])?
+  ) {
     guard let model = bakedModel, let palette = bakedPalette else {
       setContents(nil)
       return
     }
     let size = bounds.size
-    guard !runs.isEmpty, size.width > 1, size.height > 1 else {
+    guard size.width > 1, size.height > 1 else {
+      setContents(nil)
+      return
+    }
+    if lazyRuns == nil, runs.isEmpty {
       setContents(nil)
       return
     }
     let scale = scaleForDisplay
     let traits = traitCollection
-    // 缓存键 = 所有会影响像素的输入：模型身份 + 尺寸 + 缩放 + 深浅档 + 色板指纹。
-    // ⚠️ 色板必须用 bitmapFingerprint（混 cgColor 分量），不能用 UIColor.hash ——
-    // 动态色的 hash 只反映"这是动态色"这一身份，深浅两档会撞档（报告 07 §6 R1）。
     let key = TiebaFeedBitmapKey(
       model: ObjectIdentifier(model),
       size: size,
@@ -149,15 +170,25 @@ final class TiebaFeedRowTextCanvas: UIView {
       setContents(image)
       return
     }
-    // 未命中：**不要 setContents(nil)** —— 旧 contents 就是滚动期最合适的占位
-    //（换行时 clear() 已经置空，那是另一回事）。
+    let resolvedRuns: [Run]
+    if let lazyRuns {
+      let built = lazyRuns()
+      guard !built.isEmpty else {
+        setContents(nil)
+        return
+      }
+      self.runs = built
+      resolvedRuns = built
+    } else {
+      resolvedRuns = runs
+    }
     let job = TiebaFeedBitmapJob(
       key: key,
-      // Run 就是 TiebaFeedBitmapJob.Run（见画布的 typealias）：零转换、零拷贝。
-      runs: runs,
+      runs: resolvedRuns,
       size: size,
       scale: scale,
-      opaque: false,
+      opaque: opaqueBackground != nil,
+      backgroundColor: opaqueBackground,
       epoch: epoch
     )
 

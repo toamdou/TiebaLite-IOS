@@ -62,7 +62,18 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     return 0..<min(last + 3, frames.count)
   }
 
-  /// 视口区间（含端点）：仅变化时上报（调用方用它做页存活兜底）。
+  /// 视口区间（含端点）：同一 runloop 内的连续 willDisplay / didEndDisplaying 合并成一次查询，
+  /// 避免 120Hz 滚动时每个 cell 进出视口都同步触发 `indexPathsForVisibleItems` 全表扫描。
+  private func scheduleVisibleRangeUpdate() {
+    guard onListEvent != nil, !visibleRangeUpdateScheduled else { return }
+    visibleRangeUpdateScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.visibleRangeUpdateScheduled = false
+      self.updateVisibleRange()
+    }
+  }
+
   private func updateVisibleRange() {
     let visible = collectionView.indexPathsForVisibleItems
     guard !visible.isEmpty else {
@@ -135,10 +146,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     willDisplay cell: UICollectionViewCell,
     forItemAt indexPath: IndexPath
   ) {
-    updateVisibleRange()
-    // P1-5：willDisplay 不再重建触底闸门，统一走 updateReachEndDuringScroll 的缓存口径
-    // （旧的 updateReachEnd() 每个新 cell 都重读 contentSize/inset，且绕过了逐帧热路径的
-    // armed 节流语义，容易在回填/追加页后重复触发 reachEnd）。
+    scheduleVisibleRangeUpdate()
     updateReachEndDuringScroll(collectionView)
     endEntranceBatch()
   }
@@ -148,7 +156,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     didEndDisplaying cell: UICollectionViewCell,
     forItemAt indexPath: IndexPath
   ) {
-    updateVisibleRange()
+    scheduleVisibleRangeUpdate()
   }
 
   // MARK: 前方预烘（04-11 + 04-16）
@@ -284,22 +292,33 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   /// 闸门从「非滚动」放宽到「非高速甩动」（P0-1）：慢速拖拽/减速期也允许预热，
   /// 那正是新行涌进来的窗口；只有真甩动才让位。
   private func prewarmFeedBitmaps(at indexPaths: [IndexPath]) {
+    // 仅高速甩动（isScrollInteractionActive == true）时停预热；慢速跟手拖动期放行小窗口（4 行），
+    // 让即将滑入视口的卡片提前完成后台位图烘焙、首帧 0ms 命中缓存（可见行 LIFO 始终优先于预热）。
     guard pageKey.isEmpty == false, isScrollInteractionActive == false else { return }
+    let store = TiebaFeedBitmapStore.shared
+    guard store.totalBytes < store.byteBudget else { return }
     let traits = traitCollection
     let palette = self.palette.base
+    let batchLimit = TiebaFeedScrollGate.shared.isDragging ? 4 : Self.maxBitmapPrewarmRows
+    var submitted = 0
     for path in indexPaths.prefix(Self.maxBitmapPrewarmRows) {
+      if submitted >= batchLimit { break }
       guard kind(at: path.item, pageKey: pageKey) == .feed else { continue }
       guard let model = feedModel(at: path.item), model.isTopBanner == false else { continue }
-      // P0-2 跨域契约：必须走画布同源入口（键 = 文字画布尺寸/裁剪后的 runs），
-      // 否则预热的键与可见画布键不一致，永不命中。
+      // 2. 先走零分配纯几何键查重：已缓存或已在途的行 O(1) 跳过，不再在主线程白跑 makeRuns。
+      guard let key = TiebaFeedRowView.makeTextBitmapKey(
+        model: model,
+        palette: palette,
+        traits: traits
+      ), store.isCachedOrPending(key) == false else { continue }
       guard let job = TiebaFeedRowView.makeTextBitmapJob(
         model: model,
         palette: palette,
         traits: traits,
         epoch: 0
       ) else { continue }
-      guard TiebaFeedBitmapStore.shared.isCachedOrPending(job.key) == false else { continue }
-      TiebaFeedBitmapStore.shared.prewarm(job, traits: traits, model: model)
+      store.prewarm(job, traits: traits, model: model)
+      submitted += 1
     }
   }
 

@@ -423,7 +423,6 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     updateScrollGate(dragging: true, decelerating: false)
     // P0-1：拖拽开始不再无条件 stopPrefetching —— 是否暂停交给高速甩动闸门
     // （sampleScrollVelocity → setFlinging）。慢速跟手拖拽期仍允许 flush 预取。
-    onScrollEmitPending = false
     deliverOnScroll(scrollView, force: true)
     updateReachEnd()
   }
@@ -433,7 +432,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     sampleScrollVelocity(scrollView)
     updateScrollGateFromScrollView(scrollView)
     updateReachEndDuringScroll(scrollView)
-    emitOnScrollThrottled(scrollView)
+    deliverOnScroll(scrollView, force: false)
     prewarmAheadDuringScroll(scrollView)
   }
 
@@ -561,39 +560,15 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     prefetchVisibleWindow()
   }
 
-  private func emitOnScrollThrottled(_ scrollView: UIScrollView) {
-    let now = CACurrentMediaTime()
-    if now - lastOnScrollEmitTime >= Self.onScrollMinimumInterval {
-      deliverOnScroll(scrollView, force: false)
-      return
-    }
-    onScrollEmitPending = true
-    scheduleOnScrollTrailing()
-  }
-
+  /// 120Hz 同步直通滚动回调：UIKit 本身每帧只回调一次 scrollViewDidScroll；
+  /// 此前按 1/60s 节流并把奇数帧延迟到 DispatchQueue.main.async，在 120Hz ProMotion 屏上
+  /// 会让吧页 JXPagingView 的 listScrollCallback 隔帧漏锁、异步回弹，直接引发肉眼可见的 60Hz 抖动。
   private func deliverOnScroll(_ scrollView: UIScrollView, force: Bool) {
-    guard ignoreDidScroll == false else {
-      onScrollEmitPending = false
-      return
-    }
-    guard force || onScrollEmitPending || lastOnScrollOffsetY != scrollView.contentOffset.y else {
-      return
-    }
-    onScrollEmitPending = false
-    lastOnScrollEmitTime = CACurrentMediaTime()
-    lastOnScrollOffsetY = scrollView.contentOffset.y
+    guard ignoreDidScroll == false else { return }
+    let y = scrollView.contentOffset.y
+    guard force || lastOnScrollOffsetY != y else { return }
+    lastOnScrollOffsetY = y
     onScroll?(scrollView)
-  }
-
-  private func scheduleOnScrollTrailing() {
-    guard onScrollEmitScheduled == false else { return }
-    onScrollEmitScheduled = true
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.onScrollEmitScheduled = false
-      guard self.onScrollEmitPending, self.ignoreDidScroll == false else { return }
-      self.deliverOnScroll(self.collectionView, force: true)
-    }
   }
 
   private func scheduleScrollSettleWork() {

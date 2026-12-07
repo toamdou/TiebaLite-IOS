@@ -154,11 +154,13 @@ final class TiebaKindListFeedCell: UICollectionViewCell {
     fatalError("init(coder:) is not supported")
   }
 
-  func apply(pageKey: String, index: Int) {
+  @discardableResult
+  func apply(pageKey: String, index: Int, preloadedModel: TiebaFeedRowModel? = nil) -> Bool {
     rowView.onMenuAction = onRowMenuAction
     rowView.onMediaMenuAction = onMediaMenuAction
     rowView.onMediaOpen = onMediaOpen
-    rowView.apply(pageKey: pageKey, index: index)
+    rowView.apply(pageKey: pageKey, index: index, preloadedModel: preloadedModel)
+    return rowView.model != nil
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
