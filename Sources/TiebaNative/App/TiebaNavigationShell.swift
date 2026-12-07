@@ -352,6 +352,20 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     }
   }
 
+  /// 底栏切页微转场：用 iOS 26 Fluid 弹簧做极轻的方向性滑入 + 交叉淡入（~0.20s），
+  /// 消除原生 TabBar 硬切一帧的生硬跳变；Reduce Motion 开启时自动退回零动画直切。
+  public func tabBarController(
+    _ tabBarController: UITabBarController,
+    animationControllerForTransitionFrom fromVC: UIViewController,
+    to toVC: UIViewController
+  ) -> UIViewControllerAnimatedTransitioning? {
+    guard !TiebaReduceMotion.isEnabled else { return nil }
+    let fromIndex = index(of: fromVC)
+    let toIndex = index(of: toVC)
+    guard fromIndex >= 0, toIndex >= 0, fromIndex != toIndex else { return nil }
+    return TiebaTabTransitionAnimator(direction: toIndex > fromIndex ? 1 : -1)
+  }
+
   /// 在视图树里找"主滚动视图"，返回面积最大的那个。
   ///
   /// 实现唯一一份在 UIView.primaryScrollView（TiebaTopViewController.swift）；
@@ -359,6 +373,58 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
   /// 见该处注释。这里保留本方法作为底栏侧的入口名。
   func primaryScrollView(in vc: UIViewController) -> UIScrollView? {
     vc.view.primaryScrollView()
+  }
+}
+
+/// 底栏根屏切换的 120Hz Fluid 微转场动画器：
+/// 只动纯合成属性（alpha + transform.translationX），不碰约束、不触发离屏渲染。
+@MainActor
+private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
+  private let direction: CGFloat
+
+  init(direction: CGFloat) {
+    self.direction = direction
+    super.init()
+  }
+
+  func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
+    0.22
+  }
+
+  func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
+    guard
+      let fromView = transitionContext.view(forKey: .from),
+      let toView = transitionContext.view(forKey: .to)
+    else {
+      transitionContext.completeTransition(false)
+      return
+    }
+    let container = transitionContext.containerView
+    let finalFrame = transitionContext.finalFrame(for: transitionContext.viewController(forKey: .to)!)
+    toView.frame = finalFrame.isEmpty ? container.bounds : finalFrame
+    let travel: CGFloat = 10
+    toView.alpha = 0
+    toView.transform = CGAffineTransform(translationX: direction * travel, y: 0)
+    container.addSubview(toView)
+
+    let animator = UIViewPropertyAnimator(
+      duration: transitionDuration(using: transitionContext),
+      timingParameters: TiebaMotionSpec.snappySpring.timingParameters
+    )
+    animator.addAnimations {
+      toView.alpha = 1
+      toView.transform = .identity
+      fromView.alpha = 0
+      fromView.transform = CGAffineTransform(translationX: -self.direction * (travel * 0.5), y: 0)
+    }
+    animator.addCompletion { _ in
+      fromView.alpha = 1
+      fromView.transform = .identity
+      toView.alpha = 1
+      toView.transform = .identity
+      transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
+    }
+    animator.startAnimation()
   }
 }
 

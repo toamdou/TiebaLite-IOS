@@ -60,11 +60,23 @@ extension UIView {
   /// 都会跟错对象（表现为滚正文栏底不变、药丸一滑栏就变）。
   func primaryScrollView() -> UIScrollView? {
     var best: (view: UIScrollView, area: CGFloat)?
+    let visibleBounds = bounds
     forEachSubviewRecursively { view in
       guard let scroll = view as? UIScrollView, scroll.isScrollEnabled,
+        !scroll.isHidden, scroll.alpha > 0.01,
         scroll.bounds.height > 1
       else { return }
-      let area = scroll.bounds.width * scroll.bounds.height
+      // 跳过纯横向分页容器（例如动态页横向翻页器）：底栏收纳与顶栏模糊必须跟踪当前页的纵向列表。
+      if scroll.isPagingEnabled && !scroll.alwaysBounceVertical
+        && scroll.contentSize.height <= scroll.bounds.height + 1
+      {
+        return
+      }
+      // 仅统计落在当前可见视口内的滚动视图面积，避免横向分页中离屏页抢占主滚动视图名额。
+      let frameInSelf = scroll.convert(scroll.bounds, to: self)
+      let visibleRect = frameInSelf.intersection(visibleBounds)
+      guard !visibleRect.isNull, visibleRect.width > 1, visibleRect.height > 1 else { return }
+      let area = visibleRect.width * visibleRect.height
       if area > (best?.area ?? 0) { best = (scroll, area) }
     }
     return best?.view
