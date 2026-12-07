@@ -36,12 +36,19 @@ enum TiebaSigner {
   static let secret = "tiebaclient!!!"
   static let boundary = "--------7da3d81520810*"
 
-  /// MD5（协议要求，算法无法更换）：走 CryptoKit `Insecure.MD5`
-  ///（CommonCrypto 的 CC_MD5 自 iOS 13 起废弃，SDK 会报 deprecation）。
+  private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+  /// MD5（协议要求，算法无法更换）：走 CryptoKit `Insecure.MD5` + 静态查表零分配转 hex，
+  /// 省掉每次签名 16 次 Foundation `String(format:)` 的堆分配。
   static func md5Hex(_ input: String) -> String {
-    Insecure.MD5.hash(data: Data(input.utf8))
-      .map { String(format: "%02x", $0) }
-      .joined()
+    let digest = Insecure.MD5.hash(data: Data(input.utf8))
+    var out = [UInt8]()
+    out.reserveCapacity(32)
+    for byte in digest {
+      out.append(hexDigits[Int(byte >> 4)])
+      out.append(hexDigits[Int(byte & 0x0f)])
+    }
+    return String(decoding: out, as: UTF8.self)
   }
 
   static func signFields(_ fields: [[String]], secret: String = secret) -> String {
@@ -67,8 +74,6 @@ enum TiebaSigner {
     skipSign: Bool
   ) throws -> Data {
     let boundary = TiebaSigner.boundary
-    var body = Data()
-
     let allFields: [[String]]
     if skipSign {
       allFields = formFields
@@ -77,8 +82,11 @@ enum TiebaSigner {
       allFields = formFields + [["sign", sign]]
     }
 
+    var body = Data()
+    body.reserveCapacity(protoData.count + allFields.count * 96 + 128)
+
     func append(_ string: String) {
-      body.append(Data(string.utf8))
+      body.append(contentsOf: string.utf8)
     }
 
     for field in allFields {

@@ -96,8 +96,8 @@ final class TiebaPageCache: @unchecked Sendable {
     var generation = 0
   }
 
-  private static let memoryCapacity = 24
-  private static let memoryByteCapacity = 6 * 1024 * 1024
+  private static let memoryCapacity = 36
+  private static let memoryByteCapacity = 8 * 1024 * 1024
   private static let memoryMaxEntryBytes = 2 * 1024 * 1024
   private let memory = TiebaMutex<MemoryState>(MemoryState())
 

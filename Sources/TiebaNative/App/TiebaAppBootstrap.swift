@@ -255,6 +255,7 @@ public final class TiebaAppBootstrap {
       // 页缓存 L1（内存里的 JSON 响应）与字体度量缓存同样在告警时回收：
       // 前者整表 64 项、后者大字号行高表，都是纯可重建数据。
       TiebaPageCache.shared.clearMemoryCache()
+      TiebaKvStore.shared.clearMemoryCache()
       TiebaFont.clearCache()
       // 三处无界私有缓存在告警时也要松手：拉黑词表、SF Symbol 颜色图、骨架屏
       // 占位位图，都是纯可重建数据（此前只有各自的零散入口能清）。
@@ -276,6 +277,8 @@ public final class TiebaAppBootstrap {
   /// nonisolated static：@MainActor 类的实例方法默认继承主 actor，这些
   /// Keychain/JSON/磁盘工作不能占主线程；主 actor 只接收末尾的挂载点。
   private nonisolated static func runDeferredWork() async {
+    // 预热主 API 域名的 DNS + TCP + TLS 1.3 + HTTP/2 连接池，缩短首次点进贴吧/帖子的首字节耗时。
+    TiebaHttpClient.shared.prewarmConnections()
     // [P1 冷启 I/O] 图片缓存上限挪到这里：缩容档会同步 sweep 整个磁盘缓存目录，
     // 放在首帧主线程上就是一次可感知的启动卡顿（B 队容器线程上进行，主线程零成本）。
     applyCacheLimits()

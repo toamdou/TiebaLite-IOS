@@ -79,11 +79,9 @@ private struct TiebaHttpTransportResponse: Sendable {
 private struct TiebaRequestKey: Hashable, Sendable {
   let method: String
   let url: String
-  let headersHash: String
+  let headersHash: UInt64
   let bodyHash: String
-  let timeoutMillis: Int
   let cachePolicyRaw: Int
-  let networkServiceTypeRaw: Int
   let waitsForConnectivity: Bool
   let requestFlags: UInt8
 }
@@ -182,16 +180,46 @@ final class TiebaHttpClient: @unchecked Sendable {
   private let waitsForConnectivityEnabled = TiebaMutex<Bool>(false)
   private let inFlight = TiebaMutex<[TiebaRequestKey: TiebaInFlightEntry]>([:])
 
+  private let prewarmed = TiebaMutex<Bool>(false)
+
   private init() {
     // ephemeral 且显式清空 cookie storage / 禁止自动 cookie：
     // Cookie 由调用方按协议显式构造（Cookie 头），两侧不互相依赖。
     // 同一个 session 服务所有请求，HTTP/2 由系统按 ALPN 自动多路复用。
+    // 使用并发受控的 OperationQueue 处理回调，避免默认串行队列在并发响应到达时排队阻塞。
+    let callbackQueue = OperationQueue()
+    callbackQueue.name = "com.tiebalite.http.callback"
+    callbackQueue.qualityOfService = .userInitiated
+    callbackQueue.maxConcurrentOperationCount = 4
+
     let waitingConfiguration = Self.makeSessionConfiguration(waitsForConnectivity: true)
     let immediateConfiguration = Self.makeSessionConfiguration(waitsForConnectivity: false)
-    waitingSession = URLSession(configuration: waitingConfiguration)
-    immediateSession = URLSession(configuration: immediateConfiguration)
+    waitingSession = URLSession(configuration: waitingConfiguration, delegate: nil, delegateQueue: callbackQueue)
+    immediateSession = URLSession(configuration: immediateConfiguration, delegate: nil, delegateQueue: callbackQueue)
     waitingSession.sessionDescription = "TiebaNative API (waits for connectivity)"
     immediateSession.sessionDescription = "TiebaNative API (immediate)"
+  }
+
+  /// 冷启动 TCP + TLS 1.3 + HTTP/2 ALPN 预连接：首屏之后在后台对贴吧主 API 域名发一次
+  /// 极轻量 HEAD 探针，把 DNS 解析与 TLS 握手提前消化，用户首次点进贴吧/帖子直接复用热连接。
+  func prewarmConnections() {
+    let shouldRun = prewarmed.withLock { done -> Bool in
+      guard !done else { return false }
+      done = true
+      return true
+    }
+    guard shouldRun else { return }
+    let hosts = ["https://tiebac.baidu.com/", "https://c.tieba.baidu.com/"]
+    for raw in hosts {
+      guard let url = URL(string: raw) else { continue }
+      var request = URLRequest(url: url)
+      request.httpMethod = "HEAD"
+      request.timeoutInterval = 4
+      request.networkServiceType = .background
+      let task = immediateSession.dataTask(with: request) { _, _, _ in }
+      task.priority = URLSessionTask.lowPriority
+      task.resume()
+    }
   }
 
   /// waitsForConnectivity 是 session 级选项；预建两条 session，切换只改读指针，
@@ -217,7 +245,9 @@ final class TiebaHttpClient: @unchecked Sendable {
     // iOS 10 起普通 HTTP 会忽略 pipelining 开关；保留无副作用，HTTP/2 复用由
     // 系统按 TLS ALPN 与单连接多流自动完成，httpMaximumConnectionsPerHost 仅兜底 H1。
     configuration.httpShouldUsePipelining = true
-    configuration.httpMaximumConnectionsPerHost = 6
+    configuration.httpMaximumConnectionsPerHost = 8
+    configuration.allowsExpensiveNetworkAccess = true
+    configuration.allowsConstrainedNetworkAccess = true
     return configuration
   }
 
@@ -426,16 +456,29 @@ final class TiebaHttpClient: @unchecked Sendable {
   ) -> TiebaRequestKey? {
     // body stream 无法在不消费流的前提下做稳定哈希；这类请求不参与合并。
     guard request.httpBodyStream == nil else { return nil }
-    let headers = request.allHTTPHeaderFields ?? [:]
-    var canonicalHeaders = ""
-    canonicalHeaders.reserveCapacity(256)
-    for pair in headers.map({ (key: $0.key.lowercased(), value: $0.value) })
-      .sorted(by: { $0.key < $1.key })
-    {
-      canonicalHeaders += pair.key
-      canonicalHeaders += ":"
-      canonicalHeaders += pair.value
-      canonicalHeaders += "\n"
+    // 顺序无关的零分配头哈希：每对 (lowercased key, value) 独立 FNV-1a 后做加/异或混合，
+    // 省掉每条请求上的全量数组分配、排序与字符串拼接。Cookie/Authorization 仍全量参与。
+    var headersDigest: UInt64 = 0x9e37_79b9_7f4a_7c15
+    if let headers = request.allHTTPHeaderFields {
+      for (key, value) in headers {
+        var pairHash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in key.utf8 {
+          let lower = (byte >= 65 && byte <= 90) ? (byte + 32) : byte
+          pairHash = (pairHash ^ UInt64(lower)) &* 0x100_0000_01b3
+        }
+        pairHash = (pairHash ^ 0x3a) &* 0x100_0000_01b3
+        for byte in value.utf8 {
+          pairHash = (pairHash ^ UInt64(byte)) &* 0x100_0000_01b3
+        }
+        // SplitMix64 终混消除对称碰撞，再与累加器异或+加法混合（对遍历序完全无关）。
+        pairHash ^= pairHash >> 30
+        pairHash &*= 0xbf58_476d_1ce4_e5b9
+        pairHash ^= pairHash >> 27
+        pairHash &*= 0x94d0_49bb_1331_11eb
+        pairHash ^= pairHash >> 31
+        headersDigest &+= pairHash
+        headersDigest ^= (pairHash << 13) | (pairHash >> 51)
+      }
     }
     // 显式业务键优先：commonRequest 每次都写毫秒时间戳/firstInstallTime 等
     // 不稳定字段，body 哈希必不同 → 在途合并率 0（perf.txt: 4 个时间戳）。
@@ -449,11 +492,9 @@ final class TiebaHttpClient: @unchecked Sendable {
     return TiebaRequestKey(
       method: (request.httpMethod ?? "GET").uppercased(),
       url: request.url?.absoluteString ?? "",
-      headersHash: lightweightHash(canonicalHeaders),
+      headersHash: headersDigest,
       bodyHash: bodyHash,
-      timeoutMillis: Int((request.timeoutInterval * 1000).rounded()),
       cachePolicyRaw: Int(request.cachePolicy.rawValue),
-      networkServiceTypeRaw: Int(request.networkServiceType.rawValue),
       waitsForConnectivity: waitsForConnectivity,
       requestFlags: requestFlags(request)
     )
@@ -471,14 +512,6 @@ final class TiebaHttpClient: @unchecked Sendable {
   /// 合并键只做相等判断，不需要密码学强度：SHA-256 的两次哈希 + 全量头排序
   /// 拼接在每条请求上都产生无谓分配（perf.txt: 请求合并冲突/开销）。FNV-1a 足够
   /// 稳定且零额外分配。
-  private static func lightweightHash(_ string: String) -> String {
-    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-    for byte in string.utf8 {
-      hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
-    }
-    return String(hash, radix: 16)
-  }
-
   private static func lightweightHash(_ data: Data) -> String {
     var hash: UInt64 = 0xcbf2_9ce4_8422_2325
     data.withUnsafeBytes { raw in
