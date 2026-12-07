@@ -11,7 +11,7 @@ final class TiebaBawuTeamViewController: UIViewController {
 
   private var team: TiebaBawuTeam?
   private var rowItems: [TiebaBawuTeam.Member?] = []
-  private var rows: [[String: Any]] = []
+  private var rows: [TiebaTypedKindRow] = []
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "bawu-\(forumId)")
   private var isLoading = false
@@ -110,102 +110,89 @@ final class TiebaBawuTeamViewController: UIViewController {
   }
 
   private func publish(fresh: Bool) {
-    driver.publish(fresh: fresh) { [weak self] in
+    driver.publishTypedRows(fresh: fresh) { [weak self] in
       self?.rows ?? []
     }
   }
 
-  // MARK: - 行模型
+  // MARK: - 强类型行模型
 
-  private func makeRows(_ team: TiebaBawuTeam) -> (rows: [[String: Any]], items: [TiebaBawuTeam.Member?]) {
-    let colors = colorStrings()
-    func color(_ key: String) -> String { colors[key] ?? "" }
-    var rows: [[String: Any]] = []
+  private func makeRows(_ team: TiebaBawuTeam) -> (rows: [TiebaTypedKindRow], items: [TiebaBawuTeam.Member?]) {
+    let theme = TiebaTypedSimpleRowColors.currentTheme()
+    var rows: [TiebaTypedKindRow] = []
     var items: [TiebaBawuTeam.Member?] = []
 
     let total = team.totalNum > 0 ? team.totalNum : team.memberCount
-    rows.append([
-      "variant": "summary",
-      "a11y": "\(name)吧管理团队",
-      "icon": "shield.lefthalf.filled",
-      "iconSize": 20,
-      "iconColor": color("primary"),
-      "iconBg": color("primarySoft"),
-      "iconBox": 40,
-      "iconBoxRadius": 12,
-      "title": "\(name)吧管理团队",
-      "titleSize": 16,
-      "titleWeight": 600,
-      "titleLineHeight": 21,
-      "subtitle": "共 \(total) 名吧务成员",
-      "subtitleSize": 12,
-      "subtitleWeight": 400,
-      "subtitleLineHeight": 16,
-      "subtitleMarginTop": 2,
-      "colors": ["bg": color("groupFill")],
-    ])
+    var summaryColors = theme
+    summaryColors.bg = theme.iconBg
+    summaryColors.iconBg = theme.badgeBg
+    rows.append(.simple(TiebaTypedSimpleRow(
+      variant: .summary,
+      a11y: "\(name)吧管理团队",
+      title: "\(name)吧管理团队",
+      subtitle: "共 \(total) 名吧务成员",
+      icon: "shield.lefthalf.filled",
+      subtitleMarginTop: 2,
+      iconSize: 20,
+      iconBox: 40,
+      iconBoxRadius: 12,
+      titleSize: 16,
+      titleWeight: 600,
+      titleLineHeight: 21,
+      subtitleSize: 12,
+      subtitleWeight: 400,
+      subtitleLineHeight: 16,
+      colors: summaryColors
+    )))
     items.append(nil)
 
     for role in team.roles {
       let roleName = role.name.isEmpty ? "吧务" : role.name
-      rows.append([
-        "variant": "section",
-        "a11y": roleName,
-        "title": roleName,
-        "count": role.members.isEmpty ? "" : "\(role.members.count)人",
-        "colors": [
-          "dotColor": color("primary"),
-          "chipBg": color("surfaceSecondary"),
-          "chipTextColor": color("textTertiary"),
-        ],
-      ])
+      rows.append(.simple(TiebaTypedSimpleRow(
+        variant: .section,
+        a11y: roleName,
+        title: roleName,
+        count: role.members.isEmpty ? "" : "\(role.members.count)人",
+        colors: theme
+      )))
       items.append(nil)
 
       for member in role.members {
-        var row: [String: Any] = [
-          "variant": "user",
-          "a11y": member.displayName,
-          "avatar": member.portrait,
-          "avatarInitial": String(member.displayName.prefix(1)),
-          "avatarSize": 46,
-          "title": member.displayName,
-          "titleSize": 16,
-          "titleWeight": 600,
-          "titleLineHeight": 21,
-          "subtitle": member.levelName.isEmpty ? member.roleName : "\(member.roleName) · \(member.levelName)",
-          "subtitleSize": 12,
-          "subtitleWeight": 400,
-          "subtitleLineHeight": 16,
-          "subtitleMarginTop": 2,
-          "chevron": true,
-          "chevronSize": 13,
-          "chevronWeight": 600,
-          "marginH": 16,
-          "marginV": 4,
-          "paddingH": 14,
-          "paddingV": 11,
-          "radius": 20,
-          "gap": 12,
-          "borderWidth": 0.5,
-          "colors": [
-            "bg": color("card"),
-            "borderColor": color("divider"),
-            "chevronColor": color("textDisabled"),
-            "badgeColor": color("primary"),
-            "badgeBg": color("primarySoft"),
-          ],
-        ]
-        if member.userLevel > 0 {
-          row["badge"] = "Lv.\(member.userLevel)"
-          row["badgeSize"] = 10
-          row["badgeWeight"] = 700
-          row["badgeLineHeight"] = 14
-          row["badgePaddingH"] = 5
-          row["badgePaddingV"] = 1
-          row["badgeRadius"] = 8
-          row["badgeSpacing"] = 6
-        }
-        rows.append(row)
+        rows.append(.simple(TiebaTypedSimpleRow(
+          variant: .user,
+          a11y: member.displayName,
+          title: member.displayName,
+          subtitle: member.levelName.isEmpty ? member.roleName : "\(member.roleName) · \(member.levelName)",
+          badge: member.userLevel > 0 ? "Lv.\(member.userLevel)" : "",
+          avatar: member.portrait,
+          avatarInitial: String(member.displayName.prefix(1)),
+          showsChevron: true,
+          marginH: 16,
+          marginV: 4,
+          paddingH: 14,
+          paddingV: 11,
+          gap: 12,
+          radius: 20,
+          borderWidth: 0.5,
+          avatarSize: 46,
+          chevronSize: 13,
+          chevronWeight: 600,
+          subtitleMarginTop: 2,
+          badgePaddingH: 5,
+          badgePaddingV: 1,
+          badgeRadius: 8,
+          badgeSpacing: 6,
+          titleSize: 16,
+          titleWeight: 600,
+          titleLineHeight: 21,
+          subtitleSize: 12,
+          subtitleWeight: 400,
+          subtitleLineHeight: 16,
+          badgeSize: 10,
+          badgeWeight: 700,
+          badgeLineHeight: 14,
+          colors: theme
+        )))
         items.append(member)
       }
     }

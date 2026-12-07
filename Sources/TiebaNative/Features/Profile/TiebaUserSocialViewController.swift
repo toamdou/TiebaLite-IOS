@@ -146,49 +146,49 @@ final class TiebaUserSocialViewController: UIViewController {
 
   private func publish(fresh: Bool) {
     list.footerState = hasMore ? .more : .none
-    driver.publish(fresh: fresh) { [weak self] () -> [[String: Any]] in
+    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
-      return users.isEmpty ? emptyRows() : users.map(row)
+      let theme = TiebaTypedSimpleRowColors.currentTheme()
+      return users.isEmpty ? emptyRows(theme: theme) : users.map { .simple(row($0, theme: theme)) }
     }
   }
 
-  private func emptyRows() -> [[String: Any]] {
+  private func emptyRows(theme: TiebaTypedSimpleRowColors) -> [TiebaTypedKindRow] {
     let icon = fans ? "person.crop.circle.badge.questionmark" : "person.crop.circle.badge.plus"
     let description = fans ? "还没有人关注 TA" : "TA 还没有关注任何人"
     let title = fans ? "暂无粉丝" : "暂无关注"
     return [
-      TiebaEmptyPlaceholderRow.make(
+      .simple(TiebaTypedSimpleRow(
+        variant: .summary,
         a11y: title,
-        icon: icon,
         title: title,
         subtitle: description,
+        icon: icon,
         marginH: 0,
-        marginV: 0,
-        colors: TiebaRowTheme.colors()
-      )
+        marginBottom: 0,
+        colors: theme
+      ))
     ]
   }
 
-  private func row(_ user: TiebaProfileSocialUser) -> [String: Any] {
-    var row: [String: Any] = [
-      "kind": TiebaKindRowKind.simple.rawValue,
-      "variant": "user",
-      "a11y": user.displayName,
-      "avatar": user.portrait,
-      "avatarInitial": String(user.displayName.prefix(2)),
-      "title": user.displayName,
-      "subtitle": user.userName.isEmpty || user.userName == user.displayName
+  private func row(_ user: TiebaProfileSocialUser, theme: TiebaTypedSimpleRowColors) -> TiebaTypedSimpleRow {
+    TiebaTypedSimpleRow(
+      variant: .user,
+      a11y: user.displayName,
+      title: user.displayName,
+      subtitle: user.userName.isEmpty || user.userName == user.displayName
         ? "" : "@\(user.userName)",
-      "chevron": true,
-      "marginH": 0,
-      "marginV": 0,
-      "paddingH": 12,
-      "paddingV": 12,
-      "gap": 10,
-      "radius": 20,
-    ]
-    row.merge(TiebaRowTheme.colors()) { _, new in new }
-    return row
+      avatar: user.portrait,
+      avatarInitial: String(user.displayName.prefix(2)),
+      showsChevron: true,
+      marginH: 0,
+      marginV: 0,
+      paddingH: 12,
+      paddingV: 12,
+      gap: 10,
+      radius: 20,
+      colors: theme
+    )
   }
 
   private enum State {

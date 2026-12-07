@@ -5,30 +5,28 @@ import Foundation
 import SQLite3
 
 enum TiebaSearchAPI {
-  struct ThreadHit {
+  struct ThreadHit: Sendable {
     var id = ""
-    var row: [String: Any] = [:]
+    var keyword = ""
+    var item: TiebaTypedFeedItem = TiebaTypedFeedItem()
   }
 
-  struct ForumHit {
+  struct ForumHit: Sendable {
     var name = ""
-    var row: [String: Any] = [:]
+    var row = TiebaTypedSimpleRow(variant: .user)
   }
 
-  struct UserHit {
+  struct UserHit: Sendable {
     var uid = ""
-    var row: [String: Any] = [:]
+    var row = TiebaTypedSimpleRow(variant: .user)
   }
 
-  struct PostHit {
+  struct PostHit: Sendable {
     var threadId = ""
     var postId = ""
     var floor = 0
-    /// 命中落点在第几楼就决定去哪：第 1 楼 = 主贴本体 → 帖子页；第 2 楼起的回复
-    /// → 楼中楼。引擎的 type/main_post 标签不可靠——实测第 1 楼的命中也会带
-    ///（用户实证：主贴结果被套进"第 1 楼回复"）。
     var isReply = false
-    var row: [String: Any] = [:]
+    var row = TiebaTypedSimpleRow(variant: .message)
   }
 
   // MARK: - 输入联想（原 Kotlin searchSuggestionsFlow / /c/s/searchSug cmd=309438）
@@ -113,10 +111,8 @@ enum TiebaSearchAPI {
       guard let item = element as? [String: Any] else { return nil }
       let id = TiebaSimpleRowParser.string(item["tid"] ?? item["id"]) ?? ""
       guard !id.isEmpty else { return nil }
-      var hit = ThreadHit()
-      hit.id = id
-      hit.row = threadRow(item, keyword: keyword)
-      return hit.row.isEmpty ? nil : hit
+      let typed = typedThreadItem(item)
+      return ThreadHit(id: id, keyword: keyword, item: typed)
     }
     let hasMore = (TiebaSimpleRowParser.double(data["has_more"] ?? data["hasMore"]) ?? 0) == 1
     threadPageCache.setObject(ThreadPageBox(hits: hits, hasMore: hasMore), forKey: cacheKey)
@@ -218,15 +214,12 @@ enum TiebaSearchAPI {
 
   // MARK: - 行字典
 
-  /// 贴结果 → 信息流行（旧实现搜索结果列表的投影）。
-  private static func threadRow(_ item: [String: Any], keyword: String) -> [String: Any] {
+  /// 贴结果 → 纯强类型 `TiebaTypedFeedItem`（零 [String: Any] 行字典与 TiebaFeedRowBuilder）。
+  private static func typedThreadItem(_ item: [String: Any]) -> TiebaTypedFeedItem {
     let user = item["user"] as? [String: Any] ?? [:]
     let mainPost = item["main_post"] as? [String: Any] ?? item["mainPost"] as? [String: Any] ?? [:]
     let media = array(item["media"]) ?? array(mainPost["media"]) ?? []
     let createSeconds = TiebaSimpleRowParser.double(item["modified_time"] ?? item["modifiedTime"] ?? item["time"]) ?? 0
-    // 吧名兜底：forum_name → forumInfo.forum_name；头像 forum_info.avatar
-    // ?? forumInfo.avatar（逐键兜底，不能整体取一个字典）。缺名会让左下角
-    // 吧徽章整块不渲染（用户反馈）。
     let forumInfoSnake = item["forum_info"] as? [String: Any]
     let forumInfoCamel = item["forumInfo"] as? [String: Any]
     let forumName = TiebaSimpleRowParser.string(
@@ -240,90 +233,65 @@ enum TiebaSearchAPI {
     if forumAvatar.isEmpty, !forumName.isEmpty,
       let key = TiebaForumAvatarCache.key(forumId: "", forumName: forumName)
     {
-      // 旧实现的搜索结果列表：服务端不带头像时按吧名读全站吧头像 KV 缓存
-      //（forum_avatars_v1，只读；搜索帖 forumId 恒空 → n:<吧名> 键）。
       forumAvatar = TiebaForumAvatarCache.shared.cached(key: key)
     }
-    var thread: [String: Any] = [
-      "id": TiebaSimpleRowParser.string(item["tid"]) ?? "",
-      "title": TiebaSimpleRowParser.string(item["title"]) ?? "",
-      "forumName": forumName,
-      "forumAvatar": forumAvatar,
-      // 屏蔽作者要用 uid：搜索结果的行内菜单里有「屏蔽」项，而 blockAuthor 读的正是 row["authorId"]
-      // （Features/Search/TiebaSearchViewController.swift 的 guard !uid.isEmpty）。这里不补这个键，
-      // 菜单项就是可见可点但永无效果的静默死动作。别名顺序照本文件既有习惯（先 id 再 uid/user_id）。
-      "authorId": TiebaSimpleRowParser.string(user["id"] ?? user["uid"] ?? user["user_id"] ?? user["userId"]) ?? "",
-      "authorName": TiebaSimpleRowParser.string(user["user_name"] ?? user["userName"]) ?? "",
-      "authorNameShow": TiebaSimpleRowParser.string(user["show_nickname"] ?? user["showNickname"]) ?? "",
-      "authorPortrait": TiebaSimpleRowParser.string(user["portrait"]) ?? "",
-      "authorIP": TiebaSimpleRowParser.string(
-        user["ip_location"] ?? user["ipLocation"] ?? user["ip_address"] ?? user["ipAddress"]
-      ) ?? "",
-      "replyNum": TiebaSimpleRowParser.double(item["post_num"] ?? item["postNum"]) ?? 0,
-      "zanNum": TiebaSimpleRowParser.double(item["like_num"] ?? item["likeNum"]) ?? 0,
-      "shareNum": TiebaSimpleRowParser.double(item["share_num"] ?? item["shareNum"]) ?? 0,
-      "createTime": createSeconds > 0 ? createSeconds * 1000 : 0,
-      "isVideo": media.contains { (($0["type"] as? String) ?? "pic") == "video" },
-      "abstract": htmlToText(TiebaSimpleRowParser.string(item["content"]) ?? ""),
-      "hasAgree": false,
-    ]
-    thread["mediaList"] = media.enumerated().map { index, raw -> [String: Any] in
-      let big = TiebaSimpleRowParser.string(raw["big_pic"] ?? raw["bigPic"]) ?? ""
-      let src = TiebaSimpleRowParser.string(raw["src"]) ?? ""
-      let small = TiebaSimpleRowParser.string(raw["small_pic"] ?? raw["smallPic"]) ?? ""
-      // 契约对齐 TiebaRowMetrics.parseMedia（搜索 API 无 proto 三档——只有
-      // pic/item 原图与 crop 压缩两档）：src=压缩档（卡片，等价于 feed 的 g=0
-      // 静态档位；对 GIF 仍为动图字节，服务端没给静态档）、smallSrc=原图档
-      // （GIF 探测/查看器大图档）、originSrc=原图（保存/查看原图）。
-      let compressed = small.isEmpty ? (src.isEmpty ? big : src) : small
-      let full = big.isEmpty ? (src.isEmpty ? small : src) : big
-      return [
-        "type": ((raw["type"] as? String) ?? "pic") == "video" ? "video" : "image",
-        "src": compressed,
-        "smallSrc": full,
-        "originSrc": full,
-        "width": TiebaSimpleRowParser.double(raw["width"]) ?? 300,
-        "height": TiebaSimpleRowParser.double(raw["height"]) ?? 300,
-        "index": index,
-      ]
-    }
-    // issue #16 第 5 点：搜索结果卡图片比例三档（原始 / 1:1 / 9:16）。
-    // 行度量只读宽高比，改 height = width × factor 即可，**不下载任何额外字节**。
-    // 兼容旧键：searchImageRatio 未设置时读 searchImagePortrait916 决定默认档。
+
     let ratio = TiebaPreferenceSnapshot.string("searchImageRatio")
       ?? (TiebaPreferenceSnapshot.bool("searchImagePortrait916", default: false)
         ? "portrait" : "original")
-    if ratio != "original", var mediaList = thread["mediaList"] as? [[String: Any]] {
-      let factor: Double = ratio == "square" ? 1.0 : 16.0 / 9.0
-      for index in mediaList.indices {
-        let width = TiebaSimpleRowParser.double(mediaList[index]["width"]) ?? 0
-        let base = width > 0 ? width : 300
-        mediaList[index]["width"] = base
-        mediaList[index]["height"] = base * factor
-      }
-      thread["mediaList"] = mediaList
+    let ratioFactor: Double? = ratio == "original" ? nil : (ratio == "square" ? 1.0 : 16.0 / 9.0)
+
+    var medias: [TiebaTypedFeedMedia] = []
+    medias.reserveCapacity(media.count)
+    for raw in media {
+      guard ((raw["type"] as? String) ?? "pic") != "video" else { continue }
+      let big = TiebaSimpleRowParser.string(raw["big_pic"] ?? raw["bigPic"]) ?? ""
+      let src = TiebaSimpleRowParser.string(raw["src"]) ?? ""
+      let small = TiebaSimpleRowParser.string(raw["small_pic"] ?? raw["smallPic"]) ?? ""
+      let compressed = small.isEmpty ? (src.isEmpty ? big : src) : small
+      guard !compressed.isEmpty else { continue }
+      let full = big.isEmpty ? (src.isEmpty ? small : src) : big
+      let rawW = TiebaSimpleRowParser.double(raw["width"]) ?? 300
+      let rawH = TiebaSimpleRowParser.double(raw["height"]) ?? 300
+      let baseW = rawW > 0 ? rawW : 300
+      let finalW = ratioFactor != nil ? baseW : rawW
+      let finalH = ratioFactor.map { baseW * $0 } ?? rawH
+      medias.append(TiebaTypedFeedMedia(
+        src: compressed,
+        smallSrc: full,
+        originSrc: full,
+        width: finalW,
+        height: finalH
+      ))
     }
-    var options = TiebaFeedRowBuilder.Options.current()
-    options.imageContextMenu = true
-    // 搜索结果也走「不感兴趣」三件套（面板 + 上报 + 折叠退场），与动态流同一套菜单项；
-    // 搜索卡渲染 ×（不感兴趣）按钮，属用户新增要求。
-    options.closeMenuOptions = ["dislike", "block", "copy-title"]
-    var row = TiebaFeedRowBuilder.make(thread: thread, options: options)
-    // issue #16：搜索卡标记 —— 行排版据此走「两行作者区 + 正文与头像左对齐」。
-    // 是否生效由偏好 searchCardTwoLine 决定（默认开；关掉即回旧版单行头部）。
-    row["searchCard"] = true
-    // 关键词高亮（只影响渲染层）：行模型据此给标题/摘要命中处上色；网络结构与
-    // 分页缓存键（本已按 keyword 分桶）都不变。
-    if !keyword.isEmpty {
-      row["highlightQuery"] = keyword
-    }
-    return row
+
+    let id = TiebaSimpleRowParser.string(item["tid"] ?? item["id"]) ?? ""
+    return TiebaTypedFeedItem(
+      id: id,
+      threadId: id,
+      title: TiebaSimpleRowParser.string(item["title"]) ?? "",
+      abstractText: htmlToText(TiebaSimpleRowParser.string(item["content"]) ?? ""),
+      forumName: forumName,
+      forumAvatar: forumAvatar,
+      authorId: TiebaSimpleRowParser.string(user["id"] ?? user["uid"] ?? user["user_id"] ?? user["userId"]) ?? "",
+      authorName: TiebaSimpleRowParser.string(user["user_name"] ?? user["userName"]) ?? "",
+      authorNameShow: TiebaSimpleRowParser.string(user["show_nickname"] ?? user["showNickname"]) ?? "",
+      authorPortrait: TiebaSimpleRowParser.string(user["portrait"]) ?? "",
+      authorIP: TiebaSimpleRowParser.string(
+        user["ip_location"] ?? user["ipLocation"] ?? user["ip_address"] ?? user["ipAddress"]
+      ) ?? "",
+      replyNum: TiebaSimpleRowParser.double(item["post_num"] ?? item["postNum"]) ?? 0,
+      createTime: createSeconds > 0 ? createSeconds * 1000 : 0,
+      isVideo: media.contains { (($0["type"] as? String) ?? "pic") == "video" },
+      mediaList: medias,
+      zanNum: TiebaSimpleRowParser.double(item["like_num"] ?? item["likeNum"]) ?? 0,
+      shareNum: TiebaSimpleRowParser.double(item["share_num"] ?? item["shareNum"]) ?? 0,
+      hasAgree: false,
+      showForumPill: true
+    )
   }
 
-  /// 吧结果 → 通用行（旧实现的吧结果卡片：padding 14 / 头像 44 / 标题
-  /// calloutBold 16-21 / 副标题 footnote 13-18 / 卡内 gap 3，距屏水平 10）。
-  /// user 变体默认（粉丝关注行）是 40 头像 + 14/11 字号，必须逐项覆盖。
-  private static func forumRow(_ item: [String: Any]) -> [String: Any] {
+  private static func forumRow(_ item: [String: Any]) -> TiebaTypedSimpleRow {
     let members = TiebaSimpleRowParser.double(
       item["concern_num_ori"] ?? item["concernNumOri"] ?? item["concern_num"]
         ?? item["member_num"] ?? item["memberNum"]
@@ -336,35 +304,31 @@ enum TiebaSearchAPI {
     let subtitle = "\(TiebaForumFormat.count(Int(members))) 关注 ·"
       + " \(TiebaForumFormat.count(Int(threads))) 贴子\(liked ? " · 已关注" : "")"
     let name = TiebaSimpleRowParser.string(item["forum_name"] ?? item["forumName"]) ?? ""
-    return [
-      "kind": "simple",
-      "variant": "user",
-      "avatar": TiebaSimpleRowParser.string(item["avatar"]) ?? "",
-      "avatarInitial": String(name.prefix(1)),
-      "avatarSize": 44,
-      "title": name.isEmpty ? "" : "\(name)吧",
-      "titleSize": 16,
-      "titleWeight": 600,
-      "titleLineHeight": 21,
-      "subtitle": subtitle,
-      "subtitleSize": 13,
-      "subtitleLineHeight": 18,
-      "chevron": true,
-      "marginH": 10,
-      "marginV": 6,
-      "paddingH": 14,
-      "paddingV": 14,
-      "gap": 12,
-      "radius": 20,
-      "borderWidth": 0.5,
-      "subtitleMarginTop": 3,
-    ]
+    return TiebaTypedSimpleRow(
+      variant: .user,
+      title: name.isEmpty ? "" : "\(name)吧",
+      subtitle: subtitle,
+      avatar: TiebaSimpleRowParser.string(item["avatar"]) ?? "",
+      avatarInitial: String(name.prefix(1)),
+      showsChevron: true,
+      marginH: 10,
+      marginV: 6,
+      paddingH: 14,
+      paddingV: 14,
+      gap: 12,
+      radius: 20,
+      borderWidth: 0.5,
+      avatarSize: 44,
+      subtitleMarginTop: 3,
+      titleSize: 16,
+      titleWeight: 600,
+      titleLineHeight: 21,
+      subtitleSize: 13,
+      subtitleLineHeight: 18
+    )
   }
 
-  /// 人结果 → 通用行（旧实现的用户结果卡片：同横排卡 / 头像 44 / 昵称
-  /// calloutBold 16-21 / 简介 footnote 13-18（HTML 去标签）/ 粉丝 caption1，
-  /// 卡内 gap 2；fansNum = 0 不显示粉丝行）。
-  private static func userRow(_ item: [String: Any]) -> [String: Any] {
+  private static func userRow(_ item: [String: Any]) -> TiebaTypedSimpleRow {
     let name = TiebaSimpleRowParser.string(item["name"] ?? item["user_name"] ?? item["userName"]) ?? ""
     let nameShow = TiebaSimpleRowParser.string(item["show_nickname"] ?? item["name_show"] ?? item["nameShow"]) ?? ""
     let fans = TiebaSimpleRowParser.double(
@@ -375,54 +339,51 @@ enum TiebaSearchAPI {
     if !intro.isEmpty { parts.append(intro) }
     if fans > 0 { parts.append("\(TiebaForumFormat.count(Int(fans))) 粉丝") }
     let displayName = nameShow.isEmpty ? name : nameShow
-    return [
-      "kind": "simple",
-      "variant": "user",
-      "avatar": TiebaSimpleRowParser.string(item["portrait"]) ?? "",
-      "avatarInitial": String(displayName.prefix(1)),
-      "avatarSize": 44,
-      "title": displayName,
-      "titleSize": 16,
-      "titleWeight": 600,
-      "titleLineHeight": 21,
-      "subtitle": parts.joined(separator: " · "),
-      "subtitleSize": 13,
-      "subtitleLineHeight": 18,
-      "chevron": true,
-      "marginH": 10,
-      "marginV": 6,
-      "paddingH": 14,
-      "paddingV": 14,
-      "gap": 12,
-      "radius": 20,
-      "borderWidth": 0.5,
-      "subtitleMarginTop": 2,
-    ]
+    return TiebaTypedSimpleRow(
+      variant: .user,
+      title: displayName,
+      subtitle: parts.joined(separator: " · "),
+      avatar: TiebaSimpleRowParser.string(item["portrait"]) ?? "",
+      avatarInitial: String(displayName.prefix(1)),
+      showsChevron: true,
+      marginH: 10,
+      marginV: 6,
+      paddingH: 14,
+      paddingV: 14,
+      gap: 12,
+      radius: 20,
+      borderWidth: 0.5,
+      avatarSize: 44,
+      subtitleMarginTop: 2,
+      titleSize: 16,
+      titleWeight: 600,
+      titleLineHeight: 21,
+      subtitleSize: 13,
+      subtitleLineHeight: 18
+    )
   }
 
-  /// 吧内搜索的单条回复 → 消息行（头像 + 昵称 + 正文 + 原贴标题 + 时间）。
-  private static func postRow(_ item: [String: Any]) -> [String: Any] {
+  private static func postRow(_ item: [String: Any]) -> TiebaTypedSimpleRow {
     let user = item["user"] as? [String: Any] ?? [:]
     let seconds = TiebaSimpleRowParser.double(item["modified_time"] ?? item["time"]) ?? 0
     let name = TiebaSimpleRowParser.string(user["user_name"] ?? user["userName"]) ?? ""
     let nameShow = TiebaSimpleRowParser.string(user["show_nickname"] ?? user["showNickname"]) ?? ""
-    return [
-      "kind": "simple",
-      "variant": "message",
-      "avatar": TiebaSimpleRowParser.string(user["portrait"]) ?? "",
-      "avatarInitial": String((nameShow.isEmpty ? name : nameShow).prefix(1)),
-      "name": nameShow.isEmpty ? name : nameShow,
-      "content": htmlToText(TiebaSimpleRowParser.string(item["content"]) ?? ""),
-      "threadTitle": TiebaSimpleRowParser.string(item["title"]) ?? "",
-      "time": seconds > 0 ? TiebaTimeText.relative(ms: seconds * 1000) : "",
-      "replyNum": TiebaSimpleRowParser.double(item["post_num"] ?? item["postNum"]) ?? 0,
-      "marginH": 10,
-      "marginV": 6,
-      "paddingH": 16,
-      "paddingV": 16,
-      "radius": 12,
-      "borderWidth": 0.5,
-    ]
+    let displayName = nameShow.isEmpty ? name : nameShow
+    return TiebaTypedSimpleRow(
+      variant: .message,
+      name: displayName,
+      content: htmlToText(TiebaSimpleRowParser.string(item["content"]) ?? ""),
+      threadTitle: TiebaSimpleRowParser.string(item["title"]) ?? "",
+      time: seconds > 0 ? TiebaTimeText.relative(ms: seconds * 1000) : "",
+      avatar: TiebaSimpleRowParser.string(user["portrait"]) ?? "",
+      avatarInitial: String(displayName.prefix(1)),
+      marginH: 10,
+      marginV: 6,
+      paddingH: 16,
+      paddingV: 16,
+      radius: 12,
+      borderWidth: 0.5
+    )
   }
 
   // MARK: - 传输

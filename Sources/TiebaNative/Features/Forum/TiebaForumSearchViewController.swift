@@ -249,7 +249,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     isLoading = true
     if reset {
       hits = []
-      driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+      driver.publishTypedRows(fresh: true, makeRows: { [weak self] in self?.makeTypedRows() ?? [] })
       showState(.loading)
     }
     Task { @MainActor in
@@ -276,7 +276,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
         }
         page = requestPage
         hasMore = result.hasMore
-        driver.publish(fresh: true, makeRows: { [weak self] in self?.makeRows() ?? [] })
+        driver.publishTypedRows(fresh: true, makeRows: { [weak self] in self?.makeTypedRows() ?? [] })
         if hits.isEmpty {
           showState(.empty(
             image: "doc.text.magnifyingglass",
@@ -310,13 +310,12 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   // MARK: - 发布行
 
-  private func makeRows() -> [[String: Any]] {
-    // 通用行的主题色在发布时注入（深色/自定义主题下卡片底与描边才正确）。
-    let colors = TiebaRowTheme.colors()
+  private func makeTypedRows() -> [TiebaTypedKindRow] {
+    let colors = TiebaTypedSimpleRowColors.currentTheme()
     return hits.map { hit in
       var row = hit.row
-      row["colors"] = colors
-      return row
+      row.colors = colors
+      return .simple(row)
     }
   }
 

@@ -192,41 +192,40 @@ extension TiebaSearchViewController {
 
   /// uid 命中行：与 TiebaSearchAPI.UserHit 的 row 同 schema（kind simple + variant user），
   /// 左侧头像区用贴吧号做角标，副标题给简介 / 吧龄 / 贴吧号，点击走既有 .user(uid:)。
-  private func uidMatchRow(_ user: TiebaUserCardAPI.UidUser) -> [String: Any] {
+  private func uidMatchRow(_ user: TiebaUserCardAPI.UidUser) -> TiebaTypedSimpleRow {
     var subtitle: [String] = []
     if !user.intro.isEmpty { subtitle.append(user.intro) }
     if !user.tbAge.isEmpty { subtitle.append("吧龄 \(user.tbAge)") }
     subtitle.append("贴吧号 \(user.tiebaUid)")
-    return [
-      "kind": "simple",
-      "variant": "user",
-      "a11y": "贴吧号精确命中 \(user.displayName)",
-      "avatar": user.portrait,
-      "avatarInitial": String(user.displayName.prefix(1)),
-      "avatarSize": 44,
-      "title": user.displayName,
-      "titleSize": 16,
-      "titleWeight": 600,
-      "titleLineHeight": 21,
-      "subtitle": subtitle.joined(separator: " · "),
-      "subtitleSize": 13,
-      "subtitleLineHeight": 18,
-      "subtitleMarginTop": 2,
-      "badge": "贴吧号",
-      "badgeSize": 12,
-      "badgeWeight": 600,
-      "badgePaddingH": 7,
-      "badgePaddingV": 3,
-      "badgeRadius": 8,
-      "chevron": true,
-      "marginH": 10,
-      "marginV": 6,
-      "paddingH": 14,
-      "paddingV": 14,
-      "gap": 12,
-      "radius": 20,
-      "borderWidth": 0.5,
-    ]
+    return TiebaTypedSimpleRow(
+      variant: .user,
+      a11y: "贴吧号精确命中 \(user.displayName)",
+      title: user.displayName,
+      subtitle: subtitle.joined(separator: " · "),
+      badge: "贴吧号",
+      avatar: user.portrait,
+      avatarInitial: String(user.displayName.prefix(1)),
+      showsChevron: true,
+      marginH: 10,
+      marginV: 6,
+      paddingH: 14,
+      paddingV: 14,
+      gap: 12,
+      radius: 20,
+      borderWidth: 0.5,
+      avatarSize: 44,
+      subtitleMarginTop: 2,
+      badgePaddingH: 7,
+      badgePaddingV: 3,
+      badgeRadius: 8,
+      titleSize: 16,
+      titleWeight: 600,
+      titleLineHeight: 21,
+      subtitleSize: 13,
+      subtitleLineHeight: 18,
+      badgeSize: 12,
+      badgeWeight: 600
+    )
   }
 
   func runSearch(reset: Bool) {
@@ -392,17 +391,13 @@ extension TiebaSearchViewController {
     let filter = TiebaPostBlockFilter.load()
     guard !filter.isEmpty || !filter.users.isEmpty else { return hits }
     return hits.filter { hit in
-      let row = hit.row
+      let item = hit.item
       if !filter.isEmpty {
-        let title = TiebaSimpleRowParser.string(row["title"]) ?? ""
-        let abstract = TiebaSimpleRowParser.string(row["abstract"]) ?? ""
-        if filter.isContentBlocked("\(title) \(abstract)") { return false }
+        if filter.isContentBlocked("\(item.title) \(item.abstractText)") { return false }
       }
       if !filter.users.isEmpty {
-        let uid = TiebaSimpleRowParser.string(row["authorId"]) ?? ""
-        let name = TiebaSimpleRowParser.nonEmpty(row["authorNameShow"])
-          ?? TiebaSimpleRowParser.string(row["authorName"]) ?? ""
-        if filter.isUserBlocked(uid: uid, name: name) { return false }
+        let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
+        if filter.isUserBlocked(uid: item.authorId, name: name) { return false }
       }
       return true
     }
@@ -434,43 +429,57 @@ extension TiebaSearchViewController {
   /// 造行 + 发布交给驱动：页键换代、宽度闸门、序号守卫、后台整页测量、换页全在驱动里，
   /// 本页只提供行源与"新页落地后要不要露出列表"。
   func publish(fresh: Bool, reveal: Bool = false) {
-    // reveal 必须等新页真正落到列表之后再做：否则上一 tab 的旧结果会多停一帧。
-    // 宽度未就位时驱动会把这次发布连同钩子一起暂存，补发落地时同样会回调它。
     var onLanded: (@MainActor () -> Void)?
     if reveal {
       onLanded = { [weak self] in self?.showList() }
     }
-    driver.publish(
+    driver.publishTypedRows(
       fresh: fresh,
       onLanded: onLanded,
-      makeRows: { [weak self] in self?.makeRows() ?? [] }
+      makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
     )
   }
 
-  private func makeRows() -> [[String: Any]] {
+  private func makeTypedRows() -> [TiebaTypedKindRow] {
     switch activeTab {
     case .thread:
+      let options = TiebaTypedFeedRowOptions.current(
+        closeMenuOptions: ["dislike", "block", "copy-title"],
+        imageContextMenu: true,
+        cardContextMenu: false
+      )
       return threadHits.map { hit in
-        var row = hit.row
-        row["expanded"] = expandedIds.contains(hit.id)
-        return row
+        .feed(TiebaTypedFeedRowInput(
+          item: hit.item,
+          options: options,
+          expanded: expandedIds.contains(hit.id),
+          timeType: "create",
+          highlightQuery: hit.keyword,
+          searchCard: true,
+          flushContent: true
+        ))
       }
     case .forum:
-      return forumHits.map { themed($0.row) }
-    case .user:
-      var rows: [[String: Any]] = []
-      if let match = visibleUIDMatch {
-        rows.append(themed(uidMatchRow(match)))
+      let colors = TiebaTypedSimpleRowColors.currentTheme()
+      return forumHits.map { hit in
+        var row = hit.row
+        row.colors = colors
+        return .simple(row)
       }
-      rows.append(contentsOf: userHits.map { themed($0.row) })
+    case .user:
+      let colors = TiebaTypedSimpleRowColors.currentTheme()
+      var rows: [TiebaTypedKindRow] = []
+      if let match = visibleUIDMatch {
+        var row = uidMatchRow(match)
+        row.colors = colors
+        rows.append(.simple(row))
+      }
+      for hit in userHits {
+        var row = hit.row
+        row.colors = colors
+        rows.append(.simple(row))
+      }
       return rows
     }
-  }
-
-  /// 通用行的主题色（发布时注入：深色/自定义主题下卡片底与描边才正确）。
-  private func themed(_ row: [String: Any]) -> [String: Any] {
-    var row = row
-    row["colors"] = TiebaRowTheme.colors()
-    return row
   }
 }
