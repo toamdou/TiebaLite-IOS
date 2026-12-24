@@ -207,21 +207,44 @@ final class TiebaSearchHistoryView: UIView {
   }
 
   /// 标题行：[搜索历史 + chevron]占位[全部/收起][清空]（原 historyHeader）。
+  /// AX 字号下「搜索历史 + 全部 + 清空」并排会互相挤压截断，改为两行：标题+清空在上，
+  /// 展开/收起单独一行左对齐。
   private func historyHeader(count: Int) -> UIView {
+    let toggle = expandToggle()
+    let clear = clearButton()
+    let overflowButton: UIButton? = count > Self.visibleHistoryCount
+      ? textButton(title: expanded ? "收起" : "全部") { [weak self] in
+        guard let self else { return }
+        TiebaSceneHaptics.fire("press")
+        onToggleExpand?()
+      }
+      : nil
+    if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+      let column = UIStackView()
+      column.axis = .vertical
+      column.alignment = .fill
+      column.spacing = 8
+      let titleRow = UIStackView(arrangedSubviews: [toggle, UIView(), clear])
+      titleRow.axis = .horizontal
+      titleRow.alignment = .center
+      titleRow.spacing = 8
+      column.addArrangedSubview(titleRow)
+      if let overflowButton {
+        let actionRow = UIStackView(arrangedSubviews: [overflowButton, UIView()])
+        actionRow.axis = .horizontal
+        actionRow.alignment = .center
+        column.addArrangedSubview(actionRow)
+      }
+      return column
+    }
     let row = UIStackView()
     row.axis = .horizontal
     row.alignment = .center
     row.spacing = 8
-    row.addArrangedSubview(expandToggle())
+    row.addArrangedSubview(toggle)
     row.addArrangedSubview(UIView())
-    if count > Self.visibleHistoryCount {
-      row.addArrangedSubview(textButton(title: expanded ? "收起" : "全部") { [weak self] in
-        guard let self else { return }
-        TiebaSceneHaptics.fire("press")
-        onToggleExpand?()
-      })
-    }
-    row.addArrangedSubview(clearButton())
+    if let overflowButton { row.addArrangedSubview(overflowButton) }
+    row.addArrangedSubview(clear)
     return row
   }
 
@@ -236,10 +259,13 @@ final class TiebaSearchHistoryView: UIView {
     config.image = UIImage(systemName: expanded ? "chevron.up" : "chevron.down")
     config.imagePlacement = .trailing
     config.imagePadding = 6
+    config.titleLineBreakMode = .byWordWrapping
     config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14)
     config.baseForegroundColor = palette.base.textTertiary
     let button = TiebaSearchHitButton(type: .system)
     button.configuration = config
+    button.titleLabel?.numberOfLines = 0
+    button.titleLabel?.lineBreakMode = .byWordWrapping
     button.addAction(UIAction { [weak self] _ in
       self?.onToggleExpand?()
     }, for: .touchUpInside)
@@ -322,10 +348,13 @@ final class TiebaSearchHistoryView: UIView {
     if deletable {
       // 长按删除走药丸自己的原生 UIContextMenuInteraction（见 TiebaSearchPill）：
       // 系统负责长按高亮/触觉反馈/菜单浮层，菜单只有「删除」一项，点选后回调 onDelete。
-      pill.onLongPress = { [weak self] in
+      let delete: () -> Void = { [weak self] in
         TiebaSceneHaptics.fire("long-press")
         self?.onDelete?(text)
       }
+      pill.onLongPress = delete
+      // VoiceOver 无法长按弹菜单：补自定义「删除」动作并提示可删。
+      pill.installDeleteAccessibilityAction(delete)
     }
     return pill
   }
@@ -360,6 +389,7 @@ final class TiebaSearchPill: UIControl {
   private let palette = TiebaSimpleRowPalette.default
   private let label = UILabel()
   private let timeLabel = UILabel()
+  private var deleteActionHandler: (() -> Void)?
 
   init(text: String, time: String, maxWidth: CGFloat) {
     self.keyword = text
@@ -368,6 +398,7 @@ final class TiebaSearchPill: UIControl {
     isAccessibilityElement = true
     accessibilityLabel = text
     accessibilityTraits = .button
+    if !time.isEmpty { accessibilityValue = time }
     label.text = text
     label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 14))
     label.adjustsFontForContentSizeCategory = true
@@ -400,6 +431,25 @@ final class TiebaSearchPill: UIControl {
     ])
     // 长按删除：交互实例由视图自己持有（UIContextMenuInteraction.delegate 是弱引用 → 代理为 self）。
     addInteraction(UIContextMenuInteraction(delegate: self))
+  }
+
+  /// 给可删除的历史药丸补 VoiceOver 自定义「删除」动作（长按菜单对读屏不可达）。
+  func installDeleteAccessibilityAction(_ handler: @escaping () -> Void) {
+    deleteActionHandler = handler
+    accessibilityHint = "长按或使用操作菜单删除"
+    accessibilityCustomActions = [
+      UIAccessibilityCustomAction(
+        name: "删除",
+        target: self,
+        selector: #selector(handleAccessibilityDelete)
+      )
+    ]
+  }
+
+  @objc private func handleAccessibilityDelete() -> Bool {
+    guard let deleteActionHandler else { return false }
+    deleteActionHandler()
+    return true
   }
 
   @available(*, unavailable)
