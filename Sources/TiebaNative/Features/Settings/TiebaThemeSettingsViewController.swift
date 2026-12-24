@@ -567,7 +567,15 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       // 广播回本页与关注页/帖子页。外观档不是结构性变化（不增删行），走 setValue 回推。
       guard let style = TiebaListAppearance.Style(rawValue: value) else { return }
       write(id, string: style.rawValue)
-    case "lightTheme", "darkTheme":
+    case "lightTheme":
+      guard Self.lightThemes.contains(where: { $0.value == value }) else { return }
+      TiebaSceneHaptics.fire("toggle")
+      guard write(id, string: value) else { return }
+      applyChrome()
+      // 「自定义」主题会增删主色行 → 结构性变化走整份重建。
+      reload()
+    case "darkTheme":
+      guard Self.darkThemes.contains(where: { $0.value == value }) else { return }
       TiebaSceneHaptics.fire("toggle")
       guard write(id, string: value) else { return }
       applyChrome()

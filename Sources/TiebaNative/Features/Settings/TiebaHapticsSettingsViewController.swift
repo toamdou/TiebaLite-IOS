@@ -366,18 +366,24 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     let key = separator.map { String(id[id.index(after: $0)...]) } ?? ""
     switch prefix {
     case "strength":
-      guard TiebaHapticsCatalog.sceneStyles.contains(where: { $0.value == value }) else { return }
+      guard TiebaHapticsCatalog.scenes.contains(where: { $0.scene == key }),
+        TiebaHapticsCatalog.sceneStyles.contains(where: { $0.value == value })
+      else { return }
       var table = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
       // 「跟随默认」= 删键，表保持最小（与旧实现一致）。
       if value == "default" { table.removeValue(forKey: key) } else { table[key] = value }
       guard TiebaHapticsCatalog.write("hapticsSceneStyles", table) else { reportWriteFailure(); return }
     case "waveform":
-      guard TiebaHapticsCatalog.waveforms.contains(where: { $0.value == value }) else { return }
+      guard TiebaHapticsCatalog.scenes.contains(where: { $0.scene == key }),
+        TiebaHapticsCatalog.waveforms.contains(where: { $0.value == value })
+      else { return }
       var table = TiebaHapticsCatalog.overrides("hapticsWaveforms")
       if value == "default" { table.removeValue(forKey: key) } else { table[key] = value }
       guard TiebaHapticsCatalog.write("hapticsWaveforms", table) else { reportWriteFailure(); return }
     case "realtime":
-      guard TiebaHapticsCatalog.realtimeLevels.contains(where: { $0.value == value }) else { return }
+      guard TiebaHapticsCatalog.realtimeEffects.contains(where: { $0.id == key }),
+        TiebaHapticsCatalog.realtimeLevels.contains(where: { $0.value == value })
+      else { return }
       var table = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
       table[key] = value
       guard TiebaHapticsCatalog.write("hapticsRealtimeStyles", table) else { reportWriteFailure(); return }

@@ -493,7 +493,19 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
       if id == "tabBarMinimizeEnabled" {
         TiebaNavigator.shared.setTabBarMinimizeEnabled(value)
       }
-    case .pick:
+    case .pick(let id, let value):
+      // 写入前按本页选项表白名单校验，脏值不得落库直达消费侧。
+      let allowed: [String]
+      switch id {
+      case "startTab": allowed = Self.startTabs.map(\.value)
+      case "defaultSortType": allowed = Self.sortTypes.map(\.value)
+      case "defaultPostSort": allowed = Self.postSortTypes.map(\.value)
+      case "forumFabFunction": allowed = Self.fabFunctions.map(\.value)
+      case "timestampStyle": allowed = Self.timestampStyles.map(\.value)
+      case "searchImageRatio": allowed = Self.searchImageRatios.map(\.value)
+      default: return
+      }
+      guard allowed.contains(value) else { return }
       TiebaSceneHaptics.fire("toggle")
       // 行 id 与偏好键逐字同名（见 makeSections）：落库 + 回推走基类默认实现。
       super.handle(event)

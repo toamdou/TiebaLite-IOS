@@ -1,6 +1,6 @@
 // TiebaMoreSettingsViewController —— 更多设置（旧实现）
 // 确认弹窗由表单原生画（actionSheet）；「崩溃与卡顿日志」入口已删（数据源从未
-// 编进 App）。⚠️「清除全部数据」清不掉旧实现的会话内存态，旧实现侧需重启才反映。
+// 编进 App）。「清除全部数据」会同步清理会话快照、缓存、通知与 Keychain 凭据。
 import UIKit
 import UserNotifications
 
