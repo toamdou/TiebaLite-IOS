@@ -416,6 +416,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         self.apply(page, replacing: true, generation: generation)
         if generation == self.loadGeneration, isUserRefresh {
           TiebaSceneHaptics.fire("toggle")
+          UIAccessibility.post(notification: .announcement, argument: "刷新完成")
         }
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }

@@ -396,6 +396,9 @@ final class TiebaThreadFloatingBar: UIView {
   private func setBarHidden(_ value: Bool) {
     guard value != barHidden else { return }
     barHidden = value
+    // 滑出屏幕后同步退出读屏焦点与命中，避免 VoiceOver 仍聚焦/触发屏外按钮。
+    isUserInteractionEnabled = !value
+    accessibilityElementsHidden = value
     let offset: CGFloat = value ? 120 : 0
     // 显隐只由 TiebaScrollDirectionGate 的方向翻转触发；同一方向连续滚动不会重复
     // 进入这里。动画本身可中断：新方向到来时从 presentation 当前位置接新弹簧。

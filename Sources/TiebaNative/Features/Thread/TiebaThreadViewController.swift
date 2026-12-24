@@ -289,6 +289,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         }
         if generation == self.loadGeneration, isUserRefresh {
           TiebaSceneHaptics.fire("toggle")
+          UIAccessibility.post(notification: .announcement, argument: "刷新完成")
         }
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }

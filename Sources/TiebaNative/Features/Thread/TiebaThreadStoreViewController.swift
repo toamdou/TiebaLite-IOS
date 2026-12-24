@@ -584,6 +584,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       items.insert(pending.item, at: target)
       publish(fresh: false)
     }
+    UIAccessibility.post(notification: .announcement, argument: "已恢复收藏")
     TiebaSceneHaptics.fire("action-success")
     let postId = pending.item.firstPostId
     let safePostId = postId == tid ? "" : postId
@@ -703,6 +704,9 @@ private final class TiebaThreadStoreUndoBar: UIView {
     let wasHidden = isHidden
     isHidden = false
     if wasHidden { onVisibilityChange?() }
+    if !text.isEmpty {
+      UIAccessibility.post(notification: .announcement, argument: "\(text)，可撤销")
+    }
     NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(hide), object: nil)
     perform(#selector(hide), with: nil, afterDelay: 6)
   }
