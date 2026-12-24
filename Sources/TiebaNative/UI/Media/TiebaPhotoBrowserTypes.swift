@@ -178,7 +178,11 @@ enum TiebaPhotoBrowserImageLoader {
   ///   但这里显式拒绝：拿数据任务的原始字节重新解码（data 任务不会返回预览帧）。
   /// - parameter isGif: 仅查看器会显式传 `item.isGif`；列表缩略图调用方不传（默认 false = 走显示档处理器，
   ///   正是列表要的「静态压缩档」）。GIF 判定不依赖模型字段：查看器在 apply 里用字节嗅探兜底。
-  static func load(_ request: ImageRequest, isGif: Bool) async throws -> ImageContainer {
+  static func load(
+    _ request: ImageRequest,
+    isGif: Bool,
+    onPreview: (@Sendable (ImageContainer) -> Void)? = nil
+  ) async throws -> ImageContainer {
     if isGif {
       // GIF 必须走**无处理器**请求（见上方约束）：isGif 可能来自 probe（item.isGif 在帖子图
       // 路径上恒 false），所以这里按 url 重建、丢掉展示档处理器 —— 带 Resize 会把多帧压成首帧。
@@ -199,8 +203,126 @@ enum TiebaPhotoBrowserImageLoader {
     // （Vendor/Nuke/Sources/Nuke/Processing/ImageProcessing.swift:62-69）——处理器只换
     // .image，data/type 原样保留，所以取 response.container 直接透传
     //（image(for:) 只回位图，拿不到容器，故走 imageTask）。
-    let response = try await TiebaNuke.pipeline.imageTask(with: request).response
+    // 只有查看器静态大图（带 onPreview 回调）才标记渐进解码；列表/缩略图/预取
+    // 请求不带标记，delegate 会关闭预览且中途不建解码器。userInfo 不参与缓存键，
+    // 与预取的非渐进请求仍命中同一内存/磁盘缓存。
+    let request = onPreview == nil ? request : TiebaNuke.progressiveRequest(request)
+    let task = TiebaNuke.pipeline.imageTask(with: request)
+    var previewTask: Task<Void, Never>?
+    if let onPreview {
+      // 渐进预览只走事件流，终图仍以 response.container 为准；GIF 预览帧不喂给
+      // 静态展示路径（避免把动图首帧当终图/误触发布局）。
+      previewTask = Task {
+        for await preview in task.previews {
+          guard !Task.isCancelled else { return }
+          if TiebaNuke.isGIFContainer(preview.container) { continue }
+          onPreview(preview.container)
+        }
+      }
+    }
+    defer { previewTask?.cancel() }
+    let response = try await task.response
+    previewTask?.cancel()
     return response.container
+  }
+
+  /// 缓存字节能给出的 GIF 判定结果（done=false 表示仍有候选未缓存，需要探测）。
+  struct GIFDecision: Sendable {
+    let done: Bool
+    let gifURL: URL?
+  }
+
+  /// 缓存字节已能回答 GIF 判定时跳过 HEAD：返回 done=true + 命中的 GIF URL（或 nil）。
+  /// 候选全部有缓存结论且都非 GIF 才算 done；任一候选未缓存则 done=false 走探测。
+  static func cachedGIFDecision(_ candidates: [URL?]) -> GIFDecision {
+    var seen = Set<URL>()
+    var sawUndecided = false
+    for candidate in candidates {
+      guard let url = candidate.map(TiebaNuke.secureURL), seen.insert(url).inserted else {
+        continue
+      }
+      if let state = TiebaNuke.cachedGIFState(for: url) {
+        if state { return GIFDecision(done: true, gifURL: url) }
+      } else {
+        sawUndecided = true
+      }
+    }
+    return GIFDecision(done: !sawUndecided, gifURL: nil)
+  }
+
+  /// 异步版：磁盘 DataCache 读取可能同步读文件，放后台执行避免占主线程。
+  static func cachedGIFDecisionAsync(_ candidates: [URL?]) async -> GIFDecision {
+    await Task.detached(priority: .userInitiated) {
+      cachedGIFDecision(candidates)
+    }.value
+  }
+
+  /// 异步查询某 URL 的缓存 GIF 判定（同样避免主线程同步读盘）。
+  static func cachedGIFStateAsync(for url: URL) async -> Bool? {
+    await Task.detached(priority: .userInitiated) {
+      TiebaNuke.cachedGIFState(for: url)
+    }.value
+  }
+
+  /// 取消类错误：换页/复用取消在途任务时静默返回，不触发失败态/重试。
+  static func isCancellation(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let pipelineError = error as? ImagePipeline.Error {
+      if case .cancelled = pipelineError { return true }
+      if let underlying = pipelineError.dataLoadingError, isCancellation(underlying) {
+        return true
+      }
+      return false
+    }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    let nsError = error as NSError
+    return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+  }
+
+  /// 仅瞬态网络错误（URLError 常见瞬态 / 5xx / 408 / 429）值得退避重试；
+  /// 404/400 等 4xx、解码失败、空数据、超限、处理失败一律立即失败。
+  static func isTransientFailure(_ error: Error) -> Bool {
+    if error is TiebaPhotoBrowserError { return false }
+    guard let pipelineError = error as? ImagePipeline.Error else {
+      return isTransientUnderlying(error)
+    }
+    switch pipelineError {
+    case .dataLoadingFailed(let underlying):
+      return isTransientUnderlying(underlying)
+    case .cancelled, .dataIsEmpty, .dataMissingInCache, .decoderNotRegistered,
+         .decodingFailed, .processingFailed, .imageRequestMissing, .pipelineInvalidated,
+         .dataDownloadExceededMaximumSize:
+      return false
+    }
+  }
+
+  private static func isTransientUnderlying(_ error: Error) -> Bool {
+    if let urlError = error as? URLError {
+      return isTransientURLErrorCode(urlError.code)
+    }
+    if let loaderError = error as? DataLoader.Error {
+      switch loaderError {
+      case .statusCodeUnacceptable(let code):
+        return code >= 500 || code == 408 || code == 429
+      }
+    }
+    let nsError = error as NSError
+    if nsError.domain == NSURLErrorDomain {
+      return isTransientURLErrorCode(URLError.Code(rawValue: nsError.code))
+    }
+    return false
+  }
+
+  private static func isTransientURLErrorCode(_ code: URLError.Code) -> Bool {
+    switch code {
+    case .timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+         .dnsLookupFailed, .notConnectedToInternet, .resourceUnavailable,
+         .internationalRoamingOff, .callIsActive, .dataNotAllowed,
+         .secureConnectionFailed, .badServerResponse, .cannotLoadFromNetwork:
+      return true
+    default:
+      return false
+    }
   }
 
   /// GIF 判定候选链（可靠度排序；去重由 TiebaNuke.firstGIFURL 做）。

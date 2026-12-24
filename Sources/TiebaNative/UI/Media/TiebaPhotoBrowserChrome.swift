@@ -15,10 +15,14 @@ final class TiebaPhotoBrowserActionController {
   /// 胶囊视图。**不能在存储属性默认值里直接 TiebaPhotoBrowserPillView()**：
   /// Swift 6.4 对"nonisolated 上下文里的 main actor 隔离默认值"是硬错误
   /// （UIView 子类的 init 是 @MainActor，@preconcurrency 也降不了级，见
-  /// TiebaNavBarChrome 184 同源问题）。assumeIsolated 成立的依据：本控制器只随
-  /// 会话构造，而会话只在主线程建（TiebaPhotoBrowser.present 内部对自己切主，
-  /// 见文件头"展示入口全部可从任意线程调用"）——真被后台构造会立刻 trap。
-  private let pill = MainActor.assumeIsolated { TiebaPhotoBrowserPillView() }
+  /// TiebaNavBarChrome 184 同源问题）。改为首次访问时在 @MainActor 上惰性创建。
+  private var pillStorage: TiebaPhotoBrowserPillView?
+  private var pill: TiebaPhotoBrowserPillView {
+    if let pillStorage { return pillStorage }
+    let created = TiebaPhotoBrowserPillView()
+    pillStorage = created
+    return created
+  }
   private var isSaving = false
   private var isSharing = false
   /// 动作进行中自持：查看器被关闭（会话释放）时保存/分享不半路丢失。
@@ -168,29 +172,43 @@ final class TiebaPhotoBrowserActionController {
   @MainActor
   private func presentShareSheet(data: Data, sourceURL: URL) {
     guard let presenter, presenter.view.tiebaIsOnScreen else { return }
-    do {
-      let fileURL = try Self.writeTemporaryFile(data: data, sourceURL: sourceURL)
-      // 呈现收敛到 TiebaShareSheet（与上层门面 sharePresent 同一份实现）：
-      // iPad 锚点/completion 时序只有一处，成功与否由返回值判断（不在窗口上=false）。
-      _ = TiebaShareSheet.present(fileURL: fileURL, from: presenter) {
-        // 分享结束即清理临时文件（成功/取消/失败都清）。
-        try? FileManager.default.removeItem(at: fileURL)
+    TiebaPhotoLibrary.sweepStaleTemporaryFilesIfNeeded()
+    Task { [weak self] in
+      do {
+        let fileURL = try await Self.writeTemporaryFile(data: data, sourceURL: sourceURL)
+        guard let self, let presenter = self.presenter, presenter.view.tiebaIsOnScreen else {
+          try? FileManager.default.removeItem(at: fileURL)
+          return
+        }
+        // 呈现收敛到 TiebaShareSheet（与上层门面 sharePresent 同一份实现）：
+        // iPad 锚点/completion 时序只有一处，成功与否由返回值判断（不在窗口上=false）。
+        let presented = TiebaShareSheet.present(fileURL: fileURL, from: presenter) {
+          // 分享结束即清理临时文件（成功/取消/失败都清）。
+          try? FileManager.default.removeItem(at: fileURL)
+        }
+        if !presented {
+          try? FileManager.default.removeItem(at: fileURL)
+        }
+      } catch {
+        guard let self else { return }
+        self.presentAlert(title: "分享失败", message: Self.readableMessage(error) ?? "无法创建分享文件")
       }
-    } catch {
-      presentAlert(title: "分享失败", message: Self.readableMessage(error) ?? "无法创建分享文件")
     }
   }
 
   /// 分享临时文件：文件名按数据魔数定扩展名（GIF 保 .gif，系统按动图分享）。
-  private static func writeTemporaryFile(data: Data, sourceURL: URL) throws -> URL {
+  /// 写盘放 detached：原图可达数 MB，不能在主线程同步写。
+  private nonisolated static func writeTemporaryFile(data: Data, sourceURL: URL) async throws -> URL {
     let ext = fileExtension(for: data, fallbackURL: sourceURL)
     let url = FileManager.default.temporaryDirectory
       .appendingPathComponent("tieba_share_\(UUID().uuidString).\(ext)")
-    try data.write(to: url, options: .atomic)
+    try await Task.detached(priority: .userInitiated) {
+      try data.write(to: url, options: .atomic)
+    }.value
     return url
   }
 
-  private static func fileExtension(for data: Data, fallbackURL: URL) -> String {
+  private nonisolated static func fileExtension(for data: Data, fallbackURL: URL) -> String {
     if data.starts(with: [0x47, 0x49, 0x46, 0x38]) { return "gif" } // "GIF8"
     if data.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return "png" } // ‰PNG
     if data.starts(with: [0xFF, 0xD8, 0xFF]) { return "jpg" } // JPEG SOI

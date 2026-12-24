@@ -159,21 +159,50 @@ public nonisolated func tiebaBlurredImage(_ image: UIImage, radius: CGFloat, ite
     if image.size.width <= 0.0 || image.size.height <= 0 || radius <= 0 {
         return image
     }
+    guard iterations > 0 else { return image }
 
-    var boxSize = UInt32(radius)
+    let width = cgImage.width
+    let height = cgImage.height
+    guard width > 0, height > 0, cgImage.bytesPerRow > 0, radius.isFinite else {
+        return nil
+    }
+    let (bytes, overflow) = cgImage.bytesPerRow.multipliedReportingOverflow(by: height)
+    guard !overflow, bytes > 0 else { return nil }
+    guard CFDataGetLength(providerData) >= bytes, let source = CFDataGetBytePtr(providerData) else {
+        return nil
+    }
+
+    var boxSize = UInt32(min(max(radius, 1.0), CGFloat(UInt32.max - 2)))
     if boxSize % 2 == 0 {
         boxSize += 1
     }
 
-    let bytes = cgImage.bytesPerRow * cgImage.height
-    let inData = malloc(bytes)
-    var inBuffer = imageBuffer(from: inData, width: vImagePixelCount(cgImage.width), height: vImagePixelCount(cgImage.height), rowBytes: cgImage.bytesPerRow)
+    guard let inData = malloc(bytes) else { return nil }
+    var inBuffer = imageBuffer(from: inData, width: vImagePixelCount(width), height: vImagePixelCount(height), rowBytes: cgImage.bytesPerRow)
 
-    let outData = malloc(bytes)
-    var outBuffer = imageBuffer(from: outData, width: vImagePixelCount(cgImage.width), height: vImagePixelCount(cgImage.height), rowBytes: cgImage.bytesPerRow)
+    guard let outData = malloc(bytes) else {
+        free(inData)
+        return nil
+    }
+    var outBuffer = imageBuffer(from: outData, width: vImagePixelCount(width), height: vImagePixelCount(height), rowBytes: cgImage.bytesPerRow)
 
     let tempSize = vImageBoxConvolve_ARGB8888(&inBuffer, &outBuffer, nil, 0, 0, boxSize, boxSize, nil, vImage_Flags(kvImageEdgeExtend + kvImageGetTempBufferSize))
-    let tempData = malloc(tempSize)
+    guard tempSize >= 0 else {
+        free(inData)
+        free(outData)
+        return nil
+    }
+    let tempData: UnsafeMutableRawPointer?
+    if tempSize > 0 {
+        guard let allocated = malloc(tempSize) else {
+            free(inData)
+            free(outData)
+            return nil
+        }
+        tempData = allocated
+    } else {
+        tempData = nil
+    }
 
     defer {
         free(inData)
@@ -181,11 +210,11 @@ public nonisolated func tiebaBlurredImage(_ image: UIImage, radius: CGFloat, ite
         free(tempData)
     }
 
-    let source = CFDataGetBytePtr(providerData)
     memcpy(inBuffer.data, source, bytes)
 
     for _ in 0 ..< iterations {
-        vImageBoxConvolve_ARGB8888(&inBuffer, &outBuffer, tempData, 0, 0, boxSize, boxSize, nil, vImage_Flags(kvImageEdgeExtend))
+        let error = vImageBoxConvolve_ARGB8888(&inBuffer, &outBuffer, tempData, 0, 0, boxSize, boxSize, nil, vImage_Flags(kvImageEdgeExtend))
+        guard error == kvImageNoError else { return nil }
 
         let temp = inBuffer.data
         inBuffer.data = outBuffer.data
@@ -193,7 +222,7 @@ public nonisolated func tiebaBlurredImage(_ image: UIImage, radius: CGFloat, ite
     }
 
     let context = cgImage.colorSpace.flatMap {
-        CGContext(data: inBuffer.data, width: cgImage.width, height: cgImage.height, bitsPerComponent: cgImage.bitsPerComponent, bytesPerRow: cgImage.bytesPerRow, space: $0, bitmapInfo: cgImage.bitmapInfo.rawValue)
+        CGContext(data: inBuffer.data, width: width, height: height, bitsPerComponent: cgImage.bitsPerComponent, bytesPerRow: cgImage.bytesPerRow, space: $0, bitmapInfo: cgImage.bitmapInfo.rawValue)
     }
 
     let blurredCGImage = context?.makeImage()

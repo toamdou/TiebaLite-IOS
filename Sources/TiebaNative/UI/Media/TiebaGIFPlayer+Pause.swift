@@ -1,5 +1,5 @@
 // TiebaGIFPlayer 进程级暂停原因（S3 千行拆分：从 TiebaGIFPlayer.swift 逐字搬出，纯搬运）。
-// 职责：TiebaGIFPauseReason（模态盖住 / 内存压力 / 低电量 / 离屏）+ TiebaGIFPauseGate
+// 职责：TiebaGIFPauseReason（模态盖住 / 内存压力 / 离屏）+ TiebaGIFPauseGate
 //       （主线程隔离的原因集合；集合空了才真的恢复，并通知所有存活播放器重新结算）。
 // 说明：两个独立顶层类型（非 extension）；notifyPlayers 用主文件的 livePlayers 登记表。
 
@@ -19,8 +19,6 @@ enum TiebaGIFPauseReason: Hashable {
     case modalOverlay
     /// 内存告警（播放器自己订阅，见 TiebaGIFPauseGate.installMemoryWarningObserver）。
     case memoryPressure
-    /// 低电量模式（由外部接线，本文件不订阅电量通知）。
-    case lowPower
     /// 离屏：等价于 `TiebaGIFPlayer.isOnScreen == false`，由播放器自己在 tick 里登记/解除，
     /// **只作"为什么没在播"的说明，不参与停表判定** —— 离屏时表必须继续转，否则再也没有
     /// 回屏的检测点（见 TiebaGIFPlayer.tick ①）。
@@ -51,11 +49,6 @@ final class TiebaGIFPauseGate {
     /// 发现视图回到屏幕上了（cell 复用时 apply() 会早退，不会有人重新装表）。
     var isPaused: Bool {
         return self.reasons.contains { $0 != .offscreen }
-    }
-
-    /// 当前生效的原因（自检/测试用）。
-    var activeReasons: Set<TiebaGIFPauseReason> {
-        return self.reasons
     }
 
     /// 增一个原因（幂等：重复 pause 不会让计数变 2，也不会重复通知）。

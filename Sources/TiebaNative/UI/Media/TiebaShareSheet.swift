@@ -23,14 +23,6 @@ import PDFKit
 import UIKit
 import LinkPresentation
 
-/// 跨层抛错用的最小错误类型（与 TiebaCookieError 同形）：errorDescription 会成为
-/// 上层 Error.message，文案与旧分享库的 reject 保持同义。
-struct TiebaShareError: LocalizedError {
-  let message: String
-
-  var errorDescription: String? { message }
-}
-
 /// 分享 PDF 时给面板补一个「首页预览」的 item source。
 ///
 /// [接线 2026-10-05] 只包一层 `LPLinkMetadata`（面板头部的标题 + 图标），**分享内容本身一个字节没变**：

@@ -1,7 +1,6 @@
 // 从 TiebaPhotoBrowser.swift 拆出（H10 千行文件拆分）：浏览会话（转场与手势状态机）。
 // 纯搬运：整类型逐字搬走。
 
-import ImageIO
 import JXPhotoBrowser
 import Nuke
 import UIKit
@@ -38,6 +37,8 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   /// 会话级预取器：列表预取在查看器打开期间暂停（TiebaKindListView:727），
   /// 查看器自己按同一像素尺寸预取相邻页，翻页不再空转等 willDisplay 才发请求。
   private let prefetcher = TiebaNuke.makePrefetcher()
+  /// 当前已交给预取器的请求（按缓存键记账）：翻页只增量 stop/start 差集，避免整批取消重发。
+  private var prefetchedRequests: [ImageCacheKey: ImageRequest] = [:]
 
   private var chrome: TiebaPhotoBrowserChromeOverlay?
   private var indicator: JXPageIndicatorOverlay?
@@ -99,7 +100,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     browser.delegate = self
     browser.initialIndex = initialIndex
     // 减少动态：直接无动画进出（旧查看器 reduceMotion 下也是瞬时开关）。
-    browser.transitionType = UIAccessibility.isReduceMotionEnabled ? .none : .zoom
+    browser.transitionType = TiebaReduceMotion.isEnabled ? .none : .zoom
     browser.scrollDirection = .horizontal
     // 循环翻页至少要两张：单张会被循环虚拟数据源复制成 10 个同图页，滑一下只是
     // 同一张重载一次（长图尤其明显）。回弹拖动一并关掉——单张不该有左右位移。
@@ -191,6 +192,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     sourceThumbnailView = nil
     removePresentBackdrop()
     prefetcher.stopPrefetching()
+    prefetchedRequests.removeAll(keepingCapacity: false)
     chromeAutoHideWorkItem?.cancel()
     chromeAutoHideWorkItem = nil
     browser = nil
@@ -251,17 +253,15 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     sourceThumbnailInitialFrame = thumbView.frame
   }
 
-  /// 转场首帧用图：**完整构图优先**，绝不把裁切位图当 zoom 图。
+  /// 转场首帧用图：**完整构图优先**，绝不在 present 主线程同步解原始字节。
   ///
   /// 顺序：
   /// 1. 展示档已在 Nuke 内存缓存（二次点开 / 预取命中）→ 直接用它。它就是查看器
   ///    首帧（`TiebaPhotoBrowserImageCell.configure` 里同一个 request 命中缓存），
   ///    落地时不换图、不闪，清晰度也够；
-  /// 2. 列表那张位图与条目真实宽高比一致（displayProcessor 已保留完整构图）→ 直接用；
-  /// 3. 比例不符（极端长图被 displayProcessor 兜底裁切）→ 从 Nuke DataCache 的原始
-  ///    字节速解一张完整构图小缩略图（`fullCompositionThumbnail(for:)`）。
-  ///
-  /// 第 3 步失败 / 没有源图 → 维持旧行为返回 nil（不装缩略图，框架降级 Fade）。
+  /// 2. 缓存未命中 → 回退列表那张已加载位图（绝不在 present 主线程同步 ImageIO
+  ///    解原始字节：那是文件读 + 600px 解码，点开瞬间卡一帧）。查看器落地后会按正常
+  ///    加载链路取完整大图。
   private func transitionImage(
     fallback: UIImage?,
     item: TiebaPhotoItem?,
@@ -279,21 +279,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     if let cached = TiebaNuke.pipeline.cache[request] {
       return cached.image
     }
-    if !TiebaPhotoBrowserSession.isAspectMismatch(fallback, item: item) {
-      return fallback
-    }
-    return fullCompositionThumbnail(for: item) ?? fallback
-  }
-
-  /// 列表位图与条目真实宽高比是否不符（= displayProcessor 的极端长图裁切兜底生效了）。
-  /// 3% 容差：服务端宽高是整数、位图尺寸会 round，正常抖动在 1px 量级。
-  private static func isAspectMismatch(_ image: UIImage, item: TiebaPhotoItem) -> Bool {
-    guard item.width > 0, item.height > 0,
-          image.size.width > 0, image.size.height > 0 else { return false }
-    let expected = item.width / item.height
-    let actual = image.size.width / image.size.height
-    let ratio = actual / expected
-    return ratio > 1.03 || ratio < 0.97
+    return fallback
   }
 
   /// 与 `downsamplingPixelSize(for:)` 同口径的屏幕像素尺寸（present 之前浏览器 view
@@ -302,57 +288,6 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     let size = hostView.window?.bounds.size ?? hostView.bounds.size
     let scale = TiebaPhotoBrowserSession.displayScale(for: hostView)
     return CGSize(width: max(size.width, 1) * scale, height: max(size.height, 1) * scale)
-  }
-
-  /// 从 Nuke DataCache 的原始字节里解一张**完整构图**小缩略图（最长边 600px）。
-  ///
-  /// - 为什么读 DataCache：列表展示档下载过的原始字节按 `dataCachePolicy =
-  ///   .storeOriginalData` 落在磁盘；Nuke 写入时把 processors/thumbnail 清空后算键
-  ///   （TaskFetchOriginalData.makeSanitizedRequest），所以用无处理器的
-  ///   `ImageRequest(url:)` 就能命中同一份数据。
-  /// - 为什么用 CGImageSource：直接对原始字节解缩略图，不做整图解码；
-  ///   `FromImageAlways` 避免用 EXIF 里那张更小的内嵌缩略图，`WithTransform` 把 EXIF
-  ///   方向烘进像素（否则竖拍图比例是横的，转场终点几何会错）。
-  /// - ⚠️ 同步：`JXZoomPresentAnimator` 在 `browser.present(from:)` 的调用栈里同步读走
-  ///   缩略图 image，异步回填赶不上首帧（要么首帧仍是裁切图，要么得把整个 present
-  ///   改成异步，生命周期风险不值得）。这里只读一个文件 + 解 600px，且只在"比例
-  ///   不符"的罕见路径触发。
-  private func fullCompositionThumbnail(for item: TiebaPhotoItem) -> UIImage? {
-    // 展示档可能落在 url 档，也可能落在 thumbUrl 档，依次试（只读已下载的数据，不触发网络）。
-    var candidates = [TiebaNuke.secureURL(item.url)]
-    if let thumbUrl = item.thumbUrl {
-      let secure = TiebaNuke.secureURL(thumbUrl)
-      if secure != candidates[0] { candidates.append(secure) }
-    }
-    for url in candidates {
-      guard let data = TiebaNuke.pipeline.cache.cachedData(for: ImageRequest(url: url)) else {
-        continue
-      }
-      if let image = TiebaPhotoBrowserSession.makeFullCompositionThumbnail(data: data) {
-        return image
-      }
-    }
-    return nil
-  }
-
-  /// 原始字节 → 完整构图缩略图（最长边 ≤ 600px）。ImageIO 是纯 CPU 同步 API，
-  /// 不碰 UIKit 视图状态，主线程短任务安全。
-  private static func makeFullCompositionThumbnail(
-    data: Data,
-    maxPixelSize: CGFloat = 600
-  ) -> UIImage? {
-    guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-    let options: [CFString: Any] = [
-      kCGImageSourceCreateThumbnailFromImageAlways: true,
-      kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceShouldCacheImmediately: true,
-      kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelSize),
-    ]
-    guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
-      return nil
-    }
-    // scale = 1：size 即像素尺寸，比例与真实图一致（转场几何只认比例）。
-    return UIImage(cgImage: cgImage, scale: 1, orientation: .up)
   }
 
   /// 转场源 = 被点图片视图的窗口 frame + 已解码图（免截屏、免下载）。  /// 矩形若是卡片/媒体容器（图片视图完整落在其中）→ 连几何一起收敛到图片视图；
@@ -471,16 +406,20 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       let backdropBlur = TiebaBlurView(image: sourceImage)
       backdropBlur.frame = backdrop.bounds
       backdropBlur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      backdropBlur.blurRadius = 0.0
       // 半径 0 时 TiebaBlurView 会把源图**原样**以 aspectFill 铺满整屏 ——
       // 进场第 0 帧屏上就已经是一张满屏大图，把下面「缩略图放大」那 0.25s 完全盖住，
-      // 用户看到的就是"先缩略图、然后瞬间变大图"。所以从 alpha 0 起，和模糊一起补间：
+      // 用户看到的就是"先缩略图、然后瞬间变大图"。所以从 alpha 0 起淡入：
       // 起始帧是纯黑底（列表照样被挡住），源图的色晕在放大过程中才慢慢渗出来。
+      // 先把半径直接设成终值 18（只算一次 vImage），动画只补间 alpha —— 不再每帧重算模糊。
+      backdropBlur.blurRadius = 18.0
       backdropBlur.alpha = 0
       backdrop.addSubview(backdropBlur)
-      UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut]) {
-        backdropBlur.blurRadius = 18.0
+      if TiebaReduceMotion.isEnabled {
         backdropBlur.alpha = 1
+      } else {
+        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut]) {
+          backdropBlur.alpha = 1
+        }
       }
     }
     browser.view.insertSubview(backdrop, at: 0)
@@ -503,11 +442,20 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private func prefetchNeighbors(of index: Int) {
     guard let browser, items.count > 1 else {
       prefetcher.stopPrefetching()
+      prefetchedRequests.removeAll(keepingCapacity: false)
       return
     }
+    // 网络压力：离线/低数据模式不预取；蜂窝/热点只保 ±1（别在昂贵链路上一次预取 4 张）。
+    let network = TiebaNetworkMonitor.shared.snapshot()
+    guard TiebaNuke.isAppActive, network.isConnected, !network.isConstrained else {
+      prefetcher.stopPrefetching()
+      prefetchedRequests.removeAll(keepingCapacity: false)
+      return
+    }
+    let offsets = network.isExpensive ? [-1, 1] : [-2, -1, 1, 2]
     let pixelSize = downsamplingPixelSize(for: browser)
     var indexes = Set<Int>()
-    for offset in [-2, -1, 1, 2] {
+    for offset in offsets {
       let neighbor = (index + offset + items.count) % items.count
       indexes.insert(neighbor)
     }
@@ -519,19 +467,27 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     // 预取与展示必须同键：处理器由同一个工厂按（item 比例 + 展示框）算，
     // 容器尺寸取与 willDisplay 同一份（browser.view.bounds.size）。
     let containerSize = browser.view.bounds.size
-    prefetcher.stopPrefetching()
-    prefetcher.startPrefetching(
-      with: indexes.map {
-        // [R3-4] 必须走 displayItem(at:)：长按"查看原图"过的页是按原图档展示的，
-        // 预取若用原始 items 就取了大图档 —— Nuke 缓存键含 URL，两档永不相等，
-        // 下载/解码/占缓存全白做，翻回时 willDisplay 再发一次真实请求。
-        TiebaPhotoBrowserImageLoader.request(
-          displayItem(at: $0),
-          pixelSize: pixelSize,
-          containerSize: containerSize
-        )
-      }
-    )
+    var desired: [ImageCacheKey: ImageRequest] = [:]
+    for target in indexes {
+      // [R3-4] 必须走 displayItem(at:)：长按"查看原图"过的页是按原图档展示的，
+      // 预取若用原始 items 就取了大图档 —— Nuke 缓存键含 URL，两档永不相等，
+      // 下载/解码/占缓存全白做，翻回时 willDisplay 再发一次真实请求。
+      let request = TiebaPhotoBrowserImageLoader.request(
+        displayItem(at: target),
+        pixelSize: pixelSize,
+        containerSize: containerSize
+      )
+      desired[TiebaNuke.pipeline.cache.makeImageCacheKey(for: request)] = request
+    }
+    let removed = prefetchedRequests.keys.filter { desired[$0] == nil }
+    let added = desired.keys.filter { prefetchedRequests[$0] == nil }
+    if !removed.isEmpty {
+      prefetcher.stopPrefetching(with: removed.compactMap { prefetchedRequests[$0] })
+    }
+    if !added.isEmpty {
+      prefetcher.startPrefetching(with: added.compactMap { desired[$0] })
+    }
+    prefetchedRequests = desired
   }
 
   // MARK: JXPhotoBrowserDelegate

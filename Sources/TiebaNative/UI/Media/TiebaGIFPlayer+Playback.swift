@@ -5,7 +5,68 @@
 
 import UIKit
 
+/// 离屏暂停状态（extension 不能加存储属性，故按实例标识挂这张小表；只登记真正进入过离屏的播放器）。
+/// 主线程隔离：所有读写都在 TiebaGIFPlayer（@MainActor）的方法里。
+@MainActor
+private final class TiebaGIFOffscreenState {
+    weak var player: TiebaGIFPlayer?
+    /// 距离下一次真做坐标求交的拍数（节流：可见期每 N 拍检查一次，不再每拍 convert）。
+    var checkCountdown = 0
+    /// 上一次检查的可见性；未命中检查的拍沿用（刷新率/滚动开销与旧版逐拍求交一致，但省掉坐标换算）。
+    var lastVisible = false
+    /// 连续离屏检查次数；达到阈值后就摘掉 display link 请求，改低频轮询。
+    var offscreenChecks = 0
+    var isSuspended = false
+    var resumeTask: Task<Void, Never>?
+    var taskGeneration: UInt64 = 0
+
+    init(player: TiebaGIFPlayer) {
+        self.player = player
+    }
+}
+
 extension TiebaGIFPlayer {
+    /// 可见性检查节流：每 6 拍（60Hz 下约 10Hz）做一次坐标求交。
+    private static let visibilityCheckStride = 6
+    /// 连续 3 次检查都离屏（约 300ms）才摘表 —— 避免快速滚动一帧擦过就反复起停。
+    private static let offscreenChecksBeforeSuspend = 3
+    /// 摘表后的低频回屏轮询间隔（ns）。
+    private static let offscreenPollIntervalNanos: UInt64 = 200_000_000
+
+    /// 离屏状态表。键是 ObjectIdentifier；条目里带弱引用播放器，标识复用时会比对身份。
+    private static var offscreenStates: [ObjectIdentifier: TiebaGIFOffscreenState] = [:]
+
+    private static func offscreenState(for player: TiebaGIFPlayer) -> TiebaGIFOffscreenState {
+        let key = ObjectIdentifier(player)
+        if let existing = offscreenStates[key], existing.player === player {
+            return existing
+        }
+        if offscreenStates.count >= 64 {
+            offscreenStates = offscreenStates.filter { $0.value.player != nil }
+        }
+        if let stale = offscreenStates[key], stale.player !== player {
+            stale.resumeTask?.cancel()
+            stale.resumeTask = nil
+            stale.isSuspended = false
+        }
+        let state = TiebaGIFOffscreenState(player: player)
+        offscreenStates[key] = state
+        return state
+    }
+
+    private static func removeOffscreenState(for player: TiebaGIFPlayer) {
+        let key = ObjectIdentifier(player)
+        guard let state = offscreenStates[key], state.player === player else { return }
+        state.taskGeneration &+= 1
+        state.resumeTask?.cancel()
+        state.resumeTask = nil
+        state.isSuspended = false
+        state.offscreenChecks = 0
+        state.checkCountdown = 0
+        state.lastVisible = false
+        offscreenStates.removeValue(forKey: key)
+    }
+
     // MARK: 生命周期
 
     /// 开始播放（或换一张图重新开始）。
@@ -150,6 +211,7 @@ extension TiebaGIFPlayer {
     /// 停止播放但**保留当前帧**（对齐 Gifu 的 stopAnimatingGIF）。
     /// 用途：cell 划出屏幕/查看器切到别的页时，图还在，只是不动了。
     func stop() {
+        Self.removeOffscreenState(for: self)
         self.link?.invalidate()
         self.link = nil
     }
@@ -162,12 +224,33 @@ extension TiebaGIFPlayer {
     /// 会让长帧被"抢"给后面的短帧，表现是**节奏整体漂移、关键时刻跳帧**；
     /// 累加器是逐帧结算，误差不累积。
     func tick(duration: Double) {
+        let offscreen = Self.offscreenState(for: self)
+        // 已摘表（等待回屏轮询拉起）：防御性早退，理论上此时 link 已 nil 不会再有回调。
+        if offscreen.isSuspended { return }
+
+        // 可见性检查节流：坐标求交（convert(bounds, to: window)）不再每拍做一次，
+        // 每 N 拍做一次，其余拍沿用上次结果。可见期动画照常每拍推进；
+        // 离屏期不再每拍换算，连续离屏后直接摘掉 display link 请求（见 suspendForOffscreen）。
+        if offscreen.checkCountdown <= 0 {
+            offscreen.checkCountdown = Self.visibilityCheckStride - 1
+            let visible = self.isOnScreen
+            offscreen.lastVisible = visible
+            if visible {
+                offscreen.offscreenChecks = 0
+            } else {
+                offscreen.offscreenChecks += 1
+                if offscreen.offscreenChecks >= Self.offscreenChecksBeforeSuspend {
+                    self.suspendForOffscreen(offscreen)
+                    return
+                }
+            }
+        } else {
+            offscreen.checkCountdown -= 1
+        }
+
         // ① 离屏（滚出可视区 / 进了复用池 / 还没上屏的预取单元格）：停解帧并**真释放帧缓存**。
-        //    表不停：这一拍就是"回到屏幕上"的检测点，代价只是一次坐标换算。
-        //    为什么不用 stop() 或 link.isPaused：那样回到屏幕时没有任何人会把表重新装上
-        //    （cell 只会 prepareForReuse，重复上屏时 apply() 因同模型早退、不再走 layoutImages），
-        //    表现就是"滚回来那张 GIF 不动了"。
-        if !self.isOnScreen {
+        //    离屏期间不推进时间线；回屏由摘表后的低频轮询负责重新起表（见 resumeFromOffscreen）。
+        if !offscreen.lastVisible {
             self.purgeFramesWhileOffscreen()
             return
         }
@@ -230,6 +313,58 @@ extension TiebaGIFPlayer {
         for offset in 0 ..< min(3, self.frameCount) {
             self.requestFrame(at: (index + offset) % self.frameCount)
         }
+    }
+
+    /// 连续离屏：先释放帧缓存，再从共享 driver 摘掉本播放器的 display link 请求，
+    /// 改由低频（约 5Hz）主线程 Task 轮询 `isOnScreen`，回屏即重新起表。
+    /// 为什么不只 `link.isPaused`：暂停项仍留在 driver 的 requests 数组里被每帧遍历；
+    /// 摘表（invalidate + link = nil）后 driver 没有任何活跃项时会把 CADisplayLink 整个销毁。
+    private func suspendForOffscreen(_ state: TiebaGIFOffscreenState) {
+        self.purgeFramesWhileOffscreen()
+        self.link?.invalidate()
+        self.link = nil
+        state.isSuspended = true
+        state.offscreenChecks = 0
+        state.checkCountdown = 0
+        state.lastVisible = false
+        state.taskGeneration &+= 1
+        let generation = state.taskGeneration
+        state.resumeTask?.cancel()
+        state.resumeTask = Task { @MainActor [weak self, weak state] in
+            defer {
+                if let state, state.taskGeneration == generation {
+                    state.resumeTask = nil
+                }
+            }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: Self.offscreenPollIntervalNanos)
+                guard !Task.isCancelled,
+                      let self, let state,
+                      state.isSuspended, state.taskGeneration == generation
+                else { return }
+                if self.isOnScreen {
+                    self.resumeFromOffscreen(state)
+                    return
+                }
+            }
+        }
+    }
+
+    /// 回屏恢复：重新装表（帧表/有限播完/全局硬暂停等既有门槛全部保留）。
+    private func resumeFromOffscreen(_ state: TiebaGIFOffscreenState) {
+        state.isSuspended = false
+        state.offscreenChecks = 0
+        state.checkCountdown = 0
+        state.lastVisible = true
+        state.taskGeneration &+= 1
+        state.resumeTask = nil
+        guard !self.didFinishPlayback,
+              self.framesTotal > 1,
+              self.delays.count == self.framesTotal
+        else {
+            return
+        }
+        self.startLink()
     }
 
     /// 视图是否还在屏幕上（判定实现见 UIView.tiebaIsVisibleInWindow）。

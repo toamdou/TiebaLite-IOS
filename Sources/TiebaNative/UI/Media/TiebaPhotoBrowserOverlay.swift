@@ -339,6 +339,11 @@ final class TiebaPhotoBrowserCircleButton: UIButton {
 
   /// 入场动画键（重播前先摘掉在途的一段）。
   private static let entranceKey = "tieba.glassControl.entrance"
+  /// 进场关键帧数组静态缓存（缓动烘进采样点；每次播放只建动画对象）。
+  private static let entranceOpacityValues = TiebaBakedKeyframes.numbers(
+    from: 0.0, to: 1.0, count: 12, easing: .easeOutStrong)
+  private static let entranceScaleValues = TiebaBakedKeyframes.numbers(
+    from: 0.92, to: 1.0, count: 12, easing: .easeOut)
 
   /// C5：入场"凝聚"（scale 0.92 → 1 与透明度各走各的节奏）。
   ///
@@ -349,20 +354,15 @@ final class TiebaPhotoBrowserCircleButton: UIButton {
   /// - parameter staggerIndex: 级联序号（原组内每颗 +0.03s）。
   func playEntrance(staggerIndex: Int) {
     let key = Self.entranceKey
-    guard !UIAccessibility.isReduceMotionEnabled else {
+    guard !TiebaReduceMotion.isEnabled else {
       layer.removeAnimation(forKey: key)
       return
     }
-    let count = 12
-    // 材质：透明度先到位（在时间轴的 60% 就收敛）。
-    let opacity = TiebaBakedKeyframes.numbers(from: 0.0, to: 1.0, count: count, easing: .easeOutStrong)
-    // 几何：缩放后收尾（曲线更慢，最后 20% 才落定）—— 两条属性不同步。
-    let scale = TiebaBakedKeyframes.numbers(from: 0.92, to: 1.0, count: count, easing: .easeOut)
     let group = CAAnimationGroup()
     let opacityAnimation = CAKeyframeAnimation(keyPath: "opacity")
-    opacityAnimation.values = opacity
+    opacityAnimation.values = Self.entranceOpacityValues
     let scaleAnimation = CAKeyframeAnimation(keyPath: "transform.scale")
-    scaleAnimation.values = scale
+    scaleAnimation.values = Self.entranceScaleValues
     group.animations = [opacityAnimation, scaleAnimation]
     group.duration = TiebaAnimationDuration.overlayAppear
     group.beginTime = CACurrentMediaTime() + 0.03 * Double(staggerIndex)

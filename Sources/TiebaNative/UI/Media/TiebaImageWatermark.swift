@@ -90,20 +90,24 @@ enum TiebaImageWatermark {
 
   /// 兼容入口（信息流/分享路径用它）：读 URL → 调上面的数据入口 → 落盘临时文件并返回 file URL。
   /// **行为与拆分前逐字一致**（同一渲染、同一 0.92 质量、同一临时目录命名）。
+  /// 读盘/渲染/写盘整体在 detached 中执行，避免调用方在主线程触发同步 IO；
+  /// 手里已有字节的调用方应直接用 `applyWatermark(data:text:)`，少一次临时文件中转。
   static func applyWatermark(sourceUri: String, text: String) async throws -> String {
-    let sourceUri = upgradeToHTTPS(sourceUri)
-    guard let url = URL(string: sourceUri), let data = try? Data(contentsOf: url) else {
-      throw TiebaImageWatermarkError.invalidSource
-    }
-    let jpeg = try Self.applyWatermark(data: data, text: text)
-    let destination = FileManager.default.temporaryDirectory
-      .appendingPathComponent("watermark-\(UUID().uuidString).jpg")
-    do {
-      try jpeg.write(to: destination, options: .atomic)
-    } catch {
-      throw TiebaImageWatermarkError.writeFailed
-    }
-    return destination.absoluteString
+    try await Task.detached(priority: .userInitiated) {
+      let sourceUri = Self.upgradeToHTTPS(sourceUri)
+      guard let url = URL(string: sourceUri), let data = try? Data(contentsOf: url) else {
+        throw TiebaImageWatermarkError.invalidSource
+      }
+      let jpeg = try Self.applyWatermark(data: data, text: text)
+      let destination = FileManager.default.temporaryDirectory
+        .appendingPathComponent("watermark-\(UUID().uuidString).jpg")
+      do {
+        try jpeg.write(to: destination, options: .atomic)
+      } catch {
+        throw TiebaImageWatermarkError.writeFailed
+      }
+      return destination.absoluteString
+    }.value
   }
 
   /// ATS 禁止明文 HTTP：老数据里的 http:// 图床统一升级（同 TiebaNuke.secureURL）。

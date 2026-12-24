@@ -69,6 +69,58 @@ enum TiebaPhotoLibrary {
       }
     }
   }
+
+  // MARK: - 临时媒体文件清扫
+
+  /// 本仓写入 tmp 的临时媒体文件前缀（信息流图片/水印/语音下载/查看器分享）。
+  /// 这些都是「当次动作结束即可删」的文件；崩溃/被杀时残留由清扫兜底。
+  private static let temporaryFilePrefixes = [
+    "feed-image-",
+    "watermark-",
+    "tieba-audio-",
+    "tieba_share_",
+  ]
+  private static let sweepOnce = TiebaMutex(false)
+
+  /// 清理 tmp 目录下过期的临时媒体文件。任意线程可调（纯目录 IO，别放主线程调）。
+  /// - Parameters:
+  ///   - maxAge: 只删除修改时间早于 `now - maxAge` 秒的文件；默认 1 小时，避免误删
+  ///     正在展示的系统分享面板所引用的临时文件。冷启动可传 `0` 清掉上一进程残留。
+  ///   - now: 便于测试注入当前时间。
+  static func sweepStaleTemporaryFiles(olderThan maxAge: TimeInterval = 3600, now: Date = Date()) {
+    let fileManager = FileManager.default
+    let directory = fileManager.temporaryDirectory
+    guard let urls = try? fileManager.contentsOfDirectory(
+      at: directory,
+      includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+      options: [.skipsHiddenFiles]
+    ) else { return }
+    for url in urls {
+      let name = url.lastPathComponent
+      guard temporaryFilePrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
+      guard let values = try? url.resourceValues(
+        forKeys: [.contentModificationDateKey, .isRegularFileKey]
+      ), values.isRegularFile != false,
+        let modified = values.contentModificationDate,
+        now.timeIntervalSince(modified) >= maxAge
+      else { continue }
+      try? fileManager.removeItem(at: url)
+    }
+  }
+
+  /// 本次进程内首次调用时在后台扫一次（不占主线程）。用于保存/分享/下载等入口的
+  /// 机会式清理；App 启动链路也可以直接调用 `sweepStaleTemporaryFiles()`。
+  static func sweepStaleTemporaryFilesIfNeeded() {
+    let shouldSweep = sweepOnce.withLock { done -> Bool in
+      guard !done else { return false }
+      done = true
+      return true
+    }
+    guard shouldSweep else { return }
+    _ = Task.detached(priority: .utility) {
+      TiebaPhotoLibrary.sweepStaleTemporaryFiles()
+    }
+  }
 }
 
 // 图片「保存到相册 / 分享」的**唯一入口**（H14：原先定义在 Core/Networking/TiebaFeedAPI.swift，
@@ -80,12 +132,16 @@ enum TiebaPhotoLibrary {
 enum TiebaFeedImageActions {
   static func save(url: String, forumName: String?, presenter: UIViewController?) {
     Task { @MainActor in
+      var tempFile: URL?
       do {
         let file = try await prepare(url: url, forumName: forumName)
+        tempFile = file
         try await TiebaPhotoLibrary.saveFile(uri: file.absoluteString)
+        if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
         TiebaSceneHaptics.fire("action-success")
         showToast("保存成功", on: presenter)
       } catch {
+        if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
         TiebaSceneHaptics.fire("action-fail")
         showAlert(title: "保存失败", message: error.localizedDescription, on: presenter)
       }
@@ -94,37 +150,68 @@ enum TiebaFeedImageActions {
 
   static func share(url: String, forumName: String?, presenter: UIViewController?, sourceRect: CGRect) {
     Task { @MainActor in
+      var tempFile: URL?
       do {
         let file = try await prepare(url: url, forumName: forumName)
-        guard let presenter else { return }
-        TiebaShareSheet.present(
+        tempFile = file
+        guard let presenter else {
+          try? FileManager.default.removeItem(at: file)
+          return
+        }
+        let text = watermarkText(forumName: forumName)
+        let presented = TiebaShareSheet.present(
           fileURL: file,
-          dialogTitle: watermarkText(forumName: forumName).isEmpty
-            ? "分享图片" : "分享图片 — \(watermarkText(forumName: forumName))",
+          dialogTitle: text.isEmpty ? "分享图片" : "分享图片 — \(text)",
           from: presenter,
           sourceRect: sourceRect
-        )
+        ) {
+          // 分享面板关闭后清理（成功/取消/失败都会回调）。
+          try? FileManager.default.removeItem(at: file)
+        }
+        if !presented {
+          try? FileManager.default.removeItem(at: file)
+        }
       } catch {
+        if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
         TiebaSceneHaptics.fire("action-fail")
         showAlert(title: "分享失败", message: error.localizedDescription, on: presenter)
       }
     }
   }
 
-  /// 源图落到临时文件；有水印偏好时渲染水印（TiebaImageWatermark）。
+  /// 源图落到临时文件；有水印偏好时直接用数据入口渲染（只写一次盘，且渲染/写盘都在主线程外）。
   private static func prepare(url: String, forumName: String?) async throws -> URL {
+    TiebaPhotoLibrary.sweepStaleTemporaryFilesIfNeeded()
     guard let target = URL(string: url) else { throw TiebaPhotoBrowserError.invalidImageData }
     // 走 TiebaPhotoBrowser 暴露的 Nuke 取数入口：Referer 注入 + DataCache 与
     // 查看器同一条管线；不要手写 URLSession（贴吧图床防盗链，且会分裂缓存）。
     let data = try await TiebaPhotoBrowserImageLoader.data(target)
-    let temp = FileManager.default.temporaryDirectory
-      .appendingPathComponent("feed-image-\(UUID().uuidString).jpg")
-    try data.write(to: temp, options: .atomic)
     let text = watermarkText(forumName: forumName)
-    guard !text.isEmpty else { return temp }
-    let output = try await TiebaImageWatermark.applyWatermark(sourceUri: temp.absoluteString, text: text)
-    guard let url = URL(string: output) else { return temp }
-    return url
+    return try await writePreparedFile(data: data, watermarkText: text)
+  }
+
+  /// 水印渲染 + 单次临时文件写入统一放 detached：图片数据可达数 MB，不能压在主线程。
+  private nonisolated static func writePreparedFile(
+    data: Data,
+    watermarkText: String
+  ) async throws -> URL {
+    try await Task.detached(priority: .userInitiated) {
+      let payload: Data
+      if watermarkText.isEmpty {
+        payload = data
+      } else {
+        payload = try TiebaImageWatermark.applyWatermark(data: data, text: watermarkText)
+      }
+      let temp = FileManager.default.temporaryDirectory
+        .appendingPathComponent("feed-image-\(UUID().uuidString).jpg")
+      do {
+        try payload.write(to: temp, options: .atomic)
+      } catch {
+        try? FileManager.default.removeItem(at: temp)
+        throw error
+      }
+      return temp
+    }.value
   }
 
   /// 与旧实现 resolveWatermarkText 同判据：username = 当前账号昵称，forum_name = 吧名。
