@@ -149,7 +149,7 @@ enum TiebaPhotoBrowserError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .permissionDenied: return "PERMISSION_DENIED"
+    case .permissionDenied: return "请在设置中允许访问相册以保存图片"
     case .saveFailed: return "无法保存图片到相册"
     case .invalidImageData: return "图片数据无效"
     case .incompleteGif: return "动图数据不完整"

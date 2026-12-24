@@ -228,10 +228,7 @@ final class TiebaPhotoBrowserActionController {
   }
 
   private static func readableMessage(_ error: Error) -> String? {
-    if let localized = (error as? LocalizedError)?.errorDescription, !localized.isEmpty {
-      return localized
-    }
-    let message = (error as NSError).localizedDescription
+    let message = TiebaErrorCopy.message(for: error)
     return message.isEmpty ? nil : message
   }
 

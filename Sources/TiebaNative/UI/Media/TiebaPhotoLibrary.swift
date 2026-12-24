@@ -14,15 +14,15 @@
 // 原始字节直写：GIF 动画 / JPEG 质量都保持（不重新编码，与查看器保存一致）。
 //
 // 错误类型复用 TiebaPhotoBrowserError：它已是本仓相册写入错误的既有定义
-// （string 映射 PERMISSION_DENIED，查看器 handleSaveFailure 按它弹"权限不足"，
-// 上层 catch 也按这个文案分支）。新定义一套等于把同一条错误拆成两种判定。
+// （查看器 handleSaveFailure 按 case 弹"权限不足"，上层直接展示中文 errorDescription）。
+// 新定义一套等于把同一条错误拆成两种判定。
 import Foundation
 import Photos
 import UIKit
 
 enum TiebaPhotoLibrary {
   /// 写相册。completion 恒在主线程回调（调用方持有 UI 状态：保存胶囊/提示）。
-  /// 授权被拒返回 TiebaPhotoBrowserError.permissionDenied（文案 PERMISSION_DENIED）。
+  /// 授权被拒返回 TiebaPhotoBrowserError.permissionDenied（文案为中文权限提示）。
   static func save(
     data: Data,
     completion: @escaping @MainActor @Sendable (Result<Void, Error>) -> Void
@@ -143,7 +143,7 @@ enum TiebaFeedImageActions {
       } catch {
         if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
         TiebaSceneHaptics.fire("action-fail")
-        showAlert(title: "保存失败", message: error.localizedDescription, on: presenter)
+        showAlert(title: "保存失败", message: TiebaErrorCopy.message(for: error), on: presenter)
       }
     }
   }
@@ -174,7 +174,7 @@ enum TiebaFeedImageActions {
       } catch {
         if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
         TiebaSceneHaptics.fire("action-fail")
-        showAlert(title: "分享失败", message: error.localizedDescription, on: presenter)
+        showAlert(title: "分享失败", message: TiebaErrorCopy.message(for: error), on: presenter)
       }
     }
   }

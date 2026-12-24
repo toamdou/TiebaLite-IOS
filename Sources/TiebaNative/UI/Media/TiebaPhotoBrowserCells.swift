@@ -77,6 +77,9 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   var onDismissInteractionChange: ((Bool) -> Void)?
 
   private let spinner = UIActivityIndicatorView(style: .large)
+  private let failureView = UIStackView()
+  private let failureLabel = UILabel()
+  private let retryButton = UIButton(type: .system)
   private var thumbTask: Task<Void, Never>?
   private var fullTask: Task<Void, Never>?
   private var retryWorkItem: DispatchWorkItem?
@@ -84,6 +87,10 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   private var retryCount = 0
   private var fullImageReady = false
   private var appliedURL: URL?
+  /// 最近一次 configure 的参数：失败态点「重试」时按同一尺寸重新加载。
+  private var currentItem: TiebaPhotoItem?
+  private var currentTargetPixelSize: CGSize = .zero
+  private var currentContainerSize: CGSize = .zero
   /// 当前页是否有原图档（决定长按菜单是否展示「保存原图」）。
   private var hasOrigin = false
   /// 当前页是否可切看原图（服务端 showOriginalBtn 且有独立原图档，且不在展示原图）。
@@ -114,6 +121,43 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     NSLayoutConstraint.activate([
       spinner.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
       spinner.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+    ])
+
+    // 终态失败：不再只弹一条转瞬即逝的 toast，页内给出可点重试的失败态。
+    failureLabel.text = "图片加载失败"
+    failureLabel.textColor = .white
+    failureLabel.font = TiebaSimpleText.font(size: 15, weight: .medium)
+    failureLabel.adjustsFontForContentSizeCategory = true
+    failureLabel.numberOfLines = 0
+    failureLabel.textAlignment = .center
+    var retryConfig: UIButton.Configuration =
+      if #available(iOS 26.0, *) { .glass() } else { .gray() }
+    retryConfig.title = "重试"
+    retryConfig.image = UIImage(
+      systemName: "arrow.clockwise",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    )
+    retryConfig.imagePadding = 6
+    retryConfig.baseForegroundColor = .white
+    retryConfig.cornerStyle = .capsule
+    retryButton.configuration = retryConfig
+    retryButton.accessibilityLabel = "重新加载图片"
+    retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
+    failureView.axis = .vertical
+    failureView.alignment = .center
+    failureView.spacing = 12
+    failureView.isHidden = true
+    failureView.translatesAutoresizingMaskIntoConstraints = false
+    failureView.addArrangedSubview(failureLabel)
+    failureView.addArrangedSubview(retryButton)
+    contentView.addSubview(failureView)
+    NSLayoutConstraint.activate([
+      failureView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+      failureView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      failureView.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 24),
+      failureView.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -24),
+      retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
     // 长按菜单挂整个 Cell（页面铺满，任意位置长按都出菜单；与旧查看器
     // TiebaPhotoContextMenu(previewEnabled:false) 的交互范围一致）。
@@ -161,6 +205,10 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   ) {
     guard appliedURL != item.url else { return }
     appliedURL = item.url
+    currentItem = item
+    currentTargetPixelSize = targetPixelSize
+    currentContainerSize = containerSize
+    hideFailure()
     hasOrigin = item.originUrl != nil
     hasViewOriginal = item.canViewOriginal && item.originUrl != nil
     generation += 1
@@ -241,8 +289,40 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     fullTask = nil
     // 允许离屏后再次进入同一页时重新走 configure（否则 guard appliedURL 会直接返回）。
     appliedURL = nil
+    hideFailure()
     spinner.stopAnimating()
     stopGIFPlayback()
+  }
+
+  private func hideFailure() {
+    failureView.isHidden = true
+  }
+
+  private func showFailure() {
+    spinner.stopAnimating()
+    failureView.isHidden = false
+    contentView.bringSubviewToFront(failureView)
+  }
+
+  @objc private func retryTapped() {
+    guard let item = currentItem else { return }
+    TiebaSceneHaptics.fire("press")
+    hideFailure()
+    retryWorkItem?.cancel()
+    retryWorkItem = nil
+    thumbTask?.cancel()
+    fullTask?.cancel()
+    retryCount = 0
+    fullImageReady = false
+    generation += 1
+    let generation = self.generation
+    spinner.startAnimating()
+    loadFull(
+      item: item,
+      targetPixelSize: currentTargetPixelSize,
+      containerSize: currentContainerSize,
+      generation: generation
+    )
   }
 
   private func loadFull(
@@ -417,7 +497,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     guard transient else {
       retryWorkItem?.cancel()
       retryWorkItem = nil
-      spinner.stopAnimating()
+      showFailure()
       onLoadFailed?()
       return
     }
@@ -425,7 +505,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     guard retryCount <= 2 else {
       retryWorkItem?.cancel()
       retryWorkItem = nil
-      spinner.stopAnimating()
+      showFailure()
       onLoadFailed?()
       return
     }
@@ -534,6 +614,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     if isThumb { return }
     fullImageReady = true
     spinner.stopAnimating()
+    hideFailure()
     // [修复] 不再只看 isGif 标志：字节嗅探才是权威判定（服务端对 GIF 无元数据标记）。
     if isAnimated, let data = container.data {
       startGIFPlayback(data: data, identity: gifIdentity)
