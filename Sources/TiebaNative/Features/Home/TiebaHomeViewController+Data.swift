@@ -91,6 +91,7 @@ extension TiebaHomeViewController {
     // 请求照发 —— 否则旧 in-flight 会把切号后的重拉挡在门外，旧账号列表随后覆写到新屏。
     followedForumsTask?.cancel()
     followedForumsTask = nil
+    let accountChanged = followedForumsUid != uid
     followedForumsUid = uid
     pendingFollowedForumsRefresh = false
     pendingFollowedForumsForceRefresh = false
@@ -103,6 +104,13 @@ extension TiebaHomeViewController {
       forums = []
       showState(compactLoginState)
       return
+    }
+    if accountChanged, !forums.isEmpty {
+      // 切号：旧账号关注列表不能留在屏上（加载失败时会永久残留旧账号行）。
+      forums = []
+      lastAppliedForumSignatures = [:]
+      hasLoadedOnce = false
+      showState(.loading)
     }
     isLoading = true
     if forums.isEmpty, !hasLoadedOnce { showState(.loading) }
