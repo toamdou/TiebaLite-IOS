@@ -541,6 +541,8 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
   private let toggleButton = TiebaHomeHitButton(type: .system)
   private let pillsScroll = UIScrollView()
   private let pillsStack = UIStackView()
+  /// iPad 可读宽度列：标题/折叠钮/最近访问胶囊与 700pt 居中列表列对齐。
+  private let columnGuide = UILayoutGuide()
   /// 标题行/药丸行至少 44pt（HIG 最小命中）；AX 下按 13pt 实际行高继续放宽。
   private lazy var toggleHeightConstraint = toggleButton.heightAnchor.constraint(equalToConstant: 44)
   private lazy var pillsHeightConstraint = pillsScroll.heightAnchor.constraint(equalToConstant: 44)
@@ -605,16 +607,26 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
     pillsStack.translatesAutoresizingMaskIntoConstraints = false
     pillsScroll.addSubview(pillsStack)
     addSubview(pillsScroll)
+    addLayoutGuide(columnGuide)
+    let columnFill = columnGuide.widthAnchor.constraint(equalTo: widthAnchor)
+    columnFill.priority = UILayoutPriority(999)
 
     NSLayoutConstraint.activate([
-      titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+      columnGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
+      columnGuide.topAnchor.constraint(equalTo: topAnchor),
+      columnGuide.bottomAnchor.constraint(equalTo: bottomAnchor),
+      columnGuide.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+      columnGuide.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+      columnGuide.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      columnFill,
+      titleLabel.leadingAnchor.constraint(equalTo: columnGuide.leadingAnchor, constant: 16),
       titleLabel.centerYAnchor.constraint(equalTo: toggleButton.centerYAnchor),
-      toggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+      toggleButton.trailingAnchor.constraint(equalTo: columnGuide.trailingAnchor, constant: -6),
       toggleButton.topAnchor.constraint(equalTo: topAnchor),
       toggleHeightConstraint,
       titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -4),
-      pillsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
-      pillsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+      pillsScroll.leadingAnchor.constraint(equalTo: columnGuide.leadingAnchor),
+      pillsScroll.trailingAnchor.constraint(equalTo: columnGuide.trailingAnchor),
       pillsScroll.topAnchor.constraint(equalTo: toggleButton.bottomAnchor, constant: 1),
       pillsHeightConstraint,
       pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),

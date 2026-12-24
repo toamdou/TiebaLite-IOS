@@ -204,13 +204,17 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
       object: nil,
       queue: .main
     ) { [weak self] _ in
-      guard let self else { return }
-      TiebaUserAPI.refreshLoginSnapshot()
-      hasLoadedOnce = false
-      applyLoginState(animated: true)
-      loadFollowedForums(force: true)
-      loadRecentForums()
-      applySignButton()
+      // queue: .main 保证主线程投递；Swift 6 下显式声明主 actor 隔离，避免非隔离
+      // 闭包直接碰 MainActor 状态（同步执行，不引入 Task 跳转的乱序风险）。
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        TiebaUserAPI.refreshLoginSnapshot()
+        self.hasLoadedOnce = false
+        self.applyLoginState(animated: true)
+        self.loadFollowedForums(force: true)
+        self.loadRecentForums()
+        self.applySignButton()
+      }
     }
     sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     // 设置页改这两个键时本页可能就在屏/在栈里：订阅广播即时生效（列表列数、

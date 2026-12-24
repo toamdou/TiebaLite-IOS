@@ -121,15 +121,11 @@ extension TiebaHomeViewController {
     // 扁平档 = 0 + 0（**通栏**，行紧贴、由行底发际线分隔）。
     layout.minimumLineSpacing = listLineSpacing
     layout.minimumInteritemSpacing = listColumnSpacing
-    layout.sectionInset = UIEdgeInsets(
-      top: TiebaListAppearance.isFlat ? 0 : 8,
-      left: listHorizontalInset,
-      bottom: 24,
-      right: listHorizontalInset
-    )
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     collectionView.backgroundColor = .clear
     collectionView.alwaysBounceVertical = true
+    // 原生搜索栏聚焦时上滑列表收起键盘（避免键盘常驻遮住下半屏）。
+    collectionView.keyboardDismissMode = .onDrag
     // C3：根屏导航栏可见 ⇒ 列表首行让位交给系统安全区（导航栏 + 原生搜索框高度
     // 会折进 adjustedContentInset），不再手算 safeArea.top + 52 叠两遍。
     collectionView.contentInsetAdjustmentBehavior = .automatic
@@ -232,25 +228,43 @@ extension TiebaHomeViewController {
     if collectionView.contentInset != desiredInset {
       collectionView.contentInset = desiredInset
     }
-    let size = itemSize(for: view.bounds.width)
-    if layout.itemSize != size {
-      layout.itemSize = size
-      layout.invalidateLayout()
-    }
+    updateLayoutMetrics()
   }
 
   /// 尺寸变化只失效布局：全量 reloadData 会与 diffable dataSource 的快照应用
-  /// 打架（每次出现都整屏重载）。
+  /// 打架（每次出现都整屏重载）。iPad 超过可读宽度时左右外边距一并居中。
   func updateLayoutMetrics() {
-    let size = itemSize(for: view.bounds.width)
-    guard layout.itemSize != size else { return }
-    layout.itemSize = size
-    layout.invalidateLayout()
+    let width = collectionView.bounds.width > 0 ? collectionView.bounds.width : view.bounds.width
+    let insets = sectionInsets(for: width)
+    let size = itemSize(for: width)
+    var changed = false
+    if layout.sectionInset != insets {
+      layout.sectionInset = insets
+      changed = true
+    }
+    if layout.itemSize != size {
+      layout.itemSize = size
+      changed = true
+    }
+    if changed { layout.invalidateLayout() }
   }
 
-  /// 列表左右外边距：原生 insetGrouped 观感 —— 单列 16（单块大白组 + 发际线 60pt 缩进），
+  /// 列表左右外边距下限：原生 insetGrouped 观感 —— 单列 16（单块大白组 + 发际线 60pt 缩进），
   /// 双列 12（把省下的 8pt 还给两列吧名）。
   var listHorizontalInset: CGFloat { usesSingleColumnLayout ? 16 : 12 }
+  /// 生效外边距：宽屏（iPad）按 TiebaLayout.maxContentWidth 居中，窄屏保留下限。
+  func effectiveHorizontalInset(for width: CGFloat) -> CGFloat {
+    TiebaLayout.columnInset(for: width, minimum: listHorizontalInset)
+  }
+  func sectionInsets(for width: CGFloat) -> UIEdgeInsets {
+    let inset = effectiveHorizontalInset(for: width)
+    return UIEdgeInsets(
+      top: TiebaListAppearance.isFlat ? 0 : 8,
+      left: inset,
+      bottom: 24,
+      right: inset
+    )
+  }
   /// 双列列距：8pt（改前 4pt 挤在一起、且按 .fill 半像素算宽会溢出错位）。
   var listColumnSpacing: CGFloat { usesSingleColumnLayout ? 0 : 8 }
   /// 行间距：扁平高密度列表行紧贴，由行底发际线分隔。
@@ -262,7 +276,7 @@ extension TiebaHomeViewController {
   }
 
   func itemSize(for width: CGFloat) -> CGSize {
-    let available = max(width - listHorizontalInset * 2, 0)
+    let available = max(width - effectiveHorizontalInset(for: width) * 2, 0)
     let nameLine = ceil(TiebaSimpleText.font(size: 15, weight: .semibold).lineHeight)
     let metaLine = ceil(TiebaSimpleText.font(size: 12, weight: .regular).lineHeight)
     let nameLines: CGFloat = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 2 : 1
@@ -315,12 +329,6 @@ extension TiebaHomeViewController {
     view.backgroundColor = TiebaListAppearance.pageBackground
     layout.minimumLineSpacing = listLineSpacing
     layout.minimumInteritemSpacing = listColumnSpacing
-    layout.sectionInset = UIEdgeInsets(
-      top: TiebaListAppearance.isFlat ? 0 : 8,
-      left: listHorizontalInset,
-      bottom: 24,
-      right: listHorizontalInset
-    )
     updateLayoutMetrics()
     applyList()
   }
