@@ -183,6 +183,21 @@ public final class TiebaStatusNode: UIView {
             (node: TiebaStatusNode, _: UITraitCollection) in
             node.syncProgressLayers()
         }
+        // Reduce Motion 开关变化时立刻重新评估：停掉自转/描边/过渡，并补发 pendingCompletion。
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleReduceMotionChange),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification,
+            object: nil
+        )
+    }
+
+    isolated deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func handleReduceMotionChange() {
+        updateAnimations()
     }
 
     @available(*, unavailable)
@@ -191,21 +206,33 @@ public final class TiebaStatusNode: UIView {
     }
 
     /// 换状态。animated 时旧状态淡出、新状态淡入；同一状态重复设置是空操作。
+    /// Reduce Motion：跳过过渡与描边/自转，立即落终态，并照常回调 completion。
     public func setState(_ newState: TiebaStatusState, animated: Bool = true, completion: (() -> Void)? = nil) {
         guard newState != state else {
             completion?()
             return
         }
+        let previousState = state
         let previous = stateContext
-        // 过渡开始前先冻结旧进度环：之后旧 Context 的时间轴不再用于绘制。
+        // 过渡开始前先冻结旧进度环：优先从当前 state 派生（进度快路径只更新
+        // state/图层，Context 的私有值可能还是旧的），再回落旧 Context 快照。
         var previousProgress: TiebaStatusProgressDrawing?
-        if let previousProgressContext = previous as? TiebaStatusProgressContext {
+        if case let .progress(value, cancelEnabled, appearance, animateRotation) = previousState {
+            previousProgress = TiebaStatusProgressDrawing(
+                transitionFraction: 1,
+                value: value,
+                displayCancel: cancelEnabled,
+                appearance: appearance,
+                animateRotation: animateRotation,
+                timestamp: CACurrentMediaTime())
+        } else if let previousProgressContext = previous as? TiebaStatusProgressContext {
             previousProgress = previousProgressContext.drawingState(transitionFraction: 1)
                 as? TiebaStatusProgressDrawing
         }
         state = newState
         stateContext = newState.makeContext(current: previous)
-        if animated && previous !== stateContext {
+        let reduceMotion = TiebaReduceMotion.isEnabled
+        if animated && !reduceMotion && previous !== stateContext {
             transition = Transition(
                 start: CACurrentMediaTime(),
                 duration: Self.transitionDuration,
@@ -213,11 +240,49 @@ public final class TiebaStatusNode: UIView {
                 previousProgress: previousProgress)
             pendingCompletion = completion
         } else {
+            // 立即落位路径（含 Reduce Motion）：旧过渡的 pendingCompletion 与新
+            // completion 都要触发，不能留一个永不回调的闭包。
+            let supersededCompletion = pendingCompletion
             transition = nil
+            previousSnapshot = nil
             pendingCompletion = nil
+            supersededCompletion?()
             completion?()
         }
         updateAnimations()
+    }
+
+    /// 进度热路径（供进度回调高频调用）：同一形态的进度态只更新 state 与环图层，
+    /// 不重建 Context、不创建节点过渡、不重算快照/draw。其余情况回落 setState。
+    /// 通用 API 仍以 setState 为准。
+    public func updateProgress(
+        _ value: CGFloat?,
+        cancelEnabled: Bool = false,
+        appearance: TiebaStatusState.ProgressAppearance? = nil,
+        animateRotation: Bool = true
+    ) {
+        let newState = TiebaStatusState.progress(
+            value: value,
+            cancelEnabled: cancelEnabled,
+            appearance: appearance,
+            animateRotation: animateRotation)
+        guard case let .progress(_, oldCancel, oldAppearance, oldRotation) = state,
+              oldCancel == cancelEnabled,
+              oldAppearance == appearance,
+              oldRotation == animateRotation,
+              stateContext is TiebaStatusProgressContext,
+              transition == nil
+        else {
+            setState(newState, animated: false)
+            return
+        }
+        guard newState != state else { return }
+        state = newState
+        // 还没布局 / 离屏：只更新 state，等 layoutSubviews / didMoveToWindow 的完整 sync 落图层。
+        guard bounds.width > 0, bounds.height > 0, window != nil else { return }
+        applyProgressValueFast(
+            value: value,
+            animateRotation: animateRotation)
     }
 
     // MARK: - 演算驱动
@@ -231,8 +296,10 @@ public final class TiebaStatusNode: UIView {
     /// 原行为对照：改前进度环的不确定/推进都靠这条链路按帧重算快照；改成 CAShapeLayer 后
     /// 进度环的动画跑在渲染服务器上，只有「0.18s 过渡淡入淡出」与「勾选 0→1 描边」还需要按帧。
     private func updateAnimations() {
+        let reduceMotion = TiebaReduceMotion.isEnabled
         let layerBackedProgress = stateContext is TiebaStatusProgressContext
-        let animating = transition != nil || (!layerBackedProgress && stateContext.isAnimating)
+        let animating = !reduceMotion
+            && (transition != nil || (!layerBackedProgress && stateContext.isAnimating))
         if animating {
             startDisplayLink()
         } else {
@@ -251,6 +318,28 @@ public final class TiebaStatusNode: UIView {
     /// drawParameters(forAsyncLayer:)（主线程）而 draw 在后台线程，本移植没有后台绘制线程，
     /// 但纪律一样：**draw 里只有不可变值**。
     private func refreshSnapshot() {
+        if TiebaReduceMotion.isEnabled {
+            // RM：不播过渡/描边/缩放，直接给终态快照；在途过渡立即收尾并回调。
+            let resolvedSnapshot: TiebaStatusDrawing
+            if case let .check(appearance) = state {
+                // 不跑 0→1 描边时间轴：直接画完整勾。
+                resolvedSnapshot = TiebaStatusCheckDrawing(
+                    transitionFraction: 1,
+                    value: 1,
+                    appearance: appearance)
+            } else {
+                resolvedSnapshot = stateContext.drawingState(transitionFraction: 1)
+            }
+            previousSnapshot = nil
+            snapshot = resolvedSnapshot
+            if transition != nil {
+                transition = nil
+                let completion = pendingCompletion
+                pendingCompletion = nil
+                completion?()
+            }
+            return
+        }
         let timestamp = CACurrentMediaTime()
         var fraction: CGFloat = 1
         if let transition = transition {
@@ -333,7 +422,7 @@ public final class TiebaStatusNode: UIView {
     /// 淡出；过渡期每帧由 display link 调用（透明度按帧写，与原自绘的 alpha 曲线逐点一致）。
     private func syncProgressLayers() {
         guard bounds.width > 0, bounds.height > 0 else { return }
-        let currentModel = (stateContext as? TiebaStatusProgressContext)?.ringModel
+        let currentModel = currentRingModel
         let outgoingModel = transition?.previousProgress?.ringModel
         guard currentModel != nil || outgoingModel != nil else {
             hideProgressLayers()
@@ -388,6 +477,47 @@ public final class TiebaStatusNode: UIView {
         }
     }
 
+    /// 当前进度环模型：优先从 state 派生（进度快路径只更新 state/图层，Context 值可能滞后），
+    /// 非进度状态才回落 Context。
+    private var currentRingModel: TiebaStatusRingModel? {
+        if case let .progress(value, cancelEnabled, appearance, animateRotation) = state {
+            return TiebaStatusRingModel(
+                value: value,
+                displayCancel: cancelEnabled,
+                appearance: appearance,
+                animateRotation: animateRotation)
+        }
+        return (stateContext as? TiebaStatusProgressContext)?.ringModel
+    }
+
+    /// 进度值热路径：只改当前环的 stroke / 自转动画，不重建路径、几何与颜色。
+    private func applyProgressValueFast(value: CGFloat?, animateRotation: Bool) {
+        guard !ringLayer.isHidden, ringLayer.path != nil else {
+            syncProgressLayers()
+            return
+        }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let value = value {
+            clearIndeterminate(on: ringLayer)
+            let stroke = TiebaStatusProgressDrawing.ringStroke(
+                value: value,
+                animateRotation: animateRotation)
+            let animate = !TiebaReduceMotion.isEnabled && shouldAnimateRingValue(to: value)
+            applyStroke(
+                to: ringLayer,
+                start: stroke.strokeStart,
+                end: stroke.strokeEnd,
+                animate: animate)
+        } else {
+            applyIndeterminate(on: ringLayer, clockwise: animateRotation)
+        }
+        updateSpin(on: ringLayer, animate: animateRotation)
+        ringTrackedContext = ObjectIdentifier(stateContext as AnyObject)
+        ringTrackedValue = value
+        CATransaction.commit()
+    }
+
     /// 把一份模型写进「环 + ×」图层对。
     private func apply(
         model: TiebaStatusRingModel,
@@ -410,8 +540,8 @@ public final class TiebaStatusNode: UIView {
             clearIndeterminate(on: ring)
             let stroke = TiebaStatusProgressDrawing.ringStroke(value: value, animateRotation: model.animateRotation)
             // 同 Context 的值推进补 0.2s 线性动画（原 TiebaStatusProgressTransition 同时长、同线性）；
-            // 换 Context（含淡入旧环）直接落值。
-            let animate = !isOutgoing && shouldAnimateRingValue(to: value)
+            // 换 Context（含淡入旧环）直接落值；Reduce Motion 直接落值。
+            let animate = !isOutgoing && !TiebaReduceMotion.isEnabled && shouldAnimateRingValue(to: value)
             applyStroke(to: ring, start: stroke.strokeStart, end: stroke.strokeEnd, animate: animate)
         } else {
             applyIndeterminate(on: ring, clockwise: model.animateRotation)
@@ -440,8 +570,8 @@ public final class TiebaStatusNode: UIView {
         let unchanged = layer.strokeStart == start && layer.strokeEnd == end
         layer.strokeStart = start
         layer.strokeEnd = end
-        guard animate else {
-            if !(hadValueAnimation && unchanged) {
+        guard animate, !TiebaReduceMotion.isEnabled else {
+            if TiebaReduceMotion.isEnabled || !(hadValueAnimation && unchanged) {
                 layer.removeAnimation(forKey: Self.valueAnimationKey)
             }
             return
@@ -469,6 +599,11 @@ public final class TiebaStatusNode: UIView {
     private func applyIndeterminate(on layer: CAShapeLayer, clockwise: Bool) {
         layer.strokeStart = 0
         layer.strokeEnd = 1
+        guard !TiebaReduceMotion.isEnabled else {
+            layer.removeAnimation(forKey: Self.indeterminateKey)
+            layer.removeAnimation(forKey: Self.valueAnimationKey)
+            return
+        }
         guard layer.animation(forKey: Self.indeterminateKey) == nil else { return }
         layer.removeAnimation(forKey: Self.valueAnimationKey)
         let phase = CABasicAnimation(keyPath: clockwise ? "strokeStart" : "strokeEnd")
@@ -488,7 +623,7 @@ public final class TiebaStatusNode: UIView {
     /// 确定进度的自转：原实现 angle = (timestamp mod 2π) * 4（4 rad/s，视觉上连续），
     /// 图层化用 2π / 4 rad/s = π/2 秒一圈的无限旋转等价。
     private func updateSpin(on layer: CAShapeLayer, animate: Bool) {
-        guard animate else {
+        guard animate, !TiebaReduceMotion.isEnabled else {
             layer.removeAnimation(forKey: Self.spinAnimationKey)
             return
         }

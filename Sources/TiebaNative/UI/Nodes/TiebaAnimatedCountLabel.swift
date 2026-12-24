@@ -7,7 +7,7 @@
 // 改动（逐条编号，均相对上游）：
 //   1. 只移植 AnimatedCountLabelView 一路；AnimatedCountLabelNode 的 asyncLayout 两段式
 //      是 ASDisplayKit 的协议，本仓没有对应机制。ImmediateAnimatedCountLabelNode 的
-//      updateLayout(size:insets:animated:) 与 makeCopy() 保留下来，做成同一个类上的方法。
+//      updateLayout(size:insets:animated:) 保留下来，做成同一个类上的方法。
 //   2. 数字切分：上游 Node 版按「value % 10 逐位取余」切，View 版按 string 的字符逐个切。
 //      这里取 View 版 —— 它尊重调用方真正传进来的字符串（"1.2万"、"12.3K" 这类带后缀的
 //      计数不会被切成错的位数）。
@@ -32,6 +32,7 @@
 //      这里采用 View 版判据。reverseAnimationDirection / alwaysOneDirection 语义同上游。
 //  10. import Display / AsyncDisplayKit 去掉：本文件不需要任何图像生成工具，
 //      只用 UIKit + CoreText。
+//  11. Reduce Motion：跳过全部滚动/缩放/飞入动画，直接落终态（状态照常切换）。
 //
 // 并发：整类 @MainActor（UIView 子类）。动画全部交给 CAAnimation，不用 CADisplayLink。
 
@@ -147,11 +148,8 @@ public final class TiebaAnimatedCountLabel: UIView {
     /// 一律朝同一个方向滚，不看数字变大还是变小。
     public var alwaysOneDirection: Bool = false
 
-    /// 最近一次 updateLayout 的入参，供 makeCopy() 复现布局用。
-    private var constrainedSize: CGSize?
-    private var lastInsets: UIEdgeInsets = .zero
+    /// 最近一次 update 的入参，供 updateLayout 复现布局用。
     private var lastSegments: [Segment] = []
-    private var lastReducedLetterSpacing: Bool = false
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -169,8 +167,6 @@ public final class TiebaAnimatedCountLabel: UIView {
     /// 上游 ImmediateAnimatedCountLabelNode.updateLayout(size:insets:animated:)。
     @discardableResult
     public func updateLayout(size: CGSize, insets: UIEdgeInsets = .zero, animated: Bool) -> CGSize {
-        self.constrainedSize = size
-        self.lastInsets = insets
         // 上游 Immediate 版把 animated 直接当「要不要动画」；update 内部还会在「原本是空的」
         // 情况下强制 immediate（首帧没有可对比的上一帧），两条规则叠加后语义一致。
         let transition: TiebaNodesTransition = animated ? .animated(duration: 0.2) : .immediate
@@ -178,23 +174,10 @@ public final class TiebaAnimatedCountLabel: UIView {
         return layout.size
     }
 
-    /// 上游 ImmediateAnimatedCountLabelNode.makeCopy()：复制一份同尺寸、同内容的静态副本
-    /// （没有入场动画），用于转场快照。
-    public func makeCopy() -> TiebaAnimatedCountLabel {
-        let copy = TiebaAnimatedCountLabel(frame: self.frame)
-        copy.reverseAnimationDirection = self.reverseAnimationDirection
-        copy.alwaysOneDirection = self.alwaysOneDirection
-        if let constrainedSize = self.constrainedSize {
-            copy.update(size: constrainedSize, segments: self.lastSegments, insets: self.lastInsets, transition: .immediate)
-        }
-        return copy
-    }
-
     /// 设置内容并布局。对应上游 AnimatedCountLabelView.update(size:segments:reducedLetterSpacing:transition:)。
     @discardableResult
     public func update(size: CGSize, segments initialSegments: [Segment], insets: UIEdgeInsets = .zero, reducedLetterSpacing: Bool = false, transition: TiebaNodesTransition) -> Layout {
         self.lastSegments = initialSegments
-        self.lastReducedLetterSpacing = reducedLetterSpacing
 
         let wasEmpty = self.resolvedSegments.isEmpty
         let reverseAnimationDirection = self.reverseAnimationDirection
@@ -257,9 +240,9 @@ public final class TiebaAnimatedCountLabel: UIView {
             remainingSize.width = max(0.0, remainingSize.width - measured.size.width)
         }
 
-        // 首帧不播动画（没有「上一帧」可对比），上游同款。
+        // 首帧不播动画（没有「上一帧」可对比），上游同款；Reduce Motion 一律立即落位。
         var transition = transition
-        if wasEmpty {
+        if wasEmpty || TiebaReduceMotion.isEnabled {
             transition = .immediate
         }
 

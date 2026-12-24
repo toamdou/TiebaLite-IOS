@@ -27,6 +27,7 @@
 //   6. 分段数 <= 0 或高度 <= 0 直接返回：上游没防这一步，会除出 inf 尺寸。
 //   7. 颜色/尺寸/索引全部由调用方经 Colors/Configuration 传入（上游本文件也不依赖
 //      PresentationTheme，只是它拿了 Display 的图像工具）。
+//   8. Reduce Motion：调用方传来的 transition 降级为 .immediate（不播滑动/环路抖动）。
 //
 // 并发：整类 @MainActor（UIView 子类），全部动画都是 CAAnimation，不用 CADisplayLink。
 
@@ -131,8 +132,8 @@ public final class TiebaAnimatedNavigationStripe: UIView {
         let colorsChanged = self.currentColors != colors
         let configurationChanged = self.currentConfiguration != configuration
 
-        // 上游：首次布局（还没有 currentConfiguration）时强制不带动画。
-        if self.currentConfiguration == nil {
+        // 上游：首次布局（还没有 currentConfiguration）时强制不带动画；Reduce Motion 同理。
+        if self.currentConfiguration == nil || TiebaReduceMotion.isEnabled {
             transition = .immediate
         }
         if !colorsChanged && !configurationChanged {

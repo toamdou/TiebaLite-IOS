@@ -18,7 +18,7 @@
 //   4. 上游 ContainedViewLayoutTransition 本仓从设计上就不做（见 TiebaNative/BUILD.bazel
 //      注释），这里只取它真正被用到的三个语义位：isAnimated / duration / curve，
 //      做成 TiebaNodesTransition，并提供 updateFrame / updateFrameAdditive /
-//      animatePositionAdditive / updateAlpha 四个它在本目录被调用的入口。
+//      animatePositionAdditive 三个它在本目录被调用的入口。
 //   5. 上游 transition.updateFrame 对 CALayer 直接做 position+bounds 加性动画；这里
 //      改成「模型值先落、再补一条 from→to 的非加性动画」——to 就是模型值，动画结束
 //      不会回跳，也不需要 beginWithCurrentState 之外的状态。
@@ -156,23 +156,6 @@ public struct TiebaNodesTransition: Sendable {
         }
         layer.animate(from: NSValue(cgPoint: offset), to: NSValue(cgPoint: .zero), keyPath: "position", timingFunction: self.curve.timingFunctionName, duration: self.duration, additive: true, key: "TiebaNodesTransition.positionAdditive")
     }
-
-    /// 与上游 transition.updateAlpha(layer:alpha:completion:) 同义。
-    @MainActor
-    public func updateAlpha(_ layer: CALayer, alpha: CGFloat, completion: ((Bool) -> Void)? = nil) {
-        let fromAlpha: CGFloat
-        if let presentation = layer.presentation() {
-            fromAlpha = CGFloat(presentation.opacity)
-        } else {
-            fromAlpha = CGFloat(layer.opacity)
-        }
-        layer.opacity = Float(alpha)
-        guard self.isAnimated, fromAlpha != alpha else {
-            completion?(true)
-            return
-        }
-        layer.animateAlpha(from: fromAlpha, to: alpha, duration: self.duration, timingFunction: self.curve.timingFunctionName, completion: completion)
-    }
 }
 
 // MARK: - 位图与几何
@@ -194,14 +177,6 @@ public enum TiebaNodesGraphics {
         }
         return UIGraphicsImageRenderer(size: size, format: format).image { context in
             body(context.cgContext, size)
-        }
-    }
-
-    /// 与上游 generateFilledCircleImage(diameter:color:) 同义。
-    public static func filledCircle(diameter: CGFloat, color: UIColor, scale: CGFloat? = nil) -> UIImage? {
-        return self.image(size: CGSize(width: diameter, height: diameter), scale: scale) { context, size in
-            context.setFillColor(color.cgColor)
-            context.fillEllipse(in: CGRect(origin: CGPoint(), size: size))
         }
     }
 
