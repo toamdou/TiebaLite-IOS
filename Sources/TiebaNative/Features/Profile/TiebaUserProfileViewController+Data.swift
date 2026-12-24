@@ -428,32 +428,36 @@ extension TiebaUserProfileViewController {
     forumCardRequested = true
     let forumId = forumContext.forumId
     let portrait = detail.portrait
-    Task { @MainActor [weak self] in
-      guard let self else { return }
+    forumCardTask?.cancel()
+    forumCardTask = Task { @MainActor [weak self] in
       do {
         let card = try await TiebaUserCardAPI.userForumInfo(
           forumId: forumId,
           portrait: portrait
         )
+        guard let self, !Task.isCancelled else { return }
+        self.forumCardTask = nil
         // 吧内名片插到列表首行：同页键更新 + 保留可见锚点（插入在顶部，锚点下标 +1）。
         // 若用户正停在顶部则保持顶部，让新名片自然出现在首行。
-        let collectionView = list.collectionView
+        let collectionView = self.list.collectionView
         let atTop = collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
-        let anchor = atTop ? nil : captureListAnchor()
-        let seq = loadSeq
-        let tab = activeTab
-        forumCard = card
-        publish(fresh: false, onLanded: { [weak self] in
+        let anchor = atTop ? nil : self.captureListAnchor()
+        let seq = self.loadSeq
+        let tab = self.activeTab
+        self.forumCard = card
+        self.publish(fresh: false, onLanded: { [weak self] in
           guard let self else { return }
           DispatchQueue.main.async {
             guard self.loadSeq == seq, self.activeTab == tab else { return }
             self.restoreListAnchor(anchor, indexShift: anchor == nil ? 0 : 1)
           }
         })
-        (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+        (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       } catch {
+        guard let self, !Task.isCancelled else { return }
+        self.forumCardTask = nil
         // 降级：不展示吧内等级（无数据隐藏），主页其余功能不受影响。
-        forumCard = nil
+        self.forumCard = nil
       }
     }
   }

@@ -65,6 +65,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 关注 / 拉黑请求：同一时间只允许一个在途，离屏时取消。
   var followTask: Task<Void, Never>?
   var blockTask: Task<Void, Never>?
+  /// 吧内名片（可选页头行）请求：离屏/出栈取消，避免网络挂着旧页面。
+  var forumCardTask: Task<Void, Never>?
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
   var rowItems: [ProfileRowItem] = []
@@ -174,6 +176,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     listLoadTask?.cancel()
     followTask?.cancel()
     blockTask?.cancel()
+    forumCardTask?.cancel()
+    avatarRepublishWork?.cancel()
     for task in likeTasks.values { task.cancel() }
   }
 

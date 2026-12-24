@@ -157,7 +157,9 @@ final class TiebaEditProfileViewController: UIViewController {
       uid = account.uid
       portrait = account.portrait
       nickName = account.nameShow.isEmpty ? account.name : account.nameShow
-      reload()
+      // loadProfile() 下方会置 loading 并重建一次表单；只有 uid 为空导致它提前
+      // 返回时才需要这里补一次刷新，避免进入页面连续重建两遍整张表单。
+      if uid.isEmpty { reload() }
     }
     loadProfile()
   }

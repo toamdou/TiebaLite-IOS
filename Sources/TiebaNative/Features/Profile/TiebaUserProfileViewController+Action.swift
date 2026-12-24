@@ -174,6 +174,8 @@ extension TiebaUserProfileViewController {
     followTask = nil
     blockTask?.cancel()
     blockTask = nil
+    forumCardTask?.cancel()
+    forumCardTask = nil
     for task in likeTasks.values { task.cancel() }
     likeTasks.removeAll()
     avatarRepublishWork?.cancel()

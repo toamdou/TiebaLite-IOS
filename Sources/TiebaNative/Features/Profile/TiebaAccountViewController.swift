@@ -153,7 +153,7 @@ final class TiebaAccountViewController: UIViewController {
 
   private func remove(_ account: TiebaAccount, isCurrent: Bool) {
     TiebaSceneHaptics.fire("destructive")
-    Task { @MainActor in
+    Task { @MainActor [weak self] in
       if isCurrent {
         do {
           _ = try await TiebaSession.logout()
@@ -166,7 +166,7 @@ final class TiebaAccountViewController: UIViewController {
         TiebaSession.deleteAccount(uid: account.uid)
         TiebaSceneHaptics.fire("action-success")
       }
-      reload()
+      self?.reload()
     }
   }
 

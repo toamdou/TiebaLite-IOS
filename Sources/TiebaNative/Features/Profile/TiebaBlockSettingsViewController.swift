@@ -453,7 +453,8 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
   private func loadBlacklist() {
     blacklistTask?.cancel()
     blacklistState = .loading
-    reload()
+    // 只有当前正看黑名单分段才需要刷表单；后台拉完/加载中不重建无关分段的整张表。
+    if activeTab == .blacklist { reload() }
     blacklistTask = Task { @MainActor [weak self] in
       do {
         let list = try await TiebaSocialAPI.blacklist()
@@ -466,14 +467,14 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
       }
       guard let self else { return }
       self.blacklistTask = nil
-      self.reload()
+      if self.activeTab == .blacklist { self.reload() }
     }
   }
 
   private func loadDislikeForums() {
     dislikeTask?.cancel()
     dislikeState = .loading
-    reload()
+    if activeTab == .forums { reload() }
     dislikeTask = Task { @MainActor [weak self] in
       do {
         let list = try await TiebaSocialAPI.dislikeForums(pn: 1, rn: 50)
@@ -486,7 +487,7 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
       }
       guard let self else { return }
       self.dislikeTask = nil
-      self.reload()
+      if self.activeTab == .forums { self.reload() }
     }
   }
 
