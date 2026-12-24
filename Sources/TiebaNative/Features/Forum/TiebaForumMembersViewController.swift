@@ -310,15 +310,15 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       collectionView.isHidden = false
       skeletonView.isHidden = true
     case .loading:
-      // 首屏加载：排行段 row count 8（16/12 内边距）、成员段 card count 6
+      // 首屏加载：统一 row 骨架（16/12 内边距）。成员段此前用 .card 变体
+      // （232pt 全宽大卡），与下方 3 列网格完全不同形，切段时会看到巨幅卡片；
+      // 且骨架已承担加载语义，不再叠一层 stateView 的转圈遮在骨架上。
       collectionView.isHidden = true
-      skeletonView.variant = rank ? .row : .card
-      skeletonView.count = rank ? 8 : 6
-      skeletonView.contentInsets = rank
-        ? UIEdgeInsets(top: 12, left: 16, bottom: 24, right: 16)
-        : UIEdgeInsets(top: 0, left: 0, bottom: 24, right: 0)
+      skeletonView.variant = .row
+      skeletonView.count = 8
+      skeletonView.contentInsets = UIEdgeInsets(top: 12, left: 16, bottom: 24, right: 16)
       skeletonView.isHidden = false
-      showState(.loading)
+      stateView.isHidden = true
     case .empty:
       collectionView.isHidden = true
       skeletonView.isHidden = true
@@ -546,9 +546,15 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
 
   private static func gridSection(width: CGFloat) -> NSCollectionLayoutSection {
     let columns = gridColumns(for: width)
+    let inset: CGFloat = 16
+    let spacing: CGFloat = 8
+    let contentWidth = max(width - inset * 2, 1)
+    // 显式绝对宽度：repeatingSubitem + fractionalWidth(1) 在 iOS 27 上不会自动均分，
+    // 每个 item 仍拿整行宽，导致只显示第一列、其余列横向溢出到屏外。
+    let itemWidth = max((contentWidth - spacing * CGFloat(columns - 1)) / CGFloat(columns), 1)
     let item = NSCollectionLayoutItem(
       layoutSize: NSCollectionLayoutSize(
-        widthDimension: .fractionalWidth(1),
+        widthDimension: .absolute(itemWidth),
         heightDimension: .estimated(108)
       )
     )
@@ -557,10 +563,10 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       repeatingSubitem: item,
       count: columns
     )
-    group.interItemSpacing = .fixed(8)
+    group.interItemSpacing = .fixed(spacing)
     let section = NSCollectionLayoutSection(group: group)
     section.interGroupSpacing = 4
-    section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16)
+    section.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: inset, bottom: 8, trailing: inset)
     section.boundarySupplementaryItems = [
       NSCollectionLayoutBoundarySupplementaryItem(
         layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1), heightDimension: .estimated(40)),
@@ -851,7 +857,9 @@ final class MemberGridCell: UICollectionViewCell {
     }
     isAccessibilityElement = true
     accessibilityLabel = displayName
-    accessibilityTraits = .button
+    let levelText = hasLevel ? "Lv.\(member.userLevel)" : member.levelName
+    accessibilityValue = levelText.isEmpty ? nil : levelText
+    accessibilityTraits = member.userId.isEmpty ? .staticText : .button
   }
 }
 

@@ -199,9 +199,12 @@ extension TiebaForumViewController {
     // contentInset 清零，手写值只会把页头顶进状态栏/导航栏。
     pagingView.mainTableView.contentInset.top = 0
     pagingView.pinSectionHeaderVerticalOffset = 0
+    // 右下 FAB（50pt，距安全区底 12pt）会压住末行操作栏：给列表底部留出
+    // 让位高度；FAB 设为隐藏时恢复紧凑内白。
+    let fabClearance: CGFloat = fabFunction == "hide" ? 20 : 78
     for board in boardLists.values {
       board.content.contentInsetTop = 0
-      board.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
+      board.content.contentInsetBottom = view.safeAreaInsets.bottom + fabClearance
     }
   }
 
@@ -226,7 +229,9 @@ extension TiebaForumViewController {
       board.stateView.isDark = TiebaChromeTheme.current.dark
     }
     pagingHeader?.applyPalette(palette)
-    boardsBar.applyColors(chip: palette.base.chip, onChip: palette.base.onChip)
+    // 板块栏选中态用全对比 label（palette.onChip 是次级 metadata，选中/未选中
+    // 仅差透明度，在浅色玻璃兜底下几乎分不出来）。
+    boardsBar.applyColors(chip: palette.base.chip, onChip: .label)
     stateView.isDark = TiebaChromeTheme.current.dark
     // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
     // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
@@ -254,5 +259,6 @@ extension TiebaForumViewController {
     }
     let entrance = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
     for board in boardLists.values { board.content.entranceAnimationEnabled = entrance }
+    if pagingBuilt { applyInsets() }
   }
 }

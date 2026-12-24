@@ -255,11 +255,20 @@ final class TiebaForumBoardsBarView: UIView {
       activeLens.layer.borderWidth = 0
       activeLens.layer.borderColor = nil
       activeLensGlass?.isHidden = false
+      // 纯透明玻璃在亮底上边界很淡：给选中透镜补一圈极细高光描边，
+      // 保证「当前板块」胶囊始终可辨。
+      activeLensGlass?.layer.borderWidth = 1 / scale
+      activeLensGlass?.layer.borderColor = (
+        isDark
+          ? UIColor.white.withAlphaComponent(0.18)
+          : UIColor.black.withAlphaComponent(0.08)
+      ).cgColor
     } else {
-      // iOS 17–25 / 降低透明度：保持不透明瓷白/深灰兜底（恒 alpha 1）。
+      // iOS 17–25 / 降低透明度：不透明兜底（恒 alpha 1）。浅色底槽比页面底色
+      // 略深一档，白色选中透镜才看得出边界（原 #F5F6F9 上白胶囊几乎隐形）。
       glassContainer.backgroundColor = isDark
         ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: 1)
-        : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: 1)
+        : UIColor(red: 0.914, green: 0.922, blue: 0.941, alpha: 1)
       glassContainer.layer.borderWidth = 1 / scale
       glassContainer.layer.borderColor = (
         isDark
@@ -272,8 +281,8 @@ final class TiebaForumBoardsBarView: UIView {
       activeLens.layer.borderWidth = 1 / scale
       activeLens.layer.borderColor = (
         isDark
-          ? UIColor.white.withAlphaComponent(0.14)
-          : UIColor.black.withAlphaComponent(0.04)
+          ? UIColor.white.withAlphaComponent(0.18)
+          : UIColor.black.withAlphaComponent(0.08)
       ).cgColor
       activeLensGlass?.isHidden = true
     }
@@ -328,7 +337,7 @@ final class TiebaForumBoardsBarView: UIView {
       let isSelected = index == selectedIndex
       button.titleLabel?.font = Self.measureFont(selected: isSelected)
       button.setTitleColor(
-        isSelected ? onChipColor : onChipColor.withAlphaComponent(0.62),
+        isSelected ? onChipColor : onChipColor.withAlphaComponent(0.68),
         for: .normal
       )
       button.accessibilityTraits = isSelected ? [.button, .selected] : .button

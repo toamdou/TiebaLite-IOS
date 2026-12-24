@@ -88,7 +88,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     TiebaForumReadableColumn.constrain(historyView, in: view)
     NSLayoutConstraint.activate([
       toolRow.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 2),
-      toolRow.heightAnchor.constraint(equalToConstant: 34),
+      // ≥34：大字号下按钮自增高时行高跟着长，别用定高把标题/箭头裁掉。
+      toolRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
       historyView.topAnchor.constraint(equalTo: toolRow.bottomAnchor),
       historyView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
