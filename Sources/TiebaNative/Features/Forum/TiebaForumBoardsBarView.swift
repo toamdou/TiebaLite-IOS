@@ -110,6 +110,9 @@ final class TiebaForumBoardsBarView: UIView {
   private let activeLens = UIView()
   /// iOS 26+ 真实系统玻璃（makeEffect(clear: interactive: true)）；其它系统为 nil。
   private var glassEffectView: UIVisualEffectView?
+  /// 系统玻璃材质本体：运行时开启「降低透明度」时临时摘掉 effect（内容视图仍可见），
+  /// 关闭后原样装回，避免整个 contentHost（滚动胶囊）跟着 effectView 被隐藏。
+  private let storedGlassEffect: UIVisualEffect?
   /// 选中透镜玻璃（iOS 26+）；与 activeLens 同尺寸，跟随其 frame。
   private var activeLensGlass: UIVisualEffectView?
   private let usesSystemGlass: Bool
@@ -140,6 +143,7 @@ final class TiebaForumBoardsBarView: UIView {
     // makeEffect 在降低透明度下会返回 effect == nil 的实心兜底，这里据此判定，
     // 不再在调用方直接读 UIAccessibility（统一收敛到 TiebaGlassContainerView）。
     let systemGlassView: UIVisualEffectView?
+    let systemGlassEffect: UIVisualEffect?
     if #available(iOS 26.0, *) {
       let candidate = TiebaGlassContainerView.makeEffect(
         tint: nil,
@@ -147,10 +151,13 @@ final class TiebaForumBoardsBarView: UIView {
         interactive: true
       )
       systemGlassView = candidate.effect == nil ? nil : candidate
+      systemGlassEffect = candidate.effect
     } else {
       systemGlassView = nil
+      systemGlassEffect = nil
     }
     usesSystemGlass = systemGlassView != nil
+    storedGlassEffect = systemGlassEffect
     super.init(frame: frame)
     backgroundColor = .clear
     isOpaque = false
@@ -243,6 +250,18 @@ final class TiebaForumBoardsBarView: UIView {
     ]) { (bar: TiebaForumBoardsBarView, _: UITraitCollection) in
       bar.updateSurfaceAppearance()
     }
+    // 控制中心/设置里实时切换「降低透明度」不触发 trait 变化：
+    // 系统玻璃要当场退回不透明兜底（与 FloatingBar 同口径），关闭后再装回玻璃。
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleReduceTransparencyChange),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      object: nil
+    )
+  }
+
+  @objc private func handleReduceTransparencyChange() {
+    updateSurfaceAppearance()
   }
 
   @available(*, unavailable)
@@ -322,7 +341,13 @@ final class TiebaForumBoardsBarView: UIView {
   private func updateSurfaceAppearance() {
     let isDark = traitCollection.userInterfaceStyle == .dark
     let scale = max(traitCollection.displayScale, 1)
-    if glassEffectView != nil {
+    let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+    // 降低透明度：保留 contentView 里的滚动内容，只摘掉玻璃材质，避免整块胶囊消失。
+    // 仅状态真正切换时改 effect：本方法在选板/取色时也会高频调用，重复赋同值会重置玻璃。
+    if let glassEffectView, (glassEffectView.effect == nil) != reduceTransparency {
+      glassEffectView.effect = reduceTransparency ? nil : storedGlassEffect
+    }
+    if glassEffectView != nil, !reduceTransparency {
       // iOS 26+ 真实系统交互玻璃：材质自带底色/边缘光学，不再叠不透明底与手写描边。
       glassContainer.backgroundColor = .clear
       glassContainer.layer.borderWidth = 0

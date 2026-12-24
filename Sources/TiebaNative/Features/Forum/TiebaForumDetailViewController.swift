@@ -328,7 +328,8 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       currentTitle: levelInfo?.levelName ?? ""
     )
     let nav = UINavigationController(rootViewController: table)
-    nav.overrideUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
+    // 深浅跟随窗口级 override（手动主题已锁窗口；跟随系统时保留系统切换能力），
+    // 不在 sheet 上另写一份会随主题切换过期的 override。
     nav.modalPresentationStyle = .pageSheet
     if let sheet = nav.sheetPresentationController {
       sheet.detents = [.medium(), .large()]
@@ -685,6 +686,16 @@ private final class TiebaForumStatsCell: UITableViewCell {
 
 // MARK: - 近 7 天趋势卡（F-G）
 
+/// 趋势卡配色：系统绿在白底上仅约 2.2:1，作 11pt 图例/折线时先按当前
+/// 卡片底色调到 ≥4.5:1（暗色端系统绿本身已达标，保持原色）。
+private enum TiebaForumTrendPalette {
+  static func signColor(for traits: UITraitCollection) -> UIColor {
+    let base = UIColor.systemGreen.resolvedColor(with: traits)
+    let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+    return TiebaChromeTheme.accessibleForeground(from: base, on: card)
+  }
+}
+
 /// 近 7 天活跃（发帖数）/ 签到率折线卡。数据来自吧务后台 get_statistics；
 /// 取不到数据（普通吧友无权限 / 接口失败）时整块 section 不出现，此 cell 也就不会
 /// 被创建 —— 渲染侧只负责画图，不做降级判断。
@@ -755,7 +766,7 @@ private final class TiebaForumTrendCell: UITableViewCell {
       string: "   ● 签到",
       attributes: [
         .font: TiebaSimpleText.font(size: 11, weight: .semibold),
-        .foregroundColor: UIColor.systemGreen,
+        .foregroundColor: TiebaForumTrendPalette.signColor(for: traitCollection),
       ]
     ))
     legend.append(NSAttributedString(
@@ -802,6 +813,7 @@ private final class TiebaForumSparklineView: UIView {
     }
     styleRegistration = registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
     ]) { (view: TiebaForumSparklineView, _: UITraitCollection) in
       view.rebuild()
     }
@@ -839,12 +851,14 @@ private final class TiebaForumSparklineView: UIView {
       grid.move(to: CGPoint(x: rect.minX, y: y))
       grid.addLine(to: CGPoint(x: rect.maxX, y: y))
     }
+    let traits = traitCollection
     gridLayer.path = grid.cgPath
-    gridLayer.strokeColor = UIColor.separator.cgColor
+    // CGColor 是 trait 快照：显式按本视图 trait 解析，切深浅/增强对比度后不残留旧色。
+    gridLayer.strokeColor = UIColor.separator.resolvedColor(with: traits).cgColor
     draw(series: activity, layer: activityLayer, dot: activityDot, rect: rect,
-         color: TiebaChromeTheme.current.tint)
+         color: TiebaChromeTheme.current.tint.resolvedColor(with: traits))
     draw(series: signRate, layer: signLayer, dot: signDot, rect: rect,
-         color: .systemGreen)
+         color: TiebaForumTrendPalette.signColor(for: traits))
   }
 
   private func draw(
@@ -987,7 +1001,7 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
       : "初始等级"
     configuration.image = UIImage(systemName: row.isCurrent ? "star.circle.fill" : "circle")
     let tint = TiebaChromeTheme.current.tint
-    configuration.imageProperties.tintColor = row.isCurrent ? tint : .tertiaryLabel
+    configuration.imageProperties.tintColor = row.isCurrent ? tint : .secondaryLabel
     configuration.textProperties.color = row.isCurrent ? tint : .label
     if row.isCurrent {
       configuration.textProperties.font = TiebaSimpleText.font(size: 16, weight: .semibold)
