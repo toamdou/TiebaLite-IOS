@@ -202,6 +202,10 @@ final class TiebaFeedRowMediaItemView: UIView {
         gifProbeCandidates = [animated]
       } else if let origin = media?.originURL {
         gifProbeCandidates = [origin]
+      } else if let display = media?.url {
+        // 既没有动图档也没有原图档时（部分历史/搜索卡只下发显示档），仍探测显示档：
+        // 否则候选恒空，GIF 角标永远不亮。
+        gifProbeCandidates = [display]
       } else {
         gifProbeCandidates = []
       }

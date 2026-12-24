@@ -286,7 +286,7 @@ final class TiebaInlineVideoView: UIView {
       self.posterView.isHidden = true
       self.posterView.alpha = 1
     }
-    guard UIAccessibility.isReduceMotionEnabled == false else {
+    guard !TiebaReduceMotion.isEnabled else {
       posterView.alpha = 0
       finish()
       return
