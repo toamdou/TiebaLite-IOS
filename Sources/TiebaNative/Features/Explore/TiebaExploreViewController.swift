@@ -15,6 +15,10 @@ import UIKit
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "关注", "热榜", "广场"])
   private let pagerScrollView = UIScrollView()
+  /// 悬浮分段背后的顶部渐隐遮罩：内容滚到胶囊背后时柔和溶入页面底色，
+  /// 不挡手势（isUserInteractionEnabled = false），也不破坏胶囊悬浮观感。
+  private let topScrim = TiebaExploreTopScrim()
+  private let topScrimFadeHeight: CGFloat = 18
   private var pageSlots: [UIView] = []
 
   private let personalized = TiebaExploreFeedViewController(segment: .personalized)
@@ -59,8 +63,11 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     updateChildInsets()
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
     ]) { (controller: TiebaExploreViewController, _: UITraitCollection) in
       controller.segmented.applyTheme()
+      controller.applyTopScrim()
       controller.view.setNeedsLayout()
       controller.updateChildInsets()
     }
@@ -106,6 +113,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     segmented.applyTheme()
+    applyTopScrim()
     for child in segments where child.parent === self {
       if let feed = child as? TiebaExploreFeedViewController {
         feed.screenThemeDidChange()
@@ -151,6 +159,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private func setupFloatingChrome() {
     segmented.accessibilityLabel = "动态内容分区"
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
+    view.addSubview(topScrim)
     view.addSubview(segmented)
 
     NSLayoutConstraint.activate([
@@ -162,7 +171,23 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   }
 
   private func layoutTopChrome() {
+    applyTopScrim()
     view.bringSubviewToFront(segmented)
+  }
+
+  /// 顶部遮罩：不透明覆盖状态栏/导航栏 + 胶囊带（到子页首行静止位），
+  /// 下沿再留一段渐隐，滚动内容淡出在胶囊背后而不是从边缘透出。
+  private func applyTopScrim() {
+    let width = view.bounds.width
+    let solidBottom = min(view.bounds.height, view.safeAreaInsets.top + headerHeight)
+    let totalHeight = min(view.bounds.height, solidBottom + topScrimFadeHeight)
+    guard width > 0, totalHeight > 0 else { return }
+    topScrim.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
+    topScrim.apply(
+      color: TiebaListAppearance.pageBackground,
+      solidHeight: solidBottom,
+      traits: traitCollection
+    )
   }
 
   private func layoutPagerIfNeeded() {
@@ -443,5 +468,66 @@ extension TiebaExploreViewController: UIScrollViewDelegate {
     TiebaSceneHaptics.fire("segment")
     resetVerticalScrollTracker(for: settled)
     notifyPageBecameVisible(at: settled, previous: lastNotifiedPageIndex)
+  }
+}
+
+/// 发现页顶部渐隐遮罩：纯单层 CAGradientLayer（无实时模糊），顶部到胶囊带底部
+/// 与页面底色同色不透明，下沿渐隐到透明；随主题/浅深/纯黑 AMOLED/尺寸变化重烘。
+private final class TiebaExploreTopScrim: UIView {
+  private let gradient = CAGradientLayer()
+  private var appliedKey = ""
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    isOpaque = false
+    backgroundColor = .clear
+    gradient.startPoint = CGPoint(x: 0.5, y: 0)
+    gradient.endPoint = CGPoint(x: 0.5, y: 1)
+    layer.addSublayer(gradient)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func apply(color: UIColor, solidHeight: CGFloat, traits: UITraitCollection) {
+    let height = bounds.height
+    guard bounds.width > 0, height > 0 else { return }
+    let resolved = color.resolvedColor(with: traits)
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 0
+    if !resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+      var white: CGFloat = 0
+      if resolved.getWhite(&white, alpha: &a) {
+        r = white
+        g = white
+        b = white
+      }
+    }
+    let solid = min(max(solidHeight, 0), height)
+    let key = [
+      "\(Int((r * 255).rounded()))",
+      "\(Int((g * 255).rounded()))",
+      "\(Int((b * 255).rounded()))",
+      "\(Int((a * 255).rounded()))",
+      "\(traits.userInterfaceStyle.rawValue)",
+      "\(Int(solid.rounded()))",
+      "\(Int(bounds.width.rounded()))",
+      "\(Int(height.rounded()))",
+    ].joined(separator: "|")
+    guard key != appliedKey else { return }
+    appliedKey = key
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradient.frame = bounds
+    gradient.colors = [
+      resolved.cgColor,
+      resolved.cgColor,
+      resolved.withAlphaComponent(0).cgColor,
+    ]
+    gradient.locations = [0, NSNumber(value: solid / height), 1]
+    CATransaction.commit()
   }
 }
