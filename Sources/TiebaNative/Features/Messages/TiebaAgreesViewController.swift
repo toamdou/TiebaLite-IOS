@@ -141,7 +141,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   func refreshFromReselect() {
-    list.scrollToTop(animated: true)
+    list.scrollToTop(animated: !TiebaReduceMotion.isEnabled)
     isUserRefresh = true
     reload()
   }

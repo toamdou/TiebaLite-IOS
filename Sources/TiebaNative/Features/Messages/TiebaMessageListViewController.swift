@@ -169,7 +169,7 @@ final class TiebaMessageListViewController: UIViewController {
 
   /// 底栏重复点击 / tab 重按：回顶并刷新（旧实现"重按刷新信号"的语义）。
   func refreshFromReselect() {
-    list.scrollToTop(animated: true)
+    list.scrollToTop(animated: !TiebaReduceMotion.isEnabled)
     isUserRefresh = true
     reload()
   }

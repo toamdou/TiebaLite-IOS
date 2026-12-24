@@ -207,11 +207,15 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 状态栏点按/双击顶栏回顶：当前页若自带回顶语义则委托，否则滚当前列表回顶。
   @discardableResult
   func screenScrollToTop(animated: Bool) -> Bool {
-    if let screen = current as? TiebaNativeScreen, screen.screenScrollToTop(animated: animated) {
+    let effectiveAnimated = animated && !TiebaReduceMotion.isEnabled
+    if let screen = current as? TiebaNativeScreen,
+      screen.screenScrollToTop(animated: effectiveAnimated)
+    {
       return true
     }
     guard let scroll = current?.resolvedTrackedScrollView() else { return false }
-    scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: animated)
+    scroll.setContentOffset(
+      CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: effectiveAnimated)
     return true
   }
 
@@ -297,7 +301,7 @@ extension TiebaNotificationsViewController: UIPageViewControllerDelegate {
       let index = pages.firstIndex(where: { ($0 as AnyObject) === (page as AnyObject) }) {
       activeIndex = index
       current = page
-      TiebaSceneHaptics.fire("toggle")
+      TiebaSceneHaptics.fire("segment")
       page.loadIfNeeded()
       page.handleBecameVisible()
     }

@@ -191,7 +191,9 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   @discardableResult
   func screenScrollToTop(animated: Bool) -> Bool {
     guard !table.isHidden else { return false }
-    table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: animated)
+    let effectiveAnimated = animated && !TiebaReduceMotion.isEnabled
+    table.setContentOffset(
+      CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: effectiveAnimated)
     return true
   }
 

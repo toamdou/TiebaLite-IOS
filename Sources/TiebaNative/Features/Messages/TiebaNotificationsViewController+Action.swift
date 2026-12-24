@@ -9,7 +9,7 @@ extension TiebaNotificationsViewController {
 
   func handleSegmentSelect(_ index: Int) {
     guard index >= 0, index < pages.count else { return }
-    TiebaSceneHaptics.fire("toggle")
+    TiebaSceneHaptics.fire("segment")
     requestShow(index)
   }
 
@@ -48,7 +48,7 @@ extension TiebaNotificationsViewController {
       pager.setViewControllers(
         [next] as [UIViewController],
         direction: index >= previous ? .forward : .reverse,
-        animated: current != nil
+        animated: current != nil && !TiebaReduceMotion.isEnabled
       ) { [weak self] _ in
         self?.finishStructureTransition()
       }
