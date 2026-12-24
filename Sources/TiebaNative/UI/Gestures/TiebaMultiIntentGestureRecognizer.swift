@@ -82,6 +82,12 @@ struct TiebaMultiIntentGestureMachine {
         }
     }
 
+    /// 状态机是否已完全空闲（长按拖动中的 .longPressed 不算：手势还没结束）。
+    var isIdle: Bool {
+        if case .idle = self.phase { return true }
+        return false
+    }
+
     mutating func began(at point: CGPoint, time: TimeInterval) -> [TiebaGestureIntent] {
         switch self.phase {
             case .idle:
@@ -290,8 +296,12 @@ final class TiebaMultiIntentGestureRecognizer: UIGestureRecognizer, UIGestureRec
         self.emit(self.machine.ended(at: point, time: time))
         // 注意：这里**不把 state 置为 .ended** —— 单击还在等双击窗口，此时结束手势会让 UIKit
         // 认为这一轮交互已结束（后续第二下点击会被当成新一轮，双击就永远出不来）。
-        // 状态在 tick 确认单击、或双击成立时才收尾。
-        self.startTickingIfNeeded()
+        // 状态在 tick 确认单击、或双击/长按/点击立即成立（不需要 tick）时才收尾。
+        if self.machine.needsTick {
+            self.startTickingIfNeeded()
+        } else {
+            self.finishIfPossible()
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -326,7 +336,11 @@ final class TiebaMultiIntentGestureRecognizer: UIGestureRecognizer, UIGestureRec
         self.emit(intents)
         if !self.machine.needsTick {
             self.stopTicking()
-            self.finishIfPossible()
+            // 只有真正回到 idle（等待双击到期 → 单击）才结束手势；
+            // .longPressed 只是长按成立、手指仍在拖动，不能在此收尾。
+            if self.machine.isIdle {
+                self.finishIfPossible()
+            }
         }
     }
 
