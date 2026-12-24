@@ -21,7 +21,7 @@ enum TiebaAccountSyncAPIError: LocalizedError {
 
   var errorDescription: String? {
     switch self {
-    case .invalidUserID(let uid): return "用户 ID 不合法: \(uid)"
+    case .invalidUserID(let uid): return "用户 ID 不合法：\(uid)"
     case .invalidResultFormat: return "云端返回格式异常"
     }
   }

@@ -163,16 +163,17 @@ enum TiebaMessageAPI {
     let icon = typeIcon(item.tab, palette: palette)
     let card = palette.base.card
     let unreadPrefix = item.isRead ? "" : "未读，"
-    let displayContent = item.content.isEmpty ? "..." : item.content
+    let displayName = item.fromUserName.isEmpty ? "贴吧用户" : item.fromUserName
+    let displayContent = item.content.isEmpty ? "…" : item.content
     return TiebaTypedSimpleRow(
       variant: .message,
-      a11y: "\(unreadPrefix)\(item.tab.title)，\(item.fromUserName)：\(displayContent)",
-      name: item.fromUserName,
+      a11y: "\(unreadPrefix)\(item.tab.title)，\(displayName)：\(displayContent)",
+      name: displayName,
       content: displayContent,
-      threadTitle: item.threadTitle.isEmpty ? "" : "原贴: \(item.threadTitle)",
+      threadTitle: item.threadTitle.isEmpty ? "" : "原帖：\(item.threadTitle)",
       time: TiebaTimeText.label(ms: item.createTime),
       avatar: TiebaSimpleRowParser.avatarURL(item.fromUserPortrait)?.absoluteString ?? "",
-      avatarInitial: item.fromUserName.isEmpty ? "吧" : String(item.fromUserName.prefix(1)),
+      avatarInitial: String(displayName.prefix(1)),
       icon: icon.name,
       isUnread: !item.isRead,
       iconSize: 13,

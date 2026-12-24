@@ -68,7 +68,7 @@ enum TiebaMessageExtraAPI {
     var displayName: String {
       if !nickName.isEmpty { return nickName }
       if !userName.isEmpty { return userName }
-      return userUid
+      return userUid.isEmpty ? "贴吧用户" : userUid
     }
 
     var avatarURL: URL? { TiebaSimpleRowParser.avatarURL(portrait) }

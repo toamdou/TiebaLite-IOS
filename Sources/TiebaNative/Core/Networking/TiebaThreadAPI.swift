@@ -184,7 +184,7 @@ struct TiebaThreadPost: Sendable {
       case .link(let text, _): return text
       case .image, .video, .audio: return ""
       }
-    }.joined()
+    }.joined().tiebaWithoutReplacementCharacters
   }
 }
 
@@ -790,7 +790,7 @@ enum TiebaThreadAPI {
   /// addPollPost 的 options 参数就是这个序号，不是 option.id）。
   private static func poll(_ raw: Tieba_PollInfo) -> TiebaThreadPoll {
     var poll = TiebaThreadPoll()
-    poll.title = raw.title
+    poll.title = raw.title.tiebaWithoutReplacementCharacters
     poll.type = Int(raw.type)
     poll.isMulti = raw.isMulti == 1
     poll.totalNum = Int(raw.totalNum)
@@ -799,7 +799,7 @@ enum TiebaThreadAPI {
     poll.polledIndexes = raw.polledValue
       .split(separator: ",")
       .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-    poll.tips = raw.tips
+    poll.tips = raw.tips.tiebaWithoutReplacementCharacters
     poll.endTime = raw.endTime
     poll.lastTime = raw.lastTime
     poll.status = Int(raw.status)
@@ -807,7 +807,7 @@ enum TiebaThreadAPI {
       var item = TiebaThreadPollOption()
       item.id = Int(option.id)
       item.num = Int(option.num)
-      item.text = option.text
+      item.text = option.text.tiebaWithoutReplacementCharacters
       item.image = mediaURL(option.image)
       item.index = offset + 1
       return item
@@ -818,12 +818,12 @@ enum TiebaThreadAPI {
   private static func thread(_ raw: Tieba_ThreadInfo, forum: Tieba_SimpleForum?) -> TiebaThreadInfo {
     var info = TiebaThreadInfo()
     info.id = String(raw.id != 0 ? raw.id : raw.threadID)
-    info.title = raw.title
+    info.title = raw.title.tiebaWithoutReplacementCharacters
     let forumInfo = raw.hasForumInfo ? raw.forumInfo : nil
     info.forumId = String(
       raw.forumID != 0 ? raw.forumID : (forum?.id ?? forumInfo?.id ?? 0))
     let forumName = firstNonEmpty(raw.forumName, forum?.name ?? "", forumInfo?.name ?? "")
-    info.forumName = forumName
+    info.forumName = forumName.tiebaWithoutReplacementCharacters
     let avatarRaw = firstNonEmpty(forumInfo?.avatar ?? "", forum?.avatar ?? "")
     info.forumAvatar = TiebaRowDict.avatarURL(avatarRaw)?.absoluteString ?? avatarRaw
     let author = raw.hasAuthor ? raw.author : Tieba_User()
@@ -909,14 +909,14 @@ enum TiebaThreadAPI {
   /// `" 回复 "` + `"\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"` + `" :我怎么 了"`）。
   /// 逐段清洗会把昵称整段抹掉，只剩「回复 :」；这里按前缀上下文补回「吧友」。
   private static let damagedReplyPrefixRegex = try! NSRegularExpression(
-    pattern: "(回复\\s*)\u{FFFD}+"
+    pattern: "(回复)\\s*\u{FFFD}+\\s*([:：])?"
   )
 
   private static func cleaningReplyDamage(_ raw: String) -> String {
     guard raw.contains("\u{FFFD}") else { return raw }
     let range = NSRange(raw.startIndex..., in: raw)
     let replaced = damagedReplyPrefixRegex.stringByReplacingMatches(
-      in: raw, range: range, withTemplate: "$1吧友")
+      in: raw, range: range, withTemplate: "$1吧友$2")
     return replaced.replacingOccurrences(of: "\u{FFFD}", with: "")
   }
 
@@ -929,10 +929,13 @@ enum TiebaThreadAPI {
     var segments: [TiebaThreadContentSegment] = []
     segments.reserveCapacity(raw.count)
     var expectingReplyTarget = false
+    var replyPrefixIndex: Int?
+    var trimReplyFallbackColon = false
     for element in raw {
       switch element.type {
       case 3, 20:
         expectingReplyTarget = false
+        trimReplyFallbackColon = false
         var image = TiebaThreadImage()
         var width = Double(element.width)
         var height = Double(element.height)
@@ -960,6 +963,7 @@ enum TiebaThreadAPI {
 
       case 2:
         expectingReplyTarget = false
+        trimReplyFallbackColon = false
         let name = element.c
         if !name.isEmpty, let number = TiebaViewModelMapper.emoticonNumber(named: name) {
           segments.append(.emoticon(name: name, src: TiebaViewModelMapper.buildEmoticonSrc(number)))
@@ -985,6 +989,7 @@ enum TiebaThreadAPI {
 
       case 1:
         expectingReplyTarget = false
+        trimReplyFallbackColon = false
         segments.append(.link(
           text: element.text.isEmpty ? element.link : element.text,
           url: element.link.isEmpty ? element.text : element.link
@@ -992,6 +997,7 @@ enum TiebaThreadAPI {
 
       case 5:
         expectingReplyTarget = false
+        trimReplyFallbackColon = false
         segments.append(.video(TiebaThreadVideo(
           src: mediaURL(firstNonEmpty(element.link, element.src)),
           poster: mediaURL(firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.src)),
@@ -1001,11 +1007,18 @@ enum TiebaThreadAPI {
 
       case 9:
         expectingReplyTarget = false
+        trimReplyFallbackColon = false
         let md5 = element.voiceMd5
         let src = md5.isEmpty
           ? mediaURL(element.src)
           : "https://tiebac.baidu.com/c/p/voice?voice_md5=\(md5)&play_from=pb_voice_play"
         segments.append(.audio(src: src, duration: Double(element.duringTime)))
+
+      case 10:
+        expectingReplyTarget = false
+        trimReplyFallbackColon = false
+        replyPrefixIndex = nil
+        segments.append(.text("\n"))
 
       case 4:
         let rawText = element.text
@@ -1019,20 +1032,60 @@ enum TiebaThreadAPI {
           target = "吧友"
         }
         expectingReplyTarget = false
+        trimReplyFallbackColon = false
+        replyPrefixIndex = nil
         segments.append(.at(uid: String(element.uid), text: target.isEmpty ? "吧友" : target))
 
       default:
         let rawText = element.text
-        if expectingReplyTarget, rawText.contains("\u{FFFD}") {
-          let residual = residualAfterRemovingDamaged(rawText)
-          segments.append(.text(residual.isEmpty ? "吧友" : residual))
-          expectingReplyTarget = false
-          continue
+        if expectingReplyTarget {
+          let hasDamage = rawText.contains("\u{FFFD}")
+          let residual = hasDamage
+            ? residualAfterRemovingDamaged(rawText)
+            : cleaningReplyDamage(rawText)
+          let trimmedResidual = residual.trimmingCharacters(in: .whitespacesAndNewlines)
+          let hasMissingTarget = (hasDamage && trimmedResidual.isEmpty)
+            || trimmedResidual.hasPrefix(":") || trimmedResidual.hasPrefix("：")
+          if hasMissingTarget {
+            // 跨段损坏/缺失昵称：与 TiebaEmoji 整串归一化同口径，收掉「回复」后
+            // 空格与冒号前空格（"回复 吧友 :正文" → "回复吧友:正文"）。
+            if let index = replyPrefixIndex, segments.indices.contains(index),
+              case .text(let prefix) = segments[index]
+            {
+              segments[index] = .text(
+                prefix.replacingOccurrences(
+                  of: "\\s+$", with: "", options: .regularExpression))
+              trimReplyFallbackColon = true
+            }
+            if trimmedResidual.hasPrefix(":") || trimmedResidual.hasPrefix("：") {
+              let colonAndRest = String(residual.drop(while: { $0.isWhitespace }))
+              segments.append(.text("吧友" + colonAndRest))
+              trimReplyFallbackColon = false
+            } else {
+              segments.append(.text("吧友"))
+            }
+            expectingReplyTarget = false
+            replyPrefixIndex = nil
+            continue
+          }
+          if hasDamage {
+            trimReplyFallbackColon = false
+            segments.append(.text(residual))
+            expectingReplyTarget = false
+            replyPrefixIndex = nil
+            continue
+          }
         }
-        let cleaned = cleaningReplyDamage(rawText)
+        var cleaned = cleaningReplyDamage(rawText)
+        if trimReplyFallbackColon, !cleaned.isEmpty {
+          cleaned = cleaned.replacingOccurrences(
+            of: "^\\s+([:：])", with: "$1", options: .regularExpression)
+          trimReplyFallbackColon = false
+        }
         segments.append(.text(cleaned))
         let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         expectingReplyTarget = trimmed == "回复"
+        replyPrefixIndex = expectingReplyTarget ? segments.count - 1 : nil
       }
     }
     return segments
