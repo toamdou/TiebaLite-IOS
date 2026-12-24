@@ -138,10 +138,29 @@ open class JXPagingView: UIView {
     override open func layoutSubviews() {
         super.layoutSubviews()
 
-        if mainTableView.frame != bounds {
-            mainTableView.frame = bounds
+        guard mainTableView.frame != bounds else { return }
+        let oldSize = mainTableView.frame.size
+        let oldOffset = mainTableView.contentOffset
+        mainTableView.frame = bounds
+        if oldSize != bounds.size {
+            // 尺寸变化（旋转/分屏）：需要重算 cell 高度，但保留用户当前滚动锚点，
+            // 不把列表甩回顶部。
             mainTableView.reloadData()
+            mainTableView.layoutIfNeeded()
+            mainTableView.contentOffset = clampedMainContentOffset(oldOffset)
+        } else {
+            mainTableView.setNeedsLayout()
         }
+    }
+
+    /// 把 contentOffset 夹到当前 mainTableView 可达范围（含 adjustedContentInset）。
+    private func clampedMainContentOffset(_ offset: CGPoint) -> CGPoint {
+        let minY = -mainTableView.adjustedContentInset.top
+        let maxY = max(
+            minY,
+            mainTableView.contentSize.height - mainTableView.bounds.height + mainTableView.adjustedContentInset.bottom
+        )
+        return CGPoint(x: offset.x, y: min(max(offset.y, minY), maxY))
     }
 
     open func reloadData() {
@@ -171,12 +190,48 @@ open class JXPagingView: UIView {
         if pinSectionHeaderVerticalOffset != 0 && mainTableView.contentOffset.y > CGFloat(pinSectionHeaderVerticalOffset) {
             mainTableView.contentOffset = .zero
         }
+        // 捕获在 pin 偏移重置之后：保留用户当前锚点，但尊重原有的“超 pin 归零”语义。
+        let oldOffset = mainTableView.contentOffset
         mainTableView.reloadData()
         listContainerView.reloadData()
+        mainTableView.layoutIfNeeded()
+        mainTableView.contentOffset = clampedMainContentOffset(oldOffset)
     }
 
     open func resizeTableHeaderViewHeight(animatable: Bool = false, duration: TimeInterval = 0.25, curve: UIView.AnimationCurve = .linear) {
         guard let delegate = delegate else { return }
+        let oldHeight = tableHeaderContainerView.bounds.height
+        let oldOffset = mainTableView.contentOffset
+        let newHeight = CGFloat(delegate.tableHeaderViewHeight(in: self))
+
+        let oldMax = max(0, oldHeight - CGFloat(pinSectionHeaderVerticalOffset))
+        let newMax = max(0, newHeight - CGFloat(pinSectionHeaderVerticalOffset))
+        let apply = { (forceLayout: Bool) in
+            var bounds = self.tableHeaderContainerView.bounds
+            bounds.size.height = newHeight
+            self.tableHeaderContainerView.frame = bounds
+            self.mainTableView.tableHeaderView = self.tableHeaderContainerView
+            if forceLayout {
+                self.mainTableView.setNeedsLayout()
+                self.mainTableView.layoutIfNeeded()
+            } else {
+                self.mainTableView.setNeedsLayout()
+            }
+            var target = oldOffset
+            // 页头已收拢时（停在旧 max offset）保持收拢态：同步到新 max，
+            // 关注/签到等页头高度变化不会把正文顶下去或拉出页头。
+            if oldHeight > 0, oldOffset.y >= oldMax - 0.5 {
+                target.y = newMax
+            }
+            let minY = -self.mainTableView.adjustedContentInset.top
+            let contentMax = self.mainTableView.contentSize.height - self.mainTableView.bounds.height + self.mainTableView.adjustedContentInset.bottom
+            let maxY = max(max(minY, newMax), contentMax.isFinite ? contentMax : minY)
+            target.y = min(max(target.y, minY), maxY)
+            if self.mainTableView.contentOffset != target {
+                self.mainTableView.contentOffset = target
+            }
+        }
+
         if animatable {
             var options: UIView.AnimationOptions = .curveLinear
             switch curve {
@@ -185,19 +240,13 @@ open class JXPagingView: UIView {
             case .easeInOut: options = .curveEaseInOut
             default: break
             }
-            var bounds = tableHeaderContainerView.bounds
-            bounds.size.height = CGFloat(delegate.tableHeaderViewHeight(in: self))
             UIView.animate(withDuration: duration, delay: 0, options: options, animations: {
-                self.tableHeaderContainerView.frame = bounds
-                self.mainTableView.tableHeaderView = self.tableHeaderContainerView
-                self.mainTableView.setNeedsLayout()
-                self.mainTableView.layoutIfNeeded()
+                apply(true)
             }, completion: nil)
-        }else {
-            var bounds = tableHeaderContainerView.bounds
-            bounds.size.height = CGFloat(delegate.tableHeaderViewHeight(in: self))
-            tableHeaderContainerView.frame = bounds
-            mainTableView.tableHeaderView = tableHeaderContainerView
+        } else {
+            // 非动画路径常由 VC 的 viewDidLayoutSubviews 调用：不在布局趟里同步
+            // layoutIfNeeded（避免重入），偏移直接按新旧 max 夹取后写回。
+            apply(false)
         }
     }
 

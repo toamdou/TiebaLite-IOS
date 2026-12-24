@@ -324,6 +324,9 @@ open class JXPagingListContainerView: UIView {
             containerVC.addChild(vc)
         }
         validListDict[index] = list
+        // 只有真正落位（listDidAppearAt）的列表才拥有状态栏点按回顶名额；
+        // 预创建/拖动中尚未落位的列表先关掉，避免同屏多个 scrollsToTop=true。
+        list.listScrollView().scrollsToTop = false
         switch type {
             case .scrollView:
                 list.listView().frame = CGRect(x: CGFloat(index)*scrollView.bounds.size.width, y: 0, width: scrollView.bounds.size.width, height: scrollView.bounds.size.height)
@@ -344,6 +347,7 @@ open class JXPagingListContainerView: UIView {
         }
         var existedList = validListDict[index]
         if existedList != nil {
+            existedList?.listScrollView().scrollsToTop = false
             existedList?.listWillAppear()
             if let vc = existedList as? UIViewController {
                 vc.beginAppearanceTransition(true, animated: false)
@@ -361,6 +365,7 @@ open class JXPagingListContainerView: UIView {
                 containerVC.addChild(vc)
             }
             validListDict[index] = list
+            list.listScrollView().scrollsToTop = false
             if type == .scrollView {
                 if list.listView().superview == nil {
                     list.listView().frame = CGRect(x: CGFloat(index)*scrollView.bounds.size.width, y: 0, width: scrollView.bounds.size.width, height: scrollView.bounds.size.height)
@@ -428,7 +433,9 @@ open class JXPagingListContainerView: UIView {
     }
 
     private func listDidAppearOrDisappear(scrollView: UIScrollView) {
-        let currentIndexPercent = scrollView.contentOffset.x/scrollView.bounds.size.width
+        let pageWidth = scrollView.bounds.size.width
+        guard pageWidth > 0 else { return }
+        let currentIndexPercent = scrollView.contentOffset.x/pageWidth
         if willAppearIndex != -1 || willDisappearIndex != -1 {
             let disappearIndex = willDisappearIndex
             let appearIndex = willAppearIndex
@@ -484,8 +491,11 @@ extension JXPagingListContainerView: UICollectionViewDataSource, UICollectionVie
         guard scrollView.isTracking || scrollView.isDragging else {
             return
         }
-        let percent = scrollView.contentOffset.x/scrollView.bounds.size.width
-        let maxCount = Int(round(scrollView.contentSize.width/scrollView.bounds.size.width))
+        let pageWidth = scrollView.bounds.size.width
+        guard pageWidth > 0 else { return }
+        let percent = scrollView.contentOffset.x/pageWidth
+        let maxCount = Int(round(scrollView.contentSize.width/pageWidth))
+        guard maxCount > 0 else { return }
         var leftIndex = Int(floor(Double(percent)))
         leftIndex = max(0, min(maxCount - 1, leftIndex))
         let rightIndex = leftIndex + 1;
