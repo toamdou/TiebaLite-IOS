@@ -124,8 +124,15 @@ extension TiebaSearchViewController {
     let seq = historySeq
     historyTask = Task { @MainActor [weak self] in
       await TiebaSearchHistory.clearAsync(forumId: nil)
+      // 以落库后的真实列表为准：写盘失败时不能假装已清空。
+      let items = await TiebaSearchHistory.loadAsync(forumId: nil, limit: 20)
       guard let self, !Task.isCancelled, seq == self.historySeq else { return }
-      self.applyHistory([])
+      self.applyHistory(items)
+      if !items.isEmpty {
+        TiebaStatusPill.shared.show(
+          message: "清空搜索历史失败，请重试", style: .error, in: self.view
+        )
+      }
     }
   }
 
