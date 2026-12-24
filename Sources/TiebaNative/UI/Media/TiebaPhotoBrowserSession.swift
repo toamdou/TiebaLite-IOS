@@ -461,8 +461,13 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     }
     indexes.remove(index)
     // 条目本来就少时别把全部页都预取（等于一次性全解码）。
+    // 距离按环绕计算：index 0 的 −1 邻居是 count−1，直接用 abs 会把这一侧误删。
     if items.count <= 4 {
-      indexes = indexes.filter { abs($0 - index) <= 1 }
+      let count = items.count
+      indexes = indexes.filter {
+        let distance = abs($0 - index)
+        return min(distance, count - distance) <= 1
+      }
     }
     // 预取与展示必须同键：处理器由同一个工厂按（item 比例 + 展示框）算，
     // 容器尺寸取与 willDisplay 同一份（browser.view.bounds.size）。

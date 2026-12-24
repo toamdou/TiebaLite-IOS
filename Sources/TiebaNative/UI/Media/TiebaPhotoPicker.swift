@@ -132,7 +132,14 @@ enum TiebaPhotoPicker {
     }
     picker.delegate = delegate
     activeDelegate = delegate
-    host.present(picker, animated: true)
+    host.present(picker, animated: true) {
+      // 宿主正在转场/被别的 present 抢占时 UIKit 会丢弃展示：present 链没接上就
+      // 释放静态槽并报错，否则之后每次选图都恒 alreadyPresenting（同浏览器/大图兜底）。
+      guard picker.presentingViewController == nil, !picker.isBeingPresented else { return }
+      guard activeDelegate === delegate else { return }
+      activeDelegate = nil
+      completion(.failure(TiebaPhotoPickerError.noPresenter))
+    }
   }
 
   /// 输出路径：缓存目录 portrait_<毫秒>.jpg。上传成功后即可被系统回收，不进
