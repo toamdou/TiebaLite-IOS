@@ -667,15 +667,17 @@ extension TiebaSearchViewController {
   /// 地址会返回无法请求的相对 URL，Nuke 取图失败后只剩一整块占位底（灰块）。
   /// 与信息流解析同口径统一升成 https（不改宽高比例，不裁剪原图）。
   private func normalizedMediaURLs(in item: TiebaTypedFeedItem) -> TiebaTypedFeedItem {
-    guard !item.mediaList.isEmpty else { return item }
     var item = item
-    item.mediaList = item.mediaList.map { media in
-      var media = media
-      media.src = Self.httpsImageURL(media.src)
-      media.smallSrc = Self.httpsImageURL(media.smallSrc)
-      media.originSrc = Self.httpsImageURL(media.originSrc)
-      return media
+    if !item.mediaList.isEmpty {
+      item.mediaList = item.mediaList.map { media in
+        var media = media
+        media.src = Self.httpsImageURL(media.src)
+        media.smallSrc = Self.httpsImageURL(media.smallSrc)
+        media.originSrc = Self.httpsImageURL(media.originSrc)
+        return media
+      }
     }
+    item.videoPoster = Self.httpsImageURL(item.videoPoster)
     return item
   }
 
