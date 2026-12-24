@@ -29,9 +29,13 @@ public final class TiebaNotFoundViewController: UIViewController, TiebaNativeScr
     config.buttonProperties.primaryAction = UIAction { _ in
       TiebaSceneHaptics.fire("press")
       // ⚠️ 不能 replace('/')：原生路由表按路径段解析，'/' 没有对应条目，会再次
-      // 落回本页（无限套娃）。显式切 tab 0——selectTab 先把栈收敛回根屏，本页
-      // 随即被 pop。（与旧页面切 tab 0 走的是同一条原生入口。）
-      TiebaNavigator.shared.selectTab(0)
+      // 落回本页（无限套娃）。先 pop 掉本页（iPad 上 selectTab 不会清当前 tab
+      // 的栈，否则切回该 tab 还会看到本页），再回 tab 0 首页。
+      let navigator = TiebaNavigator.shared
+      if navigator.canGoBack {
+        _ = navigator.goBack()
+      }
+      navigator.selectTab(0)
     }
     contentUnavailableConfiguration = config
   }

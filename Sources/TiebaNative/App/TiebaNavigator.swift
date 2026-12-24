@@ -138,7 +138,9 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       setDefaultStatusBarStyle: { style in
         onMain { TiebaNavigator.shared.setDefaultStatusBarStyle(style) }
       },
-      showSignToast: { text, presenter in TiebaSignToast.show(text, on: presenter) }
+      showSignToast: { text, success, presenter in
+        TiebaSignToast.show(text, success: success, on: presenter)
+      }
     )
 
     let tab = TiebaMainTabBarController()

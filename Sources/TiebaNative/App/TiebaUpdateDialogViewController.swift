@@ -12,7 +12,7 @@
 //   meta（error）：error ?? 网络异常，请稍后重试
 //   notes（done+notes）：AttributedString(markdown:) 属性文本，可滚动
 //   按钮：done+release →「在浏览器中打开」（主色底/白字）+「关闭」；
-//         其余只有「关闭」。
+//         error →「重试」（主色底/白字）+「关闭」；其余只有「关闭」。
 //
 // ⚠️ 状态是**活的**：旧弹窗订阅共享状态，"检查中点两次"时它会从
 // 「正在检查更新…」自动变成结果。这里同样订阅 TiebaUpdateService（addObserver），
@@ -31,6 +31,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
   private let actionsRow = UIView()
   private let actionsStack = UIStackView()
   private let openReleaseButton = TiebaUpdateDialogButton(type: .system)
+  private let retryButton = TiebaUpdateDialogButton(type: .system)
   private let closeButton = TiebaUpdateDialogButton(type: .system)
 
   private var observerToken: UUID?
@@ -63,6 +64,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
       (vc: TiebaUpdateDialogViewController, _: UITraitCollection) in
       vc.applyAccessibleLayout()
       vc.configure(button: vc.openReleaseButton, title: "在浏览器中打开")
+      vc.configure(button: vc.retryButton, title: "重试")
       vc.configure(button: vc.closeButton, title: "关闭")
       vc.reload()
     }
@@ -128,14 +130,17 @@ final class TiebaUpdateDialogViewController: UIViewController {
     notesScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 2, right: 0)  // notesContent paddingBottom: 2
 
     configure(button: openReleaseButton, title: "在浏览器中打开")
+    configure(button: retryButton, title: "重试")
     configure(button: closeButton, title: "关闭")
     openReleaseButton.addTarget(self, action: #selector(openReleasePressed), for: .touchUpInside)
+    retryButton.addTarget(self, action: #selector(retryPressed), for: .touchUpInside)
     closeButton.addTarget(self, action: #selector(closePressed), for: .touchUpInside)
 
     actionsStack.axis = .horizontal
     actionsStack.spacing = 10  // actions gap: 10
     actionsStack.alignment = .fill
     actionsStack.translatesAutoresizingMaskIntoConstraints = false
+    actionsStack.addArrangedSubview(retryButton)
     actionsStack.addArrangedSubview(openReleaseButton)
     actionsStack.addArrangedSubview(closeButton)
     actionsRow.translatesAutoresizingMaskIntoConstraints = false
@@ -261,10 +266,14 @@ final class TiebaUpdateDialogViewController: UIViewController {
     }
 
     openReleaseButton.isHidden = !(status == .done && release != nil)
+    // 失败态给出直接重试入口，不必关闭弹窗再回关于页重点。
+    retryButton.isHidden = status != .error
     // 主色跟随应用内主题（旧实现的主色 / 文字色 / 背景色三元组）。
     // 填充上的前景按相对亮度选白/近黑，浅色主色（如暗夜蓝 #64A5FF）上不再硬塞白字。
     openReleaseButton.configuration?.baseForegroundColor = theme.onTint
     openReleaseButton.configuration?.background.backgroundColor = theme.tint
+    retryButton.configuration?.baseForegroundColor = theme.onTint
+    retryButton.configuration?.background.backgroundColor = theme.tint
     closeButton.configuration?.baseForegroundColor = .label
     closeButton.configuration?.background.backgroundColor = theme.background
 
@@ -296,6 +305,14 @@ final class TiebaUpdateDialogViewController: UIViewController {
     guard let url = service.release?.url else { return }
     // 旧实现：以强制系统浏览器方式打开 release 链接。
     TiebaLinkOpener.openExternal(url)
+  }
+
+  @objc private func retryPressed() {
+    TiebaSceneHaptics.fire("press")
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.service.check()
+    }
   }
 
   @objc private func closePressed() {
