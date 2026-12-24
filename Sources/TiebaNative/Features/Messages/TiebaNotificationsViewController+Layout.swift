@@ -9,7 +9,7 @@ extension TiebaNotificationsViewController {
   /// 顶栏分段。系统控件原样上桌（不叠自绘白片，材质/圆角/命中/无障碍全由系统给）；
   /// 横滑跟手的连续进度视觉由 UIPageViewController 自己提供。
   func makeSegmentControl() -> UISegmentedControl {
-    let control = UISegmentedControl(items: Self.segmentTitles)
+    let control = TiebaScaledSegmentedControl(scaledTitles: Self.segmentTitles)
     control.selectedSegmentIndex = 0
     // 无障碍：titleView 分段没可见标题兜底，VoiceOver 读「消息分类，回复」。
     control.accessibilityLabel = "消息分类"
