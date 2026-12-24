@@ -379,7 +379,9 @@ enum TiebaForumBoardAPI {
       return wrapper
     }
 
-    let decoded = try TiebaForumAPI.decodeFrsPageTyped(data: data, page: 1, forumName: forumName)
+    let decoded = try await Task.detached(priority: .userInitiated) {
+      try TiebaForumAPI.decodeFrsPageTyped(data: data, page: 1, forumName: forumName)
+    }.value
     return TiebaForumBoardBootstrap(
       boards: decoded.boards ?? TiebaForumBoards.fallback,
       card: decoded.page.card,
@@ -487,47 +489,51 @@ enum TiebaForumBoardAPI {
       return wrapper
     }
 
-    let response = try Tieba_GeneralTabList_GeneralTabListResponse(serializedBytes: data)
-    if response.error.errorCode != 0 {
-      throw TiebaForumAPIError.api(
-        code: response.error.errorCode,
-        message: response.error.errorMsg
-      )
-    }
-    guard response.hasData else { return TiebaForumFeedPage() }
-    let payload = response.data
-
-    // 纯强类型直解（零 [String: Any]）：直接构造 TiebaTypedFeedItem 并用 user_list 补齐作者信息。
-    var users: [String: Tieba_User] = [:]
-    users.reserveCapacity(payload.userList.count)
-    for user in payload.userList where user.id != 0 {
-      users[String(user.id)] = user
-    }
-    var items: [TiebaTypedFeedItem] = []
-    items.reserveCapacity(payload.generalList.count)
-    for thread in payload.generalList {
-      guard !thread.hasAlaInfo else { continue }
-      var item = TiebaFeedDirectDecoder.typedThread(thread)
-      guard !item.id.isEmpty || !item.title.isEmpty else { continue }
-      if item.forumName.isEmpty { item.forumName = forumName }
-      if let user = users[item.authorId] {
-        if item.authorName.isEmpty { item.authorName = user.name }
-        if item.authorNameShow.isEmpty {
-          item.authorNameShow = user.nameShow.isEmpty ? user.name : user.nameShow
-        }
-        if item.authorPortrait.isEmpty { item.authorPortrait = user.portrait }
-        if item.authorLevelId == 0, user.levelID != 0 {
-          item.authorLevelId = Double(user.levelID)
-        }
+    // 解码 + 强类型映射下放后台：服务端板块首屏 45 条（翻页 90 条）帖子，
+    // 在调用方（吧页主线程 Task）同步解会卡住首屏。
+    return try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumFeedPage in
+      let response = try Tieba_GeneralTabList_GeneralTabListResponse(serializedBytes: data)
+      if response.error.errorCode != 0 {
+        throw TiebaForumAPIError.api(
+          code: response.error.errorCode,
+          message: response.error.errorMsg
+        )
       }
-      items.append(item)
-    }
+      guard response.hasData else { return TiebaForumFeedPage() }
+      let payload = response.data
 
-    var result = TiebaForumFeedPage()
-    result.threads = items
-    // 空页（尤其翻页）不再声称还有更多，防触底循环请求。
-    result.hasMore = payload.hasMore_p > 0 && (page == 1 || !items.isEmpty)
-    return result
+      // 纯强类型直解（零 [String: Any]）：直接构造 TiebaTypedFeedItem 并用 user_list 补齐作者信息。
+      var users: [String: Tieba_User] = [:]
+      users.reserveCapacity(payload.userList.count)
+      for user in payload.userList where user.id != 0 {
+        users[String(user.id)] = user
+      }
+      var items: [TiebaTypedFeedItem] = []
+      items.reserveCapacity(payload.generalList.count)
+      for thread in payload.generalList {
+        guard !thread.hasAlaInfo else { continue }
+        var item = TiebaFeedDirectDecoder.typedThread(thread)
+        guard !item.id.isEmpty || !item.title.isEmpty else { continue }
+        if item.forumName.isEmpty { item.forumName = forumName }
+        if let user = users[item.authorId] {
+          if item.authorName.isEmpty { item.authorName = user.name }
+          if item.authorNameShow.isEmpty {
+            item.authorNameShow = user.nameShow.isEmpty ? user.name : user.nameShow
+          }
+          if item.authorPortrait.isEmpty { item.authorPortrait = user.portrait }
+          if item.authorLevelId == 0, user.levelID != 0 {
+            item.authorLevelId = Double(user.levelID)
+          }
+        }
+        items.append(item)
+      }
+
+      var result = TiebaForumFeedPage()
+      result.threads = items
+      // 空页（尤其翻页）不再声称还有更多，防触底循环请求。
+      result.hasMore = payload.hasMore_p > 0 && (page == 1 || !items.isEmpty)
+      return result
+    }.value
   }
 
   private static func encodedForumName(_ value: String) -> String {
