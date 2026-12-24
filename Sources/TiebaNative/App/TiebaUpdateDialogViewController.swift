@@ -232,7 +232,8 @@ final class TiebaUpdateDialogViewController: UIViewController {
 
     let metaFont = TiebaSimpleText.font(size: 13, weight: .regular)
     let metaLineHeight = TiebaSimpleText.lineHeight(
-      18, font: metaFont, scale: TiebaTypography.uiScale())
+      18, font: metaFont, scale: TiebaTypography.uiScale(),
+      textStyle: TiebaSimpleText.textStyle(for: 13))
     if status == .done, let release {
       let prefix = hasUpdate ? "最新 v\(release.version)" : "当前 v\(currentVersion)"
       let date = Self.formatDate(release.publishedAt)
@@ -337,7 +338,8 @@ final class TiebaUpdateDialogViewController: UIViewController {
   private static func notesAttributed(_ markdown: String) -> NSAttributedString {
     let baseFont = TiebaSimpleText.font(size: 13, weight: .regular)
     let scaledLineHeight = TiebaSimpleText.lineHeight(
-      19, font: baseFont, scale: TiebaTypography.uiScale())
+      19, font: baseFont, scale: TiebaTypography.uiScale(),
+      textStyle: TiebaSimpleText.textStyle(for: 13))
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = scaledLineHeight
     paragraph.maximumLineHeight = scaledLineHeight

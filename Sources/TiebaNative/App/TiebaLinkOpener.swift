@@ -20,6 +20,18 @@ import UIKit
 
 @MainActor
 enum TiebaLinkOpener {
+  /// 解析 URL：去首尾空白；含未转义字符（中文/空格）时按 query 允许集补转义再试，
+  /// 避免服务端/正文给的原样链接因 URL(string:) 失败而打不开。
+  private static func parseURL(_ raw: String) -> URL? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    if let url = URL(string: trimmed) { return url }
+    guard let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+      return nil
+    }
+    return URL(string: encoded)
+  }
+
   /// open(url)：站内直达 → 确认页解包 → 非 http(s) 走 scheme 策略 → 按「内置浏览器」偏好分流。
   static func open(_ urlString: String) {
     if openTiebaInApp(urlString) { return }
@@ -30,14 +42,15 @@ enum TiebaLinkOpener {
     // 安全审计 S2：帖子正文里的链接可以是任意 scheme（tel:/mailto:/自定义 App 深链）。
     // 原实现会一路落到系统浏览器分支；现在按显式策略处理，不能让页面内容静默唤起
     // 任意 App 或系统动作。
-    if let url = URL(string: urlString), let scheme = url.scheme?.lowercased(),
+    if let url = parseURL(urlString), let scheme = url.scheme?.lowercased(),
       scheme != "http", scheme != "https"
     {
       openExternalScheme(url)
       return
     }
+    let resolved = parseURL(urlString)?.absoluteString ?? urlString
     if TiebaPreferenceSnapshot.bool("useBuiltInBrowser", default: true) {
-      openInApp(urlString)
+      openInApp(resolved)
     } else {
       openExternal(urlString)
     }
@@ -47,7 +60,9 @@ enum TiebaLinkOpener {
   /// 吧 /f?kw=<吧名> 命中时原生压栈站内页；短链无法静态还原，维持原行为。
   /// 分享链接带的 pid（目标楼层）与 see_lz=1 一并透传，避免点开分享帖丢锚点。
   private static func openTiebaInApp(_ raw: String) -> Bool {
-    guard let components = URLComponents(string: raw),
+    guard let parsed = parseURL(raw),
+      let components = URLComponents(url: parsed, resolvingAgainstBaseURL: false),
+      let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
       let host = components.host?.lowercased(),
       host == "tieba.baidu.com" || host == "www.tieba.baidu.com"
     else { return false }
@@ -84,12 +99,15 @@ enum TiebaLinkOpener {
   /// 在应用内 SafariVC 打不开（2026-09-01 用户实测）→ 解析 url 参数、校验目标
   /// host 后直接打开真实目标；目标是环回/私有/保留地址（或非 https）时返回 nil。
   private static func checkURLRedirectTarget(_ raw: String) -> String? {
-    guard let components = URLComponents(string: raw),
+    guard let parsed = parseURL(raw),
+      let components = URLComponents(url: parsed, resolvingAgainstBaseURL: false),
+      let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
       components.host?.lowercased() == "tieba.baidu.com",
       components.path == "/mo/q/checkurl",
       let rawTarget = components.queryItems?.first(where: { $0.name == "url" })?.value,
-      let target = URLComponents(string: rawTarget),
-      target.scheme == "https",
+      let targetURL = parseURL(rawTarget),
+      let target = URLComponents(url: targetURL, resolvingAgainstBaseURL: false),
+      target.scheme?.lowercased() == "https",
       let rawHost = target.host?.lowercased(), !rawHost.isEmpty
     else { return nil }
     // 末尾的点是 FQDN 写法（localhost. = localhost），先归一化再判定。
@@ -116,7 +134,7 @@ enum TiebaLinkOpener {
   /// 不预检 canOpenURL：SDK 已标记它废弃（UIApplication.h:98，"Prefer attempting to
   /// open URLs and handling any failures"），open 的 completion(false) 就是同一失败信号。
   static func openExternal(_ urlString: String) {
-    guard let url = URL(string: urlString) else {
+    guard let url = parseURL(urlString) else {
       showCannotOpen(urlString)
       return
     }
