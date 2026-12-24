@@ -81,6 +81,8 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
   /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
   /// 页面不再在 deinit 里手写 removeObserver。
   private var prefToken: TiebaPreferenceObservation?
+  /// 当前表单的「自定义」选项是否存在：pref 回调按需 reload 才能同步增删选项。
+  private var showsCustomPresetOption = false
 
 
   override func viewDidLoad() {
@@ -93,7 +95,12 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
   }
 
   private func refreshDisplayedValues() {
-    form.setValue(id: "hapticPreset", value: currentPreset())
+    let preset = currentPreset()
+    if (preset == "custom") != showsCustomPresetOption {
+      reload()
+    } else {
+      form.setValue(id: "hapticPreset", value: preset)
+    }
   }
 
   // MARK: - 预设
@@ -122,13 +129,13 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
     return "custom"
   }
 
-  private func presetOptions() -> [TiebaFormOption] {
+  private func presetOptions(showsCustom: Bool) -> [TiebaFormOption] {
     var choices: [(value: String, label: String)] = [
       ("crisp", "清脆（系统内置触觉）"),
       ("gentle", "克制（整体轻一档）"),
       ("off", "关闭（场景静音，不影响总开关）"),
     ]
-    if currentPreset() == "custom" {
+    if showsCustom {
       choices.append(("custom", "自定义（已按场景微调）"))
     }
     return options(choices)
@@ -176,7 +183,10 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
   // MARK: - 页面
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    [
+    let preset = currentPreset()
+    let showsCustom = preset == "custom"
+    showsCustomPresetOption = showsCustom
+    return [
       TiebaFormSection(
         title: "预设方案",
         footer: "「清脆」恢复系统内置触觉；「克制」把所有场景、实时触觉整体调轻一档；「关闭」只静音场景覆盖，总开关「振动反馈」仍在设置首页。选择后立即回放一次以便试听。",
@@ -184,8 +194,8 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
           pickerRow(
             "hapticPreset", "触觉风格",
             icon: "iphone.radiowaves.left.and.right",
-            value: currentPreset(),
-            options: presetOptions(),
+            value: preset,
+            options: presetOptions(showsCustom: showsCustom),
             subtitle: "选择后立即回放一次试听；「关闭」只静音场景覆盖，不动总开关"
           )
         ]
