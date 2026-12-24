@@ -302,7 +302,7 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
           "strength:\(meta.scene)", "\(meta.label) · 力度",
           value: TiebaHapticsCatalog.safe(styles[meta.scene], TiebaHapticsCatalog.sceneStyles),
           options: TiebaHapticsCatalog.sceneStyles,
-          subtitle: "「跟随默认」使用内置 AHAP 模式；轻/中/强为整体浓淡缩放"),
+          subtitle: "「跟随默认」用内置 AHAP；「关闭」静音该场景；轻/中/强为整体浓淡缩放"),
         pickerRow(
           "waveform:\(meta.scene)", "\(meta.label) · 波形",
           value: TiebaHapticsCatalog.safe(waveforms[meta.scene], TiebaHapticsCatalog.waveforms),
@@ -320,7 +320,7 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     return [
       TiebaFormSection(
         title: "操作反馈",
-        footer: "力度：「跟随默认」使用应用内置 AHAP 模式；轻/中/强为整体浓淡缩放。波形：改变触觉节奏（内置/单次/双脉冲/渐强三连/轻柔），与力度叠加生效。选择后立即回放一次以便试听。",
+        footer: "力度：「跟随默认」使用应用内置 AHAP 模式；「关闭」静音该场景；轻/中/强为整体浓淡缩放。波形：改变触觉节奏（内置波形/单次/双脉冲/渐强三连/轻柔），与力度叠加生效。选择后立即回放一次以便试听。",
         rows: sceneRows("action", styles: styles, waveforms: waveforms)
       ),
       TiebaFormSection(
@@ -329,14 +329,14 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
       ),
       TiebaFormSection(
         title: "实时触觉（手势跟随）",
-        footer: "跟随手指连续变化：大图下滑关闭的剥离感、横滑退出边缘的抵抗感、点赞按住的蓄力。只在对应手势进行时生效；信息流滚动等高频场景刻意未加入。",
+        footer: "按档位调整对应手势的实时触觉：长按弹出大图与点赞蓄力。只在对应手势进行时生效；信息流滚动等高频场景刻意未加入。",
         rows: TiebaHapticsCatalog.realtimeEffects.map { effect in
           pickerRow(
             "realtime:\(effect.id)", effect.label,
             value: TiebaHapticsCatalog.safe(
               realtime[effect.id], TiebaHapticsCatalog.realtimeLevels, fallback: "medium"),
             options: TiebaHapticsCatalog.realtimeLevels,
-            subtitle: "跟随手势连续出力，只在对应手势进行时生效")
+            subtitle: "只在对应手势进行时生效，档位越高反馈越强")
         }
       ),
       TiebaFormSection(

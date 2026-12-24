@@ -397,8 +397,8 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
       ),
       TiebaFormSection(
         title: "账号同步",
-        footer: "以本地为准：只把本地新增的条目推到云端，云端多出来的不会写回、也不会删除本地数据；"
-          + "单条推送失败不影响本地。每次同步都会记录时间。",
+        footer: "以本地为准、只增不删：黑名单只把本地新增推到云端，不把云端多出的条目写入本地；"
+          + "反感吧会把云端已有的条目补进本地。单条推送失败不影响本地，每次同步都会记录时间。",
         rows: [
           TiebaFormRow(
             id: Self.syncBlacklistRowID,

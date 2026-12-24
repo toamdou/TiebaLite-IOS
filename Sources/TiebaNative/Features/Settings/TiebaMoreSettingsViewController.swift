@@ -69,13 +69,13 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     return [
       TiebaFormSection(
         title: "通知",
-        footer: "前台消息检查频率；低电量模式自动加倍，后台任务由系统统一调度。",
+        footer: "后台任务检查未读消息的间隔；实际触发由系统统一调度，可能因省电策略延后。回到前台时也会在节流后补查一次。",
         rows: [
           TiebaFormRow(
             id: "notificationPollMinutes",
             kind: .picker,
             title: "消息检查频率",
-            subtitle: "前台轮询未读消息的间隔；低电量模式自动加倍",
+            subtitle: "后台任务检查未读消息的间隔；实际触发时间由系统调度",
             icon: "bell.badge",
             value: poll,
             options: options(Self.pollOptions)
