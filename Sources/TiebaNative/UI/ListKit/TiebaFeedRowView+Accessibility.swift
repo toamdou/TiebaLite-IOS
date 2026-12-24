@@ -159,7 +159,12 @@ extension TiebaFeedRowView {
     } else {
       label = "\(count) 张图片"
     }
-    if let element = makeAccessibilityElement(label: label, frame: frame, traits: .image) {
+    if let element = makeTapAccessibilityElement(
+      label: label,
+      frame: frame,
+      traits: .image,
+      hint: model.showsVideoPoster ? "打开视频" : "查看大图"
+    ) {
       elements.append(element)
     }
   }
