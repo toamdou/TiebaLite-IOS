@@ -143,7 +143,7 @@ extension TiebaSearchViewController {
   private func submitDislike(_ hit: TiebaSearchAPI.ThreadHit, index: Int, ids: String) {
     guard !hit.id.isEmpty else { return }
     let forumId = hit.item.forumId
-    Task { @MainActor in
+    Task { @MainActor [weak self] in
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: hit.id,
@@ -151,14 +151,14 @@ extension TiebaSearchViewController {
           forumId: forumId
         )
         TiebaSceneHaptics.fire("action-success")
+        guard let self else { return }
         // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：下面卡片等新快照补位。
-        list.collapseRowThen(atIndex: index) { [weak self] in
-          guard let self else { return }
-          threadHits.removeAll { $0.id == hit.id }
-          if threadHits.isEmpty {
-            showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
+        self.list.collapseRowThen(atIndex: index) {
+          self.threadHits.removeAll { $0.id == hit.id }
+          if self.threadHits.isEmpty {
+            self.showState(.empty(image: "doc.text.magnifyingglass", text: self.emptyText, retryTitle: "重试"))
           } else {
-            publish(fresh: true)
+            self.publish(fresh: true)
           }
         }
       } catch {
@@ -167,7 +167,7 @@ extension TiebaSearchViewController {
         TiebaStatusPill.shared.show(
           message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
           style: .error,
-          in: view
+          in: self?.view
         )
       }
     }
