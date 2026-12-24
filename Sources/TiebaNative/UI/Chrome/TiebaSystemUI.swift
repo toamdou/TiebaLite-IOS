@@ -13,20 +13,15 @@
 // 底色"，而本仓启动引导在 bundle 求值期就下发一次启动底色，
 // 启动到那一刻之间屏幕由 SplashScreen.storyboard 占据——镜像只会变成第二份状态。
 //
-// 线程：UIWindow/UIViewController 都是 UIKit 对象，只在主线程碰。旧实现的同步
-// 成员可能从任意线程调用，所以原生
-// 入口经 onMain 收束。
+// 线程：UIWindow/UIViewController 都是 UIKit 对象，只在主线程碰，入口统一标 @MainActor
+// 由编译器收口。
 import UIKit
 
 /// 根视图底色。线程契约：**只在主线程读写**（UIWindow/UIViewController 都是
-/// UIKit 对象）。入口自带线程守卫，不标 @MainActor——调用点 onMain 的闭包是
-/// nonisolated，标了反而编译不过；这里的"主线程纪律"由守卫兜底。
+/// UIKit 对象）。类型标 @MainActor，由编译器在调用点强制主 actor 隔离。
+@MainActor
 enum TiebaSystemUI {
   static func setBackgroundColor(_ color: UIColor?) {
-    guard Thread.isMainThread else {
-      DispatchQueue.main.async { setBackgroundColor(color) }
-      return
-    }
     guard let window = keyWindow() else { return }
     guard let color else {
       window.backgroundColor = nil
