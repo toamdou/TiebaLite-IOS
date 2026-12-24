@@ -57,6 +57,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     super.viewDidLoad()
     // 遮罩：rgba(0,0,0,0.35)，点遮罩不关闭（旧弹窗同样没有遮罩点击关闭）。
     view.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+    view.accessibilityViewIsModal = true
     setUpCard()
     reload()
     // Dynamic Type 换档：标签字体重排 + 按钮字体/排列（辅助功能字号下按钮改竖排）+ 内容重算。
@@ -73,6 +74,9 @@ final class TiebaUpdateDialogViewController: UIViewController {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     hasAppeared = true
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .screenChanged, argument: titleLabel)
+    }
   }
 
   override func viewWillAppear(_ animated: Bool) {
