@@ -351,6 +351,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
       return NSAttributedString(string: markdown, attributes: baseAttributes)
     }
     let output = NSMutableAttributedString()
+    var previousIntent: PresentationIntent?
     for run in parsed.runs {
       var font = baseFont
       if let inline = run.inlinePresentationIntent {
@@ -366,15 +367,18 @@ final class TiebaUpdateDialogViewController: UIViewController {
         }
       }
       var text = String(parsed[run.range].characters)
+      let intent = run.presentationIntent
+      let isListItem = intent?.components.contains(where: { component in
+        if case .listItem = component.kind { return true }
+        return false
+      }) ?? false
       // 列表项补回"· "前缀（UILabel 不渲染块级缩进；旧实现同样用"· "）。
-      if let intent = run.presentationIntent,
-        intent.components.contains(where: { component in
-          if case .listItem = component.kind { return true }
-          return false
-        })
-      {
+      // 同一项被行内样式（加粗/斜体/代码）切成多个 run 时共享同一个
+      // presentationIntent，只在首段补一次，避免 "· 粗体· 正文"。
+      if isListItem, intent != previousIntent {
         text = "· " + text
       }
+      previousIntent = intent
       var attributes = baseAttributes
       attributes[.font] = font
       output.append(NSAttributedString(string: text, attributes: attributes))

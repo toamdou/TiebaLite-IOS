@@ -819,7 +819,9 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// 帖子 id 校验（安全审计 S8）：纯数字、1...20 位（贴吧 tid 远小于 20 位）。
   /// 深链来自网页/快捷指令/其它 App，入参不可信，不能直接拼进路由字符串。
   private static func normalizedThreadId(_ value: String?) -> String? {
-    guard let value, (1...20).contains(value.count), value.allSatisfy({ $0.isNumber }) else {
+    guard let value, (1...20).contains(value.count),
+      value.allSatisfy({ $0.isASCII && $0.isNumber })
+    else {
       return nil
     }
     return value
