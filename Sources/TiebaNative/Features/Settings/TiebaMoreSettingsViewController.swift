@@ -53,18 +53,33 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     form.setValue(
       id: "cacheAutoCleanDays",
       value: TiebaPreferences.numberLiteral(
-        TiebaPreferences.number("cacheAutoCleanDays", default: 0)))
+        Self.allowedNumber(
+          "cacheAutoCleanDays", options: Self.autoCleanOptions, default: 0)))
     form.setValue(
       id: "cacheMaxSizeMb",
       value: TiebaPreferences.numberLiteral(
-        TiebaPreferences.number("cacheMaxSizeMb", default: 400)))
+        Self.allowedNumber(
+          "cacheMaxSizeMb", options: Self.maxSizeOptions, default: 400)))
+  }
+
+  /// 数值偏好白名单清洗：历史脏值/非选项值回退默认档，避免选择器显示不在选项内的数字。
+  private static func allowedNumber(
+    _ key: String, options: [(value: String, label: String)], default fallback: Double
+  ) -> Double {
+    let literal = TiebaPreferences.numberLiteral(TiebaPreferences.number(key, default: fallback))
+    guard options.contains(where: { $0.value == literal }), let value = Double(literal),
+      value.isFinite
+    else { return fallback }
+    return value
   }
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     let poll = TiebaPreferences.string(
       "notificationPollMinutes", allowed: Self.pollOptions.map(\.value), default: "30")
-    let autoClean = TiebaPreferences.number("cacheAutoCleanDays", default: 0)
-    let maxSize = TiebaPreferences.number("cacheMaxSizeMb", default: 400)
+    let autoClean = Self.allowedNumber(
+      "cacheAutoCleanDays", options: Self.autoCleanOptions, default: 0)
+    let maxSize = Self.allowedNumber(
+      "cacheMaxSizeMb", options: Self.maxSizeOptions, default: 400)
 
     return [
       TiebaFormSection(

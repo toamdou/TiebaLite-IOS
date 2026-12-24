@@ -101,13 +101,21 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     }
   }
 
+  private static func sanitizedCustomPrimary(_ raw: String) -> String {
+    let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard upper.count == 7, upper.hasPrefix("#"),
+      UInt32(upper.dropFirst(), radix: 16) != nil
+    else { return TiebaThemePalette.defaultCustomPrimary }
+    return upper
+  }
+
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     let lightTheme = TiebaPreferences.string(
       "lightTheme", allowed: Self.lightThemes.map(\.value), default: "default")
     let darkTheme = TiebaPreferences.string(
       "darkTheme", allowed: Self.darkThemes.map(\.value), default: "default")
-    let customPrimary = TiebaPreferences.string(
-      "customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary)
+    let customPrimary = Self.sanitizedCustomPrimary(
+      TiebaPreferences.string("customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary))
     let followSystem = TiebaPreferences.bool("followSystemDarkMode", default: true)
     let darkMode = TiebaPreferences.bool("darkMode", default: false)
     // 跟随系统时以宿主 trait 为准（旧实现已把应用内深浅下发到窗口）。
@@ -377,8 +385,9 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     if showsCustomPrimaryRow {
       form.setValue(
         id: "customPrimaryColor",
-        value: TiebaPreferences.string(
-          "customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary))
+        value: Self.sanitizedCustomPrimary(
+          TiebaPreferences.string(
+            "customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary)))
     }
     form.setValue(id: "followSystemDarkMode", value: followSystem ? "1" : "0")
     form.setValue(id: TiebaListAppearance.key, value: TiebaListAppearance.style().rawValue)
