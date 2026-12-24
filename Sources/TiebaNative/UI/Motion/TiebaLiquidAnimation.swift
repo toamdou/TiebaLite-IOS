@@ -3,8 +3,8 @@
 // 📚 分工：UI/Gestures/TiebaGlassTouchEffect 做的是**触摸形变 + 高光跟随**（重，给玻璃卡片）；
 //   本文件是它的"轻量版"：只动 `layer.transform`，任何 UIView（按钮 / 头像 / 标签 / 胶囊）都能用，
 //   按下去缩一点、松手弹回来。参数唯一真源在 TiebaMotionSpec：
-//     · 按下 liftOn  —— mass 1.36 / stiffness 568 / damping 39.7（ζ≈0.71：按得动、回弹轻）；
-//     · 松手 liftOff —— mass 2.0 / stiffness 460 / damping 21.8（ζ≈0.36，ω0 更大：弹回来更有"手筋感"）。
+//     · 按下 liftOn  —— mass 1.0 / stiffness 620 / damping 42（ζ≈0.84：干脆利落）；
+//     · 松手 liftOff —— mass 1.0 / stiffness 520 / damping 36（ζ≈0.79，~0.28s 干净收势）。
 //   两颗都是**真弹簧**（CASpringAnimation，duration = 自己的 settlingDuration），不是固定时长缓动。
 //
 // 硬约束（M-A 铁律）：只走合成层（transform），不碰约束、不逐帧 draw、不加 mask。

@@ -23,7 +23,13 @@ enum TiebaReduceMotion {
     /// 当前是否开启「减弱动态效果」。
     ///
     /// 读的是 UIAccessibility（随设置实时变化，不需要缓存/监听）：每次调用开销是读一个进程内状态位，可忽略。
-    static var isEnabled: Bool { UIAccessibility.isReduceMotionEnabled }
+    /// nonisolated：nonisolated 的动画入口（TiebaEntrance.play / TiebaSystemUI 等）
+    /// 也要走同一口径，不再直接读 UIAccessibility。UIAccessibility 状态位本身是
+    /// @MainActor：所有调用方都在主线程，用 assumeIsolated 显式声明该前提
+    /// （若真被后台线程误用应当 crash，而不是静默读到错值）。
+    nonisolated static var isEnabled: Bool {
+        MainActor.assumeIsolated { UIAccessibility.isReduceMotionEnabled }
+    }
 
     /// 降级淡入淡出时长：0.15s（= TiebaAnimationDuration.fastFade 那一档）。
     /// 为什么不是 0？0 会让内容"瞬移出现"，人眼仍然会感知到闪烁；0.15s 是"看得见过渡、但没有任何运动"的甜点。
@@ -31,7 +37,7 @@ enum TiebaReduceMotion {
 
     /// 装饰性动效是否允许播放（RM 开启时 false）。
     /// 与 TiebaDecorationAnimationGate（滚动性能闸门）是**两件事**：那个管"滚动太快"，这个管"用户不要动"。
-    static var allowsDecorations: Bool { !isEnabled }
+    nonisolated static var allowsDecorations: Bool { !isEnabled }
 
     /// 纯淡入淡出：把任意闭包（应当只改 alpha / 颜色这类无位移属性）用 0.15s easeInOut 播完。
     /// RM 关闭时同样是 0.15s —— 需要"没有位移的过渡"时本来就应该用它，而不是硬凑一个弹簧。
@@ -44,8 +50,4 @@ enum TiebaReduceMotion {
             completion: completion
         )
     }
-
-    /// 显式的 RM 分支：只在**必须知道当前模式**的少数场景用（例如符号动效要不要加 effect）。
-    /// 其余场景请优先用 TiebaMotionSpec 的封装，让兜底只发生在一个地方。
-    static func choose<T>(reduced: T, full: T) -> T { isEnabled ? reduced : full }
 }
