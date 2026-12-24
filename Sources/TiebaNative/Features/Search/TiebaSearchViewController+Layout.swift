@@ -65,7 +65,11 @@ extension TiebaSearchViewController {
         guard let self, order != option.value else { return }
         order = option.value
         rebuildSortMenu()
-        if !keyword.isEmpty { runSearch(reset: true) }
+        if !keyword.isEmpty {
+          // 改排序 = 同词重搜：保留旧结果 + 轻量加载指示，同时取消旧搜索/预取任务。
+          cancelActiveSearch()
+          runSearch(reset: true)
+        }
       }
     }
     sortItem.menu = UIMenu(title: "排序", children: actions)
@@ -88,9 +92,12 @@ extension TiebaSearchViewController {
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
+    inlineLoadingIndicator.color = TiebaChromeTheme.current.tint
     refreshSuggestionDisplay()
     if hasSearched, !list.isHidden {
-      publish(fresh: true)
+      // 主题只换色：同页键重推（fresh: false）保留滚动位与页缓存。
+      publish(fresh: false)
     }
     syncBarItems()
   }
@@ -129,5 +136,15 @@ extension TiebaSearchViewController {
     currentState = nil
     stateView.isHidden = true
     list.isHidden = false
+  }
+
+  /// 顶部轻量加载指示：刷新/改排序且旧结果仍可见时用，不遮内容也不切骨架。
+  func showInlineLoading() {
+    inlineLoadingIndicator.isHidden = false
+    inlineLoadingIndicator.startAnimating()
+  }
+
+  func hideInlineLoading() {
+    inlineLoadingIndicator.stopAnimating()
   }
 }

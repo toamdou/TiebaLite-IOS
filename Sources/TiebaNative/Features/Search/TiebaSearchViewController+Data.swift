@@ -10,8 +10,34 @@ extension TiebaSearchViewController {
   // MARK: - 历史
 
   func refreshHistory() {
-    history = TiebaSearchHistory.load(forumId: nil, limit: 20)
+    // 历史读走 TiebaSQLite IO 队列上的 loadAsync；回来只更新内存副本与建议区。
+    historyTask?.cancel()
+    historySeq += 1
+    let seq = historySeq
+    historyTask = Task { @MainActor [weak self] in
+      let items = await TiebaSearchHistory.loadAsync(forumId: nil, limit: 20)
+      guard let self, !Task.isCancelled, seq == self.historySeq else { return }
+      self.applyHistory(items)
+    }
+  }
+
+  private func applyHistory(_ items: [TiebaSearchHistory.Item]) {
+    history = items
+    // 历史变了：折叠形缓存整体作废旧项。
+    historyFoldedCache.removeAll(keepingCapacity: true)
     refreshSuggestionDisplay()
+  }
+
+  /// 历史关键词折叠形：按关键词缓存，只在前缀原样/小写都未命中时才计算。
+  private func foldedKeyword(_ keyword: String) -> String {
+    if let cached = historyFoldedCache[keyword] { return cached }
+    let folded = TiebaTransliteration.searchFolded(keyword)
+    historyFoldedCache[keyword] = folded
+    return folded
+  }
+
+  private static func hasNonASCII(_ text: String) -> Bool {
+    text.unicodeScalars.contains { $0.value > 0x7F }
   }
 
   /// 建议区 = 服务端联想词在前，本地历史前缀匹配补位（去重，最多 8 条）。
@@ -19,14 +45,27 @@ extension TiebaSearchViewController {
     let text = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return [] }
     // 服务端联想词直接采信（它们就是为这个词生成的，未必前缀命中）；历史只补前缀命中。
-    // 前缀比对除了原样，再比一遍**折叠形**（小写 + 去重音 + 西里尔/希腊/汉字转拉丁）：
-    // 俄语吧名「Москва」敲 moskva 能命中，反过来敲「МОСКВА」也能被 mosk 命中。
-    // 只放宽本地历史，不动发给服务端的查询词——服务端按原词检索，客户端改不了它的规则。
-    let foldedQuery = TiebaTransliteration.searchFolded(text)
-    let localMatches = history.map(\.keyword).filter { keyword in
-      if keyword.hasPrefix(text) { return true }
-      guard !foldedQuery.isEmpty else { return false }
-      return TiebaTransliteration.searchFolded(keyword).hasPrefix(foldedQuery)
+    // 前缀比对先走原样/小写（零 ICU）；只有原样前缀未命中且涉及非 ASCII（跨文字/重音）
+    // 时才做折叠形转写，并用每项缓存避免每次输入重复跑 ICU。
+    let queryLower = text.lowercased()
+    let queryNeedsFold = Self.hasNonASCII(text)
+    var foldedQuery: String?
+    var localMatches: [String] = []
+    for item in history {
+      let keyword = item.keyword
+      guard !keyword.isEmpty else { continue }
+      if keyword.hasPrefix(text) || keyword.lowercased().hasPrefix(queryLower) {
+        localMatches.append(keyword)
+        continue
+      }
+      guard queryNeedsFold || Self.hasNonASCII(keyword) else { continue }
+      if foldedQuery == nil {
+        foldedQuery = TiebaTransliteration.searchFolded(text)
+      }
+      guard let foldedQuery, !foldedQuery.isEmpty else { continue }
+      if foldedKeyword(keyword).hasPrefix(foldedQuery) {
+        localMatches.append(keyword)
+      }
     }
     var seen: Set<String> = []
     var out: [String] = []
@@ -68,14 +107,26 @@ extension TiebaSearchViewController {
   }
 
   func deleteHistory(_ text: String) {
-    history = TiebaSearchHistory.remove(keyword: text, forumId: nil, limit: 20)
-    refreshHistory()
+    historyTask?.cancel()
+    historySeq += 1
+    let seq = historySeq
+    historyTask = Task { @MainActor [weak self] in
+      let items = await TiebaSearchHistory.removeAsync(keyword: text, forumId: nil, limit: 20)
+      guard let self, !Task.isCancelled, seq == self.historySeq else { return }
+      self.applyHistory(items)
+    }
   }
 
   func clearHistory() {
     TiebaSceneHaptics.fire("destructive")
-    TiebaSearchHistory.clear(forumId: nil)
-    refreshHistory()
+    historyTask?.cancel()
+    historySeq += 1
+    let seq = historySeq
+    historyTask = Task { @MainActor [weak self] in
+      await TiebaSearchHistory.clearAsync(forumId: nil)
+      guard let self, !Task.isCancelled, seq == self.historySeq else { return }
+      self.applyHistory([])
+    }
   }
 
   // MARK: - 搜索
@@ -85,6 +136,8 @@ extension TiebaSearchViewController {
   func handleScopeChange(_ index: Int) {
     guard let next = Tab(rawValue: index), next != activeTab else { return }
     TiebaSceneHaptics.fire("segment")
+    // 切 tab 取消旧 tab 的在途搜索/预取，旧关键词网络工作到此为止。
+    cancelActiveSearch()
     activeTab = next
     updateChrome()
     guard hasSearched, !keyword.isEmpty else { return }
@@ -95,6 +148,21 @@ extension TiebaSearchViewController {
     }
   }
 
+  /// 取消当前搜索与预取（切 tab / 改排序 / 离屏 / 离开页面）。
+  func cancelActiveSearch() {
+    searchTask?.cancel()
+    searchTask = nil
+    prefetchTask?.cancel()
+    prefetchTask = nil
+    prefetchSeq += 1
+    prefetchingPage = 0
+    requestSeq += 1
+    isLoading = false
+    isUserRefresh = false
+    list.endRefreshing()
+    hideInlineLoading()
+  }
+
   /// 切回已搜 tab：立即上该 tab 自己的桶（空桶 = 空态，有行 = 列表）。
   private func showCurrentTabContent() {
     if currentCount == 0 {
@@ -103,8 +171,9 @@ extension TiebaSearchViewController {
     }
     list.footerState = activeTab == .thread && hasMore ? .more : .none
     // 行测量 + 设页完成后才显示（reveal）：否则上一 tab 的旧结果会多停一帧。
+    // 切到缓存 tab 属于换内容：回到顶部，不能沿用上一 tab 的滚动偏移。
     stateView.isHidden = true
-    publish(fresh: true, reveal: true)
+    publish(fresh: true, reveal: true, resetOffset: true)
   }
 
   func commit(_ text: String) {
@@ -113,11 +182,17 @@ extension TiebaSearchViewController {
     searchBar.text = trimmed
     searchBar.resignFirstResponder()
     suggestTask?.cancel()
+    suggestTask = nil
     remoteSuggestions = []
     suggestions = []
-    // 历史写盘（3 条写 + 重读）不在主线程同步跑；回来后只更内存副本。
-    Task { @MainActor in
-      history = await TiebaSearchHistory.append(keyword: trimmed, forumId: nil, limit: 20)
+    // 历史写盘（3 条写 + 重读）走 append 异步事务；回来后只更内存副本。
+    historyTask?.cancel()
+    historySeq += 1
+    let historyRequestSeq = historySeq
+    historyTask = Task { @MainActor [weak self] in
+      let items = await TiebaSearchHistory.append(keyword: trimmed, forumId: nil, limit: 20)
+      guard let self, !Task.isCancelled, historyRequestSeq == self.historySeq else { return }
+      self.applyHistory(items)
     }
     if trimmed == keyword, hasSearched {
       updateChrome()
@@ -125,7 +200,8 @@ extension TiebaSearchViewController {
     }
     keyword = trimmed
     hasSearched = true
-    // 新关键词：三桶全清 + 已搜集合只剩当前 tab（与旧实现"换词即重置"同）。
+    // 换词：取消旧搜索/预取，三桶全清 + 已搜集合只剩当前 tab（与旧实现"换词即重置"同）。
+    cancelActiveSearch()
     threadHits = []
     forumHits = []
     userHits = []
@@ -158,7 +234,7 @@ extension TiebaSearchViewController {
     }
   }
 
-  private func cancelUIDMatch() {
+  func cancelUIDMatch() {
     uidMatchTask?.cancel()
     uidMatchTask = nil
     uidMatch = nil
@@ -211,7 +287,7 @@ extension TiebaSearchViewController {
       paddingH: 14,
       paddingV: 14,
       gap: 12,
-      radius: 20,
+      radius: Double(TiebaDesignSystem.Radius.card),
       borderWidth: 0.5,
       avatarSize: 44,
       subtitleMarginTop: 2,
@@ -232,36 +308,65 @@ extension TiebaSearchViewController {
     guard !keyword.isEmpty else { return }
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
+    // 新请求取消旧搜索/预取；旧回包按 requestSeq 丢弃。
+    searchTask?.cancel()
+    searchTask = nil
+    prefetchTask?.cancel()
+    prefetchTask = nil
+    prefetchSeq += 1
+    prefetchingPage = 0
     if reset {
       page = 1
       prefetched = nil
-      prefetchingPage = 0
     }
     requestSeq += 1
     let seq = requestSeq
     let target = activeTab
+    let keywordSnapshot = keyword
+    let orderSnapshot = order
+    // 只有「当前 tab 已搜过且屏上确实有内容」才保留旧结果走轻量加载；
+    // 首次搜/未搜 tab/uid 命中切 tab 仍清桶进骨架，避免把上一 tab 的旧行当成本 tab 内容。
+    let hadResults = searchedTabs.contains(target) && currentCount > 0 && currentState == nil
     isLoading = true
     if reset {
-      // 只清当前桶：切 tab / 换排序重搜时其它桶的已有结果保留（与旧实现同）。
-      switch target {
-      case .thread: threadHits = []
-      case .forum: forumHits = []
-      case .user: userHits = []
+      if hadResults {
+        // 刷新/改排序且屏上已有结果：保留旧内容，只亮顶部轻量加载指示。
+        hideInlineLoading()
+        showInlineLoading()
+      } else {
+        // 首次加载/换词/未搜 tab：只清当前桶并显示骨架。
+        switch target {
+        case .thread: threadHits = []
+        case .forum: forumHits = []
+        case .user: userHits = []
+        }
+        expandedIds = []
+        publish(fresh: true)
+        showState(.loading)
+        hideInlineLoading()
       }
-      expandedIds = []
-      publish(fresh: true)
-      // 桶已清空 → 立即加载态（不再沿用上一 tab 留在屏上的列表页）。
-      showState(.loading)
+    } else {
+      hideInlineLoading()
     }
-    Task { @MainActor in
+    searchTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
-        if seq == requestSeq { isLoading = false }
+        if seq == self.requestSeq {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+          self.hideInlineLoading()
+          self.searchTask = nil
+          self.syncBarItems()
+        }
       }
       do {
         switch target {
         case .thread:
-          let result = try await TiebaSearchAPI.threads(keyword: keyword, page: requestPage, order: order)
-          guard seq == requestSeq else { return }
+          let result = try await TiebaSearchAPI.threads(
+            keyword: keywordSnapshot, page: requestPage, order: orderSnapshot
+          )
+          guard !Task.isCancelled, seq == self.requestSeq else { return }
           if reset {
             threadHits = dedupedThreads(visibleThreadHits(result.hits), excluding: [])
           } else {
@@ -277,15 +382,15 @@ extension TiebaSearchViewController {
         // 一起抹掉——切回贴 tab 后页脚变 .none、loadMore 直接被拒（走查 D10-2）。
         // 两桶的页脚本来就由 target == .thread 判定压成 .none，不需要它参与。
         case .forum:
-          let hits = try await TiebaSearchAPI.forums(keyword: keyword)
-          guard seq == requestSeq else { return }
+          let hits = try await TiebaSearchAPI.forums(keyword: keywordSnapshot)
+          guard !Task.isCancelled, seq == requestSeq else { return }
           forumHits = dedupedForums(hits)
         case .user:
-          let hits = try await TiebaSearchAPI.users(keyword: keyword)
-          guard seq == requestSeq else { return }
+          let hits = try await TiebaSearchAPI.users(keyword: keywordSnapshot)
+          guard !Task.isCancelled, seq == requestSeq else { return }
           var users = dedupedUsers(hits)
           // F-F：uid 精确命中优先占位（同 uid 的模糊结果去掉，避免一行重复两次）。
-          if let match = uidMatch, uidMatchKeyword == keyword {
+          if let match = uidMatch, uidMatchKeyword == keywordSnapshot {
             users.removeAll { $0.uid == match.tiebaUid }
           }
           userHits = users
@@ -299,23 +404,34 @@ extension TiebaSearchViewController {
           } else {
             list.footerState = target == .thread && hasMore ? .more : .none
             // 设页完成后再显示：新页落位前不露出上一 tab 的旧结果。
-            publish(fresh: true, reveal: true)
+            // 新词/换 tab/状态→列表回到顶部；仅已有结果上的刷新/排序保留滚动位。
+            publish(
+              fresh: true,
+              reveal: true,
+              resetOffset: reset && !hadResults
+            )
           }
           if reset, isUserRefresh { TiebaSceneHaptics.fire("toggle") }
         }
       } catch {
-        guard seq == requestSeq else { return }
-        if target == activeTab, currentCount == 0 {
-          showState(.error(message: error.localizedDescription))
+        guard !Task.isCancelled, seq == requestSeq else { return }
+        let message = TiebaErrorCopy.message(for: error)
+        if target == activeTab, !hadResults, currentCount == 0 {
+          showState(.error(message: message, image: "exclamationmark.triangle"))
         } else if target == activeTab {
-          // 已有结果时静默失败：底部 loadMore 态要复位，否则 spinner 卡住。
+          // 已有结果时保留旧内容：恢复页脚并弹行内错误药丸（可下拉重试）。
           list.footerState = target == .thread && hasMore ? .more : .none
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error, in: view)
+          if !hadResults, currentCount > 0 {
+            // 首次加载失败但本地 uid 命中行仍在：撤掉骨架并露出该行（状态→列表回顶）。
+            publish(fresh: true, reveal: true, resetOffset: true)
+          }
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error,
+            in: view
+          )
         }
       }
-      isUserRefresh = false
-      list.endRefreshing()
-      syncBarItems()
     }
   }
 
@@ -365,19 +481,30 @@ extension TiebaSearchViewController {
       return
     }
     guard prefetchingPage != next else { return }
+    prefetchTask?.cancel()
+    prefetchSeq += 1
+    let pseq = prefetchSeq
     prefetchingPage = next
     let word = keyword
     let sortOrder = order
-    Task { @MainActor in
+    let expectedRequestSeq = requestSeq
+    prefetchTask = Task { @MainActor [weak self] in
       defer {
-        if prefetchingPage == next { prefetchingPage = 0 }
+        if let self, pseq == self.prefetchSeq {
+          self.prefetchTask = nil
+          if self.prefetchingPage == next { self.prefetchingPage = 0 }
+        }
       }
       guard let result = try? await TiebaSearchAPI.threads(
         keyword: word, page: next, order: sortOrder
       ) else { return }
+      guard let self, !Task.isCancelled else { return }
       // 响应回来时用户可能已经改词/改排序/翻页：只在"游标没动"时才收下。
-      guard word == keyword, sortOrder == order, page + 1 == next, !isLoading else { return }
-      prefetched = PrefetchedPage(
+      guard word == self.keyword, sortOrder == self.order,
+        self.page + 1 == next, !self.isLoading,
+        expectedRequestSeq == self.requestSeq
+      else { return }
+      self.prefetched = PrefetchedPage(
         keyword: word, order: sortOrder, page: next,
         hits: result.hits, hasMore: result.hasMore
       )
@@ -428,10 +555,30 @@ extension TiebaSearchViewController {
 
   /// 造行 + 发布交给驱动：页键换代、宽度闸门、序号守卫、后台整页测量、换页全在驱动里，
   /// 本页只提供行源与"新页落地后要不要露出列表"。
-  func publish(fresh: Bool, reveal: Bool = false) {
+  /// - Parameter resetOffset: reveal 前把列表滚回顶部（新词/换 tab/状态→列表）；
+  ///   为 false 且 reveal 时保留当前偏移（已有结果上的刷新/排序/追加）。
+  func publish(fresh: Bool, reveal: Bool = false, resetOffset: Bool = false) {
+    let preservedOffset: CGFloat? = (reveal && !resetOffset)
+      ? list.collectionView.contentOffset.y
+      : nil
     var onLanded: (@MainActor () -> Void)?
     if reveal {
-      onLanded = { [weak self] in self?.showList() }
+      onLanded = { [weak self] in
+        guard let self else { return }
+        if resetOffset {
+          self.list.scrollToTop(animated: false)
+        }
+        self.showList()
+        if let preservedOffset {
+          self.list.collectionView.layoutIfNeeded()
+          self.list.withoutScrollCallbacks {
+            self.list.collectionView.setContentOffset(
+              CGPoint(x: 0, y: preservedOffset),
+              animated: false
+            )
+          }
+        }
+      }
     }
     driver.publishTypedRows(
       fresh: fresh,

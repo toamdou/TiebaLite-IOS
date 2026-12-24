@@ -21,11 +21,16 @@ extension TiebaSearchViewController {
       loadMore()
     case .visibleRangeChange(let start, let end, let count):
       if activeTab == .thread {
-        // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
-        let ids = (start..<min(end, threadHits.count)).map { threadHits[$0].id }
-        TiebaThreadWarmup.schedule(ids)
+        // 可见区间 end 含端点（ListKit 文档约定）：转半开区间要 +1。
+        let lower = max(start, 0)
+        let upper = min(end + 1, threadHits.count)
+        if lower < upper {
+          // 滚动停稳后预热可见的前两条帖子（issue #16 第 4 点：进帖更快）。
+          let ids = (lower..<upper).map { threadHits[$0].id }
+          TiebaThreadWarmup.schedule(ids)
+        }
         // 距页尾 ≤4 行时预取下一页，用户滚到底时直接发布（issue #16 第 4 点）。
-        prefetchNextPageIfNeeded(visibleEnd: end, total: count)
+        prefetchNextPageIfNeeded(visibleEnd: end + 1, total: count)
       }
     case .refreshRequested:
       isUserRefresh = true
@@ -55,7 +60,8 @@ extension TiebaSearchViewController {
       case "showMore":
         guard !thread.id.isEmpty, expandedIds.insert(thread.id).inserted else { return }
         TiebaSceneHaptics.fire("toggle")
-        publish(fresh: true)
+        // 展开长文是同一结果集内的内容更新：同页键重推，不换页、不丢滚动位。
+        publish(fresh: false)
       case "quote":
         if let quoteId = thread.item.originThread?.threadId, !quoteId.isEmpty {
           TiebaSceneHaptics.fire("press")
@@ -157,7 +163,12 @@ extension TiebaSearchViewController {
         }
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error, in: view)
+        let message = TiebaErrorCopy.message(for: error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+          style: .error,
+          in: view
+        )
       }
     }
   }
@@ -175,30 +186,48 @@ extension TiebaSearchViewController {
   }
 
   private func toggleLike(_ hit: TiebaSearchAPI.ThreadHit, index: Int) {
-    guard !hit.id.isEmpty else { return }
+    let id = hit.id
+    guard !id.isEmpty else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let latest = likeMirror[hit.id] ?? hit.item.hasAgree
+    let latest = likeMirror[id] ?? hit.item.hasAgree
     let next = !latest
-    likeMirror[hit.id] = next
+    likeMirror[id] = next
+    let generation = (likeGeneration[id] ?? 0) + 1
+    likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
-    Task { @MainActor in
+    let previous = likeTasks[id]
+    likeTasks[id] = Task { @MainActor [weak self] in
+      // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
+      if let previous { await previous.value }
+      guard let self, self.likeGeneration[id] == generation else { return }
+      defer {
+        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
+      }
       do {
-        try await TiebaThreadActionAPI.setAgree(threadId: hit.id, postId: hit.id, agree: next)
+        try await TiebaThreadActionAPI.setAgree(threadId: id, postId: id, agree: next)
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success, in: view)
+        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success, in: self.view)
       } catch {
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           return
         }
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
-        likeMirror[hit.id] = latest
-        applyLike(index, latest)
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error, in: view)
+        self.likeMirror[id] = latest
+        if let current = self.threadHits.firstIndex(where: { $0.id == id }) {
+          self.applyLike(current, latest)
+        }
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error),
+          style: .error,
+          in: self.view
+        )
       }
     }
   }
@@ -272,7 +301,10 @@ extension TiebaSearchViewController: UISearchBarDelegate {
       return
     }
     searchBar.text = ""
+    cancelActiveSearch()
+    cancelUIDMatch()
     suggestTask?.cancel()
+    suggestTask = nil
     remoteSuggestions = []
     refreshHistory()
     updateChrome()

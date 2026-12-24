@@ -55,11 +55,31 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   var forumHits: [TiebaSearchAPI.ForumHit] = []
   var userHits: [TiebaSearchAPI.UserHit] = []
   var history: [TiebaSearchHistory.Item] = []
+  /// 历史关键词的折叠形缓存（小写/去音标/转写）：随 history 变化整体失效，
+  /// 输入防抖期间不重复跑 ICU 转写。
+  var historyFoldedCache: [String: String] = [:]
   var expandedIds: Set<String> = []
   var likeMirror: [String: Bool] = [:]
+  var likeGeneration: [String: Int] = [:]
+  var likeTasks: [String: Task<Void, Never>] = [:]
   var keyword = ""
   /// 深链带进来的初始关键词（只消费一次，见 viewDidAppear）。
   private var initialKeyword: String
+  var inlineLoadingIndicator = UIActivityIndicatorView(style: .medium)
+  /// iOS 26+ 系统搜索栏的「贴/吧/人」分段条悬浮在安全区之外（容器高 0），
+  /// 会盖住内容区首行。这里量出它的实际底部超出安全区的高度，给列表/历史加
+  /// 顶部内白（内容可继续从玻璃下方滚过，但静止时首行完整露出）。
+  private var scopeBarOverlap: CGFloat = 0
+  private var inlineTopConstraint: NSLayoutConstraint?
+  private var stateTopConstraint: NSLayoutConstraint?
+  /// 当前搜索请求：新搜索/切 tab/改排序/离屏/deinit 时取消，旧关键词网络工作立即停止。
+  var searchTask: Task<Void, Never>?
+  /// 下一页预取任务：同上取消。
+  var prefetchTask: Task<Void, Never>?
+  var prefetchSeq = 0
+  /// 历史异步读写任务（loadAsync/removeAsync/clearAsync/append）。
+  var historyTask: Task<Void, Never>?
+  var historySeq = 0
 
   init(initialKeyword: String = "") {
     self.initialKeyword = initialKeyword
@@ -103,9 +123,11 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     historyView.onToggleExpand = { [weak self] in
       guard let self else { return }
       historyViewExpanded.toggle()
-      refreshHistory()
+      // 只切展开态，不必重读历史（避免取消在途 append/remove 的内存落地）。
+      refreshSuggestionDisplay()
     }
     stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
     stateView.onButtonPress = { [weak self] _ in self?.runSearch(reset: true) }
     // 搜索骨架：贴 tab = thread、吧/人 tab = row（旧实现同款：6 行）
     stateView.skeletonVariant = .thread
@@ -119,6 +141,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       view.addSubview(subview)
     }
     // 内容区顶边 = 安全区顶（原生搜索栏已占导航栏，不再有分段/排序两行 76pt 死带）。
+    let stateTop = stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor)
+    stateTopConstraint = stateTop
     NSLayoutConstraint.activate([
       historyView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       historyView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -130,13 +154,33 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateTop,
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     list.isHidden = true
     stateView.isHidden = true
+    inlineLoadingIndicator.hidesWhenStopped = true
+    inlineLoadingIndicator.isUserInteractionEnabled = false
+    inlineLoadingIndicator.color = TiebaChromeTheme.current.tint
+    inlineLoadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(inlineLoadingIndicator)
+    let inlineTop = inlineLoadingIndicator.topAnchor.constraint(
+      equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+    inlineTopConstraint = inlineTop
+    NSLayoutConstraint.activate([
+      inlineLoadingIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      inlineTop,
+    ])
     refreshHistory()
     updateChrome()
+  }
+
+  isolated deinit {
+    searchTask?.cancel()
+    prefetchTask?.cancel()
+    suggestTask?.cancel()
+    uidMatchTask?.cancel()
+    historyTask?.cancel()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -174,6 +218,13 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     uninstallSearchBar()
+    // 离屏/返回：停止旧关键词搜索、预取、联想与历史读，避免后台白耗流量。
+    cancelActiveSearch()
+    suggestTask?.cancel()
+    suggestTask = nil
+    cancelUIDMatch()
+    historyTask?.cancel()
+    historyTask = nil
   }
 
   override func viewDidLayoutSubviews() {
@@ -190,6 +241,43 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       pendingWidth = width
     }
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    updateScopeBarOverlapIfNeeded()
+  }
+
+  /// 量系统 scope 分段的实际位置：只有真正悬浮到安全区下方（超出 safeArea.top）
+  /// 才计入内白；普通系统版本 scope 在导航栏内时量得 0，不影响既有布局。
+  private func measuredScopeBarOverlap() -> CGFloat {
+    guard let window = view.window else { return 0 }
+    let safeTop = view.safeAreaInsets.top
+    let contentBottom = view.bounds.maxY
+    var maxOverlap: CGFloat = 0
+    func walk(_ candidate: UIView) {
+      if let segmented = candidate as? UISegmentedControl,
+        !segmented.isHidden, segmented.alpha > 0.01, segmented.window != nil,
+        !segmented.isDescendant(of: view)
+      {
+        let frame = segmented.convert(segmented.bounds, to: view)
+        if frame.width > 1, frame.height > 1, frame.minY >= safeTop - 1,
+          frame.minY < contentBottom
+        {
+          maxOverlap = max(maxOverlap, frame.maxY - safeTop)
+        }
+      }
+      for sub in candidate.subviews { walk(sub) }
+    }
+    walk(window)
+    return min(max(maxOverlap, 0), 120)
+  }
+
+  private func updateScopeBarOverlapIfNeeded() {
+    let overlap = measuredScopeBarOverlap()
+    guard abs(overlap - scopeBarOverlap) > 0.5 else { return }
+    scopeBarOverlap = overlap
+    let extra = overlap > 0 ? overlap + 8 : 0
+    list.contentInsetTop = extra
+    historyView.contentInsetTop = overlap > 0 ? overlap + 4 : 0
+    inlineTopConstraint?.constant = extra > 0 ? extra : 8
+    stateTopConstraint?.constant = overlap
   }
 
   var historyViewExpanded = false
