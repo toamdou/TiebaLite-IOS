@@ -174,6 +174,23 @@ extension TiebaSearchViewController {
     hideInlineLoading()
   }
 
+  /// 清空搜索框 / 取消搜索后回到初始态：历史区恢复，旧关键词的结果不再作为当前结果露出。
+  /// 调用方先取消在途搜索/联想/uid 命中任务。
+  func resetForClearedQuery() {
+    hasSearched = false
+    keyword = ""
+    searchedTabs.removeAll()
+    hasMore = false
+    page = 1
+    expandedIds.removeAll()
+    currentState = nil
+    threadHits = []
+    forumHits = []
+    userHits = []
+    prefetched = nil
+    list.footerState = .none
+  }
+
   /// 切回已搜 tab：立即上该 tab 自己的桶（空桶 = 空态，有行 = 列表）。
   private func showCurrentTabContent() {
     if currentCount == 0 {
@@ -212,12 +229,13 @@ extension TiebaSearchViewController {
     }
     keyword = trimmed
     hasSearched = true
-    // 换词：取消旧搜索/预取，三桶全清 + 已搜集合只剩当前 tab（与旧实现"换词即重置"同）。
+    // 换词：取消旧搜索/预取，三桶全清 + 已搜集合清空（只在请求成功后记录已搜 tab，
+    // 否则搜索中途切走再切回会被误当已出结果而显示假空态）。
     cancelActiveSearch()
     threadHits = []
     forumHits = []
     userHits = []
-    searchedTabs = [activeTab]
+    searchedTabs.removeAll()
     expandedIds = []
     // F-F：纯数字（≤20 位）= 可能是贴吧号，与普通搜索**并行**按 uid 查人。
     cancelUIDMatch()

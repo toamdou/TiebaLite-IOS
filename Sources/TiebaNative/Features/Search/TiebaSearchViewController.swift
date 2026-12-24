@@ -228,6 +228,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     installSearchBar()
+    // 离屏会取消未落地的历史任务（如搜索后立刻进帖）：回来重读库里的最新历史。
+    if historyTask == nil { refreshHistory() }
   }
 
   override func viewWillDisappear(_ animated: Bool) {

@@ -268,6 +268,13 @@ extension TiebaSearchViewController {
 
 extension TiebaSearchViewController: UISearchBarDelegate {
   func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+    // 清空输入 = 回到历史态：撤掉旧关键词结果/排序入口，避免空搜索框下仍显示旧结果。
+    let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty, hasSearched || !keyword.isEmpty {
+      cancelActiveSearch()
+      cancelUIDMatch()
+      resetForClearedQuery()
+    }
     // 编辑态决定历史/建议区可见性（聚焦显示建议，收起键盘回结果）。
     updateChrome()
     scheduleSuggestions(for: searchText)
@@ -305,6 +312,7 @@ extension TiebaSearchViewController: UISearchBarDelegate {
     searchBar.text = ""
     cancelActiveSearch()
     cancelUIDMatch()
+    resetForClearedQuery()
     suggestTask?.cancel()
     suggestTask = nil
     remoteSuggestions = []
