@@ -225,8 +225,11 @@ extension TiebaKvStore {
   /// 先 await 本方法，主线程只等一次异步跳转。库不可用时同样只是一次失败返回
   /// （不设永久失败状态，后续调用照旧按 [B9] 重试）。
   ///
-  /// [B5] 开库后如果调起了旧 MMKV 后台导入，这里再 await 导入落库：预热是异步的，
-  /// 等它不阻塞任何同步调用（原来每个写操作都要在锁里同步等）。
+  /// [B5] 开库后如果调起了旧 MMKV 后台导入，这里不再 await 整份导入落库：
+  /// 预热只需要「连接已打开、kv 表可用」，全量解码/压缩/upsert 在后台任务里
+  /// 继续跑（导入窗口内的写由 legacyImportOverrides 保护）；导入完成会广播
+  /// legacyImportDidFinishNotification 让偏好/页面刷新，避免启动被旧数据导入
+  /// 时长拖住。需要等待导入落库的调用方仍可显式 await waitForLegacyImportIfNeeded()。
   static func prewarm() async {
     let store = shared
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -239,7 +242,6 @@ extension TiebaKvStore {
         continuation.resume()
       }
     }
-    await waitForLegacyImportIfNeeded()
   }
 
   /// 写路径的公共前置：打开库（首次打开会调度旧 MMKV 后台导入）并返回句柄。

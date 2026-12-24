@@ -9,19 +9,11 @@ import Foundation
 public extension Character {
     var isSimpleEmoji: Bool {
         guard let firstScalar = unicodeScalars.first else { return false }
-        if #available(iOS 10.2, macOS 10.12.2, *) {
-            return (firstScalar.properties.isEmoji && firstScalar.value > 0x238C) || firstScalar.isEmoji
-        } else {
-            return firstScalar.isEmoji
-        }
+        return (firstScalar.properties.isEmoji && firstScalar.value > 0x238C) || firstScalar.isEmoji
     }
 
     var isCombinedIntoEmoji: Bool {
-        if #available(iOS 10.2, macOS 10.12.2, *) {
-            return self.unicodeScalars.count > 1 && self.unicodeScalars.first?.properties.isEmoji ?? false
-        } else {
-            return self.unicodeScalars.count > 1 && self.unicodeScalars.first?.isEmoji ?? false
-        }
+        return self.unicodeScalars.count > 1 && self.unicodeScalars.first?.properties.isEmoji ?? false
     }
 
     var isEmoji: Bool {
@@ -41,36 +33,7 @@ public extension UnicodeScalar {
         }
     }
     
-    var maybeEmoji: Bool {
-        switch self.value {
-            case 0x2A, 0x23, 0x30...0x39, 0xA9, 0xAE:
-                return true
-            case 0x2600...0x26FF, 0x2700...0x27BF, 0x1F100...0x1F1FF:
-                return true
-            case 0x203C, 0x2049, 0x2122, 0x2194...0x2199, 0x21A9, 0x21AA, 0x2139, 0x2328, 0x231A, 0x231B, 0x24C2, 0x25AA, 0x25AB, 0x25B6, 0x25FB...0x25FE, 0x25C0, 0x2934, 0x2935, 0x2B05...0x2B07, 0x2B1B...0x2B1E, 0x2B50, 0x2B55, 0x3030, 0x3297, 0x3299:
-                return true
-            default:
-                return false
-        }
-    }
-    
-    // [移植] Swift 6：非隔离可变全局（static var）非法；这两个值本就是常量（全仓无任何赋值点），
-    //        故改为 `static let`——取值/语义不变，且 UnicodeScalar 是 Sendable。
-    static let VariationSelector = UnicodeScalar(0xFE0F)!
 }
-
-
-private let allowedEmojiLikeSymbols: Set<String> = [
-    "\u{2640}",
-    "\u{2640}\u{FE0E}",
-    "\u{2640}\u{FE0F}",
-    "\u{2642}",
-    "\u{2642}\u{FE0E}",
-    "\u{2642}\u{FE0F}",
-    "\u{26A7}",
-    "\u{26A7}\u{FE0E}",
-    "\u{26A7}\u{FE0F}"
-]
 
 public extension String {
     var isSingleEmoji: Bool {
@@ -79,16 +42,6 @@ public extension String {
     
     var containsEmoji: Bool {
         return self.contains { $0.isEmoji }
-    }
-    
-    var emojis: [String] {
-        var emojis: [String] = []
-        self.enumerateSubstrings(in: self.startIndex ..< self.endIndex, options: .byComposedCharacterSequences) { substring, _, _, _ in
-            if let substring = substring, substring.isSingleEmoji {
-                emojis.append(substring)
-            }
-        }
-        return emojis
     }
     
     var strippedEmoji: String {

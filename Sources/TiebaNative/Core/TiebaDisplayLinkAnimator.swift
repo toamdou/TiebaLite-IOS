@@ -95,7 +95,11 @@ private let isIpad: Bool = {
         }
         
         public func invalidate() {
+            guard self.isValid else { return }
             self.isValid = false
+            // 驱动可能在暂停/停止状态（此时没有 displayLink 事件来回收请求项）：
+            // 主动请求一次 update，把失效项从 requests 里剪掉，避免闭包/上下文常驻。
+            self.driver.requestUpdate()
         }
     }
     
@@ -185,7 +189,25 @@ private let isIpad: Bool = {
         }
     }
     
+    /// 原地压缩 requests 数组：丢弃 link 已释放或已 invalidate 的请求（保持原有顺序）。
+    /// 不分配新数组，避免在动画注册/失效路径上制造额外堆分配。
+    private func pruneInvalidRequests() {
+        var writeIndex = 0
+        for readIndex in 0..<self.requests.count {
+            let request = self.requests[readIndex]
+            guard let link = request.link, link.isValid else { continue }
+            if writeIndex != readIndex {
+                self.requests[writeIndex] = request
+            }
+            writeIndex += 1
+        }
+        if writeIndex < self.requests.count {
+            self.requests.removeSubrange(writeIndex..<self.requests.count)
+        }
+    }
+
     private func update() {
+        self.pruneInvalidRequests()
         var hasActiveItems = false
         var maxFramesPerSecond: FramesPerSecond = .fps(30)
         for request in self.requests {
@@ -193,7 +215,7 @@ private let isIpad: Bool = {
                 if link.framesPerSecond > maxFramesPerSecond {
                     maxFramesPerSecond = link.framesPerSecond
                 }
-                    hasActiveItems = true
+                hasActiveItems = true
             }
         }
         
@@ -206,37 +228,35 @@ private let isIpad: Bool = {
                 self.displayLink = displayLink
                 displayLink.add(to: .main, forMode: .common)
             }
-            if #available(iOS 15.0, *) {
-                let maxFps = Float(Self.activeScreenMaximumFramesPerSecond())
-                if maxFps > 61.0 {
-                    var frameRateRange: CAFrameRateRange
-                    switch maxFramesPerSecond {
-                    case let .fps(fps):
-                        if fps > 60 {
-                            frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
-                        } else {
-                            frameRateRange = .default
-                        }
-                    case .max:
+            let maxFps = Float(Self.activeScreenMaximumFramesPerSecond())
+            if maxFps > 61.0 {
+                var frameRateRange: CAFrameRateRange
+                switch maxFramesPerSecond {
+                case let .fps(fps):
+                    if fps > 60 {
                         frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
+                    } else {
+                        frameRateRange = .default
                     }
-                    
-                    if isIpad {
-                        frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
-                    }
-                    
-                    // 08-07 全仓清扫：低电量时整条共享链路统一降到 30FPS 上限。
-                    // 这里只压 `maximum`（不抬 `minimum`）——请求本身就低于 30 的链路
-                    // （.fps(20) 之类）不该被强行拉高；30 只是天花板。
-                    // 本驱动是**唯一**的显示链路（TiebaStatusNode 已并入），所以这一处
-                    // 覆盖全仓所有逐帧动画，不需要每个调用点各写一遍。
-                    if ProcessInfo.processInfo.isLowPowerModeEnabled {
-                        frameRateRange = CAFrameRateRange(minimum: 1.0, maximum: 30.0, preferred: 30.0)
-                    }
-                    
-                    if displayLink.preferredFrameRateRange != frameRateRange {
-                        displayLink.preferredFrameRateRange = frameRateRange
-                    }
+                case .max:
+                    frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
+                }
+                
+                if isIpad {
+                    frameRateRange = CAFrameRateRange(minimum: 30.0, maximum: 120.0, preferred: 120.0)
+                }
+                
+                // 08-07 全仓清扫：低电量时整条共享链路统一降到 30FPS 上限。
+                // 这里只压 `maximum`（不抬 `minimum`）——请求本身就低于 30 的链路
+                // （.fps(20) 之类）不该被强行拉高；30 只是天花板。
+                // 本驱动是**唯一**的显示链路（TiebaStatusNode 已并入），所以这一处
+                // 覆盖全仓所有逐帧动画，不需要每个调用点各写一遍。
+                if ProcessInfo.processInfo.isLowPowerModeEnabled {
+                    frameRateRange = CAFrameRateRange(minimum: 1.0, maximum: 30.0, preferred: 30.0)
+                }
+                
+                if displayLink.preferredFrameRateRange != frameRateRange {
+                    displayLink.preferredFrameRateRange = frameRateRange
                 }
             }
             displayLink.isPaused = false
@@ -317,6 +337,7 @@ private let isIpad: Bool = {
     }
     
     public func add(framesPerSecond: FramesPerSecond = .fps(60), _ update: @escaping (CGFloat) -> Void) -> Link {
+        self.pruneInvalidRequests()
         let link = LinkImpl(driver: self, framesPerSecond: framesPerSecond, update: update)
         self.requests.append(RequestContext(link: link, framesPerSecond: framesPerSecond))
         

@@ -96,32 +96,18 @@ nonisolated enum TiebaListAppearance {
 
   /// 页面底色：扁平亮色 = systemBackground = **纯白**（用户明确"不要深灰"）；
   /// 深色/纯黑档由系统语义色与主题自动跟随，不在这里另开一套颜色。
-  static var pageBackground: UIColor { isFlat ? .systemBackground : .systemGroupedBackground }
+  /// 主题显式给了自定义底色（暗夜蓝 / 暗夜灰等）时改用主题底色，避免列表与
+  /// 窗口/导航壳之间露出系统灰边；默认主题两档继续走系统语义底。
+  static var pageBackground: UIColor {
+    let theme = TiebaChromeTheme.current
+    return isFlat ? theme.pageBackground : theme.groupedBackground
+  }
 
   /// 行间发际线：只有扁平档画（卡片档的行靠卡片间距分隔）。
   static var drawsRowHairline: Bool { isFlat }
 
   /// 行卡面底色：扁平档不画独立卡面 ⇒ 用页面底色；卡片档 = 主题给的卡色。
   static func rowSurface(card: UIColor) -> UIColor { isFlat ? pageBackground : card }
-
-  /// 行卡面描边宽：扁平档不描边（没有卡面就没有轮廓）。
-  static func rowBorderWidth(scale: CGFloat) -> CGFloat { isFlat ? 0 : 1 / max(scale, 1) }
-
-  /// 楼中楼预览框底色：比页面底再深一档的填充（亮色 #F2F2F7；暗色用白色 7% 叠加，
-  /// AMOLED 纯黑底上落成 #121212 一档，仍读得成"一块框"）。两档外观同色：框是
-  /// 内嵌分区，不随卡片/扁平改变语义。
-  static var subPostBoxBackground: UIColor {
-    UIColor { trait in
-      trait.userInterfaceStyle == .dark
-        ? UIColor(white: 1, alpha: 0.07)
-        : UIColor(red: 242 / 255, green: 242 / 255, blue: 247 / 255, alpha: 1)
-    }
-  }
-
-  /// 行卡面描边色：扁平档无描边 ⇒ nil；卡片档用系统分隔线色（发丝级轮廓），
-  /// **不再返回卡面自身色**（旧实现返回 `card` ⇒ 描边与卡面同色，等于没画，
-  /// 又占掉 1px 绘制成本）。
-  static func rowBorderColor(card: UIColor) -> UIColor? { isFlat ? nil : .separator }
 
   /// 通用卡面圆角：扁平档一律 0，卡片档 = 全局卡片圆角（`Radius.card`，16）。
   /// 传入的 `card` 只在调用方明确要覆盖默认卡片半径时使用；卡内元素用

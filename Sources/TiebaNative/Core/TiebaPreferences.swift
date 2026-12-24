@@ -2,7 +2,6 @@ import UIKit
 import os
 
 enum TiebaPreferences {
-  private static let storagePrefix = "tiebalite_preferences"
   private static let log = Logger(subsystem: "com.tiebalite.app", category: "preferences")
 
   // MARK: - 读（缺失/坏值 → fallback，与旧实现的坏值清洗逻辑同语义）
@@ -42,10 +41,9 @@ enum TiebaPreferences {
     write(key) { try TiebaPreferenceSnapshot.write(key, number: value) }
   }
 
-  /// 恢复默认：逐键 + 旧整份 JSON 同在前缀下，一次清掉。
+  /// 恢复默认：逐键 + 旧整份 JSON 同在前缀下，一次清掉（排队中的偏好写先刷完）。
   static func resetAll() throws {
-    try TiebaKvStore.shared.clear(prefix: storagePrefix, preserveKeys: [])
-    TiebaPreferenceSnapshot.invalidateCache()
+    try TiebaPreferenceSnapshot.resetAllStorage()
   }
 
   /// 数字偏好的**显示值**（picker 行 value，把偏好填回表单）：旧实现的 JSON 序列化

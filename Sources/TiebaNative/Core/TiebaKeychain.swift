@@ -99,29 +99,36 @@ enum TiebaKeychain {
   }
 
   /// 写一个键（upsert）。失败抛错——写丢的是登录凭据，不能假装成功。
+  /// 先 update 再按需 add：已存在条目只需一次 Keychain IPC（原 add→duplicate→update 两次）。
   static func set(key: String, value: String) throws {
     let trimmed = key.trimmingCharacters(in: .whitespaces)
     guard !trimmed.isEmpty else { throw TiebaKeychainError.invalidKey }
     let valueData = Data(value.utf8)
     let query = baseQuery(service: noAuthService, key: key)
-    var addQuery = query
-    addQuery[kSecValueData as String] = valueData
+    let attributes: [String: Any] = [kSecValueData as String: valueData]
     // 可访问性档位（本仓唯一使用、也是旧实现唯一写入的一档）直接内联 SDK 常量：
     // 它是只读的 C 全局 let，在 nonisolated 上下文读取是安全的；反过来存成
     // static let 会因为 CFString 非 Sendable 报错——所以这里既不需要
     // nonisolated(unsafe)，也不需要多一个存储属性。
-    addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    func update() -> OSStatus {
+      SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    }
+    func add() -> OSStatus {
+      var addQuery = query
+      addQuery[kSecValueData as String] = valueData
+      addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+      return SecItemAdd(addQuery as CFDictionary, nil)
+    }
 
-    let status = SecItemAdd(addQuery as CFDictionary, nil)
-    switch status {
-    case errSecSuccess:
-      break
-    case errSecDuplicateItem:
-      let updateStatus = SecItemUpdate(query as CFDictionary, [kSecValueData as String: valueData] as CFDictionary)
-      guard updateStatus == errSecSuccess else {
-        throw TiebaKeychainError.writeFailed(updateStatus)
+    var status = update()
+    if status == errSecItemNotFound {
+      status = add()
+      // 并发写者刚插入同一条目：再 update 一次即可（保持成功语义）。
+      if status == errSecDuplicateItem {
+        status = update()
       }
-    default:
+    }
+    guard status == errSecSuccess else {
       throw TiebaKeychainError.writeFailed(status)
     }
     cache.withLock { state in

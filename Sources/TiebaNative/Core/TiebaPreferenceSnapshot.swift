@@ -18,11 +18,21 @@
 // 读不到（键不存在/解析失败）→ nil / 调用方默认值：与旧实现的
 // 坏值清洗逻辑同语义（坏值回滚默认，不猜、不抛）。
 import Foundation
+import os
 
 enum TiebaPreferenceSnapshot {
   /// 旧实现偏好存储的持久化键（逐键存储 = 该键 + ":" + 偏好名）。
   private static let storageKey = "tiebalite_preferences"
   private static let keyPrefix = "tiebalite_preferences:"
+  private static let storagePrefix = "tiebalite_preferences"
+  private static let log = Logger(subsystem: "com.tiebalite.app", category: "preferences")
+
+  /// 偏好 KV 持久化串行队列：主线程写偏好只同步更新 L1 缓存/刷新快照/广播，
+  /// SQLite 写挪到后台队列（按调用顺序串行），避免撞 SQLite 写锁时卡主线程。
+  private static let writeQueue = DispatchQueue(
+    label: "com.tiebalite.preference-writes",
+    qos: .utility
+  )
 
   // MARK: - 进程内读缓存
   //
@@ -37,8 +47,28 @@ enum TiebaPreferenceSnapshot {
 
   /// 清空读缓存（KV 层全清/偏好前缀清空后必须调用，否则旧值在进程内复活）。
   static func invalidateCache() {
+    // 先把已排队但尚未落盘的偏好写刷完，避免清缓存后读到旧 KV 值（或在 reset
+    // 之后被迟到的旧写盖回）。调用点都是显式重置/迁移收尾，等待很短。
+    writeQueue.sync {}
     cacheLock.withLock { cache.removeAll() }
     // 读缓存清了，字号与外观档快照也必须重解析（否则"恢复默认"后停在旧档）。
+    TiebaTypography.reload()
+    TiebaListAppearance.reload()
+  }
+
+  /// 恢复默认偏好：清 KV 前缀与清读缓存必须在同一条持久化队列上串行，保证
+  /// 之前排队的偏好写先落盘、之后的写排在本清空之后。
+  static func resetAllStorage() throws {
+    var failure: Error?
+    writeQueue.sync {
+      do {
+        try TiebaKvStore.shared.clear(prefix: storagePrefix, preserveKeys: [])
+      } catch {
+        failure = error
+      }
+    }
+    if let failure { throw failure }
+    cacheLock.withLock { cache.removeAll() }
     TiebaTypography.reload()
     TiebaListAppearance.reload()
   }
@@ -118,17 +148,27 @@ enum TiebaPreferenceSnapshot {
     try store(key, JSONEncoder().encode(value))
   }
 
-  /// 落盘 + 广播：键布局 `tiebalite_preferences:<key>`，值 = JSON 字面量字节。
+  /// 落盘 + 广播：L1 缓存/派生快照/广播同步完成，KV 落盘排到后台串行队列。
+  /// 键布局 `tiebalite_preferences:<key>`，值 = JSON 字面量字节。
   private static func store(_ key: String, _ encoded: Data) throws {
     // JSONEncoder 输出恒为 UTF-8：String(decoding:) 不产生第二错误分支。
     let value = String(decoding: encoded, as: UTF8.self)
-    try TiebaKvStore.shared.set(key: keyPrefix + key, value: value)
     cacheLock.withLock { cache[key] = value }
     // 字号 / 外观档键：**先**刷新快照（世代 +1）再广播。顺序不能反——广播是同步的，
     // 订阅者在回调里读 TiebaTypography / TiebaListAppearance 时必须已经拿到新值与新
     // 世代（见两处文件头）。顺序与字号同款。
     if TiebaTypography.isTypographyKey(key) { TiebaTypography.reload() }
     if TiebaListAppearance.isAppearanceKey(key) { TiebaListAppearance.reload() }
+    let kvKey = keyPrefix + key
+    writeQueue.async {
+      do {
+        try TiebaKvStore.shared.set(key: kvKey, value: value)
+      } catch {
+        log.error(
+          "preference write failed \(key, privacy: .public): \(String(describing: error), privacy: .public)"
+        )
+      }
+    }
     // 唯一写入点即广播点：在屏页面订阅后立刻刷新（不再等"下次出现时现读"）。
     TiebaPreferenceChange.post(key)
   }

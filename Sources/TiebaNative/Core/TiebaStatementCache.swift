@@ -291,9 +291,4 @@ extension TiebaSQLiteCore {
   static func prepareCached(_ db: OpaquePointer, _ sql: String) -> TiebaCachedStatement? {
     TiebaStatementCaches.prepare(db, sql)
   }
-
-  /// 语句缓存命中统计（全部连接：主库 / 页面缓存 / KV）。
-  static func statementCacheStatistics() -> [String: TiebaStatementCacheStats] {
-    TiebaStatementCaches.statistics()
-  }
 }

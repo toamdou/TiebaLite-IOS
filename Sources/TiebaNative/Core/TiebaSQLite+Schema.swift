@@ -91,6 +91,10 @@ enum TiebaDatabaseSchema {
     }
     guard shouldStart else { return }
     Task.detached(priority: .utility) {
+      // 与 KV 连接打开串行：先让 KV 预热（建库/建表/WAL/旧 MMKV 导入调度）走完
+      // 同一个后台队列，再开迁移连接；避免两处同时 open 同一文件并在主线程同步
+      // KV 点查时撞上迁移的 DDL/备份导致 busy_timeout 等待。
+      await TiebaKvStore.prewarm()
       let path = mainDatabasePath
       // 重试上限仍是 3 次；间隔指数退避（250ms 起、翻倍、封顶 8s）并加 ±20% 抖动。
       // 抖动不是装饰：KV 连接与这条迁移连接打的是同一个库文件，固定间隔会让

@@ -239,7 +239,7 @@ enum TiebaSession {
     }
     try await syncCookies(account)
     try persist(account)
-    saveSnapshot(account)
+    await saveSnapshot(account)
     saveProfileCache(account)
     // 换号清关注吧缓存（内存 + 磁盘，缓存不分账号，不清会短时串号）。
     TiebaFollowedForums.invalidate()
@@ -561,10 +561,11 @@ enum TiebaSession {
     }
   }
 
-  private static func saveSnapshot(_ account: TiebaAccount) {
+  private static func saveSnapshot(_ account: TiebaAccount) async {
     let snapshot = TiebaBackgroundSnapshot.shared
     // 冷启动未 load 时先取回持久化的 clientId（旧实现后台快照的载荷同键）。
-    if snapshot.bduss.isEmpty { snapshot.load() }
+    // 装载在后台任务里做，避免登录路径在主线程做 Keychain IPC/解压。
+    if snapshot.bduss.isEmpty { await snapshot.loadIfNeededAsync() }
     // [B6] 一次锁内整体替换 + 整份落盘：原实现逐字段赋值（每个 setter 各拿一次锁），
     // 并发读方（BGTask / 请求参数组装）可能看到「新 BDUSS + 旧 uid」的半新半旧快照。
     snapshot.applySession(

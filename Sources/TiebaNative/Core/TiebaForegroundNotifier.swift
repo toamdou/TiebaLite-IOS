@@ -13,11 +13,17 @@ import os
 final class TiebaForegroundNotifier {
   static let shared = TiebaForegroundNotifier()
   private static let log = Logger(subsystem: "com.tiebalite.app", category: "notifier")
+  /// 前台消息轮询最小间隔：回前台/切 tab 频繁触发时最多每 2 分钟打一次 /c/s/msg。
+  private static let minimumPollInterval: TimeInterval = 120
+  /// 失败后的短冷却，防止首次失败时连续前台回调重复打网络。
+  private static let failureRetryCooldown: TimeInterval = 30
 
   private var started = false
   private var polling = false
   /// 上次轮询所属 uid：登出后 TiebaSession 已清空快照，只有这里还知道该清谁的基线。
   private var lastKnownUid = ""
+  private var lastSuccessfulSyncAt: TimeInterval = 0
+  private var lastAttemptAt: TimeInterval = 0
   private var sessionObserver: NSObjectProtocol?
 
   private init() {}
@@ -31,12 +37,15 @@ final class TiebaForegroundNotifier {
       MainActor.assumeIsolated { self?.syncBackgroundRegistration() }
     }
     if UIApplication.shared.applicationState == .active {
-      poll()
+      // 冷启动首次立即拉一次；随后的 sceneDidBecomeActive 会被 started/在飞/
+      // 时间窗节流挡住，不会双发。
+      poll(force: true)
     }
   }
 
   /// sceneDidBecomeActive 转发（AppDelegate → TiebaAppBootstrap）。start() 尚未
-  /// 跑完时交给 start() 的 active 分支补首次轮询，避免冷启动双发。
+  /// 跑完时交给 start() 的 active 分支补首次轮询，避免冷启动双发；热启动回前台
+  /// 按「距上次成功同步 ≥2 分钟」节流。
   func handleDidBecomeActive() {
     guard started else { return }
     poll()
@@ -51,6 +60,8 @@ final class TiebaForegroundNotifier {
         TiebaBackgroundSync.shared.clearNotificationCounts(uid: lastKnownUid)
         lastKnownUid = ""
       }
+      lastSuccessfulSyncAt = 0
+      lastAttemptAt = 0
       TiebaAppHooks.setTabBadge(index: TiebaTabIndex.notifications, text: "")
       Task { await TiebaNotificationCenter.shared.setBadge(0) }
       return
@@ -59,7 +70,7 @@ final class TiebaForegroundNotifier {
       let status = await TiebaNotificationCenter.shared.permissionStatus()
       guard Self.allowsDelivery(status) else { return }
       try? TiebaBackgroundSync.shared.registerNotificationPoll(minutes: Self.preferredBackgroundMinutes)
-      self.poll()
+      self.poll(force: true)
     }
   }
 
@@ -75,11 +86,33 @@ final class TiebaForegroundNotifier {
     return raw == 60 || raw == 120 ? raw : 30
   }
 
-  private func poll() {
+  private func poll(force: Bool = false) {
     guard !polling, UIApplication.shared.applicationState == .active else { return }
+    let snapshot = TiebaBackgroundSnapshot.shared
+    let uid = snapshot.uid
+    if uid != lastKnownUid {
+      // 账号切换/登出：旧账号的成功时间不能节流新账号的首次同步。
+      lastKnownUid = uid
+      lastSuccessfulSyncAt = 0
+      lastAttemptAt = 0
+    }
+    guard !snapshot.bduss.isEmpty else {
+      if !snapshot.hasAttemptedLoad { snapshot.requestLoad() }
+      refreshTabBadge()
+      return
+    }
+    let now = ProcessInfo.processInfo.systemUptime
+    if !force {
+      if lastSuccessfulSyncAt > 0, now - lastSuccessfulSyncAt < Self.minimumPollInterval {
+        refreshTabBadge()
+        return
+      }
+      if lastAttemptAt > 0, now - lastAttemptAt < Self.failureRetryCooldown {
+        return
+      }
+    }
     polling = true
-    let uid = TiebaBackgroundSnapshot.shared.uid
-    if !uid.isEmpty { lastKnownUid = uid }
+    lastAttemptAt = now
     Task { @MainActor in
       defer { self.polling = false }
       do {
@@ -88,6 +121,7 @@ final class TiebaForegroundNotifier {
         Self.log.error("foreground poll failed: \(String(describing: error), privacy: .public)")
         return
       }
+      self.lastSuccessfulSyncAt = ProcessInfo.processInfo.systemUptime
       self.refreshTabBadge()
     }
   }

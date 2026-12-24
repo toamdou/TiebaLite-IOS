@@ -45,7 +45,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     return "\(autoSignSummaryPrefixKey).\(uid)"
   }
 
-  func registerNotificationPoll(minutes: Double) throws {
+  func registerNotificationPoll(minutes: Double, backoff: TimeInterval = 0) throws {
     // BGTaskScheduler 仅真机可用：模拟器上访问即抛 "not available on this
     // platform"（每次启动红屏，2026-09-09 模拟器实测）。模拟器静默跳过——
     // 后台调度本就是真机能力，注册语义保持成功。
@@ -54,7 +54,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     #endif
     defaults.set(minutes, forKey: intervalKey)
     let request = BGAppRefreshTaskRequest(identifier: Self.notificationTaskIdentifier)
-    request.earliestBeginDate = Date(timeIntervalSinceNow: minutes * 60)
+    request.earliestBeginDate = Date(timeIntervalSinceNow: minutes * 60 + max(0, backoff))
     // 如实上抛 + 日志化：系统只允许 ~10 个挂起 BGTask，超出时 submit 抛错，
     // 旧实现吞掉错误后调用方无声无息（后台提醒悄悄失效）。
     // ⚠️ 保留 submit(_:)：async 替代 submitTaskRequest(_:) 是 iOS 27+（BGTaskScheduler.h:142-146），
@@ -67,7 +67,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     }
   }
 
-  func registerAutoSign(hour: Int, minute: Int) throws {
+  func registerAutoSign(hour: Int, minute: Int, backoff: TimeInterval = 0) throws {
     // 模拟器守卫：同 registerNotificationPoll（BGTaskScheduler 真机专属）。
     #if targetEnvironment(simulator)
     return
@@ -76,6 +76,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     let request = BGProcessingTaskRequest(identifier: Self.autoSignTaskIdentifier)
     request.requiresNetworkConnectivity = true
     request.earliestBeginDate = nextAutoSignDate(hour: hour, minute: minute)
+      .addingTimeInterval(max(0, backoff))
     // submit(_:) 同上：async 形 iOS 27+，26.0 部署底线只能用同步形（见 registerNotificationPoll）。
     do {
       try BGTaskScheduler.shared.submit(request)
@@ -127,27 +128,32 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     let completion = TaskCompletionFlag()
     let work = WorkTaskHolder()
     task.expirationHandler = {
-      // 到期不只是上报完成：还要取消在飞工作。改前只标记完成，URLSession 请求
-      // 仍会跑到自身超时（15s/25s）才结束——系统已判该任务结束，这段时间的
-      // 联网与解码是纯粹的浪费（射频/CPU/发热）。
+      // 到期不只是上报完成：还要取消在飞工作并按指数退避重排下一次。改前只取消
+      // 在飞请求，不重排会导致后续后台同步静默停摆（旧实现同样吞掉过期路径）。
       work.cancel()
+      self.reschedule(forIdentifier: taskHandle.identifier, backoff: true)
       self.finish(taskHandle, completion: completion, success: false)
     }
     // ⚠️ 闭包内必须显式 self.（2026-09-12 补）：work.run 的闭包是
     // @escaping @Sendable，Swift 要求显式捕获语义；漏写会编译失败。
     work.run {
       do {
-        TiebaBackgroundSnapshot.shared.load()
+        await TiebaBackgroundSnapshot.shared.loadIfNeededAsync()
         if taskHandle.identifier == Self.notificationTaskIdentifier {
           try await self.performNotificationSync()
         } else if taskHandle.identifier == Self.autoSignTaskIdentifier {
           try await self.performAutoSign()
         }
-        self.reschedule(forIdentifier: taskHandle.identifier)
+        if Task.isCancelled { return }
+        self.reschedule(forIdentifier: taskHandle.identifier, backoff: false)
         self.finish(taskHandle, completion: completion, success: true)
       } catch {
+        if Task.isCancelled {
+          // 到期处理器已负责退避重排与上报完成；这里不再覆盖它的调度。
+          return
+        }
         Self.log.error("background task \(taskHandle.identifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-        self.reschedule(forIdentifier: taskHandle.identifier)
+        self.reschedule(forIdentifier: taskHandle.identifier, backoff: false)
         self.finish(taskHandle, completion: completion, success: false)
       }
     }
@@ -155,11 +161,36 @@ final class TiebaBackgroundSync: @unchecked Sendable {
 
   /// 按 identifier 重排下一次调度。BGTask 本体不进 @Sendable 工作体
   ///（见 BackgroundTaskHandle）：identifier 是它唯一被读的属性。
-  private func reschedule(forIdentifier identifier: String) {
+  private func reschedule(forIdentifier identifier: String, backoff: Bool) {
+    let delay = backoff ? nextExpirationBackoff(forIdentifier: identifier) : 0
+    if !backoff { resetExpirationBackoff(forIdentifier: identifier) }
     if identifier == Self.notificationTaskIdentifier {
-      rescheduleNotificationPoll()
+      rescheduleNotificationPoll(backoff: delay)
     } else if identifier == Self.autoSignTaskIdentifier {
-      rescheduleAutoSign()
+      rescheduleAutoSign(backoff: delay)
+    }
+  }
+
+  /// 到期退避：5 分钟起指数翻倍，封顶 4 小时；成功后清零。
+  private static let baseExpirationBackoff: TimeInterval = 5 * 60
+  private static let maxExpirationBackoff: TimeInterval = 4 * 60 * 60
+
+  private func expirationBackoffStepKey(_ identifier: String) -> String {
+    "tiebalite.native.expiration_backoff_step.\(identifier)"
+  }
+
+  private func nextExpirationBackoff(forIdentifier identifier: String) -> TimeInterval {
+    let key = expirationBackoffStepKey(identifier)
+    let step = min(max(defaults.integer(forKey: key), 0) + 1, 8)
+    defaults.set(step, forKey: key)
+    let delay = Self.baseExpirationBackoff * pow(2, Double(step - 1))
+    return min(delay, Self.maxExpirationBackoff)
+  }
+
+  private func resetExpirationBackoff(forIdentifier identifier: String) {
+    let key = expirationBackoffStepKey(identifier)
+    if defaults.object(forKey: key) != nil {
+      defaults.removeObject(forKey: key)
     }
   }
 
@@ -243,23 +274,23 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     }
   }
 
-  private func rescheduleNotificationPoll() {
+  private func rescheduleNotificationPoll(backoff: TimeInterval = 0) {
     let minutes = defaults.double(forKey: intervalKey)
     guard minutes > 0 else { return }
     do {
-      try registerNotificationPoll(minutes: minutes)
+      try registerNotificationPoll(minutes: minutes, backoff: backoff)
     } catch {
       // 吞掉会让"后台提醒失效"无声无息（旧实现吞错后的教训，见注册路径注释）。
       Self.log.error("reschedule notification poll failed: \(error.localizedDescription, privacy: .public)")
     }
   }
 
-  private func rescheduleAutoSign() {
+  private func rescheduleAutoSign(backoff: TimeInterval = 0) {
     guard let raw = defaults.string(forKey: autoSignTimeKey) else { return }
     let parts = raw.split(separator: ":").compactMap { Int($0) }
     guard parts.count == 2 else { return }
     do {
-      try registerAutoSign(hour: parts[0], minute: parts[1])
+      try registerAutoSign(hour: parts[0], minute: parts[1], backoff: backoff)
     } catch {
       Self.log.error("reschedule auto sign failed: \(error.localizedDescription, privacy: .public)")
     }

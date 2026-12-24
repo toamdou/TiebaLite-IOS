@@ -139,6 +139,12 @@ final class TiebaKvStore: @unchecked Sendable {
   /// （旧 MMKV 复活、或重跑孤儿登录态清理）。
   static let internalMarkerKeys: [String] = [legacyImportFlagKey, orphanPurgeFlagKey]
 
+  /// 旧 MMKV 后台导入完成通知（主队列投递）：启动早期读到默认偏好的页面/引导
+  /// 可据此重新应用偏好；导入失败/无旧文件时不发。
+  static let legacyImportDidFinishNotification = Notification.Name(
+    "TiebaKvStoreLegacyImportDidFinish"
+  )
+
   /// 关键事件日志（导入结果/降级警告；低频，不刷屏）。
   static let log = Logger(subsystem: "com.tiebalite.app", category: "kv")
 
@@ -174,14 +180,16 @@ final class TiebaKvStore: @unchecked Sendable {
   let statementCache = TiebaStatementCache(capacity: 12, label: "kv")
 
   /// L1 进程内读写穿透缓存（归 `lock` 保护）：避免热点键（偏好/会话/客户端标识/头像缓存）
-  /// 在主线程反复触发 SQLite 点查与 GZip 解压。上限 256 条，超限时整体重置防碎片；
-  /// 仅缓存明文解码后的值或确证缺失（.some(nil)），内存告警时清空。
+  /// 在主线程反复触发 SQLite 点查与 GZip 解压。上限 256 条，超限按写入顺序淘汰最旧条目
+  /// （原实现整表清空，容易让热点键周期性集体回暖）；仅缓存明文解码后的值或确证缺失
+  /// （.some(nil)），内存告警时清空。
   static let memoryCacheCapacity = 256
   var memoryCache: [String: String?] = [:]
+  var memoryCacheOrder: [String] = []
 
   /// 旧 MMKV 导入状态（见文件头）。idle → running → done / failed 单向流转；
   /// failed 本进程不重试（下次启动再来），但 lookup 会如实报 unavailable。
-  enum LegacyImportState {
+  enum LegacyImportState: Equatable {
     case idle
     case running
     case done
@@ -209,16 +217,45 @@ final class TiebaKvStore: @unchecked Sendable {
   /// 读不抛错是刻意的：kv 读遍布启动链路（clientId / uid / 账号列表 / 偏好），
   /// 一次磁盘级故障不该把无关流程一起打断；写路径才抛错（写失败必须被看见）。
   func get(key: String) -> String? {
-    lock.withLock {
+    enum Step {
+      case cached(String?)
+      case unavailable
+      case raw(RawKeyReadOutcome, LegacyImportState)
+    }
+    let step: Step = lock.withLock {
       if let cached = memoryCache[key] {
-        return cached
+        return .cached(cached)
       }
-      guard let db = openLocked() else { return nil }
-      let value = queryStringLocked(db, key: key)
-      if value != nil || legacyImportState == .done || legacyImportState == .idle {
-        cacheMemoryValueLocked(key: key, value: value)
-      }
+      guard let db = openLocked() else { return .unavailable }
+      return .raw(readRawKeyLocked(db, key: key), legacyImportState)
+    }
+    switch step {
+    case .cached(let value):
       return value
+    case .unavailable:
+      return nil
+    case .raw(let outcome, let stateAtRead):
+      // gzip/base64 解码在锁外做（大值解压不再阻塞全局 KV 锁）。
+      let value: String?
+      switch outcome {
+      case .missing:
+        value = nil
+      case .unreadable:
+        value = nil
+      case .raw(let raw):
+        value = Self.decodeValue(raw)
+      }
+      return lock.withLock {
+        // 解码期间并发写可能已把更新值放进 L1：以更新值为准，不用旧读结果倒退覆盖。
+        if let cached = memoryCache[key] { return cached }
+        // 解码期间旧 MMKV 导入可能刚好完成：状态变化时不缓存这次可能过期的 miss。
+        if legacyImportState == stateAtRead,
+          value != nil || stateAtRead == .done || stateAtRead == .idle
+        {
+          cacheMemoryValueLocked(key: key, value: value)
+        }
+        return value
+      }
     }
   }
 
@@ -226,13 +263,23 @@ final class TiebaKvStore: @unchecked Sendable {
   func clearMemoryCache() {
     lock.withLock {
       memoryCache.removeAll(keepingCapacity: true)
+      memoryCacheOrder.removeAll(keepingCapacity: true)
     }
   }
 
   func cacheMemoryValueLocked(key: String, value: String?) {
-    if memoryCache.count >= Self.memoryCacheCapacity, memoryCache[key] == nil {
-      memoryCache.removeAll(keepingCapacity: true)
+    if memoryCache.index(forKey: key) == nil, memoryCache.count >= Self.memoryCacheCapacity {
+      while memoryCache.count >= Self.memoryCacheCapacity,
+        let oldest = memoryCacheOrder.first
+      {
+        memoryCacheOrder.removeFirst()
+        memoryCache.removeValue(forKey: oldest)
+      }
     }
+    if let index = memoryCacheOrder.firstIndex(of: key) {
+      memoryCacheOrder.remove(at: index)
+    }
+    memoryCacheOrder.append(key)
     memoryCache[key] = value
   }
 
@@ -267,11 +314,13 @@ final class TiebaKvStore: @unchecked Sendable {
 
   /// 写一个键（upsert）。失败抛错。
   /// [B5] 导入窗口内写完即登记覆盖键（见 legacyImportOverrides），不再等导入。
+  /// 压缩/base64 在取全局锁前完成，避免大值编码期间阻塞所有 KV 读写。
   func set(key: String, value: String) throws {
+    let encoded = Self.encodeValue(value)
     lock.lock()
     defer { lock.unlock() }
     let db = try writableHandleLocked()
-    try upsertLocked(db, key: key, value: value)
+    try upsertEncodedLocked(db, key: key, encodedValue: encoded)
     cacheMemoryValueLocked(key: key, value: value)
     recordLegacyImportOverridesLocked([key])
   }
@@ -315,7 +364,8 @@ final class TiebaKvStore: @unchecked Sendable {
   /// prefix 不得含 GLOB 通配符（*?[，当前调用方都是固定 ASCII 前缀）。
   /// 库不可用/导入未完成 → 空数组。
   func scan(prefix: String) -> [(key: String, value: String)] {
-    lock.withLock {
+    // 只在锁内取原始文本；base64/gzip 解码在锁外做（大值解压不再阻塞全局 KV 锁）。
+    let rawRows: [(key: String, raw: String)] = lock.withLock {
       guard let db = openLocked() else { return [] }
       guard let statement = cachedStatementLocked(
         db,
@@ -323,17 +373,24 @@ final class TiebaKvStore: @unchecked Sendable {
       ) else { return [] }
       defer { Self.recycle(statement) }
       TiebaSQLiteCore.bind(statement, 1, prefix + "*")
-      var result: [(key: String, value: String)] = []
+      var result: [(key: String, raw: String)] = []
       while sqlite3_step(statement) == SQLITE_ROW {
-        // 解不开的行直接跳过（scan 的契约是"可用的键值对"）。
         if let key = TiebaSQLiteCore.columnString(statement, 0),
-          let raw = TiebaSQLiteCore.columnString(statement, 1),
-          let value = Self.decodeValue(raw)
+          let raw = TiebaSQLiteCore.columnString(statement, 1)
         {
-          result.append((key, value))
+          result.append((key, raw))
         }
       }
       return result
     }
+    var result: [(key: String, value: String)] = []
+    result.reserveCapacity(rawRows.count)
+    for row in rawRows {
+      // 解不开的行直接跳过（scan 的契约是"可用的键值对"）。
+      if let value = Self.decodeValue(row.raw) {
+        result.append((row.key, value))
+      }
+    }
+    return result
   }
 }

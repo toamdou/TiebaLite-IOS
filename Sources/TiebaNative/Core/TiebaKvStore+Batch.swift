@@ -10,24 +10,28 @@ extension TiebaKvStore {
   /// 批量写（沿用旧实现的语义：value == nil = 删除）。整批一个事务：
   /// 半途失败回滚整批，不会出现「前几条生效、后几条丢失」。
   func batchWrite(_ writes: [(key: String, value: String?)]) throws {
+    // 压缩/base64 在锁外预编码（值可能很大，绝不能占着全局 KV 锁做 gzip）。
+    let prepared: [(key: String, value: String?, encoded: String?)] = writes.map { write in
+      (write.key, write.value, write.value.map(Self.encodeValue))
+    }
     lock.lock()
     defer { lock.unlock() }
     let db = try writableHandleLocked()
     try inTransactionLocked(db) {
-      for write in writes {
-        if let value = write.value {
-          try self.upsertLocked(db, key: write.key, value: value)
+      for write in prepared {
+        if let encoded = write.encoded {
+          try self.upsertEncodedLocked(db, key: write.key, encodedValue: encoded)
         } else {
           try self.deleteLocked(db, key: write.key)
         }
       }
     }
     // 提交成功后同步更新 L1 内存缓存，保证后续读取立即可见且不回落旧值。
-    for write in writes {
+    for write in prepared {
       cacheMemoryValueLocked(key: write.key, value: write.value)
     }
     // [B5] 提交成功后才登记：整批回滚时这些键并没有被窗口内写过，导入照常。
-    recordLegacyImportOverridesLocked(writes.map(\.key))
+    recordLegacyImportOverridesLocked(prepared.map(\.key))
   }
 
   /// 清理。prefix == nil = 全清；否则只删该前缀的键。
@@ -73,8 +77,10 @@ extension TiebaKvStore {
     // 清理成功后同步失效 L1 缓存（前缀清按前缀删，全清直接清空）。
     if let prefix {
       memoryCache = memoryCache.filter { !$0.key.hasPrefix(prefix) }
+      memoryCacheOrder.removeAll { $0.hasPrefix(prefix) }
     } else {
       memoryCache.removeAll(keepingCapacity: true)
+      memoryCacheOrder.removeAll(keepingCapacity: true)
     }
     recordLegacyImportClearLocked(prefix: prefix)
     // “清除全部数据”还必须清掉同库里的派生缓存；否则页面缓存/吧头像表会在
@@ -197,6 +203,31 @@ extension TiebaKvStore {
     return nil
   }
 
+  /// 只取出原始存储文本（不解码 gzip/base64）：get 在锁外做解码，避免大值解压
+  /// 期间占着全局 KV 锁阻塞其它读写。
+  enum RawKeyReadOutcome {
+    case missing
+    case raw(String)
+    case unreadable(String)
+  }
+
+  func readRawKeyLocked(_ db: OpaquePointer, key: String) -> RawKeyReadOutcome {
+    guard let statement = cachedStatementLocked(db, sql: Self.selectKeySQL) else {
+      return .unreadable("prepare failed: \(TiebaSQLiteCore.errorMessage(db))")
+    }
+    defer { Self.recycle(statement) }
+    TiebaSQLiteCore.bind(statement, 1, key)
+    let step = sqlite3_step(statement)
+    if step == SQLITE_DONE { return .missing }
+    guard step == SQLITE_ROW else {
+      return .unreadable("step failed: \(TiebaSQLiteCore.errorMessage(db))")
+    }
+    guard let raw = TiebaSQLiteCore.columnString(statement, 0) else {
+      return .unreadable("value column is not text")
+    }
+    return .raw(raw)
+  }
+
   func keysLocked(
     _ db: OpaquePointer,
     sql: String,
@@ -213,12 +244,17 @@ extension TiebaKvStore {
   }
 
   func upsertLocked(_ db: OpaquePointer, key: String, value: String) throws {
+    try upsertEncodedLocked(db, key: key, encodedValue: Self.encodeValue(value))
+  }
+
+  /// 写入**已编码**值（调用方已在锁外完成 encodeValue）：导入/批量写/单键写的主路径。
+  func upsertEncodedLocked(_ db: OpaquePointer, key: String, encodedValue: String) throws {
     guard let statement = cachedStatementLocked(db, sql: Self.upsertKeySQL) else {
       throw TiebaKvError.statementFailed(TiebaSQLiteCore.errorMessage(db))
     }
     defer { Self.recycle(statement) }
     TiebaSQLiteCore.bind(statement, 1, key)
-    TiebaSQLiteCore.bind(statement, 2, Self.encodeValue(value))
+    TiebaSQLiteCore.bind(statement, 2, encodedValue)
     guard sqlite3_step(statement) == SQLITE_DONE else {
       throw TiebaKvError.statementFailed(TiebaSQLiteCore.errorMessage(db))
     }
@@ -275,6 +311,7 @@ extension TiebaKvStore {
     // uninstall 会 finalize 缓存里的全部语句并摘掉注册表映射；顺序不能反。
     TiebaStatementCaches.uninstall(for: db)
     memoryCache.removeAll(keepingCapacity: true)
+    memoryCacheOrder.removeAll(keepingCapacity: true)
     sqlite3_close_v2(db)
   }
 

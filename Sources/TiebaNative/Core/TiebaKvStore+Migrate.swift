@@ -32,15 +32,25 @@ extension TiebaKvStore {
     let metaFile = URL(fileURLWithPath: mainFile.path + ".crc")
     Task.detached(priority: .utility) { [weak self] in
       guard let self else { return }
-      // 解码（读盘 + CRC32）在锁外做；只有 upsert 事务持锁。
+      // 解码（读盘 + CRC32）与 gzip/base64 值预编码全部在锁外做；只有 upsert 事务持锁。
+      // 预编码避免在全局 KV 锁内做逐条压缩（导入大值时原实现会把同步调用卡住）。
       let entries = LegacyMmkvFile.decode(mainFile: mainFile, metaFile: metaFile)
+      let encodedEntries = entries.map {
+        entries -> [(key: String, value: String?)] in
+        entries.map { entry -> (key: String, value: String?) in
+          (key: entry.key, value: entry.value.map(TiebaKvStore.encodeValue))
+        }
+      }
       // 用 scoped 的 withLock 而不是 lock()/unlock()：Swift 6 里 NSLock.lock() 被
       // 标成 noasync，在 Task.detached 的异步上下文直接调会编译失败。
-      let waiters = self.lock.withLock {
-        self.finishLegacyImportLocked(entries: entries)
+      let result = self.lock.withLock {
+        self.finishLegacyImportLocked(entries: encodedEntries)
       }
       // [B5] 锁外 resume：续体恢复后可能立刻回调本类接口，而 NSLock 不可重入。
-      for waiter in waiters { waiter.resume() }
+      for waiter in result.waiters { waiter.resume() }
+      if result.didImport, let encodedEntries {
+        Self.notifyLegacyImportFinished(entryKeys: encodedEntries.map(\.key))
+      }
     }
   }
 
@@ -48,7 +58,8 @@ extension TiebaKvStore {
   /// 返回的等待者必须由调用方在**锁外** resume。解码失败不写标记（下次启动重试）。
   func finishLegacyImportLocked(
     entries: [(key: String, value: String?)]?
-  ) -> [CheckedContinuation<Void, Never>] {
+  ) -> (waiters: [CheckedContinuation<Void, Never>], didImport: Bool) {
+    var didImport = false
     if let entries {
       if let failure = applyLegacyEntriesLocked(entries) {
         // 事务没提交（数据与标记都没落），保持旧文件原样，下次启动重试。
@@ -59,7 +70,9 @@ extension TiebaKvStore {
         Self.log.notice("imported \(entries.count, privacy: .public) legacy mmkv entries into kv table")
         // 导入落库后清空 L1，避免导入窗口前的 miss 缓存盖住刚导入的旧数据。
         memoryCache.removeAll(keepingCapacity: true)
+        memoryCacheOrder.removeAll(keepingCapacity: true)
         legacyImportState = .done
+        didImport = true
         // item 5：数据与标记同事务已落库，旧 MMKV 文件不再需要（后台删除，幂等）。
         discardLegacyMmkvFilesLocked(reason: "imported \(entries.count) entries")
       }
@@ -75,7 +88,34 @@ extension TiebaKvStore {
     legacyImportSuppressedPrefixes.removeAll()
     let waiters = legacyImportWaiters
     legacyImportWaiters.removeAll()
-    return waiters
+    return (waiters, didImport)
+  }
+
+  /// 导入成功后让 UI/偏好缓存刷新：被导入的偏好键逐键广播，同时通知 App 层
+  /// 重新应用启动偏好（启动早期读到的可能还是导入前的默认值）。
+  private static func notifyLegacyImportFinished(entryKeys: [String]) {
+    let preferencePrefix = "tiebalite_preferences:"
+    let legacyPreferencesKey = "tiebalite_preferences"
+    var preferenceKeys = Set<String>()
+    for key in entryKeys {
+      if key.hasPrefix(preferencePrefix) {
+        preferenceKeys.insert(String(key.dropFirst(preferencePrefix.count)))
+      } else if key == legacyPreferencesKey {
+        // 旧整份 JSON：清缓存后按需重新解析即可，无法枚举内部键，发一次全量刷新
+        // （key 传空串：TiebaPreferenceChange.observe(key: nil) 的订阅者也会收到）。
+        preferenceKeys.insert("")
+      }
+    }
+    DispatchQueue.main.async {
+      TiebaPreferenceSnapshot.invalidateCache()
+      for key in preferenceKeys where !key.isEmpty {
+        TiebaPreferenceChange.post(key)
+      }
+      NotificationCenter.default.post(
+        name: TiebaKvStore.legacyImportDidFinishNotification,
+        object: nil
+      )
+    }
   }
 
   /// [B5] 导入窗口内的写登记（调用方须已持 lock）：后台导入 apply 时跳过这些键，
@@ -107,6 +147,7 @@ extension TiebaKvStore {
 
   /// 顺序敏感：MMKV 是 append-only 日志，同一个键可能先写后删（或反过来），
   /// 按文件顺序 apply 才与它的内存字典一致（后写覆盖先写）。调用方须已持 lock。
+  /// entries 的 value 是调用方已在锁外预编码好的存储形态（nil = 墓碑）。
   /// [B5] 导入窗口内被写方/清理动过的键跳过（见 legacyImportOverrides 与抑制登记），
   /// 保证旧值不覆盖新值、已清数据不复活。
   /// 返回 nil = 成功；否则是失败描述（回滚失败时还带连接已作废的说明）。
@@ -119,8 +160,8 @@ extension TiebaKvStore {
     do {
       try inTransactionLocked(db) {
         for entry in entries where !self.shouldSkipLegacyEntryLocked(entry.key) {
-          if let value = entry.value {
-            try self.upsertLocked(db, key: entry.key, value: value)
+          if let encoded = entry.value {
+            try self.upsertEncodedLocked(db, key: entry.key, encodedValue: encoded)
           } else {
             try self.deleteLocked(db, key: entry.key)
           }
@@ -161,10 +202,8 @@ extension TiebaKvStore {
     }
   }
 
-  /// [B5] 异步等旧 MMKV 导入完成：原实现让每个写操作在锁内
-  /// unlock→DispatchGroup.wait→lock 地同步等，导入慢时把同步调用方卡在锁外。
-  /// 现在只有确实要「导入已落库」的异步逻辑（prewarm）才 await 这里；
-  /// 不在导入中则立即返回，不占锁、不阻塞。
+  /// [B5] 异步等旧 MMKV 导入完成（导入时长不再阻塞 prewarm/启动；需要「导入已落库」
+  /// 语义的显式调用方可用）。不在导入中则立即返回，不占锁、不阻塞。
   static func waitForLegacyImportIfNeeded() async {
     let store = shared
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in

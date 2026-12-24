@@ -147,6 +147,7 @@ enum TiebaBlockStore {
     regexCacheLock.withLock {
       regexCache.removeAll(keepingCapacity: false)
     }
+    TiebaPostBlockFilter.clearCache()
   }
 
   // MARK: - 读写
