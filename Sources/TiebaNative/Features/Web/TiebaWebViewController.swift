@@ -32,7 +32,7 @@
 import UIKit
 import WebKit
 
-final class TiebaWebViewController: UIViewController {
+final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 常量（可信域名表，旧实现同表）
   private static let trustedHosts = [
     "tieba.baidu.com",
@@ -101,8 +101,8 @@ final class TiebaWebViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    // 容器底色 = 主题 windowBackground（默认主题下 = systemBackground）。
-    view.backgroundColor = .systemBackground
+    // 容器底色 = 主题页面底色（默认主题 = systemBackground；自定义主题跟主题底）。
+    view.backgroundColor = TiebaChromeTheme.current.pageBackground
     webView.navigationDelegate = self
     webView.uiDelegate = self
     setUpToolbar()
@@ -130,6 +130,8 @@ final class TiebaWebViewController: UIViewController {
     // SafariVC 覆盖再回来：观察者重新装上（load 时装过一次），加载态骨架恢复呼吸。
     if didLoadOnce { installCookieObserver() }
     loadingOverlay.setPulsing(isLoading)
+    // 主题/深浅可能在离开期间变化：重取 toolbar/errorView 底色与主色。
+    updateChrome()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -145,11 +147,18 @@ final class TiebaWebViewController: UIViewController {
     hairlineHeightConstraint?.constant = 1 / max(traitCollection.displayScale, 1)
   }
 
+  /// 应用主题变化（导航壳回调）：页面/工具栏/失败页底色与主色一起重取。
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    updateChrome()
+  }
+
   // MARK: - 布局
 
   private func setUpToolbar() {
-    // 主题 toolbar 色（默认主题：浅 #F2F2F7 / 深 #000000，与 systemGroupedBackground 逐值一致）。
-    toolbar.backgroundColor = .systemGroupedBackground
+    // toolbar 底色 = 主题分组底（默认主题浅 #F2F2F7 / 深跟随 systemGroupedBackground；
+    // 自定义主题跟主题底，避免栏内外两色）。
+    toolbar.backgroundColor = TiebaChromeTheme.current.groupedBackground
     toolbar.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(toolbar)
 
@@ -176,6 +185,7 @@ final class TiebaWebViewController: UIViewController {
     titleRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
     titleLabel.font = TiebaSimpleText.font(size: 16, weight: .medium)  // fontSize 16 / weight 500
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label  // colors.text
     titleLabel.numberOfLines = 1
     titleLabel.lineBreakMode = .byTruncatingTail
@@ -209,18 +219,24 @@ final class TiebaWebViewController: UIViewController {
       moreButton.heightAnchor.constraint(equalToConstant: 40),
     ])
 
+    // 工具栏内容在 iPad 上收进 700pt 可读列并居中（HStack 内容不再被拉散）；
+    // 行高下限 44，Dynamic Type 放大时随标题自然增高（不再定死在 44 裁字）。
+    let rowFill = toolbarRow.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: -16)
+    rowFill.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
       toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       toolbar.topAnchor.constraint(equalTo: view.topAnchor),
 
-      // toolbarRow: height 44, paddingHorizontal Spacing.sm=8, 顶部让出状态栏
-      //（原 paddingTop: insets.top）。
-      toolbarRow.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: 8),
-      toolbarRow.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: -8),
+      // toolbarRow: 高度 >= 44、水平 8pt 栅格、顶部让出状态栏（原 paddingTop: insets.top）。
+      toolbarRow.centerXAnchor.constraint(equalTo: toolbar.centerXAnchor),
+      toolbarRow.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      toolbarRow.leadingAnchor.constraint(greaterThanOrEqualTo: toolbar.leadingAnchor, constant: 8),
+      toolbarRow.trailingAnchor.constraint(lessThanOrEqualTo: toolbar.trailingAnchor, constant: -8),
       toolbarRow.topAnchor.constraint(equalTo: toolbar.safeAreaLayoutGuide.topAnchor),
-      toolbarRow.heightAnchor.constraint(equalToConstant: 44),
+      toolbarRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       toolbar.bottomAnchor.constraint(equalTo: toolbarRow.bottomAnchor),
+      rowFill,
 
       // borderBottomWidth = 1 物理像素（旧实现 hairline 宽，画在栏内底部）。
       hairline.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
@@ -266,7 +282,7 @@ final class TiebaWebViewController: UIViewController {
   /// 失败页盖在 WebView 上（顶到工具栏底下）：正文区整块被失败态替掉，
   /// 重试按钮回原地址。
   private func setUpErrorView() {
-    errorView.backgroundColor = .systemBackground
+    errorView.backgroundColor = TiebaChromeTheme.current.pageBackground
     errorView.isHidden = true
     errorView.onButtonPress = { [weak self] id in
       guard id == "retry" else { return }
@@ -294,6 +310,9 @@ final class TiebaWebViewController: UIViewController {
 
   private func updateChrome() {
     let theme = TiebaChromeTheme.current
+    view.backgroundColor = theme.pageBackground
+    toolbar.backgroundColor = theme.groupedBackground
+    errorView.backgroundColor = theme.pageBackground
     spinner.color = theme.tint  // colors.primary
     loadingBar.backgroundColor = theme.tint
     loadingOverlay.accentColor = theme.tint
@@ -662,6 +681,7 @@ final class TiebaToolbarIconButton: UIControl {
 
   init(symbol: String, slot: CGFloat, label: String) {
     super.init(frame: .zero)
+    isAccessibilityElement = true
     accessibilityLabel = label
     accessibilityTraits = .button
     imageView.contentMode = .scaleToFill
@@ -690,6 +710,15 @@ final class TiebaToolbarIconButton: UIControl {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// 视觉 40×40（slot 22）：命中区外扩到 44×44，左右各 2pt 正好吃掉相邻
+  /// 按钮间 4pt 间距，不互相抢触摸也不改布局。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let dx = max((44 - bounds.width) / 2, 0)
+    let dy = max((44 - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
 
   @objc private func handleTap() { onTap?() }
 
@@ -727,6 +756,7 @@ final class TiebaWebLoadingOverlayView: UIView {
     let hintLabel = UILabel()
     hintLabel.text = "正在加载页面…"
     hintLabel.font = TiebaSimpleText.uiFont(style: .footnote)
+    hintLabel.adjustsFontForContentSizeCategory = true
     hintLabel.textColor = .secondaryLabel  // colors.textSecondary
     let hintRow = UIStackView(arrangedSubviews: [hintSpinner, hintLabel])
     hintRow.axis = .horizontal
