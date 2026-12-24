@@ -149,9 +149,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   }
 
   /// 撤销条可见时把它占的高度补进列表底部内白，保证最后一行仍能滚到条上方。
+  /// 高度按实际字号/换行测量，AX 大字号下撤销条变高时内白同步增长。
   private func applyListInsets() {
     let top = view.safeAreaInsets.top + 8
-    let bottomExtra: CGFloat = undoBar.isHidden ? 24 : 24 + 52
+    let undoHeight = undoBar.isHidden ? 0 : undoBar.requiredHeight(
+      forWidth: min(max(view.bounds.width - 24, 0), TiebaLayout.floatingMaxWidth)
+    )
+    let bottomExtra: CGFloat = 24 + max(52, undoHeight + 8)
     list.contentInsetTop = top
     list.contentInsetBottom = view.safeAreaInsets.bottom + bottomExtra
     // 骨架与首行同起点（原 skeletonWrap paddingTop Spacing.sm）
@@ -542,6 +546,9 @@ private final class TiebaThreadStoreUndoBar: UIView {
   var onVisibilityChange: (() -> Void)?
   private let label = UILabel()
   private let button = UIButton(type: .system)
+  private let stack = UIStackView()
+  private var stackTopConstraint: NSLayoutConstraint?
+  private var stackBottomConstraint: NSLayoutConstraint?
   private var traitRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
@@ -573,23 +580,51 @@ private final class TiebaThreadStoreUndoBar: UIView {
       UITraitPreferredContentSizeCategory.self,
     ]) { (bar: TiebaThreadStoreUndoBar, _: UITraitCollection) in
       bar.applyFonts()
+      bar.applyStackPadding()
+      bar.onVisibilityChange?()
     }
-    let stack = UIStackView(arrangedSubviews: [label, button])
     stack.axis = .horizontal
     stack.alignment = .center
     stack.distribution = .equalSpacing
     stack.translatesAutoresizingMaskIntoConstraints = false
+    stack.addArrangedSubview(label)
+    stack.addArrangedSubview(button)
     addSubview(stack)
+    let top = stack.topAnchor.constraint(equalTo: topAnchor, constant: 0)
+    let bottom = stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: 0)
+    stackTopConstraint = top
+    stackBottomConstraint = bottom
     NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 0),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: 0),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      top,
+      bottom,
     ])
+    applyStackPadding()
+  }
+
+  /// 默认字号下按钮 44pt 已撑满 44pt 条高（视觉不变）；AX 档给上下各 8pt 呼吸，
+  /// 多行文案不会贴住玻璃胶囊圆角/边缘。
+  private func applyStackPadding() {
+    let padding: CGFloat = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 8 : 0
+    stackTopConstraint?.constant = padding
+    stackBottomConstraint?.constant = -padding
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// 当前宽度下的实际条高（含内边距）；宿主据此下发布局内白。
+  func requiredHeight(forWidth width: CGFloat) -> CGFloat {
+    guard width > 1 else { return 44 }
+    let target = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
+    let size = systemLayoutSizeFitting(
+      target,
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    )
+    return ceil(size.height)
+  }
 
   private func applyFonts() {
     let font = TiebaSimpleText.uiFont(style: .footnote)

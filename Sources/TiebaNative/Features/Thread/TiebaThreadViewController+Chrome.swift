@@ -50,7 +50,13 @@ final class TiebaThreadForumAvatarItem: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private static func nameFont() -> UIFont {
-    TiebaSimpleText.font(size: 13, weight: .semibold)
+    // 导航栏 customView 高度恒 30pt：字号放大封顶 17pt，避免 AX 档行高超过栏高被裁。
+    let appScaled = max(13 * max(TiebaTypography.uiScale(), 0.1), 1)
+    let base = UIFont.systemFont(ofSize: appScaled, weight: .semibold)
+    return UIFontMetrics(forTextStyle: .footnote).scaledFont(
+      for: base,
+      maximumPointSize: max(17, appScaled)
+    )
   }
 
   /// issue #8：头像旁显示吧名（如「iphone吧」→ 已有「吧」后缀时不再重复拼）。
@@ -195,9 +201,7 @@ final class TiebaThreadFloatingBar: UIView {
     agreeIcon.isUserInteractionEnabled = false
     addSubview(agreeIcon)
     // 帖子详情的点赞数：界面字号 + Dynamic Type 缩放，等宽数字，与心形图标水平并排。
-    agreeCount.font = TiebaFont.tabular(
-      TiebaSimpleText.font(size: 12, weight: .semibold)
-    )
+    agreeCount.font = TiebaThreadFloatingBar.countFont()
     agreeCount.textAlignment = .center
     agreeCount.numberOfLines = 1
     // 极大字号下计数宽度可能超过单个按钮槽（4 等分）：先按槽宽收窄，再由
@@ -226,14 +230,23 @@ final class TiebaThreadFloatingBar: UIView {
     ]) {
       (self: TiebaThreadFloatingBar, _: UITraitCollection) in
       self.appliedSurface = nil
-      self.agreeCount.font = TiebaFont.tabular(
-        TiebaSimpleText.font(size: 12, weight: .semibold)
-      )
+      self.agreeCount.font = TiebaThreadFloatingBar.countFont()
       self.setNeedsLayout()
     }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  /// 胶囊高度恒 54pt：点赞数封顶 18pt，避免 AX 档文字纵向顶出胶囊被裁。
+  private static func countFont() -> UIFont {
+    let appScaled = max(12 * max(TiebaTypography.uiScale(), 0.1), 1)
+    let base = UIFont.systemFont(ofSize: appScaled, weight: .semibold)
+    let capped = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+      for: base,
+      maximumPointSize: max(18, appScaled)
+    )
+    return TiebaFont.tabular(capped)
+  }
 
   private func applySurfaceIfNeeded() {
     let isDark = palette.isNight || traitCollection.userInterfaceStyle == .dark
