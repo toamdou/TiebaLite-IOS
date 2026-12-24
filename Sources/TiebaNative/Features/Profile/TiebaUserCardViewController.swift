@@ -316,8 +316,10 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       equalTo: contentCanvas.widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
     contentFill.priority = UILayoutPriority(750)
     NSLayoutConstraint.activate([
-      scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      // 左右收进安全区（横屏刘海/分屏）：避免自动 contentInset 的左右安全区再把整块
+      // 内容横移/溢出；纵向仍交给自动内白（导航栏/Home Indicator）。
+      scrollView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       scrollView.topAnchor.constraint(equalTo: view.topAnchor),
       scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       contentCanvas.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
