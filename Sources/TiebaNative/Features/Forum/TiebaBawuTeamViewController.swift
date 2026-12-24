@@ -33,7 +33,8 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
   }
 
   init(name: String, forumId: String) {
-    self.name = name
+    // 吧名规范形 = 不带「吧」后缀，概览卡自己补「吧」，避免「XX吧吧管理团队」。
+    self.name = name.hasSuffix("吧") ? String(name.dropLast()) : name
     self.forumId = forumId
     super.init(nibName: nil, bundle: nil)
   }
@@ -197,13 +198,14 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
     var items: [TiebaBawuTeam.Member?] = []
 
     let total = team.totalNum > 0 ? team.totalNum : team.memberCount
+    let forumLabel = name.isEmpty ? "本吧" : "\(name)吧"
     var summaryColors = theme
     summaryColors.bg = theme.iconBg
     summaryColors.iconBg = theme.badgeBg
     rows.append(.simple(TiebaTypedSimpleRow(
       variant: .summary,
-      a11y: "\(name)吧管理团队",
-      title: "\(name)吧管理团队",
+      a11y: "\(forumLabel)管理团队",
+      title: "\(forumLabel)管理团队",
       subtitle: "共 \(total) 名吧务成员",
       icon: "shield.lefthalf.filled",
       subtitleMarginTop: 2,

@@ -554,7 +554,7 @@ extension TiebaForumViewController {
     @inline(__always) func appendIfVisible(_ thread: TiebaTypedFeedItem, timeType: String) {
       if !blockFilter.isEmpty {
         let text = "\(thread.title) \(thread.abstractText)"
-        if blockFilter.isContentBlocked(text) { return }
+        if blockFilter.isContentBlocked(text.strippedEmoji) { return }
       }
       if !blockFilter.users.isEmpty,
          blockFilter.isUserBlocked(uid: thread.authorId, name: thread.authorName) {

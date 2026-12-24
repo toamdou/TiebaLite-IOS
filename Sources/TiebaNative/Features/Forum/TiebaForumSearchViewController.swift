@@ -46,8 +46,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private static let maxHistory = 10
 
   init(name: String, forumId: String) {
-    self.forumName = name
-    self.forumId = forumId.isEmpty ? name : forumId
+    // 吧名规范形 = 不带「吧」后缀（搜索接口与历史键都按规范名）。
+    let normalized = name.hasSuffix("吧") ? String(name.dropLast()) : name
+    self.forumName = normalized
+    self.forumId = forumId.isEmpty ? normalized : forumId
     super.init(nibName: nil, bundle: nil)
   }
 

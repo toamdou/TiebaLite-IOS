@@ -91,7 +91,8 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   }
 
   init(name: String, forumId: String) {
-    self.forumName = name
+    // 吧名规范形 = 不带「吧」后缀，会员卡自己补「吧」，避免「我在XX吧吧」。
+    self.forumName = name.hasSuffix("吧") ? String(name.dropLast()) : name
     self.forumId = forumId
     super.init(nibName: nil, bundle: nil)
   }
@@ -902,7 +903,8 @@ final class MemberCardCell: UICollectionViewCell {
     badge.textColor = tint
     badge.backgroundColor = tint.withAlphaComponent(0.15)
     badge.text = "Lv.\(info.userLevel)"
-    titleLabel.text = "我在\(forumName)吧"
+    let forumLabel = forumName.isEmpty ? "本吧" : "\(forumName)吧"
+    titleLabel.text = "我在\(forumLabel)"
     var subtitle = info.levelName.isEmpty ? " " : info.levelName
     if info.levelupScore > 0 {
       subtitle += "  ·  \(info.curScore)/\(info.levelupScore)"
@@ -912,7 +914,7 @@ final class MemberCardCell: UICollectionViewCell {
     progress.isHidden = !showsProgress
     progress.setProgress(Float(info.progress), animated: false)
     isAccessibilityElement = true
-    accessibilityLabel = "我在\(forumName)吧"
+    accessibilityLabel = "我在\(forumLabel)"
     var valueParts: [String] = ["Lv.\(info.userLevel)"]
     if !info.levelName.isEmpty { valueParts.append(info.levelName) }
     if info.levelupScore > 0 {

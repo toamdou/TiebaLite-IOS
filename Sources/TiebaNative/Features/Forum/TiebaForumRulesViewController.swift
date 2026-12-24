@@ -56,7 +56,8 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
   }
 
   init(name: String, forumId: String) {
-    self.name = name
+    // 吧名规范形 = 不带「吧」后缀，标题/尾注自己补「吧」，避免「XX吧吧吧规」。
+    self.name = name.hasSuffix("吧") ? String(name.dropLast()) : name
     self.forumId = forumId
     super.init(nibName: nil, bundle: nil)
   }
@@ -249,7 +250,9 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
     if !rules.authorName.isEmpty || !rules.publishTime.isEmpty {
       head.append(
         .author(
-          name: rules.authorName.isEmpty ? "\(name)吧吧务团队" : rules.authorName,
+          name: rules.authorName.isEmpty
+            ? (name.isEmpty ? "本吧吧务团队" : "\(name)吧吧务团队")
+            : rules.authorName,
           portrait: rules.authorPortrait,
           time: rules.publishTime
         )

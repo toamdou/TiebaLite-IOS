@@ -78,7 +78,8 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   }
 
   init(name: String, forumId: String) {
-    self.name = name
+    // 吧名规范形 = 不带「吧」后缀（同 TiebaForumViewController），否则资料卡会显示「XX吧吧」。
+    self.name = name.hasSuffix("吧") ? String(name.dropLast()) : name
     self.forumId = forumId
     super.init(nibName: nil, bundle: nil)
   }
