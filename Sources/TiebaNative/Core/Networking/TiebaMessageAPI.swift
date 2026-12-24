@@ -138,13 +138,15 @@ enum TiebaMessageAPI {
     let unreadPrefix = item.isRead ? "" : "未读，"
     let displayName = item.fromUserName.isEmpty ? "贴吧用户" : item.fromUserName
     let displayContent = item.content.isEmpty ? "…" : item.content
+    let time = TiebaTimeText.label(ms: item.createTime)
+    let timeSuffix = time.isEmpty ? "" : "，\(time)"
     return TiebaTypedSimpleRow(
       variant: .message,
-      a11y: "\(unreadPrefix)\(item.tab.title)，\(displayName)：\(displayContent)",
+      a11y: "\(unreadPrefix)\(item.tab.title)，\(displayName)：\(displayContent)\(timeSuffix)",
       name: displayName,
       content: displayContent,
       threadTitle: item.threadTitle.isEmpty ? "" : "原帖：\(item.threadTitle)",
-      time: TiebaTimeText.label(ms: item.createTime),
+      time: time,
       avatar: TiebaSimpleRowParser.avatarURL(item.fromUserPortrait)?.absoluteString ?? "",
       avatarInitial: String(displayName.prefix(1)),
       icon: icon.name,
