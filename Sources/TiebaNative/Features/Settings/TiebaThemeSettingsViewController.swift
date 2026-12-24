@@ -47,6 +47,14 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     typographyRefresh?.cancel()
   }
 
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    // 节流窗口（80ms）内离开页面时把最后一格落库，避免拖完立刻返回丢设置。
+    commitPendingSlide()
+    typographyRefresh?.cancel()
+    typographyRefresh = nil
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     additionalSafeAreaInsets.bottom = 16

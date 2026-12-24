@@ -110,6 +110,10 @@ final class TiebaAboutViewController: UIViewController {
     // 这句不是"现读偏好"：更新结果的文本行随服务状态增删（结构性），且服务观察者
     // 在离开时会被移除，回到本页必须重挂 + 用最新状态重建一次；外观重算见 refreshAppearance。
     reloadSections()
+    if let observerToken {
+      service.removeObserver(observerToken)
+      self.observerToken = nil
+    }
     observerToken = service.addObserver { [weak self] in self?.reloadSections() }
   }
 
@@ -280,9 +284,10 @@ final class TiebaAboutViewController: UIViewController {
   ///（原 handleCheck：await check() 之后**无条件** setDialogVisible(true)）。
   private func handleCheck() {
     TiebaSceneHaptics.fire("press")
-    Task { @MainActor in
-      await service.check()
-      presentResultDialog()
+    Task { @MainActor [weak self] in
+      await self?.service.check()
+      guard let self, self.viewIfLoaded?.window != nil else { return }
+      self.presentResultDialog()
     }
   }
 

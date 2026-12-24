@@ -434,11 +434,6 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     syncingRowIDs.insert(rowID)
     reload()
     Task { @MainActor [weak self] in
-      guard let self else { return }
-      defer {
-        self.syncingRowIDs.remove(rowID)
-        self.reload()
-      }
       do {
         let summary: TiebaAccountSyncService.Summary
         switch kind {
@@ -447,9 +442,15 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: Self.successText(summary), style: .success)
+        guard let self else { return }
+        self.syncingRowIDs.remove(rowID)
+        self.reload()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "\(kind.title)同步失败，本地数据未受影响", style: .error)
+        guard let self else { return }
+        self.syncingRowIDs.remove(rowID)
+        self.reload()
       }
     }
   }
