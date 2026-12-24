@@ -33,6 +33,7 @@ extension TiebaSearchViewController {
         prefetchNextPageIfNeeded(visibleEnd: end + 1, total: count)
       }
     case .refreshRequested:
+      TiebaSceneHaptics.fire("press")
       isUserRefresh = true
       // 下拉刷新 = 用户主动要最新结果：丢掉进程内搜索页缓存，否则会拿回 5 分钟内的旧结果。
       TiebaSearchAPI.clearThreadPageCache()

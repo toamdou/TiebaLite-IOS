@@ -109,6 +109,21 @@ extension TiebaSearchViewController {
   }
 
   func deleteHistory(_ text: String) {
+    guard presentedViewController == nil else { return }
+    let alert = UIAlertController(
+      title: "删除搜索历史",
+      message: "确定删除“\(text)”？",
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+    alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+      self?.performDeleteHistory(text)
+    })
+    present(alert, animated: true)
+  }
+
+  private func performDeleteHistory(_ text: String) {
+    TiebaSceneHaptics.fire("destructive")
     historyTask?.cancel()
     historySeq += 1
     let seq = historySeq
@@ -121,7 +136,21 @@ extension TiebaSearchViewController {
   }
 
   func clearHistory() {
+    guard presentedViewController == nil else { return }
     TiebaSceneHaptics.fire("destructive")
+    let alert = UIAlertController(
+      title: "清空搜索历史",
+      message: "确定要清空所有搜索历史吗？此操作不可恢复。",
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+    alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
+      self?.performClearHistory()
+    })
+    present(alert, animated: true)
+  }
+
+  private func performClearHistory() {
     historyTask?.cancel()
     historySeq += 1
     let seq = historySeq
@@ -455,6 +484,9 @@ extension TiebaSearchViewController {
       } catch {
         guard !Task.isCancelled, seq == requestSeq else { return }
         let message = TiebaErrorCopy.message(for: error)
+        if target == activeTab, isUserRefresh {
+          TiebaSceneHaptics.fire("action-fail")
+        }
         if target == activeTab, !hadResults, currentCount == 0 {
           showState(.error(message: message, image: "exclamationmark.triangle"))
         } else if target == activeTab {
