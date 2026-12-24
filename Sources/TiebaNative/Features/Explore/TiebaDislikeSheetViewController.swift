@@ -30,6 +30,7 @@ final class TiebaDislikeSheetViewController: UIViewController {
 
   private let onSubmit: (String) -> Void
   private let table = UITableView(frame: .zero, style: .insetGrouped)
+  private let header = UILabel()
   private let submitButton = UIButton(type: .system)
   private var selected: Set<String> = []
   private var submitted = false
@@ -73,14 +74,13 @@ final class TiebaDislikeSheetViewController: UIViewController {
       onSubmit(selected.isEmpty ? "1" : selected.sorted().joined(separator: ","))
       dismiss(animated: true)
     }, for: .touchUpInside)
-    let header = UILabel()
     header.text = "我们会减少这类内容的推荐"
     header.font = TiebaSimpleText.uiFont(style: .footnote)
     header.adjustsFontForContentSizeCategory = true
     header.numberOfLines = 0
     header.textColor = TiebaExploreSurface.readableSecondary
     header.textAlignment = .center
-    header.frame = CGRect(x: 0, y: 0, width: 0, height: max(44, ceil(header.font.lineHeight) + 16))
+    header.frame = CGRect(x: 0, y: 0, width: 0, height: 44)
     table.tableHeaderView = header
     for subview in [table, submitButton] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
@@ -101,11 +101,39 @@ final class TiebaDislikeSheetViewController: UIViewController {
     ])
     title = "不感兴趣"
     applyTheme()
-    // 独立 sheet（不在路由壳的 live host 树里）：系统深浅切换时自己兜底重刷。
-    traitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+    // 独立 sheet（不在路由壳的 live host 树里）：系统深浅切换 / Dynamic Type 换档时自己兜底重刷。
+    traitRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitPreferredContentSizeCategory.self,
+    ]) {
       (vc: TiebaDislikeSheetViewController, _: UITraitCollection) in
-      DispatchQueue.main.async { [weak vc] in vc?.applyTheme() }
+      DispatchQueue.main.async { [weak vc] in
+        guard let vc else { return }
+        vc.applyTheme()
+        vc.sizeHeaderToFit()
+      }
     }
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    sizeHeaderToFit()
+  }
+
+  /// tableHeaderView 不走 Auto Layout 自适应高度：按当前表宽实测多行高度，
+  /// 旋转/分屏或 Dynamic Type 放大后重算，避免固定高度裁掉换行文案。
+  private func sizeHeaderToFit() {
+    guard table.tableHeaderView === header else { return }
+    let width = table.bounds.width > 0 ? table.bounds.width : view.bounds.width
+    guard width > 0 else { return }
+    header.preferredMaxLayoutWidth = width
+    let fitted = header.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+    let height = max(44, ceil(fitted.height) + 16)
+    guard abs(header.frame.width - width) > 0.5 || abs(header.frame.height - height) > 0.5 else {
+      return
+    }
+    header.frame = CGRect(x: 0, y: 0, width: width, height: height)
+    table.tableHeaderView = header
   }
 
   private func applyTheme() {
