@@ -574,9 +574,10 @@ enum TiebaThreadAPI {
     let result = try await Task.detached(priority: .userInitiated) {
       let response = try Tieba_PbPage_PbPageResponse(serializedBytes: data)
       if response.hasError, response.error.errorCode != 0 {
+        let message = response.error.errorMsg.trimmingCharacters(in: .whitespacesAndNewlines)
         throw TiebaViewModelError(
           code: Double(response.error.errorCode),
-          message: response.error.errorMsg
+          message: message.isEmpty ? "帖子加载失败，请稍后重试" : response.error.errorMsg
         )
       }
       guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
@@ -624,9 +625,10 @@ enum TiebaThreadAPI {
     let result = try await Task.detached(priority: .userInitiated) {
       let response = try Tieba_PbFloor_PbFloorResponse(serializedBytes: data)
       if response.hasError, response.error.errorCode != 0 {
+        let message = response.error.errorMsg.trimmingCharacters(in: .whitespacesAndNewlines)
         throw TiebaViewModelError(
           code: Double(response.error.errorCode),
-          message: response.error.errorMsg
+          message: message.isEmpty ? "加载失败，请稍后重试" : response.error.errorMsg
         )
       }
       guard response.hasData else { throw TiebaForumAPIError.invalidResponse }

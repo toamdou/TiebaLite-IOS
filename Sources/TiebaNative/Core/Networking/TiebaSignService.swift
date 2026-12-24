@@ -112,7 +112,7 @@ final class TiebaSignService {
     let snapshot = TiebaBackgroundSnapshot.shared
     guard !snapshot.bduss.isEmpty else {
       TiebaSceneHaptics.fire("action-fail")
-      TiebaAppHooks.showSignToast("未登录或登录信息已过期，请重新登录", on: presenter)
+      TiebaAppHooks.showSignToast("未登录或登录信息已过期，请重新登录", success: false, on: presenter)
       return
     }
     isSigning = true
@@ -270,13 +270,14 @@ final class TiebaSignService {
         // 勾号回填 + 由调用方（页面）失效缓存重拉服务端 is_sign。
         onFinished?()
       } catch {
-        lastError = error.localizedDescription
+        let message = TiebaErrorCopy.message(for: error)
+        lastError = message
         finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
         activityId = nil
         isSigning = false
         onStateChange?()
         TiebaSceneHaptics.fire("action-fail")
-        TiebaAppHooks.showSignToast("签到失败：\(error.localizedDescription)", on: presenter)
+        TiebaAppHooks.showSignToast("签到失败：\(message)", success: false, on: presenter)
       }
     }
   }

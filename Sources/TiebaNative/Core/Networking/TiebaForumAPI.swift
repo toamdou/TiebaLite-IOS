@@ -14,9 +14,9 @@ enum TiebaForumAPIError: LocalizedError {
   var errorDescription: String? {
     switch self {
     case .api(let code, let message):
-      return message.isEmpty ? "API error: \(code)" : message
+      return message.isEmpty ? "操作失败（\(code)）" : message
     case .http(let status):
-      return "HTTP \(status)"
+      return (500...599).contains(status) ? "服务暂时不可用" : "请求失败（\(status)）"
     case .invalidResponse:
       return "响应解析失败"
     case .invalidURL:
@@ -896,7 +896,11 @@ extension TiebaForumAPI {
       }
     }
     if errorCode != 0 {
-      throw TiebaViewModelError(code: Double(errorCode), message: errorMessage)
+      let message = errorMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+      throw TiebaViewModelError(
+        code: Double(errorCode),
+        message: message.isEmpty ? "加载失败，请稍后重试" : errorMessage
+      )
     }
     guard hasData else { throw TiebaForumAPIError.invalidResponse }
   }
@@ -914,9 +918,10 @@ extension TiebaForumAPI {
       throw TiebaForumAPIError.invalidResponse
     }
     if response.hasError, response.error.errorCode != 0 {
+      let message = response.error.errorMsg.trimmingCharacters(in: .whitespacesAndNewlines)
       throw TiebaViewModelError(
         code: Double(response.error.errorCode),
-        message: response.error.errorMsg
+        message: message.isEmpty ? "加载失败，请稍后重试" : response.error.errorMsg
       )
     }
     guard response.hasData else { throw TiebaForumAPIError.invalidResponse }

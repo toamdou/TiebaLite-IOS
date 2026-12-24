@@ -83,6 +83,8 @@ private struct TiebaRequestKey: Hashable, Sendable {
   let headersHash: UInt64
   let bodyHash: String
   let cachePolicyRaw: Int
+  /// 超时也是请求语义：15s 与 60s 的请求合并后会继承第一条的超时，不能混用。
+  let timeoutMs: Int
   let requestFlags: UInt8
 }
 
@@ -343,7 +345,9 @@ final class TiebaHttpClient: @unchecked Sendable {
       throw error
     } catch is CancellationError {
       throw TiebaClientError.cancelled
-    } catch let error as NSError where error.code == NSURLErrorCancelled {
+    } catch let error as NSError
+      where error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+    {
       throw TiebaClientError.cancelled
     }
   }
@@ -482,6 +486,7 @@ final class TiebaHttpClient: @unchecked Sendable {
       headersHash: headersDigest,
       bodyHash: bodyHash,
       cachePolicyRaw: Int(request.cachePolicy.rawValue),
+      timeoutMs: Int((request.timeoutInterval * 1000).rounded()),
       requestFlags: requestFlags(request)
     )
   }

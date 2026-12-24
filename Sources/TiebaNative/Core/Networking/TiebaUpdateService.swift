@@ -7,12 +7,12 @@
 //
 // 安全约束（发请求前一律校验）：
 // 只允许 https；host 必须命中白名单（GitHub）——白名单之外的 host 一律拒绝
-// （内网/本机地址天然不在白名单，不再单独识别）。错误文案逐字保留
-// （会出现在"检查失败：…"里）。
+// （内网/本机地址天然不在白名单，不再单独识别）。地址/解析错误文案逐字保留
+// （会出现在"检查失败：…"里）；网络错误统一经 TiebaErrorCopy 输出中文。
 //
 // 刻意保留的取舍：
-//   - 网络失败文案统一 "Network request failed"（URLError 也归一成同一句，
-//     用户可见文案不变），其余错误用原样描述。
+//   - 网络失败统一走 TiebaErrorCopy（离线/超时/5xx 中文文案），不再把英文
+//     "Network request failed" 直接展示给用户。
 //   - JSON 解析失败统一 "JSON Parse error"（GitHub 返回非 JSON 才会出现，
 //     属罕见路径）。
 //   - 版本号来源直接读 Info.plist 的 CFBundleShortVersionString（与旧的
@@ -141,17 +141,16 @@ enum TiebaReleaseAPI {
     )
   }
 
-  /// URLSession 出口：URLError 归一成固定的网络失败文案（"Network request
-  /// failed"）——这是用户唯一能看到的网络错误字符串，必须与迁移前逐字一致。
+  /// URLSession 出口：网络错误统一走全局 TiebaErrorCopy（离线/超时中文文案）。
   private static func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
     do {
       let (data, response) = try await URLSession.shared.data(for: request)
       guard let http = response as? HTTPURLResponse else {
-        throw TiebaUpdateError(message: "Network request failed")
+        throw TiebaUpdateError(message: "网络异常，请稍后重试")
       }
       return (data, http)
-    } catch is URLError {
-      throw TiebaUpdateError(message: "Network request failed")
+    } catch let error as URLError {
+      throw TiebaUpdateError(message: TiebaErrorCopy.message(for: error))
     }
   }
 
@@ -251,7 +250,7 @@ final class TiebaUpdateService {
       hasUpdate = TiebaReleaseAPI.isNewer(latest.version, than: snapshotVersion)
       status = .done
     } catch {
-      self.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+      self.error = TiebaErrorCopy.message(for: error)
       status = .error
     }
     notify()
