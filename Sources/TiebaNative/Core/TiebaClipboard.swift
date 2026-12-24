@@ -11,7 +11,16 @@ import UIKit
 @MainActor
 enum TiebaClipboard {
   static func setString(_ text: String) {
-    UIPasteboard.general.string = text
+    // localOnly：不随通用剪贴板同步到其它设备（Handoff/接力），避免链接/正文
+    // 静默外泄；expirationDate：10 分钟后自动失效，不在剪贴板长期留存。仍写
+    // general，保证用户在系统其它 App 里能正常粘贴。
+    UIPasteboard.general.setItems(
+      [[UIPasteboard.typeAutomatic: text]],
+      options: [
+        .localOnly: true,
+        .expirationDate: Date().addingTimeInterval(600),
+      ]
+    )
   }
 
 }
