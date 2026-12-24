@@ -76,6 +76,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var contentSizeRegistration: UITraitChangeRegistration?
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
+  /// 关注流因未登录停在登录引导态：登录后回到本页需主动重拉一次（其余聚焦不拉网络）。
+  var waitingForLogin = false
 
   init(segment: Segment) {
     self.segment = segment
@@ -163,7 +165,19 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   /// 用户口径：列表不因聚焦自动刷新、更不该让人丢阅读位置；新数据只由显式动作拉
   /// （下拉刷新、底栏重选、错误页重试）。这里只做零网络的本地回推。
   func handleFocus() {
-    guard segment != .concern || isLoggedIn else { return }
+    if segment == .concern {
+      if isLoggedIn {
+        if waitingForLogin {
+          waitingForLogin = false
+          reload()
+          return
+        }
+      } else {
+        // 未登录（含刚退出登录）：清掉旧账号残留并切到登录引导；不重复重载。
+        if !items.isEmpty || !waitingForLogin { reload() }
+        return
+      }
+    }
     // 偏好（字号/隐藏媒体/时间格式/屏蔽词）可能已变：行指纹变了才整页重测。
     republishIfPreferencesChanged()
     // D2-3：列表不再整体隐藏（空态改覆盖层），改以状态层是否可见判断何时让位给正文。

@@ -42,6 +42,11 @@ extension TiebaHotListViewController {
     guard code != activeTab else { return }
     TiebaSceneHaptics.fire("press")
     activeTab = code
+    // 切换分类是另一份数据：清掉上一分类的行，避免加载/失败期间旧分类内容挂在
+    // 新分类标题下面（失败时也不能把旧 tab 的列表当新 tab 结果留下）。
+    threads = []
+    updateFooterState(.none)
+    collectionView.reloadData()
     // 切分类回到顶部（同分类下拉刷新不重置，保留当前位置）。
     let top = -collectionView.adjustedContentInset.top
     if abs(collectionView.contentOffset.y - top) > 0.5 {

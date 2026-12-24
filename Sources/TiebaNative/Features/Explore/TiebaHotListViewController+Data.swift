@@ -151,8 +151,14 @@ extension TiebaHotListViewController {
     // 旧内容仍在（stale-while-revalidate）：只局部更新页头 loading 态，不再整表 reloadData；
     // 真正的新数据在响应到达后由下面的一次性 reloadData 发布。
     refreshHeaderReloadingState()
-    Task { @MainActor in
-      defer { refreshControl.endRefreshing() }
+    reloadTask?.cancel()
+    reloadTask = Task { @MainActor in
+      defer {
+        if seq == self.requestSeq {
+          self.reloadTask = nil
+          self.refreshControl.endRefreshing()
+        }
+      }
       do {
         let hot = try await TiebaFeedAPI.hotThreadList(tabCode: tab)
         // 加载中点第二个分类：旧 tab 的响应一律丢弃。

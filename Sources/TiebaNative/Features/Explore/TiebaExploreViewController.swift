@@ -281,6 +281,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     let pageWidth = pagerScrollView.bounds.width
     guard pageWidth > 0 else {
       interruptProgrammaticPageScroll()
+      segmented.finishScrollTracking(at: index)
       notifyPageBecameVisible(at: index, previous: previous)
       return
     }

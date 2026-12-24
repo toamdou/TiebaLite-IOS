@@ -30,6 +30,8 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   var isReloading = false
   /// 请求代号：加载中点第二个分类时旧响应必须丢弃（否则列表停在旧 tab）。
   var requestSeq = 0
+  /// 热榜请求任务：新 reload/分类切换取消旧任务，避免后台空耗与旧刷新回调。
+  var reloadTask: Task<Void, Never>?
 
   /// 页脚三态（与 KindList 同一口径）：内容全部展示 = .none，刷新失败且旧内容仍在
   /// = .retry；首次加载/空列表由 stateView 接管，页脚整体收起（.hidden）。
@@ -105,5 +107,9 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       lastLayoutWidth = width
       collectionView.collectionViewLayout.invalidateLayout()
     }
+  }
+
+  isolated deinit {
+    reloadTask?.cancel()
   }
 }

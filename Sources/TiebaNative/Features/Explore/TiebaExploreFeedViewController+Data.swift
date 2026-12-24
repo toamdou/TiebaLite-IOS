@@ -6,12 +6,23 @@ extension TiebaExploreFeedViewController {
 
   func reload() {
     if segment == .concern, !isLoggedIn {
+      waitingForLogin = true
       cancelAllLoads()
       cancelPendingTopAnchorRefresh()
       list.endRefreshing()
+      // 未登录不保留上一账号的关注流数据（状态层是透明覆盖层，旧行会透出来）。
+      items = []
+      expandedIds = []
+      likeMirror = [:]
+      pageTag = ""
+      page = 1
+      hasMore = false
+      lastLoadedAt = .distantPast
+      publishFresh()
       showState(.login(text: "请先登录", secondary: "登录后查看关注动态"), animated: true)
       return
     }
+    if segment == .concern { waitingForLogin = false }
     // 新代际：取消旧首屏/翻页任务；旧回包即使晚到也按 loadGeneration 丢弃。
     loadGeneration += 1
     let generation = loadGeneration
@@ -37,6 +48,11 @@ extension TiebaExploreFeedViewController {
       do {
         let result = try await self.fetch(page: 1)
         guard !Task.isCancelled, generation == self.loadGeneration else { return }
+        // 请求在飞期间退出登录：按登录引导落地，不把空结果当「暂无关注动态」。
+        if self.segment == .concern, !self.isLoggedIn {
+          self.reload()
+          return
+        }
         self.pageTag = result.pageTag
         self.items = result.items
         self.hasMore = result.hasMore
@@ -166,6 +182,7 @@ extension TiebaExploreFeedViewController {
 
   /// 冷启动快照：KV 读取 + JSON 解码放后台，不阻塞首帧；只在仍无真数据且代际未变时落屏。
   func loadSeedIfNeeded(generation: Int) {
+    if segment == .concern, !isLoggedIn { return }
     seedTask?.cancel()
     let segmentRaw = segment.rawValue
     seedTask = Task { @MainActor [weak self] in
