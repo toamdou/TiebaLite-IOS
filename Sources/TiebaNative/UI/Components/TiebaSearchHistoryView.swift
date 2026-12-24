@@ -229,6 +229,7 @@ final class TiebaSearchHistoryView: UIView {
     label.font = TiebaSimpleText.font(size: 18, weight: .bold)
     label.adjustsFontForContentSizeCategory = true
     label.textColor = palette.base.text
+    label.accessibilityTraits = .header
     return label
   }
 
@@ -508,6 +509,15 @@ final class TiebaSearchPill: UIControl {
     super.layoutSubviews()
     // 胶囊圆角 = 半高（原 Radius.capsule：半尺寸时连续曲线与圆弧等价，不加 borderCurve）。
     layer.cornerRadius = bounds.height / 2
+  }
+
+  /// 药丸默认视觉高约 33pt：命中区外扩到至少 44pt（水平最多 5pt，避免与相邻药丸抢命中）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let minSide: CGFloat = 44
+    let dx = min(max((minSide - bounds.width) / 2, 0), 5)
+    let dy = max((minSide - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 }
 

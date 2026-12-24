@@ -300,6 +300,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
+    spinner.accessibilityLabel = "上传中"
     let margins = Self.rowMargins
 
     avatarBox.translatesAutoresizingMaskIntoConstraints = false
@@ -570,6 +571,7 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
     let margins = Self.rowMargins
+    spinner.accessibilityLabel = "加载中"
     titleLabel.font = TiebaSimpleText.uiFont(style: .body)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
@@ -673,6 +675,7 @@ final class TiebaFormSpinnerCell: TiebaFormBaseCell {
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
+    spinner.accessibilityLabel = "加载中"
     spinner.translatesAutoresizingMaskIntoConstraints = false
     spinner.hidesWhenStopped = false
     contentView.addSubview(spinner)

@@ -232,6 +232,7 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
   private func updateValueLabel() {
     valueLabel.text = String(format: "%.1f", Double(slider.value))
     valueLabel.textColor = slider.isEnabled ? .secondaryLabel : .tertiaryLabel
+    slider.accessibilityValue = valueLabel.text
   }
 
   private func updatePreview() {

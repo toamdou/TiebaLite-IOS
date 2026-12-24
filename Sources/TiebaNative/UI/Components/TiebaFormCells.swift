@@ -106,6 +106,7 @@ final class TiebaFormRowCell: UITableViewCell {
     accessoryView = nil
     accessoryType = .none
     selectionStyle = .none
+    accessibilityTraits.remove(.selected)
     toggle.isHidden = true
     toggle.isEnabled = true
     if row.kind == .picker {
@@ -227,6 +228,7 @@ final class TiebaFormRowCell: UITableViewCell {
       // 「默认」主题（explicitTint = false）不写 onTintColor：UISwitch 出厂就是
       // 系统绿，与设置页现状（默认主题下开关为绿）一致。
       toggle.onTintColor = (explicitTint && !row.disabled) ? (row.override ?? tint) : nil
+      toggle.accessibilityLabel = row.title
       accessoryView = toggle
       // 行内任意处可拨开关（switchRowTap）时给系统按压高亮：按下即见反馈，与其余
       // 可点行一致（系统高亮天然"不闪"）；不可拨/禁用行保持无高亮，避免给出
@@ -265,12 +267,22 @@ final class TiebaFormRowCell: UITableViewCell {
       // Picker(.inline) 的一档：标题 + 系统打勾（accessoryType，行不是按钮形态）。
       accessoryType = row.selected ? .checkmark : .none
       selectionStyle = row.disabled ? .none : .default
+      if row.selected {
+        accessibilityTraits.insert(.selected)
+      } else {
+        accessibilityTraits.remove(.selected)
+      }
 
     case .menu:
       // 行尾 ellipsis UIMenu（account 每行「移除账号」）；行本体可点（切换账号）。
       // 选中态（当前账号）用系统打勾放在 ellipsis 之前（accessoryView 里横排）。
       accessoryView = menuAccessory(row: row)
       selectionStyle = row.disabled ? .none : .default
+      if row.selected {
+        accessibilityTraits.insert(.selected)
+      } else {
+        accessibilityTraits.remove(.selected)
+      }
 
     case .text:
       selectionStyle = .none
@@ -284,6 +296,7 @@ final class TiebaFormRowCell: UITableViewCell {
       // + 表单持有取色器 delegate 回传，那套整体删掉）。
       colorWell.isHidden = false
       colorWell.isEnabled = !row.disabled
+      colorWell.accessibilityLabel = row.title
       colorWell.selectedColor = row.value.flatMap { TiebaFormColor.hex($0) } ?? .systemBlue
       accessoryView = colorWell
       selectionStyle = .none
@@ -364,6 +377,7 @@ final class TiebaFormRowCell: UITableViewCell {
       for: .normal
     )
     button.tintColor = row.disabled ? .tertiaryLabel : (row.override ?? .tintColor)
+    button.accessibilityLabel = row.title.isEmpty ? "更多操作" : "更多操作，\(row.title)"
     button.isEnabled = !row.disabled && !row.menuItems.isEmpty
     if button.isEnabled {
       button.showsMenuAsPrimaryAction = true
