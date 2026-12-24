@@ -319,11 +319,34 @@ enum TiebaForumAPI {
   /// 吧务角色英文枚举值归一化为中文展示名（中文原名原样透传）。
   private static func bawuRoleDisplayName(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    switch trimmed.lowercased() {
-    case "manager": return "吧主"
-    case "assist", "assistant": return "小吧主"
-    case "bawu": return "吧务"
-    default: return trimmed
+    guard !trimmed.isEmpty else { return "" }
+    // 含中文等非 ASCII 的自定义角色名原样保留；纯 ASCII 才按枚举 id 归一化。
+    guard trimmed.allSatisfy({ $0.isASCII }) else { return trimmed }
+    let tokens = trimmed.lowercased().split { !$0.isLetter && !$0.isNumber }
+    guard !tokens.isEmpty else { return trimmed }
+    let normalized = tokens.joined(separator: "_")
+    switch normalized {
+    case "manager", "forum_manager", "bazhu", "owner":
+      return "吧主"
+    case "assist", "assistant", "vice_manager", "sub_manager":
+      return "小吧主"
+    case "voiceadmin", "voice_admin", "voice_editor":
+      return "语音小编"
+    case "publication_editor", "publicationeditor", "magazine_editor":
+      return "吧刊主编"
+    case "publication_member", "publication_editor_assistant", "magazine_member":
+      return "吧刊小编"
+    case "picture_editor", "pic_editor", "image_editor":
+      return "图片小编"
+    case "video_editor", "videoeditor":
+      return "视频小编"
+    case "forum_helper", "forumhelper", "helper":
+      return "吧主助手"
+    case "bawu", "moderator":
+      return "吧务"
+    default:
+      // 未识别的英文枚举 / snake_case 标识符不向用户泄露原始值。
+      return "吧务"
     }
   }
 
