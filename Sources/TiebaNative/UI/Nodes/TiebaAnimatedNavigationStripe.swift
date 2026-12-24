@@ -88,8 +88,8 @@ public final class TiebaAnimatedNavigationStripe: UIView {
     private let bottomShadowLayer = CALayer()
     private let middleShadowLayer = CALayer()
 
-    /// 已生成的图像及其对应的段高（换色或换高时重建）。
-    private var imageKey: (segmentHeight: CGFloat, overlayHeight: CGFloat)?
+    /// 已生成的图像及其对应的颜色 / 段高（换色或换高时重建；只比高度会残留旧主题色）。
+    private var imageKey: (colors: Colors, segmentHeight: CGFloat, overlayHeight: CGFloat)?
     private var foregroundImage: (image: CGImage, scale: CGFloat)?
     private var backgroundImage: (image: CGImage, scale: CGFloat)?
     private var clearBackgroundImage: (image: CGImage, scale: CGFloat)?
@@ -172,10 +172,13 @@ public final class TiebaAnimatedNavigationStripe: UIView {
     // MARK: - 图像
 
     private func ensureImages(colors: Colors, segmentHeight: CGFloat, overlayHeight: CGFloat) {
-        if let key = self.imageKey, key.segmentHeight == segmentHeight, key.overlayHeight == overlayHeight {
+        if let key = self.imageKey,
+           key.colors == colors,
+           key.segmentHeight == segmentHeight,
+           key.overlayHeight == overlayHeight {
             return
         }
-        self.imageKey = (segmentHeight, overlayHeight)
+        self.imageKey = (colors, segmentHeight, overlayHeight)
 
         let scale = TiebaNodesGraphics.displayScale(for: self)
         self.foregroundImage = Self.makeLineImage(color: colors.foreground, height: segmentHeight, scale: scale)
