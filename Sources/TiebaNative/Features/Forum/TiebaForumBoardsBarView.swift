@@ -154,9 +154,18 @@ final class TiebaForumBoardsBarView: UIView {
       activeLensGlass = lensGlass
     }
 
+    // 宽屏（iPad/横屏）下与 700pt 内容列同宽并在列内居中，避免通栏拉伸成一条
+    // 超长玻璃胶囊；窄屏仍铺到左右各留 12pt。
+    let fillWidth = glassContainer.widthAnchor.constraint(equalTo: widthAnchor, constant: -24)
+    fillWidth.priority = .defaultHigh
     NSLayoutConstraint.activate([
-      glassContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-      glassContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      glassContainer.centerXAnchor.constraint(equalTo: centerXAnchor),
+      glassContainer.widthAnchor.constraint(
+        lessThanOrEqualToConstant: max(TiebaLayout.maxContentWidth - 24, 1)
+      ),
+      glassContainer.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+      glassContainer.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+      fillWidth,
       glassContainer.topAnchor.constraint(equalTo: topAnchor),
       glassContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
       scrollView.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),

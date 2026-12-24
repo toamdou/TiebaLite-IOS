@@ -225,9 +225,14 @@ extension TiebaForumViewController {
     // 右下 FAB（50pt，距安全区底 12pt）会压住末行操作栏：给列表底部留出
     // 让位高度；FAB 设为隐藏时恢复紧凑内白。
     let fabClearance = fabBottomClearance
+    let bottomInset = view.safeAreaInsets.bottom + fabClearance
+    let indicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
     for board in boardLists.values {
       board.content.contentInsetTop = 0
-      board.content.contentInsetBottom = view.safeAreaInsets.bottom + fabClearance
+      board.content.contentInsetBottom = bottomInset
+      if board.content.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+        board.content.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+      }
     }
   }
 

@@ -122,6 +122,9 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     if abs(insetBottom - lastLayoutInsetBottom) > 0.5 {
       lastLayoutInsetBottom = insetBottom
       list.contentInsetBottom = insetBottom
+      list.collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
+        top: 0, left: 0, bottom: insetBottom, right: 0
+      )
     }
   }
 

@@ -47,7 +47,11 @@ extension TiebaForumViewController {
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
     view.content.contentInsetTop = 0
-    view.content.contentInsetBottom = self.view.safeAreaInsets.bottom + fabBottomClearance
+    let bottomInset = self.view.safeAreaInsets.bottom + fabBottomClearance
+    view.content.contentInsetBottom = bottomInset
+    view.content.collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
+      top: 0, left: 0, bottom: bottomInset, right: 0
+    )
     view.content.entranceAnimationEnabled =
       TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
     view.onListEvent = { [weak self] boardIndex, event in
@@ -384,7 +388,6 @@ extension TiebaForumViewController {
   /// 回弹区，避免滚到底回弹被误判为反向滚动而把 FAB 重新弹出）。
   func combinedMaxScrollOffsetY() -> CGFloat {
     guard pagingBuilt else { return 0 }
-    let main = pagingView.mainTableView
     let mainRelMax = max(0, mainTableMaxOffsetY() - mainTableMinOffsetY())
     var childRelMax: CGFloat = 0
     if boards.indices.contains(currentTab), let child = boardLists[currentTab]?.scrollView() {

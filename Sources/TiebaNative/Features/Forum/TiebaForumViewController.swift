@@ -26,6 +26,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   // FAB（原 GlassView + HdrPressable 的等价：iOS 26 起原生液态玻璃圆钮）
   let fab = UIButton(type: .system)
+  /// 宽屏（iPad/横屏）下 FAB 贴内容列右缘而非屏幕边缘；常数随布局趟更新。
+  var fabTrailingConstraint: NSLayoutConstraint?
 
   // ── 数据（原 forumStore 的分桶，按 tab 各一份）──
   var card: TiebaForumCard?
@@ -213,6 +215,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 空态页头与列表里的页头同列：宿主居中且等于内容列宽（宽随布局趟改写）。
     let headerWidth = stateHeaderHost.widthAnchor.constraint(equalToConstant: 0)
     stateHeaderWidth = headerWidth
+    let fabTrailing = fab.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+    fabTrailingConstraint = fabTrailing
     NSLayoutConstraint.activate([
       stateHeaderHost.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       // 评审 H7：推入页的 view 从屏幕最顶开始（导航栏浮在上面），空态页头钉 view.topAnchor 会被
@@ -227,7 +231,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       fab.widthAnchor.constraint(equalToConstant: 50),
       fab.heightAnchor.constraint(equalToConstant: 50),
-      fab.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+      fabTrailing,
       fab.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
     ])
     setupFab()
@@ -292,6 +296,20 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // （safeAreaInsets.top 可能仍是 0），页头会顶到状态栏下、列表内容从屏幕最顶起画。
     // 等到真正上屏再按最终安全区补一次 inset。
     applyInsets()
+  }
+
+  override func viewWillLayoutSubviews() {
+    super.viewWillLayoutSubviews()
+    // 宽屏下 FAB 贴内容列右缘：列宽封顶 700 时多出的留白由两侧平分，
+    // 在布局求解前更新常数，分屏拖动/旋屏当帧生效。
+    let width = view.bounds.width
+    if width.isFinite, width > 0 {
+      let sideInset = TiebaLayout.columnInset(for: width, minimum: 0)
+      let trailing = -(20 + sideInset)
+      if let fabTrailingConstraint, abs(fabTrailingConstraint.constant - trailing) > 0.5 {
+        fabTrailingConstraint.constant = trailing
+      }
+    }
   }
 
   override func viewDidLayoutSubviews() {

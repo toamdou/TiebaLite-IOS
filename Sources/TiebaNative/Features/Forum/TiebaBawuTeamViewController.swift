@@ -111,8 +111,14 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
   /// 原生列表自己不做安全区（contentInsetAdjustmentBehavior = .never），
   /// 顶部内白 = 状态栏 + 导航栏。
   private func applyInsets() {
-    list.contentInsetTop = view.safeAreaInsets.top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
+    let top = view.safeAreaInsets.top
+    let bottom = view.safeAreaInsets.bottom + 24
+    list.contentInsetTop = top
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
   }
 
   // MARK: - 数据

@@ -55,6 +55,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   /// 才 invalidateLayout，数据刷新不再无条件重算整份 compositional layout。
   private var lastAppliedSectionKinds: [Section]?
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private var lastLayoutWidth: CGFloat = 0
   private var loadMoreCheckScheduled = false
   private var groups: [TiebaForumAPI.TiebaForumMembers.Group] = []
   private var myInfo: TiebaForumAPI.TiebaForumMembers.MyInfo?
@@ -177,7 +178,32 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    collectionView.contentInset.bottom = view.safeAreaInsets.bottom + 24
+    let width = collectionView.bounds.width
+    if width > 0, abs(width - lastLayoutWidth) > 0.5 {
+      if lastLayoutWidth > 0 {
+        // 旋转/分屏改宽后必须按新列宽重算列数与行高（网格宽由环境宽度推导）。
+        collectionView.collectionViewLayout.invalidateLayout()
+      }
+      lastLayoutWidth = width
+    }
+    updateBottomInsets()
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    guard isViewLoaded else { return }
+    updateBottomInsets()
+  }
+
+  /// 底部内容内白与滚动条内白同步：滚动条不扎进 Home Indicator 区域。
+  private func updateBottomInsets() {
+    let bottom = view.safeAreaInsets.bottom + 24
+    if abs(collectionView.contentInset.bottom - bottom) > 0.5 {
+      collectionView.contentInset.bottom = bottom
+    }
+    if abs(collectionView.verticalScrollIndicatorInsets.bottom - bottom) > 0.5 {
+      collectionView.verticalScrollIndicatorInsets.bottom = bottom
+    }
   }
 
   private func registerCells() {
