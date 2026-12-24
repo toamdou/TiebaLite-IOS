@@ -193,6 +193,7 @@ public final class TiebaStatusNode: UIView {
     }
 
     isolated deinit {
+        stopDisplayLink()
         NotificationCenter.default.removeObserver(self)
     }
 
