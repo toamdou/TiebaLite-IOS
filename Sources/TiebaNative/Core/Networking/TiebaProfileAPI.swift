@@ -268,7 +268,7 @@ enum TiebaProfileAPI {
       body.scrH = 2532
       body.scrDip = 3
       body.qType = 0
-      body.isViewCard = 0
+      body.isViewCard = isThread ? 1 : 0
       body.subtype = 0
       var wrapper = Tieba_UserPost_UserPostRequest()
       wrapper.data = body
@@ -280,7 +280,7 @@ enum TiebaProfileAPI {
         path: "/c/u/feed/userpost",
         cmd: "303002&format=protobuf",
         clientVersion: "8.0.0",
-        coalescingKey: coalescingKey,
+        coalescingKey: "\(coalescingKey)|legacy",
         makeRequest: makeRequest
       )
     } else {

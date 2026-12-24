@@ -301,7 +301,7 @@ enum TiebaForumAPI {
 
     let info = response.data
     var result = TiebaForumMembers()
-    result.groups = info.memberGroupInfo.compactMap { raw in
+    var groups: [TiebaForumMembers.Group] = info.memberGroupInfo.compactMap { raw in
       let members = raw.memberGroupList.map { pub -> TiebaForumMembers.Member in
         var member = TiebaForumMembers.Member()
         member.userId = String(pub.userID)
@@ -319,6 +319,33 @@ enum TiebaForumAPI {
         members: members
       )
     }
+    // 本吧大神在 memberGroupInfo 里可能只下发预览条目（num 是总数、list 只有 2 条），
+    // 完整名单在 memberGodInfo.forumGodList；合并后避免「24人」分组只画 2 个头像。
+    if info.hasMemberGodInfo, info.memberGodInfo.forumGodList.count > 0 {
+      let god = info.memberGodInfo
+      let godMembers = god.forumGodList.map { user -> TiebaForumMembers.Member in
+        var member = TiebaForumMembers.Member()
+        member.userId = String(user.id)
+        member.userName = user.name
+        member.nameShow = user.nameShow
+        member.portrait = user.portrait
+        member.userLevel = Int(user.levelID)
+        member.levelName = user.levelName
+        return member
+      }
+      let godNum = max(Int(god.forumGodNum), godMembers.count)
+      if let index = groups.firstIndex(where: { $0.type == "god" }) {
+        if godMembers.count >= groups[index].members.count {
+          groups[index].members = godMembers
+        }
+        groups[index].num = max(groups[index].num, godNum, groups[index].members.count)
+      } else if !godMembers.isEmpty {
+        groups.append(
+          TiebaForumMembers.Group(type: "god", num: godNum, members: godMembers)
+        )
+      }
+    }
+    result.groups = groups
     if info.hasForumMemberInfo {
       let raw = info.forumMemberInfo
       result.myInfo = TiebaForumMembers.MyInfo(
