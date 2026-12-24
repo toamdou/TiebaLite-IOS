@@ -75,8 +75,8 @@ final class TiebaMessageListViewController: UIViewController {
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
     seedFromCacheIfNeeded()
     load()
@@ -124,13 +124,8 @@ final class TiebaMessageListViewController: UIViewController {
     // viewSafeAreaInsetsDidChange 会重算，不会叠两遍。
     list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
-    // 骨架空态同样全屏出血，顶部让位与列表同一口径（原来的固定 8 是相对「容器已在栏下」）。
-    stateView.skeletonInsets = UIEdgeInsets(
-      top: view.safeAreaInsets.top + 8,
-      left: 16,
-      bottom: 24,
-      right: 16
-    )
+    // stateView 已贴在安全区内：骨架顶部只留 8pt（与列表 contentInsetTop +6 对齐）。
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
   }
 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。

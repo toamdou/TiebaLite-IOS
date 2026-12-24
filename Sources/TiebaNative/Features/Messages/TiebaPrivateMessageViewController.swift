@@ -17,6 +17,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
 
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private let stateView = TiebaStateContentView()
+  private let footerLabel = UILabel()
 
   private var groups: [TiebaMessageExtraAPI.PrivateMessageGroup] = []
   private var messages: [TiebaMessageExtraAPI.PrivateMessage] = []
@@ -82,8 +83,8 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
     if #available(iOS 26, *) {
       table.sectionHeaderTopPadding = 0
@@ -106,17 +107,34 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   }
 
   private func makeFooter() -> UIView {
-    let label = UILabel()
-    label.font = TiebaSimpleText.font(
+    footerLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.meta,
       weight: .regular
     )
-    label.textColor = tiebaTertiaryLabel
-    label.textAlignment = .center
-    label.numberOfLines = 0
-    label.text = "只读模式 · 不提供发送"
-    label.frame = CGRect(x: 0, y: 0, width: max(view.bounds.width, 320), height: 56)
-    return label
+    footerLabel.textColor = tiebaTertiaryLabel
+    footerLabel.textAlignment = .center
+    footerLabel.numberOfLines = 0
+    footerLabel.text = "只读模式 · 不提供发送"
+    let container = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 56))
+    container.addSubview(footerLabel)
+    return container
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    guard let footer = table.tableFooterView else { return }
+    let width = max(table.bounds.width, 1)
+    let labelWidth = max(width - 32, 0)
+    let textHeight = ceil(
+      footerLabel.sizeThatFits(CGSize(width: labelWidth, height: .greatestFiniteMagnitude)).height
+    )
+    let height = max(56, textHeight + 20)
+    guard abs(footer.frame.width - width) > 0.5 || abs(footer.frame.height - height) > 0.5 else {
+      return
+    }
+    footer.frame = CGRect(x: 0, y: 0, width: width, height: height)
+    footerLabel.frame = CGRect(x: 16, y: 10, width: labelWidth, height: textHeight)
+    table.tableFooterView = footer
   }
 
   private var tiebaTertiaryLabel: UIColor {

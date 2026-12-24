@@ -109,7 +109,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
     pager.didMove(toParent: self)
     pager.setViewControllers([pages[0]] as [UIViewController], direction: .forward, animated: false)

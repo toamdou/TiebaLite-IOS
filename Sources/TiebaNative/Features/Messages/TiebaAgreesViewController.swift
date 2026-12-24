@@ -60,8 +60,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
     seedFromCacheIfNeeded()
     load()
@@ -106,12 +106,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     // 与消息列表同口径：全屏出血容器从屏幕顶开始，顶部让位 = 安全区 + 6。
     list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
-    stateView.skeletonInsets = UIEdgeInsets(
-      top: view.safeAreaInsets.top + 8,
-      left: 16,
-      bottom: 24,
-      right: 16
-    )
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
   }
 
   func screenThemeDidChange() {
