@@ -1,6 +1,5 @@
 // 吧规（旧实现）：系统 insetGrouped 列表 + PbContent
-// 段落渲染（文本 / 图片 / 引用 / 链接 / 换行），数据来自 TiebaForumAPI.rules
-//（proto 主、web 降级）。长吧规走列表虚拟化，不再整屏重建卡片。
+// 段落渲染（文本 / 图片 / 引用 / 链接 / 换行），数据来自 TiebaForumAPI.rules（proto 单源）。
 import UIKit
 import Nuke
 import NukeExtensions

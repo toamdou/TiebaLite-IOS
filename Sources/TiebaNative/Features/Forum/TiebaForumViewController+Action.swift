@@ -651,7 +651,6 @@ extension TiebaForumViewController {
   }
 
   /// FAB 的按压/回弹与显隐共用一个表示层 transform：先读 presentation 当前值，
-
   /// 主表与子列表的滚动统一按「两层叠加距离」驱动 FAB 显隐与顶边回弹，
   /// 避免两套坐标系在交接处互相跳变。
   func handleScroll(_ scrollView: UIScrollView) {

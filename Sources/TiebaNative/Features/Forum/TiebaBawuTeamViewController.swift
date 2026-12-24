@@ -275,39 +275,6 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
     return (rows, items)
   }
 
-  /// 行色板：行视图默认值就是迁移前的默认主题色，这里把自适应色按当前深浅解析成
-  /// 串下发（默认值里的 user 行卡片底是固定白，深色下会亮块），主色换成主题主色。
-  private func colorStrings() -> [String: String] {
-    let palette = TiebaSimpleRowPalette.default
-    let dark = TiebaChromeTheme.current.dark
-    let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
-
-    func hex(_ color: UIColor) -> String {
-      let resolved = color.resolvedColor(with: traits)
-      var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-      resolved.getRed(&r, green: &g, blue: &b, alpha: &a)
-      if a >= 0.999 {
-        return String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
-      }
-      return String(
-        format: "rgba(%d,%d,%d,%.2f)",
-        Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()), a
-      )
-    }
-
-    let tint = TiebaChromeTheme.current.tint
-    return [
-      "primary": hex(tint),
-      "primarySoft": hex(tint.withAlphaComponent(0.12)),
-      "card": hex(palette.base.card),
-      "groupFill": hex(palette.groupFill),
-      "surfaceSecondary": hex(palette.surfaceSecondary),
-      "textTertiary": hex(TiebaAccessibleColors.metadata),
-      "textDisabled": hex(palette.textDisabled),
-      "divider": hex(palette.divider),
-    ]
-  }
-
   // MARK: - 事件
 
   private func handleEvent(_ event: TiebaKindListEvent) {
