@@ -135,11 +135,12 @@ public struct TiebaTextSelectionMenuItem {
 /// 「被选择的文本」= 一个 UIView + 一份 TiebaTextNodeLayout。
 /// 本仓的 TiebaTextView / TiebaImmediateTextNode 都暴露 cachedLayout，两条路径因此合一。
 /// layoutProvider 每次现取（布局会随文本/宽度变化重建），不缓存旧 layout —— 选择期间文本被替换时不会拿到过期矩形。
+@MainActor
 public struct TiebaTextSelectionTarget {
     public let view: UIView
-    private let layoutProvider: () -> TiebaTextNodeLayout?
+    private let layoutProvider: @MainActor () -> TiebaTextNodeLayout?
 
-    public init(view: UIView, layoutProvider: @escaping () -> TiebaTextNodeLayout?) {
+    public init(view: UIView, layoutProvider: @escaping @MainActor () -> TiebaTextNodeLayout?) {
         self.view = view
         self.layoutProvider = layoutProvider
     }
