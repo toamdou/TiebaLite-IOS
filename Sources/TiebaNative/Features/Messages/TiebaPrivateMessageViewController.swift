@@ -238,7 +238,14 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
         )
         guard !Task.isCancelled, let self else { return }
         self.groups = result
-        self.messages = result.flatMap(\.messages).sorted { $0.createTime < $1.createTime }
+        let merged = result.flatMap(\.messages)
+        var seenMsgIds = Set<Int64>()
+        self.messages = merged.filter { message in
+          message.msgId <= 0 || seenMsgIds.insert(message.msgId).inserted
+        }.sorted {
+          if $0.createTime != $1.createTime { return $0.createTime < $1.createTime }
+          return $0.msgId < $1.msgId
+        }
         if self.messages.isEmpty {
           self.stateView.applyListState(
             .empty(
@@ -357,7 +364,7 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
       UIMenu(children: [
         UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { _ in
-          UIPasteboard.general.string = text
+          TiebaClipboard.setString(text)
           TiebaSceneHaptics.fire("action-success")
           TiebaToast.show("已复制", success: true)
         }

@@ -405,7 +405,9 @@ final class TiebaMessageListViewController: UIViewController {
       return
     }
     visibleItems = items.filter { item in
-      if filter.isContentBlocked(item.content) { return false }
+      if filter.isContentBlocked(item.content) || filter.isContentBlocked(item.threadTitle) {
+        return false
+      }
       if !item.fromUserId.isEmpty,
         filter.isUserBlocked(uid: item.fromUserId, name: item.fromUserName)
       {
