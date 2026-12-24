@@ -146,7 +146,7 @@ extension TiebaHomeViewController {
     collectionView.refreshControl = refreshControl
     refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
     stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.tintColor = TiebaHomeAccessibleColor.brand
+    stateView.tintColor = TiebaChromeTheme.current.tint
     // 首屏骨架：通用列表行（旧实现同款：row 变体、8 行）
     stateView.skeletonVariant = .row
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
@@ -163,6 +163,8 @@ extension TiebaHomeViewController {
     welcomeView.onExplore = {
       TiebaNavigator.shared.selectTab(1)
     }
+    // 欢迎区嵌在列表状态 cell 内：关掉内层滚动，由外层 collectionView 统一接管滚动。
+    welcomeView.setEmbeddedInCell(true)
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(collectionView)
     NSLayoutConstraint.activate([
@@ -222,12 +224,6 @@ extension TiebaHomeViewController {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    // B6②：列表容器（不是内容）在 window 里挪了 ⇒ 外部位移，飞行体跟着挪同一份。
-    let origin = collectionView.convert(CGPoint.zero, to: view.window)
-    if let last = lastListWindowOrigin {
-      applyListShift(CGPoint(x: origin.x - last.x, y: origin.y - last.y), isExternal: true)
-    }
-    lastListWindowOrigin = origin
     // C3：系统栏可见后，顶部让位只有**一个口径** —— 系统安全区。导航栏与原生搜索框
     // 的高度由 contentInsetAdjustmentBehavior = .automatic 自动折进
     // adjustedContentInset；这里再手算 safeArea.top + 52 就是叠两遍（首行被推空）。
@@ -278,6 +274,39 @@ extension TiebaHomeViewController {
     // 双列：宽度按容器整数拆分（floor 半像素 = 改前 .fill 溢出错位的根因）。
     let column = max(((available - listColumnSpacing) / 2).rounded(.down), 0)
     return CGSize(width: column, height: max(52, textHeight + 16))
+  }
+
+  /// 主题变化：重刷页面底、刷新控件、顶栏/状态 tint 与已缓存卡面材质，再重配列表色。
+  func screenThemeDidChange() {
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    refreshControl.tintColor = TiebaChromeTheme.current.tint
+    searchController.searchBar.tintColor = TiebaChromeTheme.current.tint
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
+    welcomeView.refreshTheme()
+    applySignButton()
+    for case let cell as TiebaHomeForumCell in collectionView.visibleCells {
+      cell.invalidateTheme()
+    }
+    // 清掉内容指纹，让 applyList 重配所有在屏吧行（卡面/发际线/文字色跟主题）。
+    lastAppliedForumSignatures = [:]
+    applyAppearance()
+    refreshHistoryHeader()
+    signGlowView?.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.18)
+  }
+
+  /// 结束刷新并把程序化拉出的刷新偏移收回静止位（用户手拖时交给橡皮筋自己回）。
+  func endRefreshingAndRestoreTopIfNeeded() {
+    refreshControl.endRefreshing()
+    let top = -collectionView.adjustedContentInset.top
+    guard !collectionView.isDragging, !collectionView.isDecelerating,
+      collectionView.contentOffset.y < top - 0.5
+    else { return }
+    collectionView.setContentOffset(
+      CGPoint(x: collectionView.contentOffset.x, y: top),
+      animated: !TiebaReduceMotion.isEnabled
+    )
   }
 
   /// 外观档落地：TiebaListAppearance.pageBackground 页面 + 列表外边距 / 行距 + 整表重配。

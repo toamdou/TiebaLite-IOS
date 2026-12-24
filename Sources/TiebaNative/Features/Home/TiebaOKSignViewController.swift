@@ -21,6 +21,8 @@ final class TiebaOKSignViewController: UIViewController {
   private var didCelebrate = false
   /// 导航栏「?」按钮：既是首次引导气泡的锚点，也是随时再看的入口。
   private var helpButton: UIButton?
+  /// 进度观察者合并重载：签到每完成一个吧都会回调一次，合并到一个短窗口内只重建一次表单。
+  private var pendingProgressReload: DispatchWorkItem?
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -31,7 +33,7 @@ final class TiebaOKSignViewController: UIViewController {
     view.addSubview(form)
     TiebaSettingsForm.pin(form, in: view)
     installHelpButton()
-    observerID = service.addProgressObserver { [weak self] in self?.reload() }
+    observerID = service.addProgressObserver { [weak self] in self?.scheduleProgressReload() }
     reload()
   }
 
@@ -39,6 +41,7 @@ final class TiebaOKSignViewController: UIViewController {
   // 用 isolated deinit 而不是在 nonisolated deinit 里 assumeIsolated：
   // 前者由编译器保证 deinit 跑在主 actor 上，后者是「断言此刻已在」的绕过写法。
   isolated deinit {
+    pendingProgressReload?.cancel()
     guard let observerID else { return }
     TiebaSignService.shared.removeProgressObserver(observerID)
   }
@@ -60,7 +63,23 @@ final class TiebaOKSignViewController: UIViewController {
 
   // MARK: - 数据
 
+  /// 进度观察者高频回调合并：50ms 内的多次通知只落成一次 reload，避免每个吧完成
+  /// 都整份重建 sections + 重新配置表单。
+  private func scheduleProgressReload() {
+    guard pendingProgressReload == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingProgressReload = nil
+      guard self.isViewLoaded else { return }
+      self.reload()
+    }
+    pendingProgressReload = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
+  }
+
   private func reload() {
+    pendingProgressReload?.cancel()
+    pendingProgressReload = nil
     let dark = TiebaSettingsForm.isDark(in: self)
     TiebaSettingsForm.reload(form, isDark: dark)
 
@@ -302,7 +321,11 @@ final class TiebaOKSignViewController: UIViewController {
       ))
     }
 
-    form.sections = sections
+    // 内容完全一致时跳过下发（表单内部另有结构 diff，这里再省掉一次无意义 reconfigure）；
+    // 进度/状态行内容变化时仍走表单的 content-only 局部重配，不整表 reload、不丢滚动位。
+    if form.sections != sections {
+      form.sections = sections
+    }
   }
 
   private func progressSummaryRow() -> TiebaFormRow {

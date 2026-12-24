@@ -29,9 +29,38 @@ extension TiebaHomeViewController {
         item.forumName = row.forumName
         item.forumId = row.forumId
         item.avatar = row.avatar
+        // 头像走 TiebaForumAvatarCache 内存命中（不再解析整张 forum_avatars_v1 JSON）。
+        if item.avatar.isEmpty,
+          let key = TiebaForumAvatarCache.key(forumId: row.forumId, forumName: row.forumName)
+        {
+          item.avatar = TiebaForumAvatarCache.shared.cached(key: key)
+        }
         return item
       }
       self.refreshHistoryHeader()
+      // 未命中内存缓存的吧头像异步补齐；回来后只补空头像并刷 header，不重建列表。
+      let missing = self.recentForums
+        .filter { $0.avatar.isEmpty }
+        .map { (forumId: $0.forumId, forumName: $0.forumName) }
+      let pending = TiebaForumAvatarCache.entries(from: missing)
+      guard !pending.isEmpty else { return }
+      TiebaForumAvatarCache.shared.ensure(entries: pending) { [weak self] in
+        guard let self else { return }
+        var changed = false
+        for index in self.recentForums.indices {
+          guard self.recentForums[index].avatar.isEmpty else { continue }
+          let forum = self.recentForums[index]
+          guard let key = TiebaForumAvatarCache.key(
+            forumId: forum.forumId, forumName: forum.forumName
+          ) else { continue }
+          let avatar = TiebaForumAvatarCache.shared.cached(key: key)
+          if !avatar.isEmpty {
+            self.recentForums[index].avatar = avatar
+            changed = true
+          }
+        }
+        if changed { self.refreshHistoryHeader() }
+      }
     }
   }
 
@@ -49,33 +78,52 @@ extension TiebaHomeViewController {
   /// force = 用户主动刷新/签到后：跳过原生缓存直连服务端。
   func loadFollowedForums(force: Bool = false) {
     let uid = TiebaUserAPI.uid
-    // 同一账号已有在途请求：沿用原「只保留一次」语义（下拉刷新把转圈收掉）。
-    // 账号已变（切号/登出）：旧账号请求立即作废（cancel + 响应按 uid 丢弃），新账号的
-    // 请求照发 —— 否则旧 in-flight 会把切号后的重拉挡在门外，旧账号列表随后覆写到新屏。
+    // 同一账号已有在途请求：不丢弃刷新请求，而是登记待补拉（force 合并保留），
+    // 在飞首屏收尾后立刻重入（同 MessageList 的 pending reload 模式）。
     if followedForumsUid == uid, followedForumsTask != nil {
-      refreshControl.endRefreshing()
+      pendingFollowedForumsRefresh = true
+      if force { pendingFollowedForumsForceRefresh = true }
+      if isUserRefresh { pendingFollowedForumsUserRefresh = true }
+      endRefreshingAndRestoreTopIfNeeded()
       return
     }
+    // 账号已变（切号/登出）：旧账号请求立即作废（cancel + 响应按 uid 丢弃），新账号的
+    // 请求照发 —— 否则旧 in-flight 会把切号后的重拉挡在门外，旧账号列表随后覆写到新屏。
     followedForumsTask?.cancel()
     followedForumsTask = nil
     followedForumsUid = uid
+    pendingFollowedForumsRefresh = false
+    pendingFollowedForumsForceRefresh = false
+    pendingFollowedForumsUserRefresh = false
     guard isLoggedIn else {
       isLoading = false
-      refreshControl.endRefreshing()
+      endRefreshingAndRestoreTopIfNeeded()
       forums = []
       showState(compactLoginState)
       return
     }
     isLoading = true
     if forums.isEmpty, !hasLoadedOnce { showState(.loading) }
-    followedForumsTask = Task { @MainActor in
+    followedForumsTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
         // 切号后旧请求的收尾不得碰新账号的状态（新请求可能已经在飞）。
         if self.followedForumsUid == uid {
           self.followedForumsTask = nil
-          isLoading = false
-          isUserRefresh = false
-          refreshControl.endRefreshing()
+          self.isLoading = false
+          self.endRefreshingAndRestoreTopIfNeeded()
+          let shouldReload = self.pendingFollowedForumsRefresh
+          let forceReload = self.pendingFollowedForumsForceRefresh
+          let userRefresh = self.pendingFollowedForumsUserRefresh
+          self.pendingFollowedForumsRefresh = false
+          self.pendingFollowedForumsForceRefresh = false
+          self.pendingFollowedForumsUserRefresh = false
+          if shouldReload {
+            self.isUserRefresh = userRefresh
+            self.loadFollowedForums(force: forceReload)
+          } else {
+            self.isUserRefresh = false
+          }
         }
       }
       do {
@@ -101,54 +149,67 @@ extension TiebaHomeViewController {
         if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
         guard uid == TiebaUserAPI.uid else { return }
+        let message = TiebaErrorCopy.message(for: error)
         if forums.isEmpty {
           showState(compactState(
-            image: "wifi.exclamationmark",
-            text: "加载失败",
-            secondary: error.localizedDescription,
+            image: "exclamationmark.triangle",
+            text: TiebaErrorCopy.isOffline(error) ? "网络不可用" : "加载失败",
+            secondary: message,
             buttonID: "retry",
             buttonTitle: "重试",
             buttonIcon: "arrow.clockwise"
           ), animated: true)
         } else {
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error
+          )
         }
         if isUserRefresh { TiebaSceneHaptics.fire("action-fail") }
       }
     }
   }
 
+  private func forumSignature(_ forum: TiebaForumInfo) -> String {
+    "\(forum.displayName)|\(forum.avatar)|\(forum.memberCount)|\(forum.levelId)|\(forum.isSign)"
+  }
+
   func applyList(animated: Bool = false) {
     displayedForums = sortedForums()
+    let currentIdentifiers = dataSource?.snapshot().itemIdentifiers
     var snapshot = NSDiffableDataSourceSnapshot<String, String>()
     snapshot.appendSections(["main"])
     if activeState != nil {
       // 有状态就是"列表里只有状态这一项"：列表保持可见（下拉刷新因此始终可达）。
       snapshot.appendItems([Self.stateItemID], toSection: "main")
+      lastAppliedForumSignatures = [:]
+      // 状态项内容由 stateView 就地更新；标识未变时无需再次 apply。
+      guard currentIdentifiers != snapshot.itemIdentifiers else { return }
+      dataSource?.apply(snapshot, animatingDifferences: false)
+      return
+    }
+    let ids = displayedForums.map(\.forumId)
+    snapshot.appendItems(ids, toSection: "main")
+    let signatures = Dictionary(
+      displayedForums.map { ($0.forumId, forumSignature($0)) },
+      uniquingKeysWith: { _, last in last }
+    )
+    let sameIdentifiers = currentIdentifiers == snapshot.itemIdentifiers
+    if sameIdentifiers {
+      // 同 ID 列表：只重载内容真正变化的行；全都没变就跳过整次 apply。
+      let changedIds = ids.filter { lastAppliedForumSignatures[$0] != signatures[$0] }
+      lastAppliedForumSignatures = signatures
+      guard !changedIds.isEmpty else { return }
+      snapshot.reloadItems(changedIds)
     } else {
-      snapshot.appendItems(displayedForums.map(\.forumId), toSection: "main")
-      if snapshot.itemIdentifiers.isEmpty == false,
-        snapshot.itemIdentifiers == dataSource?.snapshot().itemIdentifiers
-      {
-        snapshot.reloadItems(snapshot.itemIdentifiers)
-      }
+      lastAppliedForumSignatures = signatures
     }
     let shouldAnimate = animated
-      && UIAccessibility.isReduceMotionEnabled == false
+      && TiebaReduceMotion.allowsDecorations
       && view.window != nil
       && entrancePending == false
-    if shouldAnimate {
-      UIView.transition(
-        with: collectionView,
-        duration: TiebaAnimationDuration.stateChange,
-        options: [.transitionCrossDissolve, .allowUserInteraction],
-        animations: {
-          _ = self.dataSource?.apply(snapshot, animatingDifferences: false)
-        }
-      )
-    } else {
-      dataSource?.apply(snapshot, animatingDifferences: false)
-    }
+    // 用 diffable 自带动画代替整屏 collectionView 交叉溶解（避免离屏合成掉帧）。
+    dataSource?.apply(snapshot, animatingDifferences: shouldAnimate)
   }
 
   // MARK: - 状态
@@ -171,17 +232,15 @@ extension TiebaHomeViewController {
       self.stateView.secondaryColor = TiebaHomeAccessibleColor.secondaryText
     }
     if animated, wasShowingContent == false,
-      UIAccessibility.isReduceMotionEnabled == false,
+      TiebaReduceMotion.allowsDecorations,
       view.window != nil
     {
-      UIView.transition(
-        with: stateView,
-        duration: TiebaAnimationDuration.stateChange,
-        options: [.transitionCrossDissolve, .allowUserInteraction],
-        animations: applyState
-      )
+      stateView.alpha = 0
+      applyState()
+      TiebaMotionSpec.snappy { self.stateView.alpha = 1 }
     } else {
       applyState()
+      stateView.alpha = 1
     }
     applyList(animated: animated && wasShowingContent)
   }
@@ -231,15 +290,24 @@ extension TiebaHomeViewController {
     let loggedIn = isLoggedIn
     let previousState = lastAppliedLoginState
     lastAppliedLoginState = loggedIn
-    let account = TiebaUserAPI.currentAccount()
     avatarView.isHidden = loggedIn == false
     signedOutAvatarGlyph.isHidden = loggedIn
     if loggedIn {
-      avatarView.configure(
-        url: TiebaSimpleRowParser.avatarURL(account?.portrait ?? "")?.absoluteString ?? "",
-        initial: account?.initials ?? "吧"
-      )
+      let uid = TiebaUserAPI.uid
+      if let cached = cachedAccountAvatar, cached.uid == uid {
+        avatarView.configure(
+          url: TiebaSimpleRowParser.avatarURL(cached.portrait)?.absoluteString ?? "",
+          initial: cached.initials
+        )
+      } else {
+        avatarView.configure(url: "", initial: uid.isEmpty ? "吧" : "贴")
+      }
+      // 账号档案缓存是 KV JSON：放后台解析，回来只刷头像（不阻塞出现/切号帧）。
+      loadAccountAvatarAsync(uid: uid)
     } else {
+      accountAvatarTask?.cancel()
+      accountAvatarTask = nil
+      cachedAccountAvatar = nil
       avatarView.configure(url: "", initial: "")
     }
     avatarControl.accessibilityLabel = loggedIn ? "个人中心" : "登录百度账号"
@@ -257,13 +325,41 @@ extension TiebaHomeViewController {
     }
   }
 
+  /// 后台解析账号档案（KV JSON）后回主线程刷新顶栏头像；只接受当前登录 uid 的结果。
+  func loadAccountAvatarAsync(uid: String) {
+    accountAvatarTask?.cancel()
+    accountAvatarTask = Task { @MainActor [weak self] in
+      let info = await Task.detached(priority: .userInitiated) {
+        () -> (uid: String, portrait: String, initials: String) in
+        let account = TiebaUserAPI.currentAccount()
+        return (account?.uid ?? uid, account?.portrait ?? "", account?.initials ?? "吧")
+      }.value
+      guard let self, !Task.isCancelled, self.isLoggedIn, TiebaUserAPI.uid == info.uid else { return }
+      self.cachedAccountAvatar = info
+      self.avatarView.configure(
+        url: TiebaSimpleRowParser.avatarURL(info.portrait)?.absoluteString ?? "",
+        initial: info.initials
+      )
+    }
+  }
+
   // MARK: - 排序偏好（page-private 键；共享偏好只读）
 
-  func loadSortMode() -> SortMode {
-    if let raw = TiebaKvStore.shared.get(key: Self.sortKey) {
-      return SortMode(rawValue: raw) ?? .level
+  /// 异步读排序偏好：KV 点查/偏好读取放后台，避免 viewDidLoad 主线程等库。
+  func loadSortModeAsync() {
+    let key = Self.sortKey
+    Task { @MainActor [weak self] in
+      let raw = await Task.detached(priority: .userInitiated) { () -> String in
+        if let raw = TiebaKvStore.shared.get(key: key) { return raw }
+        return TiebaPreferenceSnapshot.string("forumSortMode") ?? "level"
+      }.value
+      guard let self, !self.sortModeTouched else { return }
+      let loaded = SortMode(rawValue: raw) ?? .level
+      guard loaded != self.sortMode else { return }
+      self.sortMode = loaded
+      self.applySignButton()
+      self.applyList()
     }
-    return SortMode(rawValue: TiebaPreferenceSnapshot.string("forumSortMode") ?? "level") ?? .level
   }
 }
 
@@ -281,18 +377,16 @@ private struct TiebaHomeRecentForumRow: Sendable {
   var avatar = ""
 }
 private enum TiebaHomeRecentForumsLoader {
-  /// 两个静态缓存共用一把锁：最近访问快照 + 头像 KV 解析结果。
-  /// （原实现是主线程专属的 static var；异步化后读写会跨线程，必须互斥。）
+  /// 两个静态缓存共用一把锁：最近访问快照（异步化后读写会跨线程，必须互斥）。
+  /// 头像不再解析整张 forum_avatars_v1 JSON：回主线程后按 key 查 TiebaForumAvatarCache 内存表。
   struct Cache {
     var recent: (stamp: Double, count: Int, items: [TiebaHomeRecentForumRow])?
-    var avatarRaw: String?
-    var avatarMap: [String: String] = [:]
   }
 
   static let cache = TiebaMutex<Cache>(Cache())
 
   /// 异步读最近访问（visit_history 表，type=forum，时间倒序 + 吧名去重，最多 limit 条）：
-  /// 返回时头像已回填。命中 (MAX(timestamp), COUNT(*)) 快照时跳过重装箱。
+  /// 命中 (MAX(timestamp), COUNT(*)) 快照时跳过重装箱。
   static func load(limit: Int = 20) async -> [TiebaHomeRecentForumRow] {
     guard let read = await readRecentRows() else { return [] }
     let cached = cache.withLock { state -> [TiebaHomeRecentForumRow]? in
@@ -302,17 +396,11 @@ private enum TiebaHomeRecentForumsLoader {
     }
     if let cached { return Array(cached.prefix(limit)) }
 
-    let avatarMap = avatarMapIfNeeded()
     var seen = Set<String>()
     var items: [TiebaHomeRecentForumRow] = []
     for row in read.rows {
       guard !row.forumName.isEmpty, seen.insert(row.forumName).inserted else { continue }
-      var item = row
-      if item.avatar.isEmpty {
-        let key = item.forumId.isEmpty || item.forumId == "0" ? "n:\(item.forumName)" : item.forumId
-        item.avatar = avatarMap[key] ?? ""
-      }
-      items.append(item)
+      items.append(row)
       if items.count >= limit { break }
     }
     cache.withLock { $0.recent = (read.stamp, read.count, items) }
@@ -359,25 +447,5 @@ private enum TiebaHomeRecentForumsLoader {
     }
   }
 
-  /// 全站吧头像磁盘缓存（旧实现写的同一份 KV，只读）：原文相同直接复用解析结果
-  /// （比较字符串 ≪ 解 JSON）。TiebaKvStore 内部有锁，可安全在 IO 队列上调用。
-  static func avatarMapIfNeeded() -> [String: String] {
-    guard let raw = TiebaKvStore.shared.get(key: "forum_avatars_v1") else { return [:] }
-    let cached = cache.withLock { state -> [String: String]? in
-      state.avatarRaw == raw ? state.avatarMap : nil
-    }
-    if let cached { return cached }
-    guard let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]]
-    else { return [:] }
-    var out: [String: String] = [:]
-    for (key, value) in object {
-      if let avatar = value["avatar"] as? String, !avatar.isEmpty { out[key] = avatar }
-    }
-    cache.withLock { state in
-      state.avatarRaw = raw
-      state.avatarMap = out
-    }
-    return out
-  }
+  // 旧的全量 KV JSON 解析（avatarMapIfNeeded）已移除：头像由 TiebaForumAvatarCache 内存表提供。
 }

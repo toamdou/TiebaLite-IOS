@@ -4,21 +4,18 @@ import UIKit
 
 extension TiebaHomeViewController {
   func saveSortMode() {
-    try? TiebaKvStore.shared.set(key: Self.sortKey, value: sortMode.rawValue)
+    let key = Self.sortKey
+    let value = sortMode.rawValue
+    // 排序偏好写盘不阻塞点击反馈。
+    Task.detached(priority: .utility) {
+      try? TiebaKvStore.shared.set(key: key, value: value)
+    }
   }
 }
 
 // MARK: - 列表代理
 
 extension TiebaHomeViewController: UICollectionViewDelegate {
-  /// B6①：列表滚动 = 内容位移。只做差分转发（无飞行体时一行就返回，不进热路径的重活）。
-  func scrollViewDidScroll(_ scrollView: UIScrollView) {
-    let y = scrollView.contentOffset.y
-    let delta = y - lastListOffsetY
-    lastListOffsetY = y
-    applyListShift(CGPoint(x: 0, y: -delta), isExternal: false)
-  }
-
   /// 轻吸附：回落点已非常接近顶部/底部时收齐最后几十 pt，不做强分页。
   func scrollViewWillEndDragging(
     _ scrollView: UIScrollView,
@@ -66,10 +63,6 @@ final class TiebaHomeForumCell: UICollectionViewCell {
 
   var onUnfollow: (() -> Void)?
 
-  /// B5（报告 37）：签到飞行体的源视图 = 本行的吧头像。源在 cell 里 ⇒ 飞行体不能在源里
-  /// （cell 裁剪 + 复用），必须跑在 window 级的穿透覆盖容器上（见 TiebaFlightTransition）。
-  var signFlightSourceView: UIView { avatar }
-
   private let card = UIView()
   /// 行底通栏发际线（扁平档用；单列时才是"行与行的分隔"，双列由网格间距分隔）。
   private let rowHairline = UIView()
@@ -84,6 +77,33 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   private var textToChip: NSLayoutConstraint?
   private var textToEdge: NSLayoutConstraint?
   private var playedEntrance = false
+  /// 卡面材质缓存：bounds/显示缩放/主题/外观档/圆角未变时不重复调用 applyTactileSurface
+  ///（避免滚动/复用每次 layoutSubviews 重建阴影 path 与 CGColor）。
+  private struct SurfaceKey: Equatable {
+    var width: CGFloat
+    var height: CGFloat
+    var displayScale: CGFloat
+    var isDark: Bool
+    var contrast: UIAccessibilityContrast
+    var isFlat: Bool
+    var cornerRadius: CGFloat
+    var themeBackground: UIColor
+
+    static func == (lhs: SurfaceKey, rhs: SurfaceKey) -> Bool {
+      lhs.width == rhs.width
+        && lhs.height == rhs.height
+        && lhs.displayScale == rhs.displayScale
+        && lhs.isDark == rhs.isDark
+        && lhs.contrast == rhs.contrast
+        && lhs.isFlat == rhs.isFlat
+        && lhs.cornerRadius == rhs.cornerRadius
+        && lhs.themeBackground.isEqual(rhs.themeBackground)
+    }
+  }
+  private var lastSurfaceKey: SurfaceKey?
+  private var lastConfiguredFlat: Bool?
+  private var lastConfiguredRadius: CGFloat?
+  private var lastConfiguredSurfaceColor: UIColor?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -97,7 +117,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
       return true
     }]
     // 卡面几何/底色由外观档给（扁平档 = 无圆角、底色 = 页面底色，见 TiebaListAppearance）。
-    card.layer.cornerRadius = TiebaListAppearance.surfaceRadius(20)
+    card.layer.cornerRadius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
     card.layer.cornerCurve = .continuous
     card.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(card)
@@ -119,7 +139,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     textColumn.spacing = 2
     textColumn.translatesAutoresizingMaskIntoConstraints = false
     // 去掉灰绿方框：极细 6pt 低饱和胶囊，仅承载 Lv 数字。
-    chip.layer.cornerRadius = 6
+    chip.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     chip.layer.cornerCurve = .continuous
     chip.translatesAutoresizingMaskIntoConstraints = false
     chipStack.axis = .horizontal
@@ -161,6 +181,15 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     // 裸 UIView 默认吃触摸：发际线叠在 card 之上，不关掉会吞掉行底 1px 带上的长按。
     rowHairline.isUserInteractionEnabled = false
     contentView.addSubview(rowHairline)
+    registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+      UITraitDisplayScale.self,
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (cell: TiebaHomeForumCell, _: UITraitCollection) in
+      cell.lastSurfaceKey = nil
+      cell.setNeedsLayout()
+    }
   }
 
   override func layoutSubviews() {
@@ -175,8 +204,21 @@ final class TiebaHomeForumCell: UICollectionViewCell {
       width: max(bounds.width - indent, 0),
       height: thickness
     )
-    if TiebaListAppearance.isFlat == false {
-      let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
+    let flat = TiebaListAppearance.isFlat
+    let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
+    let key = SurfaceKey(
+      width: bounds.width,
+      height: bounds.height,
+      displayScale: traitCollection.displayScale,
+      isDark: traitCollection.userInterfaceStyle == .dark,
+      contrast: traitCollection.accessibilityContrast,
+      isFlat: flat,
+      cornerRadius: radius,
+      themeBackground: TiebaListAppearance.pageBackground
+    )
+    guard key != lastSurfaceKey else { return }
+    lastSurfaceKey = key
+    if flat == false {
       TiebaGlassContainerView.applyTactileSurface(
         to: card,
         cornerRadius: radius,
@@ -196,12 +238,38 @@ final class TiebaHomeForumCell: UICollectionViewCell {
 
   /// - Parameter showsHairline: 扁平档 + 单列时才画行底发际线（双列由 4pt 网格间距
   ///   分隔，画半宽线反而像断线）。
+  /// 主题变化时由页面调用：清掉卡面/底色缓存，下一次布局与配置重新取色。
+  func invalidateTheme() {
+    lastSurfaceKey = nil
+    lastConfiguredFlat = nil
+    lastConfiguredRadius = nil
+    lastConfiguredSurfaceColor = nil
+    if TiebaListAppearance.isFlat {
+      card.backgroundColor = TiebaListAppearance.rowSurface(card: .systemBackground)
+    }
+    setNeedsLayout()
+  }
+
   func configure(forum: TiebaForumInfo, showsHairline: Bool) {
     let flat = TiebaListAppearance.isFlat
-    if card.isOpaque != flat { card.isOpaque = flat }
-    card.backgroundColor = TiebaListAppearance.rowSurface(card: .systemBackground)
     let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
-    if card.layer.cornerRadius != radius { card.layer.cornerRadius = radius }
+    let surfaceColor = TiebaListAppearance.rowSurface(card: .systemBackground)
+    // 外观档/圆角/主题底色变化才重写底色与圆角；同档复用时保留已应用的表层材质，
+    // 让 layoutSubviews 的 SurfaceKey 命中缓存、不再重建阴影。
+    if lastConfiguredFlat != flat || lastConfiguredRadius != radius
+      || (flat && !(lastConfiguredSurfaceColor?.isEqual(surfaceColor) ?? false))
+    {
+      lastConfiguredFlat = flat
+      lastConfiguredRadius = radius
+      lastConfiguredSurfaceColor = surfaceColor
+      if card.isOpaque != flat { card.isOpaque = flat }
+      card.layer.cornerRadius = radius
+      if flat {
+        card.backgroundColor = surfaceColor
+      } else {
+        lastSurfaceKey = nil
+      }
+    }
     rowHairline.backgroundColor = .separator
     rowHairline.isHidden = !showsHairline
     avatar.configure(
@@ -298,11 +366,12 @@ final class TiebaHistoryPill: UIControl {
   private let surface = UIView()
   private let avatar = TiebaForumAvatarView(size: 20)
   private let label = UILabel()
+  private var surfaceHeightConstraint: NSLayoutConstraint?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
-    // 30pt 行内：视觉胶囊 26pt（命中区仍由父级 30pt 行承担），比原 34pt 更轻。
+    // 父级行高 44pt 承接命中；视觉胶囊仍保持 26pt 居中（Dynamic Type 下随行高放大）。
     surface.backgroundColor = .tertiarySystemFill
     surface.layer.cornerRadius = 13
     surface.layer.cornerCurve = .continuous
@@ -319,11 +388,13 @@ final class TiebaHistoryPill: UIControl {
     surface.addSubview(stack)
     addSubview(surface)
     surface.translatesAutoresizingMaskIntoConstraints = false
+    let heightConstraint = surface.heightAnchor.constraint(equalToConstant: 26)
+    surfaceHeightConstraint = heightConstraint
     NSLayoutConstraint.activate([
       surface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
       surface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-      surface.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-      surface.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
+      surface.centerYAnchor.constraint(equalTo: centerYAnchor),
+      heightConstraint,
       stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 8),
       stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -10),
       stack.topAnchor.constraint(equalTo: surface.topAnchor),
@@ -332,6 +403,20 @@ final class TiebaHistoryPill: UIControl {
     ])
     isAccessibilityElement = true
     accessibilityTraits = .button
+  }
+
+  /// 按当前字号更新视觉胶囊高度（默认 26pt，AX 下随行高增长）。
+  func applyContentSizeMetrics() {
+    let line = ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight)
+    surfaceHeightConstraint?.constant = max(26, line + 10)
+    setNeedsLayout()
+  }
+
+  /// 命中区至少 44pt（父行高 44pt 时垂直方向已满，这里兜底横向/字号更大时）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dx = max(44 - bounds.width, 0) / 2
+    let dy = max(44 - bounds.height, 0) / 2
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 
   @available(*, unavailable)
@@ -353,22 +438,14 @@ final class TiebaHistoryPill: UIControl {
 
   override var isHighlighted: Bool {
     didSet {
+      guard oldValue != isHighlighted else { return }
       let apply = {
         self.alpha = self.isHighlighted ? 0.72 : 1
         self.transform = self.isHighlighted
           ? CGAffineTransform(scaleX: 0.96, y: 0.96)
           : .identity
       }
-      guard UIAccessibility.isReduceMotionEnabled == false else {
-        apply()
-        return
-      }
-      TiebaAnimation.animate(
-        curve: .easeOut,
-        duration: TiebaAnimationDuration.microFeedback,
-        options: [.beginFromCurrentState, .allowUserInteraction],
-        animations: apply
-      )
+      TiebaMotionSpec.snappy(apply)
     }
   }
 }
@@ -393,6 +470,9 @@ final class TiebaHomeStateCell: UICollectionViewCell {
     guard let hostedView, hostedView.superview !== contentView else { return }
     for child in contentView.subviews where child !== hostedView {
       child.removeFromSuperview()
+    }
+    if let welcome = hostedView as? TiebaHomeWelcomeView {
+      welcome.setEmbeddedInCell(true)
     }
     hostedView.removeFromSuperview()
     hostedView.translatesAutoresizingMaskIntoConstraints = false
@@ -430,10 +510,16 @@ extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
       return layout.itemSize
     }
     let inset = collectionView.adjustedContentInset
-    return CGSize(
-      width: max(collectionView.bounds.width - layout.sectionInset.left - layout.sectionInset.right, 0),
-      height: max(collectionView.bounds.height - inset.top - inset.bottom, 320)
+    let width = max(
+      collectionView.bounds.width - layout.sectionInset.left - layout.sectionInset.right, 0
     )
+    let viewportHeight = max(collectionView.bounds.height - inset.top - inset.bottom, 320)
+    // 未登录欢迎区嵌在状态项里（内层已关滚动）：AX 大字号下让状态项随内容增高，
+    // 由外层列表承接滚动，避免内容被裁掉。
+    let height = isLoggedIn
+      ? viewportHeight
+      : max(viewportHeight, welcomeView.fittingHeight(forWidth: width))
+    return CGSize(width: width, height: height)
   }
 }
 
@@ -450,28 +536,32 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
   var onOpenForum: ((String) -> Void)?
 
   private let titleLabel = UILabel()
-  private let toggleButton = UIButton(type: .system)
+  private let toggleButton = TiebaHomeHitButton(type: .system)
   private let pillsScroll = UIScrollView()
   private let pillsStack = UIStackView()
-  /// 行高随 Dynamic Type：默认字号 28 / 30（与旧版逐像素一致），AX 按 13pt 实际
-  /// 行高放宽；否则标题/胶囊会被死高度裁半截（AX5 下 13pt 行高接近 34pt）。
-  private lazy var toggleHeightConstraint = toggleButton.heightAnchor.constraint(equalToConstant: 28)
-  private lazy var pillsHeightConstraint = pillsScroll.heightAnchor.constraint(equalToConstant: 30)
+  /// 标题行/药丸行至少 44pt（HIG 最小命中）；AX 下按 13pt 实际行高继续放宽。
+  private lazy var toggleHeightConstraint = toggleButton.heightAnchor.constraint(equalToConstant: 44)
+  private lazy var pillsHeightConstraint = pillsScroll.heightAnchor.constraint(equalToConstant: 44)
   private var pillHeightConstraints: [NSLayoutConstraint] = []
 
   private static func titleLineHeight() -> CGFloat {
     ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight)
   }
 
-  private static func pillRowHeight() -> CGFloat {
-    max(30, ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight + 14))
+  private static func titleRowHeight() -> CGFloat {
+    max(44, ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight + 12.5))
   }
 
-  /// Section Header 高度（flow layout 代理消费）：默认字号下 28 / 62，AX 随字号放大。
+  private static func pillRowHeight() -> CGFloat {
+    max(44, ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight + 14))
+  }
+
+  /// Section Header 高度（flow layout 代理消费）：默认字号下 44 / 92（两行各 44 命中），
+  /// AX 随字号放大。
   static func height(expanded: Bool) -> CGFloat {
-    let titleRow = max(28, ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight + 12.5))
+    let titleRow = titleRowHeight()
     guard expanded else { return titleRow }
-    return max(62, ceil(titleRow + pillRowHeight() + 4))
+    return max(92, ceil(titleRow + pillRowHeight() + 4))
   }
 
   override init(frame: CGRect) {
@@ -516,14 +606,14 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
 
     NSLayoutConstraint.activate([
       titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 6),
+      titleLabel.centerYAnchor.constraint(equalTo: toggleButton.centerYAnchor),
       toggleButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-      toggleButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+      toggleButton.topAnchor.constraint(equalTo: topAnchor),
       toggleHeightConstraint,
       titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -4),
       pillsScroll.leadingAnchor.constraint(equalTo: leadingAnchor),
       pillsScroll.trailingAnchor.constraint(equalTo: trailingAnchor),
-      pillsScroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 1),
+      pillsScroll.topAnchor.constraint(equalTo: toggleButton.bottomAnchor, constant: 1),
       pillsHeightConstraint,
       pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),
       pillsStack.trailingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.trailingAnchor),
@@ -576,13 +666,25 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
     applyContentSizeMetrics()
   }
 
-  /// 按当前字号重算标题行/药丸行高度（含已生成的胶囊高度约束）。
+  /// 按当前字号重算标题行/药丸行高度（含已生成的胶囊高度与视觉胶囊高度）。
   private func applyContentSizeMetrics() {
-    toggleHeightConstraint.constant = max(28, ceil(Self.titleLineHeight() + 12))
+    toggleHeightConstraint.constant = Self.titleRowHeight()
     pillsHeightConstraint.constant = Self.pillRowHeight()
     for constraint in pillHeightConstraints {
       constraint.constant = Self.pillRowHeight()
     }
+    for case let pill as TiebaHistoryPill in pillsStack.arrangedSubviews {
+      pill.applyContentSizeMetrics()
+    }
     setNeedsLayout()
+  }
+}
+
+/// 命中区至少 44×44 的按钮（视觉尺寸不变，透明扩展命中）。
+final class TiebaHomeHitButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dx = max(44 - bounds.width, 0) / 2
+    let dy = max(44 - bounds.height, 0) / 2
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 }

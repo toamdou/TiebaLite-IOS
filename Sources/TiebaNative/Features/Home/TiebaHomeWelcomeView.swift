@@ -22,6 +22,7 @@ final class TiebaHomeWelcomeView: UIView {
   private var featureDetailLabels: [UILabel] = []
   private var iconViews: [UIImageView] = []
   private var styleRegistration: UITraitChangeRegistration?
+  private var isEmbeddedInCell = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -84,7 +85,7 @@ final class TiebaHomeWelcomeView: UIView {
 
     emblem.translatesAutoresizingMaskIntoConstraints = false
     emblem.backgroundColor = .tertiarySystemFill
-    emblem.layer.cornerRadius = 12
+    emblem.layer.cornerRadius = TiebaDesignSystem.Radius.media
     emblem.layer.cornerCurve = .continuous
     NSLayoutConstraint.activate([
       emblem.widthAnchor.constraint(equalToConstant: 40),
@@ -212,10 +213,25 @@ final class TiebaHomeWelcomeView: UIView {
   }
 
   private func applyTypography() {
-    // 40pt 品牌徽标里的单字属于装饰性 icon；固定字号避免 AX 下撑破固定方形。
-    emblemLabel.font = .systemFont(ofSize: 24, weight: .bold)
+    // 40pt 品牌徽标里的单字随 Dynamic Type 放大但设上限，避免撑破固定方形；
+    // 主标题同样走 UIFontMetrics 并给合理上限，AX 下仍可读又不至于夸张。
+    let emblemMetrics = UIFontMetrics(forTextStyle: .title2)
+    let emblemBase = UIFont.systemFont(
+      ofSize: 24 * TiebaTypography.uiScale(), weight: .bold
+    )
+    emblemLabel.font = emblemMetrics.scaledFont(
+      for: emblemBase,
+      maximumPointSize: max(30, emblemBase.pointSize)
+    )
+    let titleMetrics = UIFontMetrics(forTextStyle: .title1)
+    let titleBase = UIFont.systemFont(
+      ofSize: 28 * TiebaTypography.uiScale(), weight: .semibold
+    )
+    titleLabel.font = titleMetrics.scaledFont(
+      for: titleBase,
+      maximumPointSize: max(44, titleBase.pointSize)
+    )
     brandLabel.font = TiebaSimpleText.font(size: 12, weight: .semibold)
-    titleLabel.font = TiebaSimpleText.font(size: 28, weight: .semibold)
     detailLabel.font = TiebaSimpleText.font(size: 15, weight: .regular)
     for label in featureTitleLabels {
       label.font = TiebaSimpleText.font(size: 15, weight: .semibold)
@@ -272,6 +288,33 @@ final class TiebaHomeWelcomeView: UIView {
     exploreButton.titleLabel?.numberOfLines = 0
     exploreButton.titleLabel?.lineBreakMode = .byWordWrapping
     exploreButton.tintColor = TiebaHomeAccessibleColor.brandForeground
+  }
+
+  /// 嵌入列表状态 cell 时关掉内层滚动，避免与首页外层 collectionView 抢手势；
+  /// 外层通过 fittingHeight 决定状态项高度来承载 AX 下的超长内容。
+  func setEmbeddedInCell(_ embedded: Bool) {
+    guard isEmbeddedInCell != embedded else { return }
+    isEmbeddedInCell = embedded
+    scrollView.isScrollEnabled = !embedded
+    scrollView.alwaysBounceVertical = !embedded
+    scrollView.showsVerticalScrollIndicator = !embedded
+  }
+
+  /// 当前宽度下内容所需的总高度（含上下各 20pt 内边距）。
+  func fittingHeight(forWidth width: CGFloat) -> CGFloat {
+    let contentWidth = max(width - 40, 0)
+    let size = content.systemLayoutSizeFitting(
+      CGSize(width: contentWidth, height: UIView.layoutFittingCompressedSize.height),
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    )
+    return ceil(size.height) + 40
+  }
+
+  /// 主题变化时重刷自绘色（动态语义色由 trait 驱动，这里同步重新应用一次）。
+  func refreshTheme() {
+    applyColors()
+    configureButtons()
   }
 
   private func applyColors() {

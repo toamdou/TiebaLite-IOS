@@ -61,12 +61,16 @@ enum TiebaVisitHistoryStore {
   /// 自己的串行 IO 队列上执行，语句走连接级缓存，不再额外占一条协作线程等锁。
   static func list(type: String) async throws -> [TiebaHistoryEntry] {
     await migrateLegacyDatabaseIfNeeded()
+    // 多取 1 行用于判断是否真的超出上限：只有多出旧行时才触发淘汰写事务，
+    // 避免「刚好满 maxRows」时每次加载都开写事务。
+    let visibleLimit = maxRows
+    let queryLimit = visibleLimit + 1
     let sql: String
     if type == "all" {
-      sql = "SELECT \(columns) FROM visit_history ORDER BY timestamp DESC, id DESC LIMIT \(maxRows)"
+      sql = "SELECT \(columns) FROM visit_history ORDER BY timestamp DESC, id DESC LIMIT \(queryLimit)"
     } else {
       // 按类过滤 + LIMIT：历史只增不减，全表 SELECT 会随使用无限变慢（117）。
-      sql = "SELECT \(columns) FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT \(maxRows)"
+      sql = "SELECT \(columns) FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT \(queryLimit)"
     }
     let rows: [TiebaHistoryEntry]
     do {
@@ -88,10 +92,24 @@ enum TiebaVisitHistoryStore {
       log.error("visit_history unreadable, showing empty: \(error.localizedDescription, privacy: .public)")
       return []
     }
-    if rows.count >= maxRows { await evictOverflow() }
+    let hasOverflow: Bool
+    if type == "all" {
+      // 全量视图按类各保留 maxRows：不能只看总行数（某类 501 条、另一类 0 条时
+      // 总行数 501 ≤ 1000 会被漏判成无溢出）。
+      var threadCount = 0
+      var forumCount = 0
+      for row in rows {
+        if row.type == "forum" { forumCount += 1 } else { threadCount += 1 }
+      }
+      hasOverflow = rows.count > visibleLimit || threadCount > maxRows || forumCount > maxRows
+    } else {
+      hasOverflow = rows.count > visibleLimit
+    }
+    if hasOverflow { await evictOverflow() }
+    let visibleRows = hasOverflow ? Array(rows.prefix(visibleLimit)) : rows
     var seen = Set<String>()
     var result: [TiebaHistoryEntry] = []
-    for entry in rows {
+    for entry in visibleRows {
       if type == "all" || entry.type == type {
         guard seen.insert(entry.dedupeKey).inserted else { continue }
         result.append(entry)
@@ -136,6 +154,95 @@ enum TiebaVisitHistoryStore {
       }) {
         throw TiebaSQLiteError.statementFailed(detail)
       }
+    }
+  }
+
+  /// 单事务记录一条浏览历史：去重删除 → 插入 → 同事务内按类截断到 maxRows。
+  /// 新增 API（不改旧调用方）；线程页/吧页可直接 await 一次写事务完成整条链。
+  @discardableResult
+  static func recordVisit(
+    type: String = "thread",
+    threadId: String = "",
+    forumId: String = "",
+    forumName: String = "",
+    avatar: String = "",
+    title: String = "",
+    authorName: String = "",
+    authorPortrait: String = "",
+    timestamp: Double? = nil
+  ) async throws -> Int64 {
+    let normalizedType = type == "forum" ? "forum" : "thread"
+    let now = timestamp ?? Date().timeIntervalSince1970 * 1000
+    let limit = maxRows
+    let database = TiebaSQLite.mainDatabase
+    return try await TiebaSQLite.shared.writeAsync(database: database) { db in
+      if normalizedType == "forum" {
+        let keyColumn = forumName.isEmpty ? "forum_id" : "forum_name"
+        let keyValue = forumName.isEmpty ? forumId : forumName
+        if !keyValue.isEmpty {
+          if let detail = TiebaSQLiteCore.execute(
+            db,
+            "DELETE FROM visit_history WHERE type = ? AND \(keyColumn) = ?",
+            bind: { statement in
+              TiebaSQLiteCore.bind(statement, 1, normalizedType)
+              TiebaSQLiteCore.bind(statement, 2, keyValue)
+            }
+          ) {
+            throw TiebaSQLiteError.statementFailed(detail)
+          }
+        }
+      } else if !threadId.isEmpty {
+        if let detail = TiebaSQLiteCore.execute(
+          db,
+          "DELETE FROM visit_history WHERE type = ? AND thread_id = ?",
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, normalizedType)
+            TiebaSQLiteCore.bind(statement, 2, threadId)
+          }
+        ) {
+          throw TiebaSQLiteError.statementFailed(detail)
+        }
+      }
+      if let detail = TiebaSQLiteCore.execute(
+        db,
+        """
+          INSERT INTO visit_history (
+            type, thread_id, forum_id, forum_name, avatar, title, author_name, author_portrait, timestamp
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          """,
+        bind: { statement in
+          TiebaSQLiteCore.bind(statement, 1, normalizedType)
+          TiebaSQLiteCore.bind(statement, 2, threadId)
+          TiebaSQLiteCore.bind(statement, 3, forumId)
+          TiebaSQLiteCore.bind(statement, 4, forumName)
+          TiebaSQLiteCore.bind(statement, 5, avatar)
+          TiebaSQLiteCore.bind(statement, 6, title)
+          TiebaSQLiteCore.bind(statement, 7, authorName)
+          TiebaSQLiteCore.bind(statement, 8, authorPortrait)
+          sqlite3_bind_double(statement, 9, now)
+        }
+      ) {
+        throw TiebaSQLiteError.statementFailed(detail)
+      }
+      let rowId = sqlite3_last_insert_rowid(db)
+      for kind in ["thread", "forum"] {
+        if let detail = TiebaSQLiteCore.execute(
+          db,
+          """
+            DELETE FROM visit_history WHERE type = ? AND id NOT IN (
+              SELECT id FROM visit_history WHERE type = ? ORDER BY timestamp DESC, id DESC LIMIT ?
+            )
+            """,
+          bind: { statement in
+            TiebaSQLiteCore.bind(statement, 1, kind)
+            TiebaSQLiteCore.bind(statement, 2, kind)
+            TiebaSQLiteCore.bind(statement, 3, limit)
+          }
+        ) {
+          throw TiebaSQLiteError.statementFailed(detail)
+        }
+      }
+      return rowId
     }
   }
 
@@ -354,9 +461,20 @@ enum TiebaVisitHistoryStore {
   // MARK: - 收藏图片快照（KV 键与旧实现同一份）
 
   private static let favoriteImagesKey = "@tiebalite:favorite_images_v1"
+  /// 进程内 L1：收藏页每次 decorate / 收藏切换都读这份快照；KV JSON 解析只做一次。
+  /// 写入同步更新 L1，KV 落盘走串行后台队列（保持快照先后顺序，不阻塞主线程）。
+  private static let favoriteImagesLock = NSLock()
+  private static let favoriteImagesWriteQueue = DispatchQueue(
+    label: "com.tiebalite.favorite-images.write",
+    qos: .utility
+  )
+  nonisolated(unsafe) private static var favoriteImagesCache: [String: [String]]?
+  nonisolated(unsafe) private static var favoriteImagesGeneration: UInt64 = 0
+  /// 最近一次待落盘的 KV 写：短时间内连续收藏/取消只落最后一版。
+  nonisolated(unsafe) private static var favoriteImagesPendingWrite: DispatchWorkItem?
+  nonisolated(unsafe) private static var favoriteImagesWriteVersion: UInt64 = 0
 
-  /// 全量快照（一次读、按需取，避免逐行重复解析 JSON）。
-  static func favoriteImagesMap() -> [String: [String]] {
+  private static func loadFavoriteImagesFromKV() -> [String: [String]] {
     guard let raw = TiebaKvStore.shared.get(key: favoriteImagesKey),
       let data = raw.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String]]
@@ -364,18 +482,86 @@ enum TiebaVisitHistoryStore {
     return object
   }
 
+  /// 全量快照（L1 命中零解析；返回字典副本，调用方可安全读取）。
+  static func favoriteImagesMap() -> [String: [String]] {
+    favoriteImagesLock.lock()
+    defer { favoriteImagesLock.unlock() }
+    if let cached = favoriteImagesCache { return cached }
+    let loaded = loadFavoriteImagesFromKV()
+    favoriteImagesCache = loaded
+    return loaded
+  }
+
+  /// 收藏时保存主贴图片快照（最多 6 张；总条目封顶 200）。
+  static func saveFavoriteImages(tid: String, images: [String]) {
+    guard !tid.isEmpty, !images.isEmpty else { return }
+    let snapshot: [String: [String]] = {
+      favoriteImagesLock.lock()
+      defer { favoriteImagesLock.unlock() }
+      var map = favoriteImagesCache ?? loadFavoriteImagesFromKV()
+      map[tid] = images
+      if map.count > 200 {
+        for key in map.keys.sorted().prefix(map.count - 200) {
+          map.removeValue(forKey: key)
+        }
+      }
+      favoriteImagesCache = map
+      return map
+    }()
+    persistFavoriteImages(snapshot)
+  }
+
   static func removeFavoriteImages(tid: String) {
-    var map = favoriteImagesMap()
-    guard map[tid] != nil else { return }
-    map.removeValue(forKey: tid)
+    let snapshot: [String: [String]]? = {
+      favoriteImagesLock.lock()
+      defer { favoriteImagesLock.unlock() }
+      var map = favoriteImagesCache ?? loadFavoriteImagesFromKV()
+      guard map.removeValue(forKey: tid) != nil else { return nil }
+      favoriteImagesCache = map
+      return map
+    }()
+    guard let snapshot else { return }
+    persistFavoriteImages(snapshot)
+  }
+
+  /// 清除全部数据时调用：清掉 L1 并递增代际，避免此前排队的旧快照回写复活 KV。
+  static func clearFavoriteImagesCache() {
+    favoriteImagesLock.withLock {
+      favoriteImagesCache = [:]
+      favoriteImagesGeneration &+= 1
+      favoriteImagesPendingWrite?.cancel()
+      favoriteImagesPendingWrite = nil
+    }
+    // 等已经在执行的 KV 写收尾：调用方随后可能清 KV，迟到的旧快照不得回写复活。
+    // 未来到期的防抖项会因 generation 不符直接跳过。
+    favoriteImagesWriteQueue.sync {}
+  }
+
+  private static func persistFavoriteImages(_ map: [String: [String]]) {
     guard let data = try? JSONSerialization.data(withJSONObject: map),
       let text = String(data: data, encoding: .utf8)
     else { return }
-    do {
-      try TiebaKvStore.shared.set(key: favoriteImagesKey, value: text)
-    } catch {
-      log.error("favorite images snapshot write failed: \(error.localizedDescription, privacy: .public)")
+    let (generation, version) = favoriteImagesLock.withLock {
+      favoriteImagesWriteVersion &+= 1
+      return (favoriteImagesGeneration, favoriteImagesWriteVersion)
     }
+    let write = DispatchWorkItem { [generation, version, text] in
+      let state = favoriteImagesLock.withLock {
+        (favoriteImagesGeneration, favoriteImagesWriteVersion)
+      }
+      guard state.0 == generation, state.1 == version else { return }
+      do {
+        try TiebaKvStore.shared.set(key: favoriteImagesKey, value: text)
+      } catch {
+        log.error("favorite images snapshot write failed: \(error.localizedDescription, privacy: .public)")
+      }
+    }
+    favoriteImagesLock.withLock {
+      favoriteImagesPendingWrite?.cancel()
+      favoriteImagesPendingWrite = write
+    }
+    // 150ms 防抖：连续收藏/取消只把最后一版快照写到 KV，且仍在串行后台队列上执行。
+    favoriteImagesWriteQueue.asyncAfter(deadline: .now() + 0.15, execute: write)
   }
 
 }

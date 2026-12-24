@@ -4,17 +4,48 @@ import UIKit
 
 extension TiebaHomeViewController {
 
-  /// 底栏重复点击：重拉关注列表（原 TAB_RESELECT_EVENT 'index' 分支）。
+  /// 底栏重复点击：不在顶部先回顶；已在顶部再触发刷新（与发现/热榜同口径）。
   func tabReselected() {
+    let top = -collectionView.adjustedContentInset.top
+    guard collectionView.contentOffset.y <= top + 0.5 else {
+      collectionView.setContentOffset(
+        CGPoint(x: collectionView.contentOffset.x, y: top),
+        animated: !TiebaReduceMotion.isEnabled
+      )
+      return
+    }
+    guard refreshControl.isRefreshing == false else { return }
+    TiebaSceneHaptics.fire("press")
+    isUserRefresh = true
+    refreshControl.beginRefreshing()
+    let reveal = max(refreshControl.bounds.height, 44)
+    collectionView.setContentOffset(
+      CGPoint(x: 0, y: top - reveal),
+      animated: !TiebaReduceMotion.isEnabled
+    )
     loadFollowedForums(force: true)
+    loadRecentForums()
   }
 
   // MARK: - 最近访问（列表 section header）
 
   func toggleHistory() {
+    let top = -collectionView.adjustedContentInset.top
+    let oldOffset = collectionView.contentOffset.y
+    let oldHeight = historyHeaderHeight
     historyExpanded.toggle()
     TiebaSceneHaptics.fire("toggle")
     refreshHistoryHeader()
+    // header 在内容顶部：已滚离顶部时展开/收起会改变下方所有行的位置，
+    // 用高度差补偿 contentOffset，保持当前可见行不动。
+    let delta = historyHeaderHeight - oldHeight
+    guard oldOffset > top + 0.5, abs(delta) > 0.5 else { return }
+    collectionView.layoutIfNeeded()
+    let target = max(oldOffset + delta, top)
+    collectionView.setContentOffset(
+      CGPoint(x: collectionView.contentOffset.x, y: target),
+      animated: false
+    )
   }
 
   func openForum(_ name: String) {
@@ -32,11 +63,12 @@ extension TiebaHomeViewController {
   @objc func handleSortTap() {
     guard isLoggedIn else { return }
     TiebaSceneHaptics.fire("toggle")
+    sortModeTouched = true
     sortMode = sortMode == .level ? .name : .level
     saveSortMode()
     collectionView.setContentOffset(
       CGPoint(x: 0, y: -collectionView.adjustedContentInset.top),
-      animated: UIAccessibility.isReduceMotionEnabled == false
+      animated: !TiebaReduceMotion.isEnabled
     )
     applySignButton()
     if forums.isEmpty == false {
@@ -49,87 +81,37 @@ extension TiebaHomeViewController {
   func handleSignStateChange() {
     let service = TiebaSignService.shared
     let signing = service.isSigning
-    // D2-6：不再放头像飞行体；只保留签到状态机自身（结束一拍给顶栏胶囊微光）。
-    if !signing, wasSigning {
-      flownSignForumIds.removeAll()
-    }
     defer {
       wasSigning = signing
       if signing { didCelebrateSign = false }
     }
     guard wasSigning, !signing else { return }
     guard service.lastError == nil, service.progressSuccess > 0, !didCelebrateSign else { return }
-    // 本页不在屏上时不撒（签到可能是从设置页发起的）：省掉一次 3 秒的全屏动画。
+    // 本页不在屏上时不撒（签到可能是从设置页发起的）：省掉一次全屏动画。
     guard view.window != nil else { return }
     didCelebrateSign = true
     TiebaSceneHaptics.fire("action-success")
-    // D2-6：砍掉 3 秒全屏彩带 / 头像乱飞，签到成功只留顶栏签到胶囊的柔和微光。
+    // D2-6：签到成功只留顶栏签到胶囊的柔和微光；Reduce Motion / 高速滚动闸门下整段不播。
+    guard TiebaReduceMotion.allowsDecorations, TiebaDecorationAnimationGate.shouldPlayDecorative
+    else { return }
+    // 单实例柔光：连续成功先摘旧视图，避免叠层。
+    signGlowView?.removeFromSuperview()
+    signGlowView = nil
     let glow = UIView(frame: signButton.bounds)
     glow.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.18)
     glow.layer.cornerRadius = signButton.bounds.height / 2
     glow.isUserInteractionEnabled = false
     signButton.addSubview(glow)
-    UIView.animate(
-      withDuration: 0.9,
-      delay: 0,
-      options: [.allowUserInteraction]
-    ) {
+    signGlowView = glow
+    TiebaMotionSpec.snappy {
       glow.alpha = 0
-    } completion: { _ in
-      glow.removeFromSuperview()
+    } completion: { [weak self, weak glow] _ in
+      glow?.removeFromSuperview()
+      if let self, self.signGlowView === glow { self.signGlowView = nil }
     }
   }
 
-  // MARK: - B5 签到飞行体（报告 37 B3/B4/B5/B6）
-
-  /// 把「刚签成功的吧」从它的列表行吸进顶栏签到圆钮。只在源行可见时才飞（看不见的源没有落点），
-  /// 同屏最多 4 个（20 个吧连飞会糊成一片）。
-  func flySignedForums(_ service: TiebaSignService) {
-    guard view.window != nil else { return }
-    for item in service.progressItems where item.status == "success" {
-      guard !item.forumId.isEmpty, flownSignForumIds.insert(item.forumId).inserted else { continue }
-      guard signFlights.count < 4, let source = visibleAvatarView(forumId: item.forumId) else { continue }
-      startSignFlight(from: source)
-    }
-  }
-
-  /// 某个吧当前可见行里的吧头像（不可见 = nil，不飞）。
-  func visibleAvatarView(forumId: String) -> UIView? {
-    for cell in collectionView.visibleCells {
-      guard let indexPath = collectionView.indexPath(for: cell),
-        displayedForums.indices.contains(indexPath.item),
-        displayedForums[indexPath.item].forumId == forumId,
-        let forumCell = cell as? TiebaHomeForumCell
-      else { continue }
-      return forumCell.signFlightSourceView
-    }
-    return nil
-  }
-
-  func startSignFlight(from source: UIView) {
-    guard let window = view.window,
-      let flight = TiebaFlightTransition(source: source, target: signButton, in: window)
-    else { return }
-    signFlights.append(flight)
-    flight.onFinish = { [weak self, weak flight] in
-      guard let self, let flight else { return }
-      self.signFlights.removeAll { $0 === flight }
-    }
-    flight.start()
-  }
-
-  /// B6①：列表滚动 = 内容位移（源行跟着走，飞行体也要跟）。
-  /// B6②：列表容器自身挪动 = 外部位移（"最近访问"展开/收起、字号档变化）。
-  func applyListShift(_ offset: CGPoint, isExternal: Bool) {
-    guard !signFlights.isEmpty, abs(offset.x) > 0.01 || abs(offset.y) > 0.01 else { return }
-    for flight in signFlights {
-      if isExternal {
-        flight.addExternalOffset(offset)
-      } else {
-        flight.addContentOffset(offset)
-      }
-    }
-  }
+  // MARK: - B5 签到（飞行体链路已删除，仅保留无动画的完成反馈）
 
   @objc func handleSignTap() {
     guard isLoggedIn else {
@@ -175,7 +157,11 @@ extension TiebaHomeViewController {
           self?.loadFollowedForums(force: true)
         } catch {
           TiebaSceneHaptics.fire("action-fail")
-          TiebaStatusPill.shared.show(message: "取消关注失败", style: .error)
+          let message = TiebaErrorCopy.message(for: error)
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error
+          )
         }
       }
     })

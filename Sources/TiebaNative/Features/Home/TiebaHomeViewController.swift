@@ -93,6 +93,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
 
   var forums: [TiebaForumInfo] = []
   var displayedForums: [TiebaForumInfo] = []
+  /// 上次上屏的每行内容指纹（按 forumId）：同 ID 更新时只 reload 真正变化的行。
+  var lastAppliedForumSignatures: [String: String] = [:]
   var recentForums: [RecentForum] = []
   /// 最近访问异步读取任务（U3-1）：新读取取消旧读取，结果只回填最后一次。
   var recentForumsTask: Task<Void, Never>?
@@ -109,6 +111,10 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   /// 同一 uid 的在途请求仍只保留一次（沿用原 `guard !isLoading` 的语义）。
   var followedForumsUid = ""
   var followedForumsTask: Task<Void, Never>?
+  /// 首屏在飞期间收到的刷新/重按请求：合并为一次补拉（force = 用户主动刷新跳过缓存）。
+  var pendingFollowedForumsRefresh = false
+  var pendingFollowedForumsForceRefresh = false
+  var pendingFollowedForumsUserRefresh = false
   /// 上次成功拉列表所属的签到自然日：跨天后即使本页一直活着也要重拉（见
   /// TiebaFollowedForums.today —— 勾号与"全部已签到"都按天失效）。
   var loadedDay = ""
@@ -121,16 +127,13 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var wasSigning = false
   /// 本次签到是否已经庆祝过（取消/重试的重复回调在这里去重）。
   var didCelebrateSign = false
-  /// B5（报告 37）：签到飞行体 —— 每个签成功的吧把它的吧头像从列表行吸进顶栏签到圆钮。
-  /// 源在 cell 里（受裁剪/会复用）、目标在顶栏玻璃容器里，两边都住不下飞行体，
-  /// 所以它跑在 window 级的穿透覆盖容器上（见 UI/Overlay/TiebaFlightTransition.swift）。
-  var signFlights: [TiebaFlightTransition] = []
-  /// 已经飞过的吧：进度回调每个吧都会来一次，靠这张账只飞一次；一轮签到结束清账。
-  var flownSignForumIds: Set<String> = []
-  /// B6①：列表内容位移的差分基准（scrollViewDidScroll 逐帧用）。
-  var lastListOffsetY: CGFloat = 0
-  /// B6②：列表容器在 window 里的原点基准（"最近访问"展开/收起会整体挪它）。
-  var lastListWindowOrigin: CGPoint?
+  /// 顶栏签到柔光视图（单实例复用，连续成功不叠层）。
+  var signGlowView: UIView?
+  /// 账号头像信息异步缓存（避免主线程解析账号档案 KV JSON）。
+  var cachedAccountAvatar: (uid: String, portrait: String, initials: String)?
+  var accountAvatarTask: Task<Void, Never>?
+  /// 排序偏好异步读盘完成前用户是否已手动切换过。
+  var sortModeTouched = false
   /// C4（报告 37）：栏的"额外高度" = **分数 × 内容高度**，不是 isHidden 两态开关。
   /// 载体 = 本仓既有的 TiebaApparentHeight（视觉高度/布局高度解耦，与 TiebaFeedRowView 的
   /// 折叠同一条约定）：布局高度恒等于最近访问区的内容高度，视觉高度由 0..1 的分数派生；
@@ -167,7 +170,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     // 页面底统一 TiebaListAppearance.pageBackground：扁平档 = systemBackground
     // 白色信息流，卡片档 = 分组灰底衬同色卡（全仓页面底色唯一口径）。
     view.backgroundColor = TiebaListAppearance.pageBackground
-    sortMode = loadSortMode()
+    sortMode = .level
+    loadSortModeAsync()
     isSingleColumn = TiebaPreferenceSnapshot.bool("forumListSingle", default: true)
     buildTopBar()
     buildList()
@@ -228,8 +232,10 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     ]) {
       (controller: TiebaHomeViewController, _: UITraitCollection) in
       controller.updateTopBarTypography()
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
       controller.updateHistoryMetricsForContentSize()
       controller.updateLayoutMetrics()
+      controller.lastAppliedForumSignatures = [:]
       controller.applyList()
       controller.collectionView.collectionViewLayout.invalidateLayout()
     }
@@ -267,14 +273,5 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     loadFollowedForums(force: dayChanged)
     loadRecentForums()
     applySignButton()
-  }
-
-  /// 离开本页：在途飞行体立刻收束（覆盖容器挂在 window 上，不主动摘会留在别人页面上）。
-  override func viewDidDisappear(_ animated: Bool) {
-    super.viewDidDisappear(animated)
-    guard !signFlights.isEmpty else { return }
-    let flights = signFlights
-    signFlights.removeAll()
-    for flight in flights { flight.cancel() }
   }
 }
