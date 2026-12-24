@@ -56,19 +56,30 @@ extension TiebaSelectableLabel: UITextViewDelegate {
     defaultAction: UIAction
   ) -> UIAction? {
     guard case .link(let url) = textItem.content else { return defaultAction }
+    let target = url.absoluteString
     let fullText = textView.attributedText?.string ?? ""
     let range = textItem.range
     let length = (fullText as NSString).length
-    guard range.location != NSNotFound, NSMaxRange(range) <= length else { return defaultAction }
+    guard range.location != NSNotFound, NSMaxRange(range) <= length else {
+      return UIAction(title: defaultAction.title) { _ in
+        TiebaLinkOpener.open(target)
+      }
+    }
     let displayText = (fullText as NSString).substring(with: range)
     guard let concealed = TiebaTextLinkSafety.concealedAddress(
-      url: url.absoluteString,
+      url: target,
       displayText: displayText,
       fullText: fullText
-    ) else { return defaultAction }
+    ) else {
+      // 系统默认动作会直接把任意 scheme 交给 UIApplication，绕过本应用的
+      // scheme 白名单/内置浏览器/站内直达策略；统一走 TiebaLinkOpener。
+      return UIAction(title: defaultAction.title) { _ in
+        TiebaLinkOpener.open(target)
+      }
+    }
     return UIAction(title: defaultAction.title) { _ in
       TiebaTextLinkSafety.confirm(address: concealed, presenter: TiebaTopViewController.find()) {
-        UIApplication.shared.open(url)
+        TiebaLinkOpener.open(target)
       }
     }
   }
