@@ -13,6 +13,10 @@ final class TiebaFeedRowMediaItemView: UIView {
   // 行视图这里只创建、不播放：列表卡片显示的是服务端下发的**静态档**（GIF 三档口径见 TiebaNuke），
   // 真正播放在进帖/查看器里发生；所以这个 player 只有在别处调用 play 时才会启表。
   private let imageView = TiebaGIFImageView()
+  /// 加载中占位：与骨架屏同一套浅灰底 + 纯合成扫光（受 Reduce Motion / 甩动闸门治理），
+  /// 代替原先一整块平灰圆角块；图落地/失败即收掉，无布局变化。
+  private let placeholderShimmer = TiebaShimmerMaskView(baseAlpha: 0.82, duration: 1.6)
+  private var placeholderGeneration = 0
 
   /// 当前已解好的位图（列表→详情快照把它带给占位卡，避免进帖先显示灰底）。
   var loadedImage: UIImage? { imageView.image }
@@ -68,6 +72,17 @@ final class TiebaFeedRowMediaItemView: UIView {
         : UIColor.black.withAlphaComponent(0.06)
     ).cgColor
     addSubview(imageView)
+    placeholderShimmer.isUserInteractionEnabled = false
+    placeholderShimmer.isHidden = true
+    placeholderShimmer.isSuspended = true
+    placeholderShimmer.layer.cornerCurve = .continuous
+    placeholderShimmer.layer.masksToBounds = true
+    placeholderShimmer.contentView.backgroundColor = UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.10)
+        : UIColor.black.withAlphaComponent(0.07)
+    }
+    addSubview(placeholderShimmer)
     addSubview(longBadge)
     addSubview(gifBadge)
 
@@ -109,6 +124,8 @@ final class TiebaFeedRowMediaItemView: UIView {
     gifProbeGeneration += 1
     gifProbeTask?.cancel()
     gifProbeTask = nil
+    placeholderGeneration += 1
+    setPlaceholderLoading(false)
     cancelRequest(for: imageView)
     // 复用必须走 prepareForGIFReuse()：它 = recycle()（停表 + **真释放帧缓存** + 释放 CGImageSource）。
     // 老的 Gifu 只提供 stopAnimatingGIF()，那只暂停 animator、帧缓冲一个都不放，
@@ -166,6 +183,8 @@ final class TiebaFeedRowMediaItemView: UIView {
     pixelWidth = media?.width ?? 0
     pixelHeight = media?.height ?? 0
     syncContextMenuInteraction()
+    placeholderGeneration += 1
+    setPlaceholderLoading(false)
 
     longBadge.isHidden = media?.isLong != true
     gifBadge.isHidden = true
@@ -249,7 +268,15 @@ final class TiebaFeedRowMediaItemView: UIView {
   }
 
   func load(url: URL?, maxPixel: CGFloat) {
-    tiebaLoadRowImage(url: url, maxPixel: maxPixel, into: imageView)
+    guard let url else {
+      setPlaceholderLoading(false)
+      imageView.image = nil
+      return
+    }
+    let generation = beginPlaceholderLoading()
+    tiebaLoadRowImage(url: url, maxPixel: maxPixel, into: imageView) { [weak self] loaded in
+      self?.finishPlaceholderLoading(generation: generation, loaded: loaded)
+    }
   }
 
   /// 显示档取图：位图按视图尺寸裁切（cover），圆角交给叶子 layer 硬件裁切
@@ -258,30 +285,72 @@ final class TiebaFeedRowMediaItemView: UIView {
     if imageView.layer.cornerRadius != cornerRadius {
       imageView.layer.cornerRadius = cornerRadius
     }
+    guard let url, targetSize.width > 1, targetSize.height > 1 else {
+      setPlaceholderLoading(false)
+      imageView.image = nil
+      return
+    }
+    let generation = beginPlaceholderLoading()
     tiebaPostLoadDisplayImage(
       url,
       targetSize: targetSize,
       cornerRadius: 0,
       scale: scale,
       into: imageView
-    )
+    ) { [weak self] loaded in
+      self?.finishPlaceholderLoading(generation: generation, loaded: loaded)
+    }
   }
 
   /// 单图 fit 显示档：fit 缩放；圆角同样交给叶子 layer（参数传 0）。
   func loadFitDisplay(url: URL?, targetSize: CGSize, cornerRadius: CGFloat, scale: CGFloat) {
     imageView.layer.cornerRadius = cornerRadius
+    guard let url, targetSize.width > 1, targetSize.height > 1 else {
+      setPlaceholderLoading(false)
+      imageView.image = nil
+      return
+    }
+    let generation = beginPlaceholderLoading()
     tiebaLoadFitDisplayImage(
       url,
       targetSize: targetSize,
       cornerRadius: 0,
       scale: scale,
       into: imageView
-    )
+    ) { [weak self] loaded in
+      self?.finishPlaceholderLoading(generation: generation, loaded: loaded)
+    }
+  }
+
+  private func beginPlaceholderLoading() -> Int {
+    placeholderGeneration += 1
+    if imageView.image == nil {
+      setPlaceholderLoading(true)
+    } else {
+      setPlaceholderLoading(false)
+    }
+    return placeholderGeneration
+  }
+
+  private func finishPlaceholderLoading(generation: Int, loaded: Bool) {
+    guard generation == placeholderGeneration else { return }
+    setPlaceholderLoading(false)
+    if !loaded {
+      // 失败态保持中性占位底（不继续扫光），与加载中区分，也不留旧图。
+      imageView.backgroundColor = palette.placeholder
+    }
+  }
+
+  private func setPlaceholderLoading(_ loading: Bool) {
+    placeholderShimmer.isSuspended = !loading
+    placeholderShimmer.isHidden = !loading
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     imageView.frame = bounds
+    placeholderShimmer.frame = bounds
+    placeholderShimmer.layer.cornerRadius = imageView.layer.cornerRadius
     moreOverlay.frame = bounds
     moreLabel.frame = moreOverlay.bounds
     // 播放入口：44pt 黑色底衬垫在白色 play 图标下面（亮图上纯白图标不可读）。

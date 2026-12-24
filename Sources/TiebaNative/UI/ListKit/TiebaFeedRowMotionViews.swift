@@ -22,13 +22,20 @@ import NukeExtensions
 @MainActor func tiebaLoadRowImage(
   url: URL?,
   maxPixel: CGFloat,
-  into imageView: UIImageView
+  into imageView: UIImageView,
+  completion: (@MainActor @Sendable (Bool) -> Void)? = nil
 ) {
   loadImage(
     with: url.map { TiebaNuke.secureURL($0) },
     options: TiebaNuke.options(maxPixel: maxPixel, mode: .fit),
     into: imageView
-  )
+  ) { result in
+    if case .success = result {
+      completion?(true)
+    } else {
+      completion?(false)
+    }
+  }
 }
 
 // MARK: - 弹簧动画工具（参数与旧实现逐值对齐）

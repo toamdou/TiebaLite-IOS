@@ -25,8 +25,12 @@ extension TiebaFeedRowModel {
     let textWidth = flushContent ? geometry.contentWidth : geometry.textColumnWidth
 
     // ── 头部 ──
-    let authorNameShow = item.authorNameShow.trimmingCharacters(in: .whitespacesAndNewlines)
-    let authorName = item.authorName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let authorNameShow = item.authorNameShow
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let authorName = item.authorName
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     let displayName = authorNameShow.isEmpty ? (authorName.isEmpty ? "吧友" : authorName) : authorNameShow
 
     var handleText: String?

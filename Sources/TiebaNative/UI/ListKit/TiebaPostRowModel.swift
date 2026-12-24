@@ -302,7 +302,10 @@ final class TiebaPostRowModel: @unchecked Sendable {
         name: sub.displayName, content: build.attributed, palette: palette, scale: subScale)
     }
     self.avatarURL = TiebaSimpleRowParser.avatarURL(post.authorPortrait)
-    self.nameText = post.displayName.isEmpty ? "吧友" : post.displayName
+    let displayName = post.displayName
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    self.nameText = displayName.isEmpty ? "吧友" : displayName
     self.levelShortText =
       preferences.showLevelBadge && post.authorLevel > 0 ? "Lv.\(post.authorLevel)" : nil
     // 头衔（User.level_name，随作者下发）：只在开关打开且徽标在时接在 Lv 后面。

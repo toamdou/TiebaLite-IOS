@@ -46,7 +46,10 @@ enum TiebaPostRowText {
     // ⚠️ 名字与正文**两侧**都可能自带冒号（服务端下发）：名字 "xxx："、正文 "：yyy"。
     // 只判"要不要补一个"会留下两个（用户 2026-10-07 复报「用户名：：正文」）——
     // 所以先把两边自带的冒号削掉，再统一补**一个**分隔冒号。
-    var display = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    var display = name.tiebaWithoutReplacementCharacters
+      .split(whereSeparator: { $0.isNewline })
+      .joined(separator: " ")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     while display.hasSuffix("：") || display.hasSuffix(":") {
       display.removeLast()
       display = display.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -130,7 +133,7 @@ enum TiebaPostRowText {
       }
       switch segment {
       case .text(let text):
-        for part in splitEmoticons(text) {
+        for part in splitEmoticons(text.tiebaWithoutReplacementCharacters) {
           switch part {
           case .text(let value):
             result.append(NSAttributedString(string: value, attributes: base))
@@ -140,11 +143,12 @@ enum TiebaPostRowText {
           }
         }
       case .emoji(let text):
-        result.append(NSAttributedString(string: text, attributes: base))
+        result.append(NSAttributedString(
+          string: text.tiebaWithoutReplacementCharacters, attributes: base))
       case .emoticon(_, let src):
         appendEmoticon(result, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
       case .link(let text, let url):
-        let label = text.isEmpty ? url : text
+        let label = (text.isEmpty ? url : text).tiebaWithoutReplacementCharacters
         // [接线 URL 安全] 只有真的是可打开的 http/https/tonsite 链接才挂 .link 属性；
         // javascript:/data:/无 host 之流降级成普通文字（不给可点入口）。
         // 归一化同时解决旧代码的老问题：服务端给的裸域名（www.xxx.com）没有协议，
@@ -156,7 +160,7 @@ enum TiebaPostRowText {
         }
       case .at(let uid, let text):
         // text 自带 "@"（服务端语义，见 TiebaViewModelMapper.atDisplayText），这里不再拼一个。
-        appendLink(result, text: TiebaViewModelMapper.atDisplayText(text), target: .user(uid), attributes: base, palette: palette, underlined: false)
+        appendLink(result, text: TiebaViewModelMapper.atDisplayText(text.tiebaWithoutReplacementCharacters), target: .user(uid), attributes: base, palette: palette, underlined: false)
       case .image, .video, .audio:
         break
       }

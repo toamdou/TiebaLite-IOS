@@ -137,10 +137,12 @@ func tiebaPostLoadDisplayImage(
   cornerRadius: CGFloat,
   scale: CGFloat,
   into imageView: UIImageView,
-  transition: Bool = false
+  transition: Bool = false,
+  completion: (@MainActor @Sendable (Bool) -> Void)? = nil
 ) {
   guard let url, targetSize.width > 1, targetSize.height > 1 else {
     imageView.image = nil
+    completion?(false)
     return
   }
   loadImage(
@@ -154,7 +156,13 @@ func tiebaPostLoadDisplayImage(
       transition: transition
     ),
     into: imageView
-  )
+  ) { result in
+    if case .success = result {
+      completion?(true)
+    } else {
+      completion?(false)
+    }
+  }
 }
 
 /// 单图 fit 显示档（aspectFit 视图专用）：fit 缩放 + 圆角烘焙进位图（见
@@ -166,10 +174,12 @@ func tiebaLoadFitDisplayImage(
   cornerRadius: CGFloat,
   scale: CGFloat,
   into imageView: UIImageView,
-  transition: Bool = false
+  transition: Bool = false,
+  completion: (@MainActor @Sendable (Bool) -> Void)? = nil
 ) {
   guard let url, targetSize.width > 1, targetSize.height > 1 else {
     imageView.image = nil
+    completion?(false)
     return
   }
   loadImage(
@@ -183,7 +193,13 @@ func tiebaLoadFitDisplayImage(
       transition: transition
     ),
     into: imageView
-  )
+  ) { result in
+    if case .success = result {
+      completion?(true)
+    } else {
+      completion?(false)
+    }
+  }
 }
 
 /// 在途 GIF 请求按**视图身份**登记（P2-5）：不登记就没法取消 —— 复用/换行后请求照跑，

@@ -118,8 +118,9 @@ extension TiebaPostRowView {
       : .byTruncatingTail
     nameLabel.text = model.nameText
     nameLabel.textColor = model.palette.text
-    if model.preferences.showBothUsername, !model.post.authorName.isEmpty, model.post.authorName != model.nameText {
-      nameLabel.text = "\(model.nameText) @\(model.post.authorName)"
+    let authorName = model.post.authorName.tiebaWithoutReplacementCharacters
+    if model.preferences.showBothUsername, !authorName.isEmpty, authorName != model.nameText {
+      nameLabel.text = "\(model.nameText) @\(authorName)"
     }
     metaLabel.frame = plan.metaFrame
     var displayedMeta = model.metaText

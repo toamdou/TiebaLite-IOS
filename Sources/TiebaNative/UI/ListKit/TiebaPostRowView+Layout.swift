@@ -647,7 +647,8 @@ extension TiebaPostRowView {
     subPostsBox.frame = plan.subPostsBoxFrame ?? .zero
     subPostsControl.frame = frame
     subPostsControl.accessibilityLabel = "查看楼中楼，共\(model.post.subPostNum)条"
-    subPostsControl.accessibilityValue = nil
+    let previewText = model.subPostTexts.compactMap { $0?.string }.joined(separator: "；")
+    subPostsControl.accessibilityValue = previewText.isEmpty ? nil : previewText
     subPostsControl.accessibilityHint = "打开这段对话"
     for (index, text) in subPostTextNodes.enumerated() {
       let hasPost = index < model.post.subPosts.count
