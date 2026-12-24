@@ -106,6 +106,9 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
   private let badgeRow = UIStackView()
   private let followButton = TiebaProfileActionButton()
   private let blockButton = TiebaProfileActionButton()
+  /// 关注/拉黑独立成行放在标题列下方：原来和头像、名字挤在同一行，关注+拉黑两个
+  /// 胶囊会吃掉近一半宽度，带认证徽章的名字只剩两三个字（用户实证截成“贴...”）。
+  private let actionStack = UIStackView()
   private let introLabel = UILabel()
   private let metaRow = UIStackView()
   private let genderItem = TiebaProfileMetaItem()
@@ -155,6 +158,16 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     actionRow.addArrangedSubview(followButton)
     actionRow.addArrangedSubview(blockButton)
     actionRow.setContentHuggingPriority(.required, for: .horizontal)
+    actionRow.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    // 把按钮从共享的“头像+标题列+按钮列”横排里摘出来，改挂到标题列下方独立一行。
+    actionRow.removeFromSuperview()
+    actionStack.axis = .vertical
+    actionStack.alignment = .leading
+    actionStack.spacing = 0
+    actionStack.isLayoutMarginsRelativeArrangement = true
+    actionStack.directionalLayoutMargins = .init(top: 0, leading: 0, bottom: 0, trailing: 0)
+    actionStack.addArrangedSubview(actionRow)
 
     introLabel.numberOfLines = 3
     introLabel.lineBreakMode = .byTruncatingTail
@@ -184,7 +197,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     // self 锚点的，自身不参与安全区边距，但显式关掉免得将来改成边距式布局时复发
     //（与 TiebaForumHeaderView 同款根因，2026-09-18）。
     insetsLayoutMarginsFromSafeArea = false
-    for subview in [titleRow, introLabel, metaRow, statsRow, segmentSlot] {
+    for subview in [titleRow, actionStack, introLabel, metaRow, statsRow, segmentSlot] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       addSubview(subview)
       subview.setContentHuggingPriority(.required, for: .vertical)
@@ -227,7 +240,11 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       badgeRow.bottomAnchor.constraint(equalTo: nameLine.bottomAnchor),
       nameLine.heightAnchor.constraint(greaterThanOrEqualTo: badgeRow.heightAnchor),
 
-      introLabel.topAnchor.constraint(equalTo: titleRow.bottomAnchor, constant: 14),
+      actionStack.topAnchor.constraint(equalTo: titleRow.bottomAnchor),
+      actionStack.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
+      actionStack.trailingAnchor.constraint(lessThanOrEqualTo: contentGuide.trailingAnchor),
+
+      introLabel.topAnchor.constraint(equalTo: actionStack.bottomAnchor, constant: 14),
       introLabel.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
       introLabel.trailingAnchor.constraint(equalTo: titleRow.trailingAnchor),
 
@@ -296,7 +313,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
     nameLabel.text = nameShow.isEmpty ? "用户" : nameShow
     nameLabel.font = TiebaSimpleText.font(size: 22, weight: .heavy)
-    nameLabel.numberOfLines = ax ? 0 : 1
+    nameLabel.numberOfLines = ax ? 0 : 2
     nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     nameLabel.textColor = text
     headerRow.avatarView.accessibilityLabel = "查看\(nameShow.isEmpty ? "用户" : nameShow)的头像"
@@ -325,6 +342,9 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
     let showActions = isLoggedIn && !isOwn
     headerRow.actionRow.isHidden = !showActions
+    actionStack.directionalLayoutMargins = .init(
+      top: showActions ? 10 : 0, leading: 0, bottom: 0, trailing: 0
+    )
     if showActions {
       followButton.configure(
         title: isFollowing ? "已关注" : "关注",
