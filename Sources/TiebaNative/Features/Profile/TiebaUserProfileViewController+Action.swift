@@ -75,6 +75,7 @@ extension TiebaUserProfileViewController {
     case .reachEnd, .footerTap:
       loadMore()
     case .refreshRequested:
+      TiebaSceneHaptics.fire("press")
       isUserRefresh = true
       reload()
     default:

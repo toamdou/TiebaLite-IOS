@@ -656,7 +656,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         pageRows.indices.contains(index), let entry = pageRows[index].entry
       else { return }
       TiebaSceneHaptics.fire("destructive")
-      delete(entry)
+      promptDelete(entry)
     case .mediaAction(let index, _, let action, let url, let originURL):
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .visibleRangeChange(let start, let end, _):
@@ -728,6 +728,20 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   // MARK: - 删除 / 清空 / 分段
 
+  private func promptDelete(_ entry: TiebaHistoryEntry) {
+    guard presentedViewController == nil else { return }
+    let alert = UIAlertController(
+      title: "删除记录",
+      message: "确定要删除这条浏览记录吗？",
+      preferredStyle: .alert
+    )
+    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+    alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+      self?.delete(entry)
+    })
+    present(alert, animated: true)
+  }
+
   private func delete(_ entry: TiebaHistoryEntry) {
     let seq = loadSeq
     let tab = activeTab
@@ -760,6 +774,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   @objc private func handleClearAll() {
+    guard !entries.isEmpty, presentedViewController == nil else { return }
     TiebaSceneHaptics.fire("destructive")
     let alert = UIAlertController(
       title: "清空记录",

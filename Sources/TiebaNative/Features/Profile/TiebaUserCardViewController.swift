@@ -597,6 +597,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         TiebaSceneHaptics.fire(target ? "action-success" : "toggle")
         self.showStatus(target ? "已拉黑" : "已取消拉黑")
       } catch {
+        TiebaSceneHaptics.fire("action-fail")
         self?.showStatus("操作失败：\(TiebaErrorCopy.message(for: error))")
       }
     }

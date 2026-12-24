@@ -426,7 +426,6 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func openPicker() {
-    TiebaSceneHaptics.fire("sheet-present")
     TiebaPhotoPicker.presentSingleImage { [weak self] result in
       guard let self else { return }
       switch result {

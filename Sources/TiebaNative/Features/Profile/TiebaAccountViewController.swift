@@ -112,7 +112,6 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
     case "editProfile":
       TiebaSettingsForm.push(.editProfile)
     case "addAccount":
-      TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.login)
     default:
       guard let target = accounts.first(where: { $0.uid == id }) else { return }

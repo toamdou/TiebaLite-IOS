@@ -282,7 +282,6 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
 
   private func handlePick(_ id: String, _ value: String) {
     if id == "tab", let next = Tab(rawValue: value) {
-      TiebaSceneHaptics.fire("segment")
       activeTab = next
       input = ""
       isRegex = false
@@ -299,7 +298,6 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
 
   /// 两个开关是页面内状态（不是偏好键）：就地回推，不整表重建。
   private func handleToggle(_ id: String, _ value: Bool) {
-    TiebaSceneHaptics.fire("toggle")
     if id == "regex" { isRegex = value }
     if id == "whitelist" { isWhitelist = value }
     form.setValue(id: id, value: value ? "1" : "0")
@@ -310,10 +308,8 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
     case "add":
       add()
     case "retryBlacklist":
-      TiebaSceneHaptics.fire("press")
       loadBlacklist()
     case "retryDislike":
-      TiebaSceneHaptics.fire("press")
       loadDislikeForums()
     default:
       if id.hasPrefix("blacklist:") {
@@ -326,10 +322,17 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
 
   private func add() {
     let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !raw.isEmpty else { return }
+    guard !raw.isEmpty else {
+      presentAlert("提示", activeTab == .keyword ? "请输入屏蔽关键词" : "请输入用户ID")
+      return
+    }
     if activeTab == .keyword {
       if isRegex, (try? NSRegularExpression(pattern: raw)) == nil {
         presentAlert("正则表达式无效", "请输入有效的正则表达式")
+        return
+      }
+      if words.contains(where: { $0.keyword == raw }) {
+        presentAlert("提示", "该屏蔽词已在列表中")
         return
       }
       let word = TiebaBlockedWord(
@@ -349,6 +352,10 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
     } else {
       guard Self.isValidUid(raw) else {
         presentAlert("用户ID无效", "请输入纯数字的贴吧号")
+        return
+      }
+      if users.contains(where: { $0.uid == raw }) {
+        presentAlert("提示", "该用户已在屏蔽列表中")
         return
       }
       let user = TiebaBlockedUser(id: Self.timestampId(), uid: raw)

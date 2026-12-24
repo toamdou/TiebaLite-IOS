@@ -279,6 +279,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     case .reachEnd, .footerTap:
       loadMore()
     case .refreshRequested:
+      TiebaSceneHaptics.fire("press")
       reload(reset: true)
     default:
       break

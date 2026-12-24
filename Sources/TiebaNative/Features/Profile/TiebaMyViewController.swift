@@ -195,6 +195,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   @objc private func handleRefresh() {
+    TiebaSceneHaptics.fire("press")
     reload(force: true)
   }
 
