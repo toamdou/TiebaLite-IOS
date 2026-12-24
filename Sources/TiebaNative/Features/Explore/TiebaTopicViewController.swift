@@ -39,6 +39,15 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var isLoading = false
   private var isLoadingMore = false
   private var isUserRefresh = false
+  /// 首屏代际：reload 自增；旧翻页/旧首屏回包按代际丢弃，不写页/页脚。
+  private var loadGeneration = 0
+  /// 翻页请求序号：每次 loadMore/reload 自增，旧任务收尾不得清掉新请求状态。
+  private var paginationSeq = 0
+  private var reloadTask: Task<Void, Never>?
+  private var paginationTask: Task<Void, Never>?
+  /// 单行点赞串行队列：避免快速连点乱序回包把新状态回滚。
+  private var likeGeneration: [String: Int] = [:]
+  private var likeTasks: [String: Task<Void, Never>] = [:]
 
   init(topicId: String, name: String) {
     self.topicId = topicId
@@ -51,13 +60,13 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemBackground
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
     // 与吧页/ExploreFeed 同口径：骨架顶部留 8pt，不再贴着导航栏画。
+    stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.isHidden = true
     // D2-5：空/错态改为可穿透的覆盖层，列表不再整体隐藏（下拉刷新保留）。
@@ -162,11 +171,16 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyPalette() {
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
     // D2-5：统一走 Discover 色板（中性灰阶 + 唯一强调色，对比 ≥4.5:1）；
     // 原先只改 base.primary 会让话题页与同一壳内的动态页色阶不一致（原 bug：漏调 palette()）。
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
     list.palette = palette
+    stateHeader?.applyPalette(palette)
   }
 
   // MARK: - 数据
@@ -199,46 +213,64 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   }
 
   @objc private func reload() {
-    guard !isLoading else {
-      list.endRefreshing()
-      return
-    }
     guard !topicId.isEmpty else {
       list.endRefreshing()
       showError("缺少话题 ID")
       return
     }
+    loadGeneration += 1
+    let generation = loadGeneration
+    paginationSeq += 1
+    paginationTask?.cancel()
+    paginationTask = nil
+    reloadTask?.cancel()
     isLoading = true
+    isLoadingMore = false
     if threads.isEmpty { showState(.loading) }
-    Task { @MainActor in
+    reloadTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
+        if generation == self.loadGeneration {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+          self.reloadTask = nil
+        }
       }
       do {
-        let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: 1)
-        detail = result
-        threads = visibleThreads(result.threads)
-        hasMore = result.hasMore
-        page = 2
-        isLoadingMore = false
-        list.headerSpec = headerSpec(for: result)
-        driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
-        lastRowSignature = rowSignature()
-        if threads.isEmpty {
-          showEmpty()
+        let result = try await TiebaTopicAPI.detail(
+          topicId: self.topicId, topicName: self.topicName, page: 1
+        )
+        guard !Task.isCancelled, generation == self.loadGeneration else { return }
+        self.detail = result
+        self.threads = self.visibleThreads(result.threads)
+        self.hasMore = result.hasMore
+        self.page = 2
+        self.isLoadingMore = false
+        self.list.headerSpec = self.headerSpec(for: result)
+        self.driver.publishTypedFeed(
+          fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+        self.lastRowSignature = self.rowSignature()
+        if self.threads.isEmpty {
+          self.showEmpty()
         } else {
-          list.footerState = hasMore ? .more : .none
-          showList()
+          self.list.footerState = self.hasMore ? .more : .none
+          self.showList()
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
+        if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        if threads.isEmpty {
-          showError(error.localizedDescription)
+        guard !Task.isCancelled, generation == self.loadGeneration else { return }
+        let message = TiebaErrorCopy.message(for: error)
+        if self.threads.isEmpty {
+          self.showError(message)
         } else {
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          // 保留旧内容，只弹错误药丸（离线/失败可下拉重试）。
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error
+          )
         }
+        if self.isUserRefresh { TiebaSceneHaptics.fire("action-fail") }
       }
     }
   }
@@ -247,23 +279,47 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     guard hasMore, !isLoading, !isLoadingMore, page > 1 else { return }
     isLoadingMore = true
     list.footerState = .loading
-    Task { @MainActor in
+    let generation = loadGeneration
+    let targetPage = page
+    paginationSeq += 1
+    let seq = paginationSeq
+    paginationTask?.cancel()
+    paginationTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       var didFail = false
       defer {
-        isLoadingMore = false
-        // 三态统一（与吧页/发现页同口径）：成功还有下一页 = .more，翻到头 = .none，
-        // 这次失败 = .retry（页脚那颗药丸只在失败态出现，点它重试）。
-        list.footerState = didFail ? .retry : (hasMore ? .more : .none)
+        if generation == self.loadGeneration, seq == self.paginationSeq {
+          self.isLoadingMore = false
+          self.paginationTask = nil
+          // 三态统一（与吧页/发现页同口径）：成功还有下一页 = .more，翻到头 = .none，
+          // 这次失败 = .retry（页脚那颗药丸只在失败态出现，点它重试）。
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+        }
       }
       do {
-        let result = try await TiebaTopicAPI.detail(topicId: topicId, topicName: topicName, page: page)
-        page += 1
-        hasMore = result.hasMore
-        threads.append(contentsOf: visibleThreads(result.threads))
-        driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+        let result = try await TiebaTopicAPI.detail(
+          topicId: self.topicId, topicName: self.topicName, page: targetPage
+        )
+        guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
+        else { return }
+        self.page = targetPage + 1
+        self.hasMore = result.hasMore
+        var seen = Set(self.threads.map(\.id))
+        let fresh = self.visibleThreads(result.threads).filter { item in
+          guard !item.id.isEmpty else { return true }
+          return seen.insert(item.id).inserted
+        }
+        if !fresh.isEmpty { self.threads.append(contentsOf: fresh) }
+        self.driver.publishTypedFeed(
+          fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
       } catch {
+        guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
+        else { return }
         didFail = true
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error),
+          style: .error
+        )
       }
     }
   }
@@ -395,8 +451,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       let grew = end - last.end
       if moved < 3, grew < 6 { return }
     }
+    // 可见区间 end 含端点（ListKit 文档约定）：转半开区间要 +1。
     let lower = max(0, min(start, threads.count))
-    let upper = max(lower, min(end, threads.count))
+    let upper = max(lower, min(end + 1, threads.count))
     guard lower < upper else { return }
     let ids = threads[lower..<upper].compactMap { $0.id.isEmpty ? nil : $0.id }
     guard !ids.isEmpty else { return }
@@ -495,18 +552,27 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
+    let generation = (likeGeneration[id] ?? 0) + 1
+    likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
 
     let threadId = item.threadId
     let firstPostId = item.firstPostId
-    Task { @MainActor in
+    let previous = likeTasks[id]
+    likeTasks[id] = Task { @MainActor [weak self] in
+      if let previous { await previous.value }
+      guard let self, self.likeGeneration[id] == generation else { return }
+      defer {
+        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
+      }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: threadId.isEmpty ? id : threadId,
           postId: firstPostId.isEmpty ? id : firstPostId,
           agree: next
         )
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(
           message: next ? "点赞成功" : "已取消点赞", style: .success)
@@ -517,12 +583,16 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
             message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
-        likeMirror[id] = latest
-        if let current = threads.firstIndex(where: { $0.id == id }) {
-          applyLike(current, latest)
+        self.likeMirror[id] = latest
+        if let current = self.threads.firstIndex(where: { $0.id == id }) {
+          self.applyLike(current, latest)
         }
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error),
+          style: .error
+        )
       }
     }
   }

@@ -37,6 +37,8 @@ extension TiebaExploreFeedViewController {
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
     list.palette = palette
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
     // D2-3：外观档为扁平（通栏微距流）时去左右内缩，让行真正通栏；
     // 卡片档保留 16pt 呼吸（与吧页/首页同一口径）。
     let inset: CGFloat = TiebaListAppearance.isFlat ? 0 : 16
@@ -64,7 +66,7 @@ extension TiebaExploreFeedViewController {
   func showState(_ state: TiebaState, animated: Bool = false) {
     let shouldAnimate = animated
       && stateView.isHidden
-      && UIAccessibility.isReduceMotionEnabled == false
+      && !TiebaReduceMotion.isEnabled
       && view.window != nil
     stateView.state = state
     stateView.isHidden = false
@@ -99,7 +101,7 @@ extension TiebaExploreFeedViewController {
       self.list.isUserInteractionEnabled = true
       self.scheduleTopAnchorAfterRefresh()
       let shouldAnimate = fromState
-        && UIAccessibility.isReduceMotionEnabled == false
+        && !TiebaReduceMotion.isEnabled
         && self.view.window != nil
       guard shouldAnimate else {
         self.stateView.isHidden = true

@@ -60,6 +60,9 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   private var isTrackingExternalScroll = false
   private var externalProgress: CGFloat = 0
   private var visualFrame: CGRect = .zero
+  /// 阴影 path 缓存：bounds/尺寸未变时不重建 UIBezierPath（滚动/布局高频路径）。
+  private var lastIndicatorShadowSize: CGSize = .zero
+  private var lastChromeShadowFrame: CGRect = .zero
   private var traitRegistration: UITraitChangeRegistration?
 
   init(titles: [String]) {
@@ -150,12 +153,20 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
         indicator.frame = selectedFrame
       }
     }
-    indicator.layer.cornerRadius = indicator.bounds.height / 2
-    indicator.layer.shadowPath = UIBezierPath(
-      roundedRect: indicator.bounds,
-      cornerRadius: indicator.bounds.height / 2
-    ).cgPath
-    updateChromeShadow()
+    let indicatorRadius = indicator.bounds.height / 2
+    if indicator.layer.cornerRadius != indicatorRadius {
+      indicator.layer.cornerRadius = indicatorRadius
+    }
+    if indicator.bounds.size != lastIndicatorShadowSize {
+      lastIndicatorShadowSize = indicator.bounds.size
+      indicator.layer.shadowPath = UIBezierPath(
+        roundedRect: indicator.bounds,
+        cornerRadius: indicatorRadius
+      ).cgPath
+    }
+    if visualFrame != lastChromeShadowFrame {
+      updateChromeShadow()
+    }
   }
 
   private func indicatorFrame(for index: Int) -> CGRect {
@@ -196,6 +207,7 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   }
 
   private func updateChromeShadow() {
+    lastChromeShadowFrame = visualFrame
     guard visualFrame.width > 1, visualFrame.height > 1 else { return }
     layer.shadowColor = UIColor.black.cgColor
     layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.36 : 0.10
@@ -208,6 +220,15 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   }
 
   // MARK: - 外部入口
+
+  /// 主题变化：重刷自绘色（胶囊/描边/阴影）与选中态，不重建按钮。
+  func applyTheme() {
+    updateButtonStates(visualIndex: visualHighlightedIndex)
+    updateBorderAppearance()
+    updateChromeShadow()
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
+  }
 
   func setSelectedSegmentIndex(_ index: Int, animated: Bool, notify: Bool) {
     guard buttons.indices.contains(index) else { return }
@@ -366,11 +387,12 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   }
 
   private static func segmentFont(weight: UIFont.Weight) -> UIFont {
-    let scaled = TiebaSimpleText.font(size: 14, weight: weight)
-    guard scaled.pointSize <= Metrics.maximumSegmentPointSize else {
-      return UIFont.systemFont(ofSize: Metrics.maximumSegmentPointSize, weight: weight)
-    }
-    return scaled
+    // 跟随系统 Dynamic Type + 应用内界面字号；上限也随系统档位缩放，
+    // 不再把 22pt 写死为最终字号（大字号下允许胶囊高度/宽度自适应）。
+    let metrics = UIFontMetrics(forTextStyle: .footnote)
+    let base = UIFont.systemFont(ofSize: 14 * TiebaTypography.uiScale(), weight: weight)
+    let cap = max(metrics.scaledValue(for: Metrics.maximumSegmentPointSize), 22)
+    return metrics.scaledFont(for: base, maximumPointSize: cap)
   }
 
   // MARK: - Selection

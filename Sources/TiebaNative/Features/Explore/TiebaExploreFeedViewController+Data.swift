@@ -5,52 +5,74 @@ extension TiebaExploreFeedViewController {
   // MARK: - 数据
 
   func reload() {
-    guard !isLoading else {
-      cancelPendingTopAnchorRefresh()
-      list.endRefreshing()
-      return
-    }
     if segment == .concern, !isLoggedIn {
+      cancelAllLoads()
       cancelPendingTopAnchorRefresh()
       list.endRefreshing()
       showState(.login(text: "请先登录", secondary: "登录后查看关注动态"), animated: true)
       return
     }
+    // 新代际：取消旧首屏/翻页任务；旧回包即使晚到也按 loadGeneration 丢弃。
     loadGeneration += 1
+    let generation = loadGeneration
+    paginationSeq += 1
+    paginationTask?.cancel()
+    paginationTask = nil
+    reloadTask?.cancel()
     isLoading = true
+    isLoadingMore = false
+    lastLoadError = nil
+    // 刷新期间保留旧内容（stale-while-revalidate）；只有完全无内容时才显示骨架。
     if items.isEmpty { showState(.loading) }
-    Task { @MainActor in
+    reloadTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
+        if generation == self.loadGeneration {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+          self.reloadTask = nil
+        }
       }
       do {
-        let result = try await fetch(page: 1)
-        pageTag = result.pageTag
-        items = result.items
-        hasMore = result.hasMore
-        page = 2
-        lastLoadedAt = Date()
-        isLoadingMore = false
-        TiebaFeedAPI.saveSnapshot(items, segment: segment.rawValue)
-        publishFresh()
-        if items.isEmpty {
-          cancelPendingTopAnchorRefresh()
-          showState(emptyState, animated: true)
+        let result = try await self.fetch(page: 1)
+        guard !Task.isCancelled, generation == self.loadGeneration else { return }
+        self.pageTag = result.pageTag
+        self.items = result.items
+        self.hasMore = result.hasMore
+        self.page = 2
+        self.lastLoadedAt = Date()
+        self.isLoadingMore = false
+        TiebaFeedAPI.saveSnapshot(self.items, segment: self.segment.rawValue)
+        self.publishFresh()
+        if self.items.isEmpty {
+          self.cancelPendingTopAnchorRefresh()
+          self.showState(self.emptyState, animated: true)
         } else {
-          list.footerState = hasMore ? .more : .none
-          showList()
+          self.list.footerState = self.hasMore ? .more : .none
+          self.showList()
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
+        if self.isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
-        cancelPendingTopAnchorRefresh()
-        if items.isEmpty {
-          showState(.error(message: error.localizedDescription), animated: true)
+        guard !Task.isCancelled, generation == self.loadGeneration else { return }
+        self.cancelPendingTopAnchorRefresh()
+        let message = TiebaErrorCopy.message(for: error)
+        self.lastLoadError = message
+        if self.items.isEmpty {
+          self.showState(
+            .error(message: message, image: "exclamationmark.triangle"),
+            animated: true
+          )
         } else {
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          // 已有内容：保留列表，仅给可点的重试页脚 + 顶部错误药丸（离线/失败可重试）。
+          self.list.footerState = .retry
+          self.showList()
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error
+          )
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("action-fail") }
+        if self.isUserRefresh { TiebaSceneHaptics.fire("action-fail") }
       }
     }
   }
@@ -60,30 +82,58 @@ extension TiebaExploreFeedViewController {
     isLoadingMore = true
     list.footerState = .loading
     let generation = loadGeneration
-    Task { @MainActor in
+    let targetPage = page
+    paginationSeq += 1
+    let seq = paginationSeq
+    paginationTask?.cancel()
+    paginationTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       var didFail = false
       defer {
-        isLoadingMore = false
-        if generation == loadGeneration {
-          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
-        } else {
-          list.footerState = hasMore ? .more : .none
+        if generation == self.loadGeneration, seq == self.paginationSeq {
+          self.isLoadingMore = false
+          self.paginationTask = nil
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
         }
       }
       do {
-        let result = try await fetch(page: page)
-        guard generation == loadGeneration else { return }
-        page += 1
-        pageTag = result.pageTag
-        hasMore = result.hasMore
-        items.append(contentsOf: result.items)
-        publishFresh()
+        let result = try await self.fetch(page: targetPage)
+        guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
+        else { return }
+        self.page = targetPage + 1
+        self.pageTag = result.pageTag
+        self.hasMore = result.hasMore
+        // 防重复行：跨页重复/抖动按 id 去重后再追加。
+        var seen = Set(self.items.map(\.id))
+        let fresh = result.items.filter { item in
+          guard !item.id.isEmpty else { return true }
+          return seen.insert(item.id).inserted
+        }
+        if !fresh.isEmpty { self.items.append(contentsOf: fresh) }
+        self.publishFresh()
       } catch {
-        guard generation == loadGeneration else { return }
+        guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
+        else { return }
         didFail = true
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        let message = TiebaErrorCopy.message(for: error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+          style: .error
+        )
       }
     }
+  }
+
+  private func cancelAllLoads() {
+    loadGeneration += 1
+    paginationSeq += 1
+    reloadTask?.cancel()
+    reloadTask = nil
+    paginationTask?.cancel()
+    paginationTask = nil
+    isLoading = false
+    isLoadingMore = false
+    isUserRefresh = false
   }
 
   struct FetchResult {
@@ -114,14 +164,30 @@ extension TiebaExploreFeedViewController {
     return result
   }
 
-  func seedItems() -> [TiebaTypedFeedItem]? {
-    let snapshot = TiebaFeedAPI.cachedSnapshot(segment: segment.rawValue)
-    guard !snapshot.isEmpty else { return nil }
-    let filtered = TiebaFeedFilter.visible(
-      snapshot,
-      filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
-    )
-    return filtered.isEmpty ? nil : filtered
+  /// 冷启动快照：KV 读取 + JSON 解码放后台，不阻塞首帧；只在仍无真数据且代际未变时落屏。
+  func loadSeedIfNeeded(generation: Int) {
+    seedTask?.cancel()
+    let segmentRaw = segment.rawValue
+    seedTask = Task { @MainActor [weak self] in
+      let seed = await Task.detached(priority: .userInitiated) { () -> [TiebaTypedFeedItem]? in
+        let snapshot = TiebaFeedAPI.cachedSnapshot(segment: segmentRaw)
+        guard !snapshot.isEmpty else { return nil }
+        let filtered = TiebaFeedFilter.visible(
+          snapshot,
+          filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
+        )
+        return filtered.isEmpty ? nil : filtered
+      }.value
+      guard let self, !Task.isCancelled, self.loadGeneration == generation,
+        self.items.isEmpty, let seed, !seed.isEmpty
+      else { return }
+      self.items = seed
+      self.publishFresh()
+      self.showList()
+      if let error = self.lastLoadError {
+        TiebaStatusPill.shared.show(message: error, style: .error)
+      }
+    }
   }
 
   // MARK: - 强类型发布

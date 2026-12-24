@@ -18,6 +18,10 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   }
   var needsTopAnchorAfterRefresh = false
   var topAnchorGeneration = 0
+  /// Dynamic Type 登记：字号档变化时重测 cell/header 并重载。
+  var contentSizeRegistration: UITraitChangeRegistration?
+  /// 上次布局宽度：宽度变化时让组合布局按新宽度重算居中列。
+  private var lastLayoutWidth: CGFloat = 0
 
   var topics: [TiebaFeedAPI.Hot.Topic] = []
   var tabs: [TiebaFeedAPI.Hot.Tab] = []
@@ -37,9 +41,9 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .clear
+    view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.tintColor = TiebaExploreSurface.brandForeground
+    stateView.tintColor = TiebaChromeTheme.current.tint
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
     stateView.isHidden = true
     // 热榜骨架：通用列表行（旧实现同款：row 变体、8 行）
@@ -79,6 +83,11 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaHotListViewController, _: UITraitCollection) in
+      controller.contentSizeDidChange()
+    }
     showState(.loading)
     reload()
   }
@@ -86,5 +95,15 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
     applyInsets()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyInsets()
+    let width = collectionView.bounds.width
+    if abs(width - lastLayoutWidth) > 0.5 {
+      lastLayoutWidth = width
+      collectionView.collectionViewLayout.invalidateLayout()
+    }
   }
 }

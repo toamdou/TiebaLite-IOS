@@ -8,7 +8,12 @@ extension TiebaHotListViewController {
     let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
     collectionView.contentInset.top = top
     collectionView.contentInset.bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
-    stateView.skeletonInsets = UIEdgeInsets(top: top, left: 16, bottom: 0, right: 16)
+    // 骨架与列表同列：iPad 居中列（≤700pt）时左右留白同步加列外边距。
+    let width = collectionView.bounds.width > 0 ? collectionView.bounds.width : view.bounds.width
+    let columnInset = max((width - TiebaHotMetrics.maxContentWidth) / 2, 0)
+    stateView.skeletonInsets = UIEdgeInsets(
+      top: top, left: 16 + columnInset, bottom: 0, right: 16 + columnInset
+    )
   }
 
   // MARK: - 布局
@@ -18,7 +23,10 @@ extension TiebaHotListViewController {
   func makeLayout() -> UICollectionViewCompositionalLayout {
     let configuration = UICollectionViewCompositionalLayoutConfiguration()
     configuration.interSectionSpacing = 0
-    return UICollectionViewCompositionalLayout(sectionProvider: { _, _ in
+    return UICollectionViewCompositionalLayout(sectionProvider: { _, environment in
+      // iPad 可读宽度：内容列不超过 700pt 并居中（iPhone 上列外边距为 0）。
+      let containerWidth = environment.container.effectiveContentSize.width
+      let columnInset = max((containerWidth - TiebaHotMetrics.maxContentWidth) / 2, 0)
       let itemSize = NSCollectionLayoutSize(
         widthDimension: .fractionalWidth(1),
         heightDimension: .estimated(150)
@@ -27,12 +35,14 @@ extension TiebaHotListViewController {
       let group = NSCollectionLayoutGroup.vertical(layoutSize: itemSize, subitems: [item])
       let section = NSCollectionLayoutSection(group: group)
       section.interGroupSpacing = 0
-      section.contentInsets = .zero
+      section.contentInsets = NSDirectionalEdgeInsets(
+        top: 0, leading: columnInset, bottom: 0, trailing: columnInset
+      )
       section.boundarySupplementaryItems = [
         NSCollectionLayoutBoundarySupplementaryItem(
           layoutSize: NSCollectionLayoutSize(
             widthDimension: .fractionalWidth(1),
-            heightDimension: .estimated(104)
+            heightDimension: .estimated(128)
           ),
           elementKind: UICollectionView.elementKindSectionHeader,
           alignment: .top
@@ -59,6 +69,10 @@ extension TiebaHotListViewController {
 /// 火焰热度）；全宽 systemBackground、padding 16、底部 hairline，高度自撑。
 final class TiebaHotListCell: UICollectionViewCell {
   static let reuseIdentifier = "TiebaHotListCell"
+  /// 行高缓存：键 = 内容指纹 + 宽度 + Dynamic Type + 应用字号世代。
+  /// 自撑行在滚动/复用时不再每次都跑 systemLayoutSizeFitting（TextKit 自动布局昂贵）。
+  private static let heightCache = TiebaMutex<[String: CGFloat]>([:])
+  private var heightCacheBaseKey = ""
 
   /// 热榜前三名排名色：只保留单一语义色（红/橙/琥珀），不再给排名数字垫底色。
   static let topColors: [UIColor] = [
@@ -102,7 +116,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     cardView.layer.borderWidth = 0
     rowHairline.backgroundColor = palette.separator.withAlphaComponent(0.55)
 
-    rankBadge.layer.cornerRadius = 10
+    rankBadge.layer.cornerRadius = TiebaDesignSystem.Radius.media
     rankBadge.layer.cornerCurve = .continuous
     // 排名只保留等宽数字本身：去掉旧 Top3 彩色圆底（冲突底色）。
     rankBadge.backgroundColor = .clear
@@ -135,7 +149,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     dotLabel.textColor = palette.textTertiary
 
     forumChip.backgroundColor = palette.placeholder
-    forumChip.layer.cornerRadius = 8
+    forumChip.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     forumChip.layer.cornerCurve = .continuous
     forumLabel.font = fonts.forum
     forumLabel.adjustsFontForContentSizeCategory = true
@@ -275,6 +289,8 @@ final class TiebaHotListCell: UICollectionViewCell {
     cardView.layer.borderWidth = 0
     rowHairline.backgroundColor = palette.separator.withAlphaComponent(0.55)
     let item = thread.item
+    // 标题/作者/吧名的有无决定换行与行高；rank/计数不影响高度，不入键。
+    heightCacheBaseKey = "\(item.id)|\(item.title)|\(item.authorName.isEmpty ? 0 : 1)|\(item.forumName.isEmpty ? 0 : 1)"
     rankColor = rank <= 3 ? Self.topColors[rank - 1] : palette.textTertiary
     rankLabel.text = "\(rank)"
     rankLabel.textColor = rankColor
@@ -319,7 +335,7 @@ final class TiebaHotListCell: UICollectionViewCell {
           ? CGAffineTransform(scaleX: 0.98, y: 0.98)
           : .identity
       }
-      guard UIAccessibility.isReduceMotionEnabled == false else {
+      guard !TiebaReduceMotion.isEnabled else {
         apply()
         return
       }
@@ -336,12 +352,22 @@ final class TiebaHotListCell: UICollectionViewCell {
     _ layoutAttributes: UICollectionViewLayoutAttributes
   ) -> UICollectionViewLayoutAttributes {
     let width = layoutAttributes.size.width
+    let key = "\(heightCacheBaseKey)|\(Int(width.rounded()))|\(traitCollection.preferredContentSizeCategory.rawValue)|\(TiebaTypography.generation)"
+    if let cached = Self.heightCache.withLock({ $0[key] }) {
+      layoutAttributes.size = CGSize(width: width, height: cached)
+      return layoutAttributes
+    }
     let size = contentView.systemLayoutSizeFitting(
       CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
       withHorizontalFittingPriority: .required,
       verticalFittingPriority: .fittingSizeLevel
     )
-    layoutAttributes.size = CGSize(width: width, height: ceil(size.height))
+    let height = ceil(size.height)
+    Self.heightCache.withLock { cache in
+      if cache.count > 800 { cache.removeAll(keepingCapacity: true) }
+      cache[key] = height
+    }
+    layoutAttributes.size = CGSize(width: width, height: height)
     return layoutAttributes
   }
 
@@ -356,6 +382,8 @@ final class TiebaHotListCell: UICollectionViewCell {
 /// 热榜行/页头共用的几何与字号（对齐旧实现的字号档与 18pt 头像）。
 private enum TiebaHotMetrics {
   static let cardRadius: CGFloat = TiebaExploreSurface.cardRadius
+  /// iPad 可读宽度：内容列最大 700pt，居中。
+  static let maxContentWidth: CGFloat = 700
   static let avatarSize: CGFloat = 18
   static let iconSize: CGFloat = 13
   static let hotCardMarginH: CGFloat = 0
@@ -422,6 +450,12 @@ private enum TiebaHotMetrics {
 /// 16pt 标题内白，这里逐项复刻；容器自撑高度（preferredLayoutAttributesFitting）。
 final class TiebaHotHeaderView: UICollectionReusableView {
   static let reuseIdentifier = "TiebaHotHeaderView"
+  private static let heightCache = TiebaMutex<[String: CGFloat]>([:])
+  private var topicEntries: [(topic: TiebaFeedAPI.Hot.Topic, chip: TiebaHotTopicChip)] = []
+  private var tabTitles: [String] = []
+  private var lastChipTint: UIColor?
+  private var onTopicHandler: ((TiebaFeedAPI.Hot.Topic) -> Void)?
+  private var onTabHandler: ((String) -> Void)?
 
   let spinnerRow = UIView()
   let spinner = UIActivityIndicatorView(style: .medium)
@@ -461,10 +495,10 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     topicsHeader.addArrangedSubview(flame)
     topicsHeader.addArrangedSubview(topicsTitle)
 
-    // 头部压缩（D2-4）：话题横滑带 32pt 胶囊、分类 Tab 32pt，标题行与两带之间
-    // 的留白合并成 6pt；合计 ~104pt（原 189pt）。
-    configureScroll(topicScroll, row: topicRow, spacing: 8, horizontalInset: 14, height: 32)
-    configureScroll(tabScroll, row: tabRow, spacing: 8, horizontalInset: 14, height: 32)
+    // 头部压缩（D2-4）：话题/分类胶囊视觉 32pt，但命中行高放到 44pt（HIG 最小命中）。
+    // 胶囊居中绘制，视觉不变，上下多出的透明带归命中区。
+    configureScroll(topicScroll, row: topicRow, spacing: 8, horizontalInset: 14, height: 44)
+    configureScroll(tabScroll, row: tabRow, spacing: 8, horizontalInset: 14, height: 44)
 
     spinnerRow.addSubview(spinner)
     topicsContainer.addSubview(topicsHeader)
@@ -495,7 +529,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       spinner.topAnchor.constraint(equalTo: spinnerRow.topAnchor, constant: 12),
       spinner.bottomAnchor.constraint(equalTo: spinnerRow.bottomAnchor, constant: -12),
 
-      // 热门话题：顶部 8、标题行与横滑带 6、横滑带 32、底部 2；滚动区 paddingH 14。
+      // 热门话题：顶部 8、标题行与横滑带 6、横滑带 44（含 44pt 命中）、底部 2；滚动区 paddingH 14。
       topicsHeader.leadingAnchor.constraint(equalTo: topicsContainer.leadingAnchor, constant: 16),
       topicsHeader.trailingAnchor.constraint(lessThanOrEqualTo: topicsContainer.trailingAnchor, constant: -16),
       topicsHeader.topAnchor.constraint(equalTo: topicsContainer.topAnchor, constant: 8),
@@ -504,7 +538,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       topicScroll.topAnchor.constraint(equalTo: topicsHeader.bottomAnchor, constant: 6),
       topicScroll.bottomAnchor.constraint(equalTo: topicsContainer.bottomAnchor, constant: -2),
 
-      // 分类 Tab：顶部 6 / 高 32 / 底部 2（与话题带留白合并）。
+      // 分类 Tab：顶部 6 / 高 44（含 44pt 命中）/ 底部 2（与话题带留白合并）。
       tabScroll.leadingAnchor.constraint(equalTo: tabsContainer.leadingAnchor),
       tabScroll.trailingAnchor.constraint(equalTo: tabsContainer.trailingAnchor),
       tabScroll.topAnchor.constraint(equalTo: tabsContainer.topAnchor, constant: 6),
@@ -525,32 +559,53 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     onTab: @escaping (String) -> Void
   ) {
     setLoading(isReloading)
+    onTopicHandler = onTopic
+    onTabHandler = onTab
 
-    clear(topicRow)
-    topicsContainer.isHidden = topics.isEmpty
-    for (index, topic) in topics.prefix(8).enumerated() {
-      let chip = TiebaHotTopicChip(index: index, title: topic.name)
-      chip.onTap = { onTopic(topic) }
-      topicRow.addArrangedSubview(chip)
+    // 话题 chip 按名称序列复用：数据未变时不重建视图树（只更新点击闭包里的 topic 引用）。
+    let visibleTopics = Array(topics.prefix(8))
+    topicsContainer.isHidden = visibleTopics.isEmpty
+    let topicNames = visibleTopics.map(\.name)
+    if topicNames != topicEntries.map(\.topic.name) {
+      clear(topicRow)
+      topicEntries.removeAll()
+      for (index, topic) in visibleTopics.enumerated() {
+        let chip = TiebaHotTopicChip(index: index, title: topic.name)
+        chip.onTap = { [weak self] in
+          guard let self, self.topicEntries.indices.contains(index) else { return }
+          self.onTopicHandler?(self.topicEntries[index].topic)
+        }
+        topicRow.addArrangedSubview(chip)
+        topicEntries.append((topic: topic, chip: chip))
+      }
+    } else {
+      for (index, topic) in visibleTopics.enumerated() {
+        topicEntries[index] = (topic: topic, chip: topicEntries[index].chip)
+      }
     }
 
-    clear(tabRow)
+    // 分类 chip 同理：仅当 code/标题序列或 tint 变化时才重建；切 tab 只改 isSelected。
     tabsContainer.isHidden = tabs.isEmpty
-    tabChipCodes.removeAll()
-    if !tabs.isEmpty {
-      let all = TiebaHotTabChip(title: "全部", tint: tint)
-      all.isSelected = activeTab == "all"
-      all.onTap = { onTab("all") }
-      tabRow.addArrangedSubview(all)
-      tabChipCodes.append(("all", all))
-      // 分类只展示前 6 个（与旧实现 slice(0, 6) 同）。
-      for tab in tabs.prefix(6) {
-        let chip = TiebaHotTabChip(title: tab.name, tint: tint)
-        chip.isSelected = activeTab == tab.code
-        chip.onTap = { onTab(tab.code) }
+    let desired: [(code: String, title: String)] = tabs.isEmpty
+      ? []
+      : [("all", "全部")] + tabs.prefix(6).map { (code: $0.code, title: $0.name) }
+    let desiredCodes = desired.map(\.code)
+    let desiredTitles = desired.map(\.title)
+    let tintChanged = lastChipTint.map { !$0.isEqual(tint) } ?? false
+    if desiredCodes != tabChipCodes.map(\.code) || desiredTitles != tabTitles || tintChanged {
+      clear(tabRow)
+      tabChipCodes.removeAll()
+      tabTitles = desiredTitles
+      lastChipTint = tint
+      for item in desired {
+        let chip = TiebaHotTabChip(title: item.title, tint: tint)
+        chip.onTap = { [weak self] in self?.onTabHandler?(item.code) }
         tabRow.addArrangedSubview(chip)
-        tabChipCodes.append((tab.code, chip))
+        tabChipCodes.append((code: item.code, chip: chip))
       }
+    }
+    for entry in tabChipCodes {
+      entry.chip.isSelected = entry.code == activeTab
     }
   }
 
@@ -593,7 +648,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     scroll.alwaysBounceHorizontal = true
     row.axis = .horizontal
     row.spacing = spacing
-    row.alignment = .fill
+    row.alignment = .center
     scroll.addSubview(row)
     NSLayoutConstraint.activate([
       scroll.heightAnchor.constraint(equalToConstant: height),
@@ -616,12 +671,22 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     _ layoutAttributes: UICollectionViewLayoutAttributes
   ) -> UICollectionViewLayoutAttributes {
     let width = layoutAttributes.size.width
+    let key = "\(Int(width.rounded()))|\(traitCollection.preferredContentSizeCategory.rawValue)|\(TiebaTypography.generation)|\(topicsContainer.isHidden)|\(tabsContainer.isHidden)|\(spinnerRow.isHidden)"
+    if let cached = Self.heightCache.withLock({ $0[key] }) {
+      layoutAttributes.size = CGSize(width: width, height: cached)
+      return layoutAttributes
+    }
     let size = systemLayoutSizeFitting(
       CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
       withHorizontalFittingPriority: .required,
       verticalFittingPriority: .fittingSizeLevel
     )
-    layoutAttributes.size = CGSize(width: width, height: ceil(size.height))
+    let height = ceil(size.height)
+    Self.heightCache.withLock { cache in
+      if cache.count > 200 { cache.removeAll(keepingCapacity: true) }
+      cache[key] = height
+    }
+    layoutAttributes.size = CGSize(width: width, height: height)
     return layoutAttributes
   }
 }
@@ -688,6 +753,13 @@ final class TiebaHotTopicChip: UIControl {
     layer.cornerRadius = bounds.height / 2
   }
 
+  /// 命中区扩到至少 44pt 高（视觉胶囊仍 32pt，父行 44pt 居中承接）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dx = max(44 - bounds.width, 0) / 2
+    let dy = max(44 - bounds.height, 0) / 2
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
+
   override var isHighlighted: Bool {
     didSet {
       // 旧实现 pressed：opacity 0.8 + 全仓统一的液态按压（只动 layer.transform；
@@ -731,7 +803,9 @@ final class TiebaHotTabChip: UIButton {
       let palette = TiebaHotMetrics.palette
       var config = button.configuration
       config?.background.backgroundColor = button.isSelected ? self.tint : palette.placeholder
-      config?.baseForegroundColor = button.isSelected ? .white : palette.textSecondary
+      config?.baseForegroundColor = button.isSelected
+        ? TiebaChromeTheme.current.onTint
+        : palette.textSecondary
       button.configuration = config
       button.accessibilityValue = button.isSelected ? "已选中" : nil
       // 旧实现 pressed：opacity 0.8 + 全仓统一的液态按压（含 Reduce Motion / 滚动闸门）。
@@ -748,6 +822,13 @@ final class TiebaHotTabChip: UIButton {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// 命中区扩到至少 44pt 高（视觉胶囊 32pt，父行 44pt 居中承接）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dx = max(44 - bounds.width, 0) / 2
+    let dy = max(44 - bounds.height, 0) / 2
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
 }
 // MARK: - 页脚
 

@@ -10,7 +10,7 @@ extension TiebaHotListViewController {
     let wasShowingList = collectionView.isHidden == false
     let shouldAnimate = animated
       && wasShowingList
-      && UIAccessibility.isReduceMotionEnabled == false
+      && !TiebaReduceMotion.isEnabled
       && view.window != nil
     stateView.state = state
     stateView.isHidden = false
@@ -42,7 +42,7 @@ extension TiebaHotListViewController {
     collectionView.isHidden = false
     scheduleTopAnchorAfterRefresh()
     let shouldAnimate = fromState
-      && UIAccessibility.isReduceMotionEnabled == false
+      && !TiebaReduceMotion.isEnabled
       && view.window != nil
     guard shouldAnimate else {
       stateView.isHidden = true
@@ -109,8 +109,34 @@ extension TiebaHotListViewController {
   /// 热榜 cell 字体/行高实时跟随 Dynamic Type；重载现有数据，不发网络请求。
   func contentSizeDidChange() {
     guard isViewLoaded else { return }
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
     collectionView.collectionViewLayout.invalidateLayout()
     collectionView.reloadData()
+  }
+
+  /// 主题变化：页面底、刷新控件、状态视图与页头/行色一起重刷（由 Explore 转发）。
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    refreshControl.tintColor = TiebaChromeTheme.current.tint
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
+    collectionView.reloadData()
+    refreshHeaderReloadingState()
+  }
+
+  /// 页面聚焦（tab 选中/从二级页返回）：不拉网络，只做可见行预热与布局复查。
+  func handleFocus() {
+    guard isViewLoaded else { return }
+    collectionView.collectionViewLayout.invalidateLayout()
+    scheduleWarmupForVisibleRows()
+  }
+
+  /// 页被切到前台：布局可能因离屏期间 trait/字号变化过期，失效一次并预热可见行。
+  func handleBecameVisible() {
+    guard isViewLoaded else { return }
+    collectionView.collectionViewLayout.invalidateLayout()
+    scheduleWarmupForVisibleRows()
   }
 
   func reload() {
@@ -169,15 +195,22 @@ extension TiebaHotListViewController {
         guard seq == requestSeq else { return }
         isReloading = false
         cancelPendingTopAnchorRefresh()
+        let message = TiebaErrorCopy.message(for: error)
         if threads.isEmpty {
-          showState(.error(message: error.localizedDescription, retryTitle: "刷新"), animated: true)
+          showState(
+            .error(message: message, image: "exclamationmark.triangle", retryTitle: "刷新"),
+            animated: true
+          )
         } else {
           // 数据没变，只需把页头的重载态收掉（局部更新，不整表重载）；
           // 页脚换成可点的重试药丸（与 KindList 三态口径一致，失败不再只能下拉）。
           updateFooterState(.retry)
           refreshHeaderReloadingState()
           showList()
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error
+          )
         }
         if wasUserRefresh { TiebaSceneHaptics.fire("action-fail") }
       }

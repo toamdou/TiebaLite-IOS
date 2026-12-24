@@ -54,11 +54,26 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var loadGeneration = 0
   var isLoading = false
   var isLoadingMore = false
+  /// 分页请求序号：每次 loadMore / reload 自增，旧任务收尾不得清掉新任务的 loading 态或写页脚。
+  var paginationSeq = 0
+  /// 首屏重拉任务：刷新/重试时取消旧任务，回包按 loadGeneration 丢弃。
+  var reloadTask: Task<Void, Never>?
+  /// 翻页任务：reload / 刷新 / 新翻页时取消旧任务，防止重复请求与重复行。
+  var paginationTask: Task<Void, Never>?
+  /// 异步读取的冷启动快照任务（KV/JSON 解码不占主线程）。
+  var seedTask: Task<Void, Never>?
+  /// 最近一次首屏失败文案（种子快照晚到覆盖错误态时用同一文案提示）。
+  var lastLoadError: String?
+  /// 单行点赞串行队列：同一行连续点按按顺序发送，响应/失败只回滚最新一次。
+  var likeGeneration: [String: Int] = [:]
+  var likeTasks: [String: Task<Void, Never>] = [:]
   var isUserRefresh = false
   var lastLoadedAt = Date.distantPast
   var lastRowSignature = ""
   /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。
   var prefToken: TiebaPreferenceObservation?
+  /// Dynamic Type 登记：系统字号档变化时重测行并重推（此前 contentSizeDidChange 无人调用）。
+  var contentSizeRegistration: UITraitChangeRegistration?
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 
@@ -82,10 +97,15 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     prefToken = TiebaPreferenceChange.observe(key: "entranceAnimation") { [weak self] in
       MainActor.assumeIsolated { self?.applyEntrancePreference() }
     }
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaExploreFeedViewController, _: UITraitCollection) in
+      controller.contentSizeDidChange()
+    }
     // 底栏重复点击走 tabReselected（用户口径：先回顶不刷新，顶部再按才刷新）。
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.tintColor = TiebaExploreSurface.brandForeground
+    stateView.tintColor = TiebaChromeTheme.current.tint
     // 信息流骨架：thread 卡片、半数带图（旧实现同款：row 变体、8 行）
     stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
@@ -120,15 +140,9 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    if let seed = seedItems() {
-      items = seed
-      publishFresh()
-      showList()
-    } else {
-      showState(.loading)
-    }
-    // 首屏数据：冷启动一律照拉（SWR 快照只是先画出来，随后被真数据替换）。
+    // 首屏数据：冷启动一律照拉（SWR 快照异步解码，先画骨架，随后被真数据替换）。
     reload()
+    loadSeedIfNeeded(generation: loadGeneration)
   }
 
   override func viewDidLayoutSubviews() {
@@ -168,7 +182,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   /// 展示刷新动画并重拉。
   func tabReselected() {
     guard list.isAtTop else {
-      list.scrollToTop(animated: UIAccessibility.isReduceMotionEnabled == false)
+      list.scrollToTop(animated: !TiebaReduceMotion.isEnabled)
       return
     }
     TiebaSceneHaptics.fire("press")

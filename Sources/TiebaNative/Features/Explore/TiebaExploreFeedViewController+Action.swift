@@ -15,7 +15,11 @@ extension TiebaExploreFeedViewController {
     case .reachEnd, .footerTap:
       loadMore()
     case .visibleRangeChange(let start, let end, _):
-      let ids = (start..<min(end, items.count)).compactMap { index -> String? in
+      // 可见区间 end 含端点（ListKit 文档约定）：转半开区间要 +1。
+      let lower = max(start, 0)
+      let upper = min(end + 1, items.count)
+      guard lower < upper else { break }
+      let ids = (lower..<upper).compactMap { index -> String? in
         let id = items[index].id
         return id.isEmpty ? nil : id
       }
@@ -150,31 +154,43 @@ extension TiebaExploreFeedViewController {
     let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
+    let generation = (likeGeneration[id] ?? 0) + 1
+    likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
 
     let target = item.resolvedThreadTarget()
     let knownFirstPostId = item.firstPostId
     guard !target.threadId.isEmpty else { return }
-    Task { @MainActor in
+    let previous = likeTasks[id]
+    likeTasks[id] = Task { @MainActor [weak self] in
+      // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
+      if let previous { await previous.value }
+      guard let self, self.likeGeneration[id] == generation else { return }
+      defer {
+        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
+      }
       guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
         threadId: target.threadId,
         known: knownFirstPostId
       ) else {
-        likeMirror[id] = latest
-        if let current = items.firstIndex(where: { $0.id == id }) {
-          applyLike(current, latest)
+        guard self.likeGeneration[id] == generation else { return }
+        self.likeMirror[id] = latest
+        if let current = self.items.firstIndex(where: { $0.id == id }) {
+          self.applyLike(current, latest)
         }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
         return
       }
+      guard self.likeGeneration[id] == generation else { return }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: target.threadId,
           postId: likePostId,
           agree: next
         )
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
@@ -182,12 +198,16 @@ extension TiebaExploreFeedViewController {
           TiebaSceneHaptics.fire("action-success")
           return
         }
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
-        likeMirror[id] = latest
-        if let current = items.firstIndex(where: { $0.id == id }) {
-          applyLike(current, latest)
+        self.likeMirror[id] = latest
+        if let current = self.items.firstIndex(where: { $0.id == id }) {
+          self.applyLike(current, latest)
         }
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error),
+          style: .error
+        )
       }
     }
   }
@@ -219,7 +239,8 @@ extension TiebaExploreFeedViewController {
     if items.isEmpty {
       showState(emptyState, animated: true)
     } else {
-      publishFresh()
+      // 原地发布（fresh: false）：删行后只重配/收缩现有页，不整页重测。
+      publishInPlace()
     }
   }
 
@@ -260,7 +281,7 @@ extension TiebaExploreFeedViewController {
       if self.items.isEmpty {
         self.showState(self.emptyState, animated: true)
       } else {
-        self.publishFresh()
+        self.publishInPlace()
       }
     }
     guard let index = items.firstIndex(where: { $0.id == threadId }) else {
@@ -296,7 +317,7 @@ extension TiebaExploreFeedViewController {
           if self.items.isEmpty {
             self.showState(self.emptyState, animated: true)
           } else {
-            self.publishFresh()
+            self.publishInPlace()
           }
         }
       } catch {

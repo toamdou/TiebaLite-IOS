@@ -94,7 +94,8 @@ enum TiebaExploreSurface {
     palette.onChip = readablePrimary
     palette.avatarFallback = .secondarySystemFill
     // 正文/标题保持中性墨黑；强调色只出现在链接与可点控件（tintColor）。
-    palette.primary = readablePrimary
+    // 强调色跟导航壳主题（与其它列表 TiebaChromePalette.listPalette 同一口径）。
+    palette.primary = TiebaChromeTheme.current.tint
     palette.text = readablePrimary
     palette.textSecondary = readableSecondary
     palette.textTertiary = readableTertiary

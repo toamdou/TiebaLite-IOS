@@ -14,7 +14,7 @@ extension TiebaHotListViewController {
     guard collectionView.contentOffset.y <= top + 0.5 else {
       collectionView.setContentOffset(
         CGPoint(x: 0, y: top),
-        animated: UIAccessibility.isReduceMotionEnabled == false
+        animated: !TiebaReduceMotion.isEnabled
       )
       return
     }
@@ -25,7 +25,7 @@ extension TiebaHotListViewController {
     // 等于「只 beginRefreshing 不滚」，用户看不到刷新动画（同仓 KindList 已用 44 兜底）。
     collectionView.setContentOffset(
       CGPoint(x: 0, y: top - max(refreshControl.bounds.height, 44)),
-      animated: UIAccessibility.isReduceMotionEnabled == false
+      animated: !TiebaReduceMotion.isEnabled
     )
     reload()
   }
@@ -42,6 +42,14 @@ extension TiebaHotListViewController {
     guard code != activeTab else { return }
     TiebaSceneHaptics.fire("press")
     activeTab = code
+    // 切分类回到顶部（同分类下拉刷新不重置，保留当前位置）。
+    let top = -collectionView.adjustedContentInset.top
+    if abs(collectionView.contentOffset.y - top) > 0.5 {
+      collectionView.setContentOffset(
+        CGPoint(x: collectionView.contentOffset.x, y: top),
+        animated: false
+      )
+    }
     reload()
   }
 
@@ -129,7 +137,11 @@ extension TiebaHotListViewController {
         applyThreadRemoval()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
+        let message = TiebaErrorCopy.message(for: error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+          style: .error
+        )
       }
     }
   }
@@ -231,7 +243,7 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
         topics: topics,
         tabs: tabs,
         activeTab: activeTab,
-        tint: TiebaExploreSurface.brandFill,
+        tint: TiebaChromeTheme.current.tint,
         isReloading: isReloading,
         onTopic: { [weak self] topic in self?.openTopic(topic) },
         onTab: { [weak self] code in self?.selectTab(code) }
