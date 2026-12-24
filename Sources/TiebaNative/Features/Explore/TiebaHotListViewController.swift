@@ -40,6 +40,8 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   /// 滚动进屏不重播（与入口动画偏好无关，纯首屏装饰）。
   var entrancePending = false
   var hasPlayedEntrance = false
+  /// 状态/列表切换代际：新切换/直接落位作废旧动画 completion，避免旧回调反向隐藏新内容。
+  var stateTransitionGeneration = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()

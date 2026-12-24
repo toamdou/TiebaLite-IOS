@@ -399,6 +399,9 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
 
   @objc private func handleButtonTap(_ sender: UIButton) {
     guard buttons.indices.contains(sender.tag) else { return }
+    if sender.tag != selectedSegmentIndex {
+      TiebaSceneHaptics.fire("segment")
+    }
     setSelectedSegmentIndex(sender.tag, animated: true, notify: true)
   }
 

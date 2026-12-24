@@ -64,6 +64,7 @@ extension TiebaExploreFeedViewController {
   /// D2-3：空/错态不再把列表整体隐藏（那会把下拉刷新一起藏掉）；改为覆盖层 + 触摸穿透，
   /// 列表始终在底下接收下拉手势，状态区由 stateView 绘制（等价于 backgroundView 行为）。
   func showState(_ state: TiebaState, animated: Bool = false) {
+    listVisibilityGeneration += 1
     let shouldAnimate = animated
       && stateView.isHidden
       && !TiebaReduceMotion.isEnabled
@@ -92,9 +93,11 @@ extension TiebaExploreFeedViewController {
   }
 
   func showList() {
+    listVisibilityGeneration += 1
+    let generation = listVisibilityGeneration
     // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
     list.revealWhenReady { [weak self] in
-      guard let self else { return }
+      guard let self, generation == self.listVisibilityGeneration else { return }
       let fromState = self.stateView.isHidden == false
       self.list.isHidden = false
       self.list.isUserInteractionEnabled = true
@@ -121,7 +124,8 @@ extension TiebaExploreFeedViewController {
           self.list.transform = .identity
           self.stateView.alpha = 0
         },
-        completion: { _ in
+        completion: { [weak self] _ in
+          guard let self, generation == self.listVisibilityGeneration else { return }
           self.stateView.isHidden = true
           self.stateView.alpha = 1
           self.list.alpha = 1

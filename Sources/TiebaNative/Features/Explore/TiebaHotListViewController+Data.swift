@@ -7,6 +7,8 @@ extension TiebaHotListViewController {
   // MARK: - 状态
 
   func showState(_ state: TiebaState, animated: Bool = false) {
+    stateTransitionGeneration += 1
+    let generation = stateTransitionGeneration
     let wasShowingList = collectionView.isHidden == false
     let shouldAnimate = animated
       && wasShowingList
@@ -24,7 +26,8 @@ extension TiebaHotListViewController {
           self.collectionView.alpha = 0
           self.stateView.alpha = 1
         },
-        completion: { _ in
+        completion: { [weak self] _ in
+          guard let self, generation == self.stateTransitionGeneration else { return }
           self.collectionView.isHidden = true
           self.collectionView.alpha = 1
           self.stateView.alpha = 1
@@ -38,6 +41,8 @@ extension TiebaHotListViewController {
   }
 
   func showList() {
+    stateTransitionGeneration += 1
+    let generation = stateTransitionGeneration
     let fromState = stateView.isHidden == false
     collectionView.isHidden = false
     scheduleTopAnchorAfterRefresh()
@@ -62,7 +67,8 @@ extension TiebaHotListViewController {
         self.collectionView.transform = .identity
         self.stateView.alpha = 0
       },
-      completion: { _ in
+      completion: { [weak self] _ in
+        guard let self, generation == self.stateTransitionGeneration else { return }
         self.stateView.isHidden = true
         self.stateView.alpha = 1
         self.collectionView.alpha = 1

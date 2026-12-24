@@ -9,7 +9,6 @@ extension TiebaHotListViewController {
   /// 底栏重复点击（用户口径）：不在顶部 → 只回顶，不刷新；已在顶部 → 顶部
   /// 展示刷新动画并重拉。
   func tabReselected() {
-    TiebaSceneHaptics.fire("press")
     let top = -collectionView.adjustedContentInset.top
     guard collectionView.contentOffset.y <= top + 0.5 else {
       collectionView.setContentOffset(
@@ -19,6 +18,7 @@ extension TiebaHotListViewController {
       return
     }
     guard refreshControl.isRefreshing == false else { return }
+    TiebaSceneHaptics.fire("press")
     needsTopAnchorAfterRefresh = true
     refreshControl.beginRefreshing()
     // 与 KindList 同款：refreshControl 未布局时 bounds.height 可能为 0，偏移量取 0 就

@@ -43,6 +43,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var needsTopAnchorAfterRefresh = false
   var topAnchorGeneration = 0
   weak var observedListScrollView: UIScrollView?
+  /// 状态/列表切换代际：新切换作废旧 reveal / 动画 completion，避免旧回调反向隐藏新内容。
+  var listVisibilityGeneration = 0
 
   /// 强类型信息流条目（零 [String: Any] 字典装箱），index 与列表行一一对应。
   var items: [TiebaTypedFeedItem] = []

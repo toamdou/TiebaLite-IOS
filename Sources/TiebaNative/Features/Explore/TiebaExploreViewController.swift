@@ -242,7 +242,6 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   @objc private func handleSegmentChange() {
     let index = segmented.selectedSegmentIndex
     guard segments.indices.contains(index) else { return }
-    TiebaSceneHaptics.fire("segment")
     scrollToPage(index, animated: true)
   }
 
