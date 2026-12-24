@@ -239,6 +239,7 @@ extension TiebaExploreFeedViewController {
       try TiebaBlockStore.add(user: user)
     } catch {
       TiebaSceneHaptics.fire("action-fail")
+      TiebaStatusPill.shared.show(message: "屏蔽失败，请重试", style: .error)
       return
     }
     TiebaSceneHaptics.fire("action-success")
