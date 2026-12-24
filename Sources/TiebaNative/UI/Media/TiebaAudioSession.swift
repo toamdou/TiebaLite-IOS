@@ -127,7 +127,10 @@ enum TiebaAudioSession {
               AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else {
           return
         }
-        for handle in handles.values where handle.isPlaying() { handle.pause() }
+        // 先快照再暂停：pause 内部会走 deactivateIfIdle → pruneStaleHandles，
+        // 可能改写 handles 字典，直接遍历 handles.values 会触发"遍历中修改"崩溃。
+        let playing = handles.values.filter { $0.isPlaying() }
+        for handle in playing { handle.pause() }
       }
     }
   }

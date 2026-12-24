@@ -281,13 +281,15 @@ extension TiebaGIFPlayer {
             self.frameIndex += 1
             didAdvance = true
             if self.frameIndex >= self.frameCount {
-                self.frameIndex = 0
                 self.completedLoops += 1
                 // loopCount == 0 是无限循环（GIF 约定）。有限次数播完就停住并保留最后一帧。
                 if self.loopCount > 0 && self.completedLoops >= self.loopCount {
+                    self.frameIndex = self.frameCount - 1
+                    self.didFinishPlayback = true
                     self.stop()
                     break
                 }
+                self.frameIndex = 0
             }
         }
 
@@ -298,7 +300,8 @@ extension TiebaGIFPlayer {
         //    `accumulatedTime` 上面已经照常累加、`frameIndex` 也照常推进，所以动画总时长不变；
         //    跳掉的只是「这一拍不贴图」，下一拍贴的是更新的一帧。等价 frameSkip = 2（≈30fps）。
         //    为什么不在累加器上跳：那样每两拍才加一次 duration，动画会整体放慢一半。
-        if self.lowPowerFrameSkipEligible, ProcessInfo.processInfo.isLowPowerModeEnabled {
+        if self.lowPowerFrameSkipEligible, !self.didFinishPlayback,
+           ProcessInfo.processInfo.isLowPowerModeEnabled {
             self.lowPowerTickParity &+= 1
             if self.lowPowerTickParity % 2 == 1 {
                 return

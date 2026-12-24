@@ -23,6 +23,8 @@ enum TiebaGIFPauseReason: Hashable {
     /// **只作"为什么没在播"的说明，不参与停表判定** —— 离屏时表必须继续转，否则再也没有
     /// 回屏的检测点（见 TiebaGIFPlayer.tick ①）。
     case offscreen
+    /// 「减弱动态效果」：循环动图属于持续运动，打开时停在静态首帧（系统设置变化即时生效）。
+    case reduceMotion
 }
 
 /// 进程级「暂停原因」集合（主线程隔离）。
@@ -40,7 +42,11 @@ final class TiebaGIFPauseGate {
     private var memoryPressureResumeTask: Task<Void, Never>?
 
     private init() {
+        if TiebaReduceMotion.isEnabled {
+            self.reasons.insert(.reduceMotion)
+        }
         self.installMemoryWarningObserver()
+        self.installReduceMotionObserver()
     }
 
     /// 是否处于**硬暂停**（需要停表）。
@@ -92,6 +98,25 @@ final class TiebaGIFPauseGate {
             using: { [weak self] _ in
                 Task { @MainActor in
                     self?.pauseForMemoryPressure()
+                }
+            }
+        )
+    }
+
+    /// 减弱动态效果开关变化：开 → 硬暂停所有动图；关 → 重新结算恢复。
+    private func installReduceMotionObserver() {
+        let _ = NotificationCenter.default.addObserver(
+            forName: UIAccessibility.reduceMotionStatusDidChangeNotification,
+            object: nil,
+            queue: nil,
+            using: { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if TiebaReduceMotion.isEnabled {
+                        self.pause(.reduceMotion)
+                    } else {
+                        self.resume(.reduceMotion)
+                    }
                 }
             }
         )
