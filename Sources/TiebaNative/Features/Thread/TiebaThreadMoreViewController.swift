@@ -42,6 +42,9 @@ final class TiebaThreadMoreViewController: UIViewController {
       form.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     form.sections = sections()
+    // 初始 0.3 档较低，表格底部紧贴 sheet 圆角；留一点额外底部安全区，
+    // 让滚到底时最后一行（分享）能完整露出，不被圆角/手势条压住。
+    additionalSafeAreaInsets.bottom = 16
   }
 
   private func sections() -> [TiebaFormSection] {
