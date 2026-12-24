@@ -6,8 +6,13 @@ extension TiebaHotListViewController {
 
   func applyInsets() {
     let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    let bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
     collectionView.contentInset.top = top
-    collectionView.contentInset.bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    collectionView.contentInset.bottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // 骨架与列表同列：iPad 居中列（≤700pt）时左右留白同步加列外边距。
     let width = collectionView.bounds.width > 0 ? collectionView.bounds.width : view.bounds.width
     let columnInset = max((width - TiebaHotMetrics.maxContentWidth) / 2, 0)

@@ -170,8 +170,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
   private func applyInsets() {
-    list.contentInsetTop = view.safeAreaInsets.top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
+    let top = view.safeAreaInsets.top
+    let bottom = view.safeAreaInsets.bottom + 24
+    list.contentInsetTop = top
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
   }
 
   /// 主色跟导航壳的主题（自定义主题的强调色与底栏一致；其余为默认语义色）。

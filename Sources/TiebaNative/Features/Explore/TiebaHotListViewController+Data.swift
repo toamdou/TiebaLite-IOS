@@ -163,6 +163,17 @@ extension TiebaHotListViewController {
         if let self, seq == self.requestSeq {
           self.reloadTask = nil
           self.refreshControl.endRefreshing()
+          // 程序化刷新（底栏重按）把 offset 压到了刷新位；失败路径不会再锁顶，
+          // 收尾时若仍停在刷新位且用户没在拖动，回滚到静止位。
+          let top = -self.collectionView.adjustedContentInset.top
+          if !self.collectionView.isDragging, !self.collectionView.isDecelerating,
+            self.collectionView.contentOffset.y < top - 0.5
+          {
+            self.collectionView.setContentOffset(
+              CGPoint(x: self.collectionView.contentOffset.x, y: top),
+              animated: !TiebaReduceMotion.isEnabled
+            )
+          }
         }
       }
       do {

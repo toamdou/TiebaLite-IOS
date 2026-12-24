@@ -22,8 +22,14 @@ extension TiebaExploreFeedViewController {
     // 口径与同仓其它全屏列表一致（Forum:193 / Topic:117 / UserSocial:76 / Subposts:306
     // 都是 `view.safeAreaInsets.top`）；本页保留原来的 8pt 呼吸感，加在安全区之上。
     let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    let bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
     list.contentInsetTop = top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    list.contentInsetBottom = bottom
+    // 滚动条与内容内白同口径，避免扎进顶栏/底栏安全区。
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // 骨架屏和列表用同一静止位口径，否则加载态首屏会顶到玻璃栏下面。
     stateView.skeletonInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
   }
