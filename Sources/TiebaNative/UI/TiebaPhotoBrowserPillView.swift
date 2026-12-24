@@ -49,6 +49,8 @@ final class TiebaPhotoBrowserPillView: UIView {
   private let progressFill = UIView()
   private var progressFraction: Double?
   private var hideWorkItem: DispatchWorkItem?
+  /// 收起并真正隐藏后回调（临时 Toast 借它从父视图摘除，避免隐藏视图堆积）。
+  var onHidden: (() -> Void)?
   /// 每次 show / showResult / hide 自增：迟到的计时器或淡出 completion 若已换代
   /// 就作废，避免旧任务隐藏/清掉新内容。
   private var generation = 0
@@ -337,6 +339,9 @@ final class TiebaPhotoBrowserPillView: UIView {
     setNeedsLayout()
     invalidateIntrinsicContentSize()
     playEntrance()
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: text)
+    }
     let item = DispatchWorkItem { [weak self] in
       guard let self, self.generation == token else { return }
       self.hideWorkItem = nil
@@ -361,6 +366,7 @@ final class TiebaPhotoBrowserPillView: UIView {
       completion: { [weak self] _ in
         guard let self, self.generation == token else { return }
         self.isHidden = true
+        self.onHidden?()
       }
     )
   }
