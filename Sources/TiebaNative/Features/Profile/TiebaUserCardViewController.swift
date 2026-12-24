@@ -120,8 +120,18 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyTheme() {
+    let tint = TiebaChromeTheme.current.tint
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = tint
     levelCard.backgroundColor = .secondarySystemGroupedBackground
+    stateView.tintColor = tint
+    roleLabel.textColor = tint
+    if !roleLabel.isHidden {
+      roleLabel.backgroundColor = tint.withAlphaComponent(0.12)
+    }
+    levelValueLabel.textColor = tint
+    progressView.progressTintColor = tint
+    updateBlockButton()
   }
 
   private func buildStaticLayout() {
@@ -156,12 +166,15 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       weight: .semibold
     )
     nameLabel.textColor = .label
-    nameLabel.numberOfLines = 1
+    nameLabel.numberOfLines = 0
+    nameLabel.lineBreakMode = .byWordWrapping
     subtitleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.meta,
       weight: .regular
     )
     subtitleLabel.textColor = .secondaryLabel
+    subtitleLabel.numberOfLines = 0
+    subtitleLabel.lineBreakMode = .byWordWrapping
     roleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.caption,
       weight: .semibold

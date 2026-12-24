@@ -619,14 +619,16 @@ private final class TiebaMyAccountCell: UITableViewCell {
     )
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
-    nameLabel.numberOfLines = 1
+    nameLabel.numberOfLines = 0
+    nameLabel.lineBreakMode = .byWordWrapping
 
     subtitleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
       for: .systemFont(ofSize: 15, weight: .regular)
     )
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
-    subtitleLabel.numberOfLines = 2
+    subtitleLabel.numberOfLines = 0
+    subtitleLabel.lineBreakMode = .byWordWrapping
 
     textStack.axis = .vertical
     textStack.alignment = .fill
@@ -783,6 +785,8 @@ private final class TiebaMyStatColumn: UIControl {
     valueLabel.textColor = .label
     valueLabel.textAlignment = .center
     valueLabel.text = "0"
+    valueLabel.adjustsFontSizeToFitWidth = true
+    valueLabel.minimumScaleFactor = 0.6
     valueLabel.isUserInteractionEnabled = false
 
     titleLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(

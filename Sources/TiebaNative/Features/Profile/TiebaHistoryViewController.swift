@@ -16,6 +16,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private let stateView = UIContentUnavailableView(configuration: .loading())
   /// 首屏浏览记录骨架（旧实现同款：thread 变体、6 行）
   private let skeletonView = TiebaSkeletonList(variant: .thread, count: 6)
+  private var topBarRowHeight: NSLayoutConstraint?
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   /// "thread" | "forum"
   private var activeTab: String
@@ -98,7 +100,34 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       skeletonView.topAnchor.constraint(equalTo: list.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
     ])
+    // Dynamic Type：顶栏按钮（AX 下切纯图标避免撑破行宽）与行高/行字体一起重排。
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaHistoryViewController, _: UITraitCollection) in
+      controller.handleContentSizeChange()
+    }
     reload()
+  }
+
+  private func handleContentSizeChange() {
+    guard isViewLoaded else { return }
+    applyClearButtonConfiguration()
+    topBarRowHeight?.constant = max(
+      44,
+      max(
+        ceil(clearButton.intrinsicContentSize.height),
+        ceil(segmented.intrinsicContentSize.height)
+      )
+    )
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    view.setNeedsLayout()
+    guard !isLoadingRows else { return }
+    let anchor = captureListAnchor()
+    rebuildRows()
+    publish(fresh: true, onLanded: { [weak self] in
+      guard let self else { return }
+      DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+    })
   }
 
   override func viewDidLayoutSubviews() {
@@ -147,27 +176,36 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     skeletonView.contentInsets = UIEdgeInsets(top: 2, left: 0, bottom: 16, right: 0)
   }
 
-  private func buildTopBar() {
-    segmented.selectedSegmentIndex = activeTab == "forum" ? 1 : 0
-    segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
-    // 液态玻璃（用户 2026-10-06 报「清除全部是灰的，要液态玻璃按钮」）：文案/位置/点击行为
-    // 一字不变，只把材质从 .gray()（灰底填充）换成系统 .glass() —— 本仓既有配方，
-    // 同款见 Features/Home/TiebaHomeViewController.swift 的搜索胶囊与两颗圆钮、
-    // UI/ListKit/TiebaKindListParts.swift 的「重试」；圆角档 .capsule 与前景色沿用原值。
-    // 降级：.glass() 是 iOS 26 起；17 退回经典 gray（标题/图标/胶囊/字号逐值不变）。
+  /// 液态玻璃（用户 2026-10-06 报「清除全部是灰的，要液态玻璃按钮」）：文案/位置/点击行为
+  /// 一字不变，只把材质从 .gray()（灰底填充）换成系统 .glass() —— 本仓既有配方，
+  /// 同款见 Features/Home/TiebaHomeViewController.swift 的搜索胶囊与两颗圆钮、
+  /// UI/ListKit/TiebaKindListParts.swift 的「重试」；圆角档 .capsule 与前景色沿用原值。
+  /// 降级：.glass() 是 iOS 26 起；17 退回经典 gray（标题/图标/胶囊/字号逐值不变）。
+  /// Dynamic Type 辅助功能字号下只留垃圾桶图标（保留无障碍标签），避免长标题把行挤爆。
+  private func applyClearButtonConfiguration() {
     var config: UIButton.Configuration =
       if #available(iOS 26.0, *) { .glass() } else { .gray() }
-    config.title = "清除全部"
+    config.cornerStyle = .capsule
     config.image = UIImage(
       systemName: "trash",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
     )
-    config.imagePadding = 5
-    config.cornerStyle = .capsule
-    config.buttonSize = .small
     config.baseForegroundColor = .secondaryLabel
+    if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
+      config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
+    } else {
+      config.title = "清除全部"
+      config.imagePadding = 5
+      config.buttonSize = .small
+    }
     clearButton.configuration = config
     clearButton.accessibilityLabel = "清除全部记录"
+  }
+
+  private func buildTopBar() {
+    segmented.selectedSegmentIndex = activeTab == "forum" ? 1 : 0
+    segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
+    applyClearButtonConfiguration()
     clearButton.addTarget(self, action: #selector(handleClearAll), for: .touchUpInside)
     clearButton.setContentHuggingPriority(.required, for: .horizontal)
     clearButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -187,14 +225,16 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     row.alignment = .center
     row.translatesAutoresizingMaskIntoConstraints = false
     topBar.addSubview(row)
+    let rowHeight = row.heightAnchor.constraint(equalToConstant: 44)
+    topBarRowHeight = rowHeight
     NSLayoutConstraint.activate([
       row.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 16),
       row.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
-      // 顶栏总高 44：分段/清除按钮垂直居中（与旧 6 + 32 + 6 视觉一致），
+      // 顶栏总高 44 起：分段/清除按钮垂直居中（与旧 6 + 32 + 6 视觉一致），
       // 同时给 clearButton 留出 44pt 高的命中行（按钮本体视觉尺寸不变）。
       row.topAnchor.constraint(equalTo: topBar.topAnchor),
       row.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-      row.heightAnchor.constraint(equalToConstant: 44),
+      rowHeight,
     ])
   }
 
