@@ -65,7 +65,8 @@ enum TiebaPreferenceChange {
     )
   }
 
-  /// 订阅某个键（key == nil = 任意键）。返回句柄释放即失效。
+  /// 订阅某个键（key == nil = 任意键；空串 = 全量刷新，任何订阅都收到）。
+  /// 返回句柄释放即失效。
   ///
   /// 回调仍在主队列（`queue: .main`）：偏好写入可能发生在后台（同步/导入路径），
   /// 页面刷新订阅不允许被扔到任意线程。token 由 `TiebaPreferenceObservation` 托管，
@@ -78,13 +79,13 @@ enum TiebaPreferenceChange {
       queue: .main
     ) { note in
       guard let changed = note.userInfo?[keyUserInfoKey] as? String else { return }
-      guard key == nil || key == changed else { return }
+      guard key == nil || changed.isEmpty || key == changed else { return }
       box.handler()
     }
     return TiebaPreferenceObservation(observer: observer)
   }
 
-  /// 订阅一组键（任一变化即回调一次）。返回句柄释放即失效。
+  /// 订阅一组键（任一变化或全量刷新即回调一次）。返回句柄释放即失效。
   static func observe(keys: [String], _ handler: @escaping () -> Void) -> TiebaPreferenceObservation {
     let box = TiebaPreferenceHandlerBox(handler)
     let observer = NotificationCenter.default.addObserver(
@@ -93,7 +94,7 @@ enum TiebaPreferenceChange {
       queue: .main
     ) { note in
       guard let changed = note.userInfo?[keyUserInfoKey] as? String else { return }
-      guard keys.contains(changed) else { return }
+      guard changed.isEmpty || keys.contains(changed) else { return }
       box.handler()
     }
     return TiebaPreferenceObservation(observer: observer)

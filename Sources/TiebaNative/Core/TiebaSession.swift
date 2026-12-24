@@ -221,9 +221,9 @@ enum TiebaSession {
     sessionLog.info("孤儿登录态已清理（Keychain 有凭据但沙盒已清空）")
     snapshot.clear()
     invalidateActiveUidCache()
-    for field in credentialFields {
-      TiebaKeychain.delete(key: "tiebalite.active.\(field)")
-    }
+    // 按 Keychain 自带的键名枚举删除：沙盒已清空、account_list 不可用，
+    // 这里要连每账号孤儿凭据（tiebalite.account.<uid>.*）一并清掉。
+    clearAllCredentials()
     do {
       try kv.remove(key: currentMetaKey)
     } catch {
@@ -566,6 +566,7 @@ enum TiebaSession {
         TiebaKeychain.delete(key: "tiebalite.active.\(field)")
       }
     }
+    TiebaBackgroundSync.shared.clearAccountState(uid: uid)
   }
 
   // MARK: - Cookie / 快照

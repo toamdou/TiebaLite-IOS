@@ -26,6 +26,16 @@ final class TiebaBackgroundSync: @unchecked Sendable {
   let defaults = UserDefaults.standard
   /// 时间常量：自动签到的"明天此刻"兜底用。
   static let oneDay: TimeInterval = 24 * 60 * 60
+  private enum RegistrationError: LocalizedError {
+    case invalidAutoSignTime(hour: Int, minute: Int)
+
+    var errorDescription: String? {
+      switch self {
+      case .invalidAutoSignTime(let hour, let minute):
+        return "Invalid auto sign time: \(hour):\(minute)"
+      }
+    }
+  }
   private let intervalKey = "tiebalite.native.notification_interval_minutes"
   private let autoSignTimeKey = "tiebalite.native.auto_sign_time"
   private let autoSignSuccessPrefixKey = "tiebalite.native.auto_sign_success"
@@ -45,6 +55,19 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     return "\(autoSignSummaryPrefixKey).\(uid)"
   }
 
+  /// 删除某账号在 UserDefaults 里遗留的后台同步状态：未读计数基线、
+  /// 自动签到成功记录/摘要。删号后同 uid 再登录不应沿用旧基线或跳过签到。
+  func clearAccountState(uid: String) {
+    guard !uid.isEmpty else { return }
+    for key in [
+      lastCountsKey(uid),
+      autoSignSuccessKey(uid),
+      autoSignSummaryKey(uid),
+    ] {
+      defaults.removeObject(forKey: key)
+    }
+  }
+
   func registerNotificationPoll(minutes: Double, backoff: TimeInterval = 0) throws {
     // BGTaskScheduler 仅真机可用：模拟器上访问即抛 "not available on this
     // platform"（每次启动红屏，2026-09-09 模拟器实测）。模拟器静默跳过——
@@ -52,7 +75,6 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     #if targetEnvironment(simulator)
     return
     #else
-    defaults.set(minutes, forKey: intervalKey)
     let request = BGAppRefreshTaskRequest(identifier: Self.notificationTaskIdentifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: minutes * 60 + max(0, backoff))
     // 如实上抛 + 日志化：系统只允许 ~10 个挂起 BGTask，超出时 submit 抛错，
@@ -65,15 +87,20 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       Self.log.error("registerNotificationPoll submit failed: \(error.localizedDescription, privacy: .public)")
       throw error
     }
+    // 仅在 submit 成功后记录当前排期：失败时不得留下"已登记"的假状态。
+    defaults.set(minutes, forKey: intervalKey)
     #endif
   }
 
   func registerAutoSign(hour: Int, minute: Int, backoff: TimeInterval = 0) throws {
+    // 校验先于一切副作用（含模拟器分支）：坏时间不得落库/登记/排本地提醒。
+    guard (0...23).contains(hour), (0...59).contains(minute) else {
+      throw RegistrationError.invalidAutoSignTime(hour: hour, minute: minute)
+    }
     // 模拟器守卫：同 registerNotificationPoll（BGTaskScheduler 真机专属）。
     #if targetEnvironment(simulator)
     return
     #else
-    defaults.set("\(hour):\(minute)", forKey: autoSignTimeKey)
     let request = BGProcessingTaskRequest(identifier: Self.autoSignTaskIdentifier)
     request.requiresNetworkConnectivity = true
     request.earliestBeginDate = nextAutoSignDate(hour: hour, minute: minute)
@@ -85,25 +112,23 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       Self.log.error("registerAutoSign submit failed: \(error.localizedDescription, privacy: .public)")
       throw error
     }
+    // 仅在 submit 成功后记录当前排期：失败时不得留下"已登记"的假状态。
+    defaults.set("\(hour):\(minute)", forKey: autoSignTimeKey)
     #endif
   }
 
   func cancelAutoSign() {
-    #if targetEnvironment(simulator)
-    return
-    #else
+    #if !targetEnvironment(simulator)
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.autoSignTaskIdentifier)
-    defaults.removeObject(forKey: autoSignTimeKey)
     #endif
+    defaults.removeObject(forKey: autoSignTimeKey)
   }
 
   func cancelNotificationSync() {
-    #if targetEnvironment(simulator)
-    return
-    #else
+    #if !targetEnvironment(simulator)
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.notificationTaskIdentifier)
-    defaults.removeObject(forKey: intervalKey)
     #endif
+    defaults.removeObject(forKey: intervalKey)
   }
 
   func cancelAll() {

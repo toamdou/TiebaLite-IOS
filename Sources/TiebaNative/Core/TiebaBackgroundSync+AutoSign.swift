@@ -133,6 +133,7 @@ extension TiebaBackgroundSync {
   }
 
   func scheduleSignReminder(hour: Int, minute: Int) {
+    guard (0...23).contains(hour), (0...59).contains(minute) else { return }
     var date = DateComponents()
     date.hour = hour
     date.minute = minute

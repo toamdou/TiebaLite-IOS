@@ -108,7 +108,9 @@ extension TiebaKvStore {
     }
     DispatchQueue.main.async {
       TiebaPreferenceSnapshot.invalidateCache()
-      for key in preferenceKeys where !key.isEmpty {
+      // 旧整份 JSON 无法枚举内部键：只发一次全量刷新（空串），避免逐键与全量重复回调。
+      let keys = preferenceKeys.contains("") ? [""] : preferenceKeys.sorted()
+      for key in keys {
         TiebaPreferenceChange.post(key)
       }
       NotificationCenter.default.post(

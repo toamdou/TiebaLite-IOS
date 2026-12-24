@@ -71,6 +71,8 @@ enum TiebaPreferenceSnapshot {
     cacheLock.withLock { cache.removeAll() }
     TiebaTypography.reload()
     TiebaListAppearance.reload()
+    // 全量恢复默认后广播刷新：在屏页面与派生偏好观察者按新值重读（空串 = 全量）。
+    TiebaPreferenceChange.post("")
   }
 
   /// 取偏好键的原始存储串（JSON 字面量形态；逐键优先，旧整份 JSON 兜底）。
