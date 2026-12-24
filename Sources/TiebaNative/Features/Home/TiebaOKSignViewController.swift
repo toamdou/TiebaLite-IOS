@@ -386,13 +386,10 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
   private func handleRowPress(_ id: String) {
     switch id {
     case "manualSign":
-      TiebaSceneHaptics.fire("press")
       startSign()
     case "cancelSign":
-      TiebaSceneHaptics.fire("press")
       service.cancel()
     case "dismissResult":
-      TiebaSceneHaptics.fire("press")
       resultDismissed = true
       reload()
     default:
@@ -419,13 +416,10 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
   private func handleToggle(_ id: String, _ value: Bool) {
     switch id {
     case "autoSign":
-      TiebaSceneHaptics.fire("toggle")
       setAutoSign(value)
     case "slowSignMode", "failAutoStop", "useOfficialSign", "signSilent":
-      TiebaSceneHaptics.fire("toggle")
       TiebaPreferences.set(id, bool: value)
     case "liveActivitySignEnabled":
-      TiebaSceneHaptics.fire("toggle")
       TiebaPreferences.set(id, bool: value)
       if !value { recoverStaleSignActivities() }
     default:
