@@ -79,7 +79,8 @@ final class TiebaSearchHistoryView: UIView {
       view.configure(
         suggestions: view.lastSuggestions,
         history: view.lastHistory,
-        expanded: view.expanded
+        expanded: view.expanded,
+        force: true
       )
     }
     let center = NotificationCenter.default
@@ -132,8 +133,18 @@ final class TiebaSearchHistoryView: UIView {
   func configure(
     suggestions: [String],
     history: [TiebaSearchHistory.Item],
-    expanded: Bool
+    expanded: Bool,
+    force: Bool = false
   ) {
+    // 每次输入都重排整块药丸云（含时间文案/文本测量）代价高：数据与展开态都没变时
+    // 直接跳过，避免逐字输入/清空时的重复重建；字号档变化走 force 强制重建。
+    if !force, hasConfigured, expanded == self.expanded,
+      suggestions == lastSuggestions,
+      history.count == lastHistory.count,
+      zip(history, lastHistory).allSatisfy({ $0.keyword == $1.keyword && $0.timestamp == $1.timestamp })
+    {
+      return
+    }
     self.expanded = expanded
     lastSuggestions = suggestions
     lastHistory = history
