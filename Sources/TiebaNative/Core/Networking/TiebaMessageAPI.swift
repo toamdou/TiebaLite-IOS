@@ -137,9 +137,28 @@ enum TiebaMessageAPI {
   }
 
   /// 行字典（TiebaSimpleRows 的 message 变体；字号/色板键与旧 MessageRow 一致）。
-  static func typedRow(for item: TiebaMessageItem, palette: TiebaSimpleRowPalette) -> TiebaTypedSimpleRow {
-    let icon = typeIcon(item.tab, palette: palette)
+  static func rowColors(
+    tab: TiebaMessageTab,
+    palette: TiebaSimpleRowPalette
+  ) -> TiebaTypedSimpleRowColors {
+    let icon = typeIcon(tab, palette: palette)
     let card = palette.base.card
+    return TiebaTypedSimpleRowColors(
+      bg: hex(card),
+      unreadDotColor: hex(accessibleColor(palette.base.primary, on: card)),
+      iconColor: hex(accessibleColor(icon.color, on: card))
+    )
+  }
+
+  static func typedRow(for item: TiebaMessageItem, palette: TiebaSimpleRowPalette) -> TiebaTypedSimpleRow {
+    typedRow(for: item, colors: rowColors(tab: item.tab, palette: palette))
+  }
+
+  static func typedRow(
+    for item: TiebaMessageItem,
+    colors: TiebaTypedSimpleRowColors
+  ) -> TiebaTypedSimpleRow {
+    let icon = typeIconName(item.tab)
     let unreadPrefix = item.isRead ? "" : "未读，"
     let displayName = item.fromUserName.isEmpty ? "贴吧用户" : item.fromUserName
     let displayContent = item.content.isEmpty ? "…" : item.content
@@ -154,7 +173,7 @@ enum TiebaMessageAPI {
       time: time,
       avatar: TiebaSimpleRowParser.avatarURL(item.fromUserPortrait)?.absoluteString ?? "",
       avatarInitial: String(displayName.prefix(1)),
-      icon: icon.name,
+      icon: icon,
       isUnread: !item.isRead,
       iconSize: 13,
       contentLines: 2,
@@ -170,19 +189,23 @@ enum TiebaMessageAPI {
       timeSize: 11,
       timeWeight: 400,
       timeLineHeight: 13,
-      colors: TiebaTypedSimpleRowColors(
-        bg: hex(card),
-        unreadDotColor: hex(accessibleColor(palette.base.primary, on: card)),
-        iconColor: hex(accessibleColor(icon.color, on: card))
-      )
+      colors: colors
     )
+  }
+
+  private static func typeIconName(_ tab: TiebaMessageTab) -> String {
+    switch tab {
+    case .reply: return "arrowshape.turn.up.left.fill"
+    case .at: return "at"
+    case .agree: return "hand.thumbsup.fill"
+    }
   }
 
   private static func typeIcon(_ tab: TiebaMessageTab, palette: TiebaSimpleRowPalette) -> (name: String, color: UIColor) {
     switch tab {
-    case .reply: return ("arrowshape.turn.up.left.fill", palette.base.primary)
-    case .at: return ("at", palette.base.warning)
-    case .agree: return ("hand.thumbsup.fill", palette.success)
+    case .reply: return (typeIconName(tab), palette.base.primary)
+    case .at: return (typeIconName(tab), palette.base.warning)
+    case .agree: return (typeIconName(tab), palette.success)
     }
   }
 
