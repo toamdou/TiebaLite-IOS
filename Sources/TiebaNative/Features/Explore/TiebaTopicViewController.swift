@@ -212,6 +212,30 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    else { return }
+    cancelInFlightWork()
+  }
+
+  isolated deinit {
+    reloadTask?.cancel()
+    paginationTask?.cancel()
+    for task in likeTasks.values { task.cancel() }
+  }
+
+  /// 出栈/关闭：取消在途首屏/翻页/点赞，避免网络与任务持有页面到离屏之后。
+  private func cancelInFlightWork() {
+    reloadTask?.cancel()
+    reloadTask = nil
+    paginationTask?.cancel()
+    paginationTask = nil
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
+    driver.cancelPendingPublish()
+  }
+
   @objc private func reload() {
     guard !topicId.isEmpty else {
       list.endRefreshing()

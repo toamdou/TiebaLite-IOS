@@ -152,9 +152,9 @@ extension TiebaHotListViewController {
     // 真正的新数据在响应到达后由下面的一次性 reloadData 发布。
     refreshHeaderReloadingState()
     reloadTask?.cancel()
-    reloadTask = Task { @MainActor in
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        if seq == self.requestSeq {
+        if let self, seq == self.requestSeq {
           self.reloadTask = nil
           self.refreshControl.endRefreshing()
         }
@@ -162,57 +162,58 @@ extension TiebaHotListViewController {
       do {
         let hot = try await TiebaFeedAPI.hotThreadList(tabCode: tab)
         // 加载中点第二个分类：旧 tab 的响应一律丢弃。
-        guard seq == requestSeq, tab == activeTab else { return }
-        topics = hot.topics
-        tabs = hot.tabs
-        threads = visibleThreads(hot.threads)
+        guard let self, !Task.isCancelled, seq == self.requestSeq, tab == self.activeTab
+        else { return }
+        self.topics = hot.topics
+        self.tabs = hot.tabs
+        self.threads = self.visibleThreads(hot.threads)
         // 内容已到：先复位重载态再刷新页头，spinner/半透明才不会永久停在页头。
-        isReloading = false
+        self.isReloading = false
         // 页脚回到「全部展示」：上一次失败留下的重试药丸在这里清掉。
-        updateFooterState(.none)
+        self.updateFooterState(.none)
         // 首屏 fluid 入场：只在这一批首次上屏时播，滚动进屏不重播。
-        if !hasPlayedEntrance, !threads.isEmpty {
-          hasPlayedEntrance = true
-          entrancePending = true
+        if !self.hasPlayedEntrance, !self.threads.isEmpty {
+          self.hasPlayedEntrance = true
+          self.entrancePending = true
         }
         // 唯一一次整表发布：topics/tabs/threads 一次性上屏。
-        collectionView.reloadData()
-        if entrancePending {
+        self.collectionView.reloadData()
+        if self.entrancePending {
           // 立刻布局一遍：让首屏 willDisplay 在闸门关闭前跑到，随后异步关闸，
           // 保证之后滚动进屏的新行不再重播入场。
-          collectionView.layoutIfNeeded()
+          self.collectionView.layoutIfNeeded()
           DispatchQueue.main.async { [weak self] in self?.entrancePending = false }
         }
-        if threads.isEmpty {
-          cancelPendingTopAnchorRefresh()
-          showState(.empty(
+        if self.threads.isEmpty {
+          self.cancelPendingTopAnchorRefresh()
+          self.showState(.empty(
             image: "flame",
             text: "暂无热榜内容",
             secondary: "稍后再来看看吧",
             retryTitle: "刷新"
           ), animated: true)
         } else {
-          showList()
+          self.showList()
         }
         if wasUserRefresh { TiebaSceneHaptics.fire("action-success") }
         // 首屏落位本身就是一次「滚动停稳」：把可见前两条交给进帖预热（动态流同一入口）。
         DispatchQueue.main.async { [weak self] in self?.scheduleWarmupForVisibleRows() }
       } catch {
-        guard seq == requestSeq else { return }
-        isReloading = false
-        cancelPendingTopAnchorRefresh()
+        guard let self, !Task.isCancelled, seq == self.requestSeq else { return }
+        self.isReloading = false
+        self.cancelPendingTopAnchorRefresh()
         let message = TiebaErrorCopy.message(for: error)
-        if threads.isEmpty {
-          showState(
+        if self.threads.isEmpty {
+          self.showState(
             .error(message: message, image: "exclamationmark.triangle", retryTitle: "刷新"),
             animated: true
           )
         } else {
           // 数据没变，只需把页头的重载态收掉（局部更新，不整表重载）；
           // 页脚换成可点的重试药丸（与 KindList 三态口径一致，失败不再只能下拉）。
-          updateFooterState(.retry)
-          refreshHeaderReloadingState()
-          showList()
+          self.updateFooterState(.retry)
+          self.refreshHeaderReloadingState()
+          self.showList()
           TiebaStatusPill.shared.show(
             message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
             style: .error
