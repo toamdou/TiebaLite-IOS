@@ -653,15 +653,23 @@ extension TiebaForumViewController {
          fab.layer.animation(forKey: "tieba.fab.presentation") == nil {
         TiebaInteractiveMotion.pulse(fab, from: 0.94)
       }
-      fabDirectionGate.reset()
+      // reset() 只清累加量、不清已认定方向：回到顶部后用户再往下滚时
+      // direction 仍是 .forward，方向门不会再翻一次，FAB 就永不隐藏。
+      // 换新实例把方向态一并清空，下一次同向滚动才能重新触发收起。
+      fabDirectionGate = TiebaScrollDirectionGate()
     }
     wasAtTop = isAtTop
     // 累积方向门：一次同向滚动只翻一次；这里只做 O(1) 状态机，不触发布局/材质创建。
     guard fabFunction != "hide" else {
-      fabDirectionGate.reset()
       return
     }
-    guard let direction = fabDirectionGate.update(contentOffsetY: y) else { return }
+    // 传有效滚动区间：滚到底/顶的橡皮筋回弹位移不进方向累加，否则到内容底部
+    // 回弹被误判成「往回翻」，刚收起的 FAB 又弹出来压在末行标题上。
+    let maxCombinedY = max(combinedMaxScrollOffsetY(), 1)
+    guard let direction = fabDirectionGate.update(
+      contentOffsetY: y,
+      validRange: 0...maxCombinedY
+    ) else { return }
     switch direction {
     case .forward:
       hideFabIfVisible()

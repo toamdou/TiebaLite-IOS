@@ -365,6 +365,23 @@ extension TiebaForumViewController {
     return mainRel + childRel
   }
 
+  /// 主表 + 当前板块子列表叠加后的最大有效滚动距离（用于方向门剔除橡皮筋
+  /// 回弹区，避免滚到底回弹被误判为反向滚动而把 FAB 重新弹出）。
+  func combinedMaxScrollOffsetY() -> CGFloat {
+    guard pagingBuilt else { return 0 }
+    let main = pagingView.mainTableView
+    let mainRelMax = max(0, mainTableMaxOffsetY() - mainTableMinOffsetY())
+    var childRelMax: CGFloat = 0
+    if boards.indices.contains(currentTab), let child = boardLists[currentTab]?.scrollView() {
+      let inset = child.adjustedContentInset
+      childRelMax = max(
+        0,
+        child.contentSize.height - child.bounds.height + inset.bottom + inset.top
+      )
+    }
+    return mainRelMax + childRelMax
+  }
+
   /// 当前是否处于整页真正顶部（页头展开且子列表在最小偏移）。
   func isAtTrueTop() -> Bool {
     guard pagingBuilt else { return true }
@@ -374,9 +391,9 @@ extension TiebaForumViewController {
   /// 把 mainTableView 与当前选中板块子列表一起归位到各自最小偏移。
   func scrollBothLayersToTop(animated: Bool) {
     guard pagingBuilt else { return }
-    // 程序化回顶不算用户方向翻转；先重置方向门/顶部状态，避免 setContentOffset
-    // 同步触发的 didScroll 被误判成一次触顶回弹或方向翻转。
-    fabDirectionGate.reset()
+    // 程序化回顶不算用户方向翻转；换新方向门清掉已认定方向，避免
+    // setContentOffset 同步触发的 didScroll 被误判成一次触顶回弹或方向翻转。
+    fabDirectionGate = TiebaScrollDirectionGate()
     lastScrollY = 0
     wasAtTop = true
     let main = pagingView.mainTableView
