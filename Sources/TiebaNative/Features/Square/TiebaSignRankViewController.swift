@@ -53,6 +53,8 @@ final class TiebaSignRankViewController: UIViewController {
   private var pendingRestoreOffset: CGFloat?
   /// 同分类刷新恢复位时记录请求发起时的偏移；期间用户拖动过就放弃恢复，避免抢滚动。
   private var pendingRestoreOffsetGuard: CGFloat?
+  /// 页脚「重试」的来源：刷新失败应重拉首页，翻页失败只重试失败页（不丢已加载页）。
+  private var footerRetryNeedsReload = false
 
   isolated deinit {
     loadTask?.cancel()
@@ -82,7 +84,7 @@ final class TiebaSignRankViewController: UIViewController {
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: list.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       pill.bottomAnchor.constraint(
         equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
@@ -316,6 +318,7 @@ final class TiebaSignRankViewController: UIViewController {
       defer {
         if let self, seq == self.requestSeq {
           self.isLoading = false
+          self.list.endRefreshing()
         }
       }
       do {
@@ -360,6 +363,7 @@ final class TiebaSignRankViewController: UIViewController {
           self.publish(
             fresh: self.driver.pageKey.isEmpty, reveal: true, scrollToTop: switching
           )
+          self.footerRetryNeedsReload = true
           self.list.footerState = .retry
           self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
         }
@@ -402,6 +406,7 @@ final class TiebaSignRankViewController: UIViewController {
         guard !Task.isCancelled, let self, seq == self.requestSeq,
           TiebaSquareCaches.currentUID() == requestUID
         else { return }
+        self.footerRetryNeedsReload = false
         self.list.footerState = .retry
         self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
       }
@@ -539,7 +544,11 @@ final class TiebaSignRankViewController: UIViewController {
     case .reachEnd:
       loadMore()
     case .footerTap:
-      if list.footerState == .retry { reload() } else { loadMore() }
+      if list.footerState == .retry {
+        if footerRetryNeedsReload { reload() } else { loadMore() }
+      } else {
+        loadMore()
+      }
     case .refreshRequested:
       reload()
     default:
