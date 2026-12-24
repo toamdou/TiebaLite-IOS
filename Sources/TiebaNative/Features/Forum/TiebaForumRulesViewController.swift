@@ -147,6 +147,7 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
 
   @objc private func reload() {
     guard !isLoading else {
+      isUserRefresh = false
       refreshControl.endRefreshing()
       return
     }

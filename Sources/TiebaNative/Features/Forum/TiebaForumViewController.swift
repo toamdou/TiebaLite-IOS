@@ -81,6 +81,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var loadingBoards: Set<Int> = []
   var isLoading: Bool { loadingBoards.contains(currentTab) }
   var isLoadingMore = false
+  /// 当前在途翻页所属板块：切板/刷新取消翻页时据此复位对应板块的页脚（避免停在 .loading）。
+  var loadMoreBoard: Int?
   /// 在途请求集合：同一份**语义**（tab/page/sort/classify）请求不重复发（见 load 的开头守卫）。
   /// sort/classifyId 必须进键：切排序/切分类后同一 (tab, page) 已是另一份请求，
   /// 只按 (tab, page) 去重会把新请求静默吞掉、旧请求随后按旧语义落地。
@@ -285,6 +287,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     revalidateTask = nil
     loadMoreTask?.cancel()
     loadMoreTask = nil
+    loadMoreBoard = nil
     for task in loadTasks.values { task.cancel() }
     loadTasks.removeAll()
     for task in likeTasks.values { task.cancel() }

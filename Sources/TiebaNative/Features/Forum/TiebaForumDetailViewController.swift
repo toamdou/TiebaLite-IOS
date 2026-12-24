@@ -21,6 +21,8 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
 
   private let name: String
   private let forumId: String
+  /// 路由未带吧 ID 时由 bootstrap 解析出的真实 ID：统计/等级与子页路由要用它。
+  private var resolvedForumId: String
 
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private let refreshControl = UIRefreshControl()
@@ -81,6 +83,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     // 吧名规范形 = 不带「吧」后缀（同 TiebaForumViewController），否则资料卡会显示「XX吧吧」。
     self.name = name.hasSuffix("吧") ? String(name.dropLast()) : name
     self.forumId = forumId
+    self.resolvedForumId = forumId
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -153,6 +156,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
 
   @objc private func reload() {
     guard !isLoading else {
+      isUserRefresh = false
       refreshControl.endRefreshing()
       return
     }
@@ -191,6 +195,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
         // 都整表重载」。
         let unchanged = self.detail.map { Self.sameForumDetail($0, result) } ?? false
         self.detail = result
+        self.resolvedForumId = result.forumId.isEmpty ? targetId : result.forumId
         if !unchanged {
           self.sections = self.buildSections(result)
           self.table.reloadData()
@@ -230,9 +235,9 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       Section(title: nil, rows: [.profile, .stats]),
       Section(title: "吧管理", rows: [
         // 行直接带类型化路由（原 "bawu"/"members"/"rules" 字符串拼 path 的替换）。
-        .link(route: .forumBawu(name: name, forumId: forumId), title: "吧务团队", subtitle: "查看本吧管理团队", icon: "person.2.fill", tint: .systemBlue),
-        .link(route: .forumMembers(name: name, forumId: forumId), title: "吧成员", subtitle: "查看本吧成员信息", icon: "person.3.fill", tint: .systemGreen),
-        .link(route: .forumRules(name: name, forumId: forumId), title: "吧规", subtitle: "查看吧内规则与说明", icon: "doc.text.fill", tint: .systemOrange),
+        .link(route: .forumBawu(name: name, forumId: resolvedForumId), title: "吧务团队", subtitle: "查看本吧管理团队", icon: "person.2.fill", tint: .systemBlue),
+        .link(route: .forumMembers(name: name, forumId: resolvedForumId), title: "吧成员", subtitle: "查看本吧成员信息", icon: "person.3.fill", tint: .systemGreen),
+        .link(route: .forumRules(name: name, forumId: resolvedForumId), title: "吧规", subtitle: "查看吧内规则与说明", icon: "doc.text.fill", tint: .systemOrange),
       ]),
     ]
     if let statistics {
@@ -258,7 +263,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     }
     sections.append(Section(title: "吧信息", rows: [
       .value("吧名称", name),
-      .value("吧ID", detail.forumId.isEmpty ? forumId : detail.forumId),
+      .value("吧ID", detail.forumId.isEmpty ? resolvedForumId : detail.forumId),
       .browser,
     ]))
     return sections
@@ -268,7 +273,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
 
   /// 详情主体加载完再 best-effort 拉统计与等级：两者都缺也不影响页面主体。
   private func loadExtras() {
-    guard let numericId = Int64(forumId), numericId > 0 else { return }
+    guard let numericId = Int64(resolvedForumId), numericId > 0 else { return }
     if !statisticsRequested {
       statisticsRequested = true
       statisticsTask?.cancel()

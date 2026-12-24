@@ -129,6 +129,7 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
 
   @objc private func reload() {
     guard !isLoading else {
+      isUserRefresh = false
       list.endRefreshing()
       return
     }

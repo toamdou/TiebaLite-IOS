@@ -379,12 +379,13 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
         )
         guard seq == self.requestSeq, !Task.isCancelled else { return }
         if reset {
-          self.hits = result.hits
+          self.hits = Self.dedupedHits(result.hits, existing: [])
         } else {
-          self.hits.append(contentsOf: result.hits)
+          self.hits = Self.dedupedHits(result.hits, existing: self.hits)
         }
         self.page = requestPage
-        self.hasMore = result.hasMore
+        // 翻页空页直接收口，避免 has_more 失真时触底循环请求。
+        self.hasMore = result.hasMore && (reset || !result.hits.isEmpty)
         self.driver.publishTypedRows(
           fresh: true,
           makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
@@ -424,6 +425,21 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     guard hasMore, !isLoading else { return }
     list.footerState = .loading
     runSearch(reset: false)
+  }
+
+  /// 跨页按 (threadId, postId) 去重：搜索翻页偏移漂移时服务端会重复下发同一条。
+  private static func dedupedHits(
+    _ incoming: [TiebaSearchAPI.PostHit],
+    existing: [TiebaSearchAPI.PostHit]
+  ) -> [TiebaSearchAPI.PostHit] {
+    var seen = Set<String>()
+    for hit in existing {
+      seen.insert("\(hit.threadId)\u{1F}\(hit.postId)")
+    }
+    return incoming.filter { hit in
+      if hit.threadId.isEmpty, hit.postId.isEmpty { return true }
+      return seen.insert("\(hit.threadId)\u{1F}\(hit.postId)").inserted
+    }
   }
 
   // MARK: - 发布行

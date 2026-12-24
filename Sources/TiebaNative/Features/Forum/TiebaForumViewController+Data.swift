@@ -31,6 +31,12 @@ extension TiebaForumViewController {
     isLoadingMore = false
     loadMoreTask?.cancel()
     loadMoreTask = nil
+    if let tab = loadMoreBoard {
+      loadMoreBoard = nil
+      if boards.indices.contains(tab), hasMores.indices.contains(tab) {
+        boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
+      }
+    }
   }
 
   /// 板块级骨架/空态/错误重试覆盖层（分页就绪后取代全屏 stateView）。
@@ -118,6 +124,14 @@ extension TiebaForumViewController {
           hasMores.indices.contains(tab)
     else { return }
     if page == 1 { invalidateLoadMore() }
+    // 首屏请求前就播种默认排序：否则最新档首包已按旧排序取回，随后改 sortType
+    // 会让页头显示与数据不一致，且下一页按新排序混入。
+    if !didSeedSort {
+      didSeedSort = true
+      if TiebaPreferenceSnapshot.string("defaultSortType") == "1" {
+        sortType = 1
+      }
+    }
     let semantics = self.semantics(tab)
     let board = boards[tab]
     let classify = board.supportsClassify ? classifyId : nil
@@ -132,9 +146,12 @@ extension TiebaForumViewController {
     inFlightLoadSeqs[loadKey] = seq
     if page == 1 {
       boardErrors.removeValue(forKey: tab)
-      if filteredInputs(for: tab).isEmpty {
-        loadingBoards.insert(tab)
-        if tab == currentTab { boardLists[tab]?.content.footerState = .loading }
+      let hasVisibleContent = !filteredInputs(for: tab).isEmpty
+      // 刷新在途也必须占用加载态：否则已有内容时 isLoading 为 false，触底翻页
+      // 会在第 1 页刷新期间发出并与刷新共用同一 loadSeq。
+      loadingBoards.insert(tab)
+      if !hasVisibleContent, tab == currentTab {
+        boardLists[tab]?.content.footerState = .loading
       }
       applyBoardState(for: tab)
     }
@@ -232,13 +249,6 @@ extension TiebaForumViewController {
     // 用户主动刷新（下拉/FAB）成功才有触觉；首次载入/切 tab 静默（原 refreshTab 同）。
     if page == 1, userInitiated { TiebaSceneHaptics.fire("toggle") }
     recordVisitIfNeeded()
-    // 首屏载入时播种吧默认排序（preferences.defaultSortType，只影响最新 tab）
-    if !didSeedSort {
-      didSeedSort = true
-      if TiebaPreferenceSnapshot.string("defaultSortType") == "1" {
-        sortType = 1
-      }
-    }
     // 翻页页不携带 card/classifies：页头规格与更多菜单未变，跳过整趟页头刷新/量高/
     // 重建 UIMenu（否则每次触底翻页都会 setNeedsLayout + 重测页头）。
     if page == 1 || result.card != nil || !result.classifies.isEmpty {
@@ -269,6 +279,9 @@ extension TiebaForumViewController {
           hasMores.indices.contains(tab),
           hasMores[tab], !buckets[tab].isEmpty
     else { return }
+    // 首屏刷新在途时禁止翻页：refresh 与 loadMore 共用同一 loadSeq，后到的旧页
+    // 会按同一代际落地，把第 2/3 页追加进刚重置的第 1 页并覆盖 pages。
+    guard !inFlightLoads.contains(where: { $0.tab == tab && $0.page == 1 }) else { return }
     let board = boards[tab]
     let classify = board.supportsClassify ? classifyId : nil
     let next = pages[tab] + 1
@@ -282,6 +295,7 @@ extension TiebaForumViewController {
     loadMoreToken &+= 1
     let token = loadMoreToken
     isLoadingMore = true
+    loadMoreBoard = tab
     boardLists[tab]?.content.footerState = .loading
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
@@ -294,6 +308,7 @@ extension TiebaForumViewController {
         if token == self.loadMoreToken {
           self.isLoadingMore = false
           self.loadMoreTask = nil
+          self.loadMoreBoard = nil
         }
         // 页脚是所有 tab 共享的：请求期间切了 tab 就别拿旧 tab 的结果覆写它
         //（会把有更多内容的新 tab 置成"没有更多了"，只剩触底自动加载）。
@@ -357,6 +372,7 @@ extension TiebaForumViewController {
     loadMoreTask = nil
     loadMoreToken &+= 1
     isLoadingMore = false
+    loadMoreBoard = nil
     for task in loadTasks.values { task.cancel() }
     loadTasks.removeAll()
     inFlightLoads.removeAll()

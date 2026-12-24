@@ -317,6 +317,10 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
           }
         }
       } else {
+        // 已有内容时刷新失败被保留：必须给出错误提示，不能静默当作成功。
+        if hadContent, let error = primaryError {
+          TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
+        }
         self.membersState = .content
       }
       self.loadingMembers = false
