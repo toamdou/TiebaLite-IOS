@@ -57,6 +57,11 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   private var totalItems = 0
   private var heightConstraint: NSLayoutConstraint?
   private var topPaddingConstraint: NSLayoutConstraint?
+  /// 左右安全区（iPhone 横屏刘海/灵动岛、iPad 分屏）：随安全区更新，避免按钮落进刘海区。
+  private var closeLeadingConstraint: NSLayoutConstraint?
+  private var saveTrailingConstraint: NSLayoutConstraint?
+  private var centerLeadingConstraint: NSLayoutConstraint?
+  private var centerTrailingConstraint: NSLayoutConstraint?
 
   init(title: String?) {
     self.title = title
@@ -123,6 +128,14 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     centerStack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(centerStack)
 
+    let centerLeading = centerStack.leadingAnchor.constraint(
+      greaterThanOrEqualTo: leadingAnchor, constant: 96)
+    // 右边界 = 两颗圆钮的占位宽（16 + 40 + 8 + 40 = 104；旧胶囊是 16 + 80 = 96），
+    // 否则长标题会钻到分享钮底下。
+    let centerTrailing = centerStack.trailingAnchor.constraint(
+      lessThanOrEqualTo: trailingAnchor, constant: -104)
+    centerLeadingConstraint = centerLeading
+    centerTrailingConstraint = centerTrailing
     NSLayoutConstraint.activate([
       blur.topAnchor.constraint(equalTo: topAnchor),
       blur.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -130,10 +143,8 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
       blur.bottomAnchor.constraint(equalTo: bottomAnchor),
       centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
       centerStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
-      centerStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 96),
-      // 右边界 = 两颗圆钮的占位宽（16 + 40 + 8 + 40 = 104；旧胶囊是 16 + 80 = 96），
-      // 否则长标题会钻到分享钮底下。
-      centerStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -104),
+      centerLeading,
+      centerTrailing,
     ])
   }
 
@@ -203,18 +214,22 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     heightConstraint = height
 
     // A1：几何锚点从本视图换成玻璃容器（容器与 bounds 等值 ⇒ 位置逐值不变）。
-    closeButton.leadingAnchor.constraint(
+    let closeLeading = closeButton.leadingAnchor.constraint(
       equalTo: glassHost.leadingAnchor,
       constant: Self.horizontalPadding
-    ).isActive = true
+    )
+    closeLeadingConstraint = closeLeading
+    closeLeading.isActive = true
     topPaddingConstraint = closeButton.topAnchor.constraint(equalTo: glassHost.topAnchor, constant: Self.minimumTopPadding)
     topPaddingConstraint?.isActive = true
     // 保存 / 分享各自贴右排开（右→左：保存、分享），8pt 缝（= 旧两圆钮的间距）；
     // 高度由 configureButton 的 40×40 + cornerStyle .capsule 给（方形 ⇒ 圆角 = 高度/2 = 20）。
-    saveButton.trailingAnchor.constraint(
+    let saveTrailing = saveButton.trailingAnchor.constraint(
       equalTo: glassHost.trailingAnchor,
       constant: -Self.horizontalPadding
-    ).isActive = true
+    )
+    saveTrailingConstraint = saveTrailing
+    saveTrailing.isActive = true
     saveButton.topAnchor.constraint(equalTo: closeButton.topAnchor).isActive = true
     shareButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -8).isActive = true
     shareButton.topAnchor.constraint(equalTo: closeButton.topAnchor).isActive = true
@@ -242,12 +257,23 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     updateMetrics()
   }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    updateMetrics()
+  }
+
   /// 顶栏内容下缘 = max(安全区顶, 30)（旧 topBar paddingTop: max(insets.top,30)）。
+  /// 左右同样让到安全区：iPhone 横屏刘海/灵动岛与 iPad 分屏下，关闭/保存/分享
+  /// 三枚圆钮不能压进圆角或传感器区。
   private func updateMetrics() {
     let insets = superview?.safeAreaInsets ?? safeAreaInsets
     let top = max(insets.top, Self.minimumTopPadding)
     topPaddingConstraint?.constant = top
     heightConstraint?.constant = top + Self.buttonSize + Self.bottomPadding
+    closeLeadingConstraint?.constant = insets.left + Self.horizontalPadding
+    saveTrailingConstraint?.constant = -(insets.right + Self.horizontalPadding)
+    centerLeadingConstraint?.constant = insets.left + 96
+    centerTrailingConstraint?.constant = -(insets.right + 104)
   }
 
   private func updateCounter(pageIndex: Int) {
