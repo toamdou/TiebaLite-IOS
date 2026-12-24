@@ -305,7 +305,6 @@ extension TiebaHomeViewController {
   /// 未登录：头像用克制的 SF 占位；列表换成紧凑、玻璃 CTA 的登录引导。
   func applyLoginState(animated: Bool = false) {
     let loggedIn = isLoggedIn
-    let previousState = lastAppliedLoginState
     lastAppliedLoginState = loggedIn
     avatarView.isHidden = loggedIn == false
     signedOutAvatarGlyph.isHidden = loggedIn
@@ -332,13 +331,7 @@ extension TiebaHomeViewController {
     guard loggedIn else {
       forums = []
       showState(compactLoginState, animated: animated)
-      if previousState == true, animated {
-        TiebaSceneHaptics.fire("toggle")
-      }
       return
-    }
-    if previousState == false, animated {
-      TiebaSceneHaptics.fire("action-success")
     }
   }
 

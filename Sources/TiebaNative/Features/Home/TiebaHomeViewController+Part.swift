@@ -314,7 +314,15 @@ final class TiebaHomeForumCell: UICollectionViewCell {
         apply()
         return
       }
-      TiebaMotionSpec.snappy(apply)
+      TiebaMotionSpec.animate(
+        .snappy,
+        motion: {
+          self.card.transform = self.isHighlighted
+            ? CGAffineTransform(scaleX: 0.975, y: 0.975)
+            : .identity
+        },
+        fade: { self.card.alpha = self.isHighlighted ? 0.86 : 1 }
+      )
     }
   }
 
@@ -442,7 +450,19 @@ final class TiebaHistoryPill: UIControl {
           ? CGAffineTransform(scaleX: 0.96, y: 0.96)
           : .identity
       }
-      TiebaMotionSpec.snappy(apply)
+      guard TiebaMotionWiring.isPressFeedbackAnimated else {
+        apply()
+        return
+      }
+      TiebaMotionSpec.animate(
+        .snappy,
+        motion: {
+          self.transform = self.isHighlighted
+            ? CGAffineTransform(scaleX: 0.96, y: 0.96)
+            : .identity
+        },
+        fade: { self.alpha = self.isHighlighted ? 0.72 : 1 }
+      )
     }
   }
 }

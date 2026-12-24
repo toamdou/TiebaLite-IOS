@@ -114,6 +114,7 @@ extension TiebaHomeViewController {
   // MARK: - B5 签到（飞行体链路已删除，仅保留无动画的完成反馈）
 
   @objc func handleSignTap() {
+    TiebaSceneHaptics.fire("press")
     guard isLoggedIn else {
       let alert = UIAlertController(title: "提示", message: "签到需要先登录百度账号", preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "去登录", style: .default) { _ in
@@ -129,7 +130,6 @@ extension TiebaHomeViewController {
       TiebaStatusPill.shared.show(message: "今天所有关注的吧都已签到过了", style: .info)
       return
     }
-    TiebaSceneHaptics.fire("action-success")
     TiebaSignService.shared.start(presenter: self)
   }
 

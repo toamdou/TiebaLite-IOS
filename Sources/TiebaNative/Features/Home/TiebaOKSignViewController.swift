@@ -380,10 +380,13 @@ final class TiebaOKSignViewController: UIViewController {
   private func handleRowPress(_ id: String) {
     switch id {
     case "manualSign":
+      TiebaSceneHaptics.fire("press")
       startSign()
     case "cancelSign":
+      TiebaSceneHaptics.fire("press")
       service.cancel()
     case "dismissResult":
+      TiebaSceneHaptics.fire("press")
       resultDismissed = true
       reload()
     default:
@@ -402,7 +405,6 @@ final class TiebaOKSignViewController: UIViewController {
       return
     }
     guard !service.isSigning else { return }
-    TiebaSceneHaptics.fire("press")
     resultDismissed = false
     service.start(presenter: self)
     reload()
