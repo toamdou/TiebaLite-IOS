@@ -348,6 +348,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     }
     loadingRank = true
     let wasRefreshing = refreshControl.isRefreshing
+    var didFail = false
     if rankItems.isEmpty { rankState = .loading }
     render()
     let forumName = self.forumName
@@ -370,6 +371,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
         self.rankState = self.rankItems.isEmpty ? .empty : .content
       } catch {
         guard !Task.isCancelled, let self else { return }
+        didFail = true
         if self.rankItems.isEmpty {
           self.rankState = .error(self.message(for: error))
         } else {
@@ -382,7 +384,8 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       if wasRefreshing {
         self.refreshControl.endRefreshing()
         TiebaSceneHaptics.fire("toggle")
-      } else {
+      } else if !didFail {
+        // 失败后 contentHeight 短于一屏时立即再自动翻页会形成死循环；留给用户点“加载更多”。
         self.loadMoreIfNeeded()
       }
     }
@@ -423,6 +426,11 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
 
   @objc private func segmentChanged() {
     TiebaSceneHaptics.fire("toggle")
+    // 段切换是另一份内容：不归位会把上一段的深滚动偏移带进来（先见排行底部/中段）。
+    collectionView.setContentOffset(
+      CGPoint(x: 0, y: -collectionView.adjustedContentInset.top),
+      animated: false
+    )
     if segmented.selectedSegmentIndex == Segment.rank.rawValue, !rankLoadedOnce {
       rankLoadedOnce = true
       loadRank(page: 1, refresh: true)

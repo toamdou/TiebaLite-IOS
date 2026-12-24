@@ -76,6 +76,11 @@ extension TiebaForumViewController {
     if buckets.indices.contains(index), !filteredInputs(for: index).isEmpty {
       let driver = driver(for: index)
       publish(fresh: driver.pageKey.isEmpty)
+      // 后台板块首屏/翻页落地时若不在当前板块，apply 不会同步它的页脚状态：
+      // 切回该板块时按最新 hasMore 复位，避免页脚永久停在 .loading。
+      if let view = boardLists[index], hasMores.indices.contains(index) {
+        view.content.footerState = hasMores[index] ? .more : .none
+      }
     }
     applyBoardState(for: index)
     loadBoardIfNeeded(index)
