@@ -193,7 +193,11 @@ public final class TiebaMainTabBarController: UITabBarController {
   var tabBarMinimizeEnabled: Bool = true {
     didSet {
       guard oldValue != tabBarMinimizeEnabled else { return }
-      guard traitCollection.horizontalSizeClass != .regular else { return }
+      // 与 configureSidebar 的 regular 判定同一口径：只有 iPad regular 交给系统侧边栏；
+      // iPhone 横屏也会是 regular，但它的底栏收纳仍应跟开关走。
+      let sidebarRegular = traitCollection.userInterfaceIdiom == .pad
+        && traitCollection.horizontalSizeClass == .regular
+      guard !sidebarRegular else { return }
       // 降级：滚动收纳是 iOS 26 的能力，17/18 上不写这个属性（底栏常驻）。
       guard #available(iOS 26.0, *) else { return }
       // 方向同 configureSidebar：手指上滑收纳、下滑恢复（见那里的注释）。
@@ -445,6 +449,9 @@ public final class TiebaRouteHostViewController: UIViewController {
   private let nativeChild: UIViewController
   /// 原生页面的协议视图（导航代理要读它的栏隐藏/标题声明）。
   var nativeScreen: TiebaNativeScreen? { nativeChild as? TiebaNativeScreen }
+  /// 原生页面本身。宿主 loadView 之前 `children` 为空（子 VC 在 loadView 里才 addChild），
+  /// 而切 tab 深链参数等投递要在未加载时也能直达子页——避免为了拿 children 提前建整棵树。
+  var nativePage: UIViewController { nativeChild }
   private var content: UIView?
 
   public init(route: TiebaRoute, hostId: Int, nativeChild: UIViewController) {

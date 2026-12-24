@@ -148,7 +148,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       // 所以直接访问 @MainActor 的宿主/页面即可 —— 原来的 MainActor.assumeIsolated 是多余的绕过标注。
       guard let self else { return }
       if let host = self.tabRootHosts[idx],
-        let screen = host.children.first as? TiebaTabReselectable
+        let screen = host.nativePage as? TiebaTabReselectable
       {
         screen.tabReselected()
       }
@@ -388,7 +388,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       // 无接收方，参数照旧丢弃。本类已 @MainActor，navigate 的调用点都在主线程，
       // 直接投递即可（不再需要 assumeIsolated 绕过标注）。
       if let initialTab = route.initialTab, let host = tabRootHosts[tabIdx] {
-        (host.children.first as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
+        (host.nativePage as? TiebaTabRouteParamReceiving)?.receiveInitialTab(initialTab)
       }
       return true
     }
@@ -650,7 +650,8 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
           .joined(separator: "/")
         // 安全审计 S8：吧名长度上限（与 extractForumName 共用校验）。
         guard let name = Self.normalizedForumName(decodedName) else { break }
-        return navigateDeepLink("forum/\(name)")
+        // 解码后的吧名重新编码再拼路由：字面量 / ? & % 会让 parse 切错段或查询串。
+        return navigateDeepLink("forum/\(TiebaRoutePath.segment(name))")
       case "search":
         // 搜索：q 非空则直接出结果（快捷指令/调试直达），空 q 只开搜索页。
         // 安全审计 S8：外部深链的 q 同样加长度上限；超长/非法 q 退化为只开搜索页。
@@ -671,7 +672,7 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       return navigateDeepLink("thread/\(tid)")
     }
     if let name = Self.extractForumName(scheme: scheme, host: host, path: path, query: query) {
-      return navigateDeepLink("forum/\(name)")
+      return navigateDeepLink("forum/\(TiebaRoutePath.segment(name))")
     }
     return false
   }

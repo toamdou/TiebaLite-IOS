@@ -76,7 +76,10 @@ final class TiebaUpdateDialogViewController: UIViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     // 与旧实现的订阅同义：弹窗存续期间跟着服务状态走。
-    observerToken = service.addObserver { [weak self] in self?.reload() }
+    // 重复 viewWillAppear（未配对 disappear）不换 token，避免旧订阅泄漏。
+    if observerToken == nil {
+      observerToken = service.addObserver { [weak self] in self?.reload() }
+    }
     reload()
   }
 
