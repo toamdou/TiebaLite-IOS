@@ -227,7 +227,9 @@ final class TiebaSignRankViewController: UIViewController {
       config.baseForegroundColor = .label
       let button = UIButton(configuration: config)
       button.tag = index
+      button.translatesAutoresizingMaskIntoConstraints = false
       button.accessibilityLabel = "目录：\(catalog.title)"
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
       button.addTarget(self, action: #selector(handleChipTap(_:)), for: .touchUpInside)
       chipButtons.append(button)
       chipsStack.addArrangedSubview(button)
@@ -454,7 +456,7 @@ final class TiebaSignRankViewController: UIViewController {
           )
           self.footerRetryNeedsReload = true
           self.list.footerState = .retry
-          self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+          self.showErrorPill(error)
         }
       }
     }
@@ -497,8 +499,20 @@ final class TiebaSignRankViewController: UIViewController {
         else { return }
         self.footerRetryNeedsReload = false
         self.list.footerState = .retry
-        self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+        self.showErrorPill(error)
       }
+    }
+  }
+
+  private func showErrorPill(_ error: Error) {
+    let text = TiebaErrorCopy.message(for: error)
+    pill.showResult(success: false, text: text)
+    announce("加载失败：\(text)")
+  }
+
+  private func announce(_ message: String) {
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: message)
     }
   }
 

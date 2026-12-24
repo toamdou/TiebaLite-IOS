@@ -206,7 +206,9 @@ final class TiebaSquareForumListViewController: UIViewController {
       config.baseForegroundColor = .label
       let button = UIButton(configuration: config)
       button.tag = index
+      button.translatesAutoresizingMaskIntoConstraints = false
       button.accessibilityLabel = "分类：\(category.title)"
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
       button.addTarget(self, action: #selector(handleChipTap(_:)), for: .touchUpInside)
       chipButtons.append(button)
       chipsStack.addArrangedSubview(button)
@@ -422,7 +424,7 @@ final class TiebaSquareForumListViewController: UIViewController {
           )
           self.footerRetryNeedsReload = true
           self.list.footerState = .retry
-          self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+          self.showPill(success: false, text: TiebaErrorCopy.message(for: error))
         }
       }
     }
@@ -463,7 +465,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         else { return }
         self.footerRetryNeedsReload = false
         self.list.footerState = .retry
-        self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+        self.showPill(success: false, text: TiebaErrorCopy.message(for: error))
       }
     }
   }
@@ -606,7 +608,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     if serverLiked[id] == nil { serverLiked[id] = forum.isLiked }
     let before = followedOverride[id] ?? forum.isLiked
     guard before != follow else {
-      pill.showResult(success: true, text: follow ? "已关注" : "已取消关注")
+      showPill(success: true, text: follow ? "已关注" : "已取消关注")
       return
     }
     followedOverride[id] = follow
@@ -640,7 +642,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         guard !Task.isCancelled, let self else { return }
         self.serverLiked[id] = follow
         TiebaSceneHaptics.fire("action-success")
-        self.pill.showResult(success: true, text: follow ? "已关注 \(forumName)" : "已取消关注")
+        self.showPill(success: true, text: follow ? "已关注 \(forumName)" : "已取消关注")
       } catch {
         guard !Task.isCancelled, let self else { return }
         if self.followedOverride[id] == follow {
@@ -649,10 +651,17 @@ final class TiebaSquareForumListViewController: UIViewController {
           self.publish(fresh: false)
         }
         TiebaSceneHaptics.fire("action-fail")
-        self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+        self.showPill(success: false, text: TiebaErrorCopy.message(for: error))
       }
     }
     followTasks[id] = task
+  }
+
+  private func showPill(success: Bool, text: String) {
+    pill.showResult(success: success, text: text)
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: text)
+    }
   }
 }
 
