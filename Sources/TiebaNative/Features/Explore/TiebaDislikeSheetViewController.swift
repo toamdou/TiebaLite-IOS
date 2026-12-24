@@ -72,9 +72,11 @@ final class TiebaDislikeSheetViewController: UIViewController {
     let header = UILabel()
     header.text = "我们会减少这类内容的推荐"
     header.font = TiebaSimpleText.uiFont(style: .footnote)
+    header.adjustsFontForContentSizeCategory = true
+    header.numberOfLines = 0
     header.textColor = TiebaExploreSurface.readableSecondary
     header.textAlignment = .center
-    header.frame = CGRect(x: 0, y: 0, width: 0, height: 44)
+    header.frame = CGRect(x: 0, y: 0, width: 0, height: max(44, ceil(header.font.lineHeight) + 16))
     table.tableHeaderView = header
     for subview in [table, submitButton] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
@@ -88,6 +90,7 @@ final class TiebaDislikeSheetViewController: UIViewController {
       submitButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
       submitButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
       submitButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+      submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
     title = "不感兴趣"
   }
@@ -104,7 +107,15 @@ extension TiebaDislikeSheetViewController: UITableViewDataSource, UITableViewDel
     var content = cell.defaultContentConfiguration()
     content.text = reason.title
     cell.contentConfiguration = content
-    cell.accessoryType = selected.contains(reason.id) ? .checkmark : .none
+    let isSelected = selected.contains(reason.id)
+    cell.accessoryType = isSelected ? .checkmark : .none
+    var traits = cell.accessibilityTraits
+    if isSelected {
+      traits.insert(.selected)
+    } else {
+      traits.remove(.selected)
+    }
+    cell.accessibilityTraits = traits
     cell.tintColor = TiebaChromeTheme.current.tint
     return cell
   }

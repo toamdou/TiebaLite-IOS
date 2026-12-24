@@ -345,6 +345,7 @@ final class TiebaHotListCell: UICollectionViewCell {
       "回复\(replyLabel.text ?? "")", "赞\(agreeLabel.text ?? "")",
       "热度\(hotLabel.text ?? "")",
     ].filter { !$0.isEmpty }.joined(separator: "，")
+    accessibilityHint = "打开帖子"
   }
 
   /// 按压态（旧实现 pressed：opacity 0.9 + scale 0.98）。
@@ -861,7 +862,13 @@ final class TiebaHotTabChip: UIButton {
         ? TiebaChromeTheme.current.onTint
         : palette.textSecondary
       button.configuration = config
-      button.accessibilityValue = button.isSelected ? "已选中" : nil
+      var traits = button.accessibilityTraits
+      if button.isSelected {
+        traits.insert(.selected)
+      } else {
+        traits.remove(.selected)
+      }
+      button.accessibilityTraits = traits
       // 旧实现 pressed：opacity 0.8 + 全仓统一的液态按压（含 Reduce Motion / 滚动闸门）。
       button.alpha = button.isHighlighted ? 0.8 : 1
       TiebaLiquidAnimation.press(
