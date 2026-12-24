@@ -72,6 +72,10 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 会盖住内容区首行。这里量出它的实际底部超出安全区的高度，给列表/历史加
   /// 顶部内白（内容可继续从玻璃下方滚过，但静止时首行完整露出）。
   private var scopeBarOverlap: CGFloat = 0
+  /// 悬浮分段下方的一条页面底色遮罩：内容滚动到分段带时被整齐裁掉，
+  /// 而不是从玻璃分段周围直接透出（r17 滚动验收：搜索图直接穿过分段胶囊）。
+  let scopeBackdrop = UIView()
+  private var scopeBackdropHeight: NSLayoutConstraint?
   private var inlineTopConstraint: NSLayoutConstraint?
   private var stateTopConstraint: NSLayoutConstraint?
   private var contentSizeRegistration: UITraitChangeRegistration?
@@ -161,6 +165,19 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateTop,
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    scopeBackdrop.backgroundColor = TiebaListAppearance.pageBackground
+    scopeBackdrop.isUserInteractionEnabled = false
+    scopeBackdrop.isHidden = true
+    scopeBackdrop.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(scopeBackdrop)
+    let backdropHeight = scopeBackdrop.heightAnchor.constraint(equalToConstant: 0)
+    scopeBackdropHeight = backdropHeight
+    NSLayoutConstraint.activate([
+      scopeBackdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      scopeBackdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      scopeBackdrop.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      backdropHeight,
     ])
     list.isHidden = true
     stateView.isHidden = true
@@ -324,6 +341,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     let overlap = measuredScopeBarOverlap()
     guard abs(overlap - scopeBarOverlap) > 0.5 else { return }
     scopeBarOverlap = overlap
+    scopeBackdropHeight?.constant = overlap
+    scopeBackdrop.isHidden = overlap <= 0.5
     syncListTopInset()
     historyView.contentInsetTop = overlap > 0 ? overlap + 4 : 0
     inlineTopConstraint?.constant = overlap > 0 ? overlap + 2 : 4

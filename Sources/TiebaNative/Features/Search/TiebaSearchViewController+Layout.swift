@@ -90,6 +90,7 @@ extension TiebaSearchViewController {
   /// 主题变化：背景、空态、行色（行字典里的主题色是发布时注入的）一起重刷。
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
+    scopeBackdrop.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     searchBar.tintColor = TiebaChromeTheme.current.tint
     list.palette = TiebaChromePalette.listPalette()
