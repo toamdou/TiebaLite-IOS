@@ -2,7 +2,7 @@
 // + 添加账号 + 退出登录。数据与动作全走 TiebaSession（原生会话层）。
 import UIKit
 
-final class TiebaAccountViewController: UIViewController {
+final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
   private let form = TiebaSettingsForm.makeForm()
   private var accounts: [TiebaAccount] = []
   private var currentUid = ""
@@ -24,6 +24,13 @@ final class TiebaAccountViewController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    reload()
+  }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    form.applyThemeAppearance()
     reload()
   }
 

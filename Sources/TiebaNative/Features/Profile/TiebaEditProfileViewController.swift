@@ -6,7 +6,7 @@
 //   （预览留图 + 分组 footer 写原因 + 行内「重试上传」+ 追加「换一张图」）。
 import UIKit
 
-final class TiebaEditProfileViewController: UIViewController {
+final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen {
   private static let sexOptions = [
     ("0", "保密"), ("1", "男"), ("2", "女"),
   ]
@@ -98,6 +98,15 @@ final class TiebaEditProfileViewController: UIViewController {
       return
     }
     if !fetched, !loading { loadProfile() }
+  }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
+    form.applyThemeAppearance()
+    reload()
   }
 
   override func viewDidDisappear(_ animated: Bool) {

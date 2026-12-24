@@ -73,6 +73,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private var blocked = false
   private var statusHideWorkItem: DispatchWorkItem?
   private var loadTask: Task<Void, Never>?
+  private var traitRegistration: UITraitChangeRegistration?
 
   init(forumId: Int64, forumName: String, uid: String, portrait: String) {
     self.forumId = forumId
@@ -113,6 +114,11 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     blocked = TiebaBlockStore.users().contains { $0.uid == userUid }
     updateBlockButton()
     applyTheme()
+    // 本页是独立 sheet（不在路由壳的 live host 树里）：系统深浅切换时自己兜底重刷。
+    traitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+      (vc: TiebaUserCardViewController, _: UITraitCollection) in
+      DispatchQueue.main.async { [weak vc] in vc?.applyTheme() }
+    }
     load()
   }
 
@@ -134,17 +140,31 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyTheme() {
+    guard isViewLoaded else { return }
     let tint = TiebaChromeTheme.current.tint
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = tint
     levelCard.backgroundColor = .secondarySystemGroupedBackground
     stateView.tintColor = tint
+    if stateView.imageColor != nil { stateView.imageColor = tint }
     roleLabel.textColor = tint
     if !roleLabel.isHidden {
       roleLabel.backgroundColor = tint.withAlphaComponent(0.12)
     }
     levelValueLabel.textColor = tint
     progressView.progressTintColor = tint
+    configureActionButton(
+      primaryButton,
+      title: "进主页",
+      icon: "person.crop.circle",
+      prominent: true
+    )
+    configureActionButton(
+      copyButton,
+      title: "复制贴吧号",
+      icon: "doc.on.doc",
+      prominent: false
+    )
     updateBlockButton()
   }
 
