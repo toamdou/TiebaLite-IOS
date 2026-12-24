@@ -70,7 +70,6 @@ extension TiebaExploreFeedViewController {
       && view.window != nil
     stateView.state = state
     stateView.isHidden = false
-    stateView.isUserInteractionEnabled = false
     guard shouldAnimate else {
       stateView.alpha = 1
       return
@@ -184,6 +183,21 @@ extension TiebaExploreFeedViewController {
     if let scrollView = view as? UIScrollView { return scrollView }
     for subview in view.subviews {
       if let scrollView = firstScrollView(in: subview) { return scrollView }
+    }
+    return nil
+  }
+}
+
+/// 状态覆盖层宿主：只把触摸交给状态块内的按钮（重试/登录/刷新），其余区域穿透给下方列表，
+/// 让空/错态下仍可下拉刷新与滚动（状态视图本身不再整体禁用交互，否则重试按钮点不到）。
+final class TiebaStatePassthroughHostView: UIView {
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard let hit = super.hitTest(point, with: event) else { return nil }
+    var candidate: UIView? = hit
+    while let current = candidate {
+      if current is UIControl { return hit }
+      if current === self { return nil }
+      candidate = current.superview
     }
     return nil
   }

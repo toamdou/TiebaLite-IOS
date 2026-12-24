@@ -13,6 +13,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   /// 整页发布驱动（页键 = topic-<id>-<seq>）：测量在后台，旧实现后到不覆盖新页。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "topic-\(topicId)")
   private let stateView = TiebaStateContentView()
+  /// 状态覆盖层宿主：按钮可点、其余区域穿透给列表（下拉刷新保留）。
+  private let stateOverlay = TiebaStatePassthroughHostView()
   /// 空结果时列表 section 无行、不挂 boundary item，页头改由这份独立宿主承载。
   private let stateHeaderHost = UIView()
   private var stateHeader: (any TiebaKindListHeaderView)?
@@ -39,6 +41,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var isLoading = false
   private var isLoadingMore = false
   private var isUserRefresh = false
+  /// 页脚 .retry 的来源：true = 刷新失败（点重试走 reload），false = 翻页失败（走 loadMore）。
+  private var footerRetryNeedsRefresh = false
   /// 首屏代际：reload 自增；旧翻页/旧首屏回包按代际丢弃，不写页/页脚。
   private var loadGeneration = 0
   /// 翻页请求序号：每次 loadMore/reload 自增，旧任务收尾不得清掉新请求状态。
@@ -69,13 +73,15 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.isHidden = true
-    // D2-5：空/错态改为可穿透的覆盖层，列表不再整体隐藏（下拉刷新保留）。
-    stateView.isUserInteractionEnabled = false
     stateHeaderHost.isHidden = true
-    for subview in [list, stateHeaderHost, stateView] as [UIView] {
-      subview.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(subview)
-    }
+    list.translatesAutoresizingMaskIntoConstraints = false
+    stateHeaderHost.translatesAutoresizingMaskIntoConstraints = false
+    stateOverlay.translatesAutoresizingMaskIntoConstraints = false
+    stateView.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(list)
+    view.addSubview(stateHeaderHost)
+    view.addSubview(stateOverlay)
+    stateOverlay.addSubview(stateView)
     let headerHeight = stateHeaderHost.heightAnchor.constraint(equalToConstant: 0)
     stateHeaderHeight = headerHeight
     // 空态页头与列表里的页头同列：宿主居中且等于内容列宽（宽随布局趟改写）。
@@ -94,10 +100,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       stateHeaderHost.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       headerWidth,
       headerHeight,
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateOverlay.topAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
+      stateOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.leadingAnchor.constraint(equalTo: stateOverlay.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: stateOverlay.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: stateOverlay.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: stateOverlay.bottomAnchor),
     ])
     // Dynamic Type：页头（名称/简介/相关吧）与行高都按字号测量，trait 变了一律重推。
     contentSizeRegistration = registerForTraitChanges([
@@ -237,6 +247,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   }
 
   @objc private func reload() {
+    footerRetryNeedsRefresh = false
     guard !topicId.isEmpty else {
       list.endRefreshing()
       showError("缺少话题 ID")
@@ -275,6 +286,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         self.driver.publishTypedFeed(
           fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
         self.lastRowSignature = self.rowSignature()
+        self.footerRetryNeedsRefresh = false
         if self.threads.isEmpty {
           self.list.footerState = .none
           self.showEmpty()
@@ -287,10 +299,12 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         guard !Task.isCancelled, generation == self.loadGeneration else { return }
         let message = TiebaErrorCopy.message(for: error)
         if self.threads.isEmpty {
+          self.list.footerState = .none
           self.showError(message)
         } else {
-          // 保留旧内容：先复位被取消的翻页页脚，再弹错误药丸（离线/失败可下拉重试）。
-          self.list.footerState = self.hasMore ? .more : .none
+          // 保留旧内容：页脚换成可点的重试（点它重试整页刷新），再弹错误药丸。
+          self.footerRetryNeedsRefresh = true
+          self.list.footerState = .retry
           TiebaStatusPill.shared.show(
             message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
             style: .error
@@ -302,6 +316,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func loadMore() {
+    guard !footerRetryNeedsRefresh else { return }
     guard hasMore, !isLoading, !isLoadingMore, page > 1 else { return }
     isLoadingMore = true
     list.footerState = .loading
@@ -387,7 +402,6 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private func showState(_ state: TiebaState) {
     stateView.state = state
     stateView.isHidden = false
-    stateView.isUserInteractionEnabled = false
     // D2-5：不清空列表的可见性（覆盖层可穿透），保留话题页下拉刷新。
     list.isHidden = false
     if case .empty = state, detail?.hasInfo == true {
@@ -453,8 +467,15 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       handleMenuAction(index: index, action: action)
     case .headerAction(let action, _):
       handleHeaderAction(action)
-    case .reachEnd, .footerTap:
+    case .reachEnd:
       loadMore()
+    case .footerTap:
+      if footerRetryNeedsRefresh {
+        footerRetryNeedsRefresh = false
+        reload()
+      } else {
+        loadMore()
+      }
     case .visibleRangeChange(let start, let end, _):
       scheduleWarmup(start: start, end: end)
     case .refreshRequested:

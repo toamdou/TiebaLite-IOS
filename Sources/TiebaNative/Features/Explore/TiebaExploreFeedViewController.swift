@@ -27,6 +27,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     keyPrefix: "explore-\(segment == .personalized ? "rec" : "concern")"
   )
   let stateView = TiebaStateContentView()
+  /// 状态覆盖层宿主：只让按钮接管触摸，其余区域穿透给下方列表（下拉刷新/滚动仍可用）。
+  let stateOverlay = TiebaStatePassthroughHostView()
   /// 供发现页 chrome 收缩的只读滚动位置；更新只做一次标量赋值与阈值通知。
   private(set) var chromeScrollOffsetY: CGFloat = 0
   var onChromeScrollChange: ((CGFloat) -> Void)?
@@ -114,8 +116,6 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
-    // 触摸穿透：状态层只负责画，手势落到底下仍可见的列表上（下拉刷新不被空态挡住）。
-    stateView.isUserInteractionEnabled = false
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.onScroll = { [weak self] scrollView in
       guard let self else { return }
@@ -130,19 +130,25 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
         target.y = top
       }
     }
-    for subview in [list, stateView] as [UIView] {
-      subview.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(subview)
-    }
+    list.translatesAutoresizingMaskIntoConstraints = false
+    stateOverlay.translatesAutoresizingMaskIntoConstraints = false
+    stateView.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(list)
+    view.addSubview(stateOverlay)
+    stateOverlay.addSubview(stateView)
     NSLayoutConstraint.activate([
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       list.topAnchor.constraint(equalTo: view.topAnchor),
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+      stateOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.leadingAnchor.constraint(equalTo: stateOverlay.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: stateOverlay.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: stateOverlay.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: stateOverlay.bottomAnchor),
     ])
     // 首屏数据：冷启动一律照拉（SWR 快照异步解码，先画骨架，随后被真数据替换）。
     reload()
