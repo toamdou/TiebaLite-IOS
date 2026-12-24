@@ -60,17 +60,44 @@ public extension String {
     /// 阶段已写入的 U+FFFD（例如昵称/楼中楼正文按错编码解出）。留着只会渲染成一串
     /// 菱形，清洗后再交给排版/测量（两端同源，宽度与绘制一致）。
     var tiebaWithoutReplacementCharacters: String {
-        guard contains("\u{FFFD}") else { return self }
+        let hasDamagedReplyPrefix = contains("回复")
+            && range(of: "^\\s*回复\\s+[:：]", options: .regularExpression) != nil
+        guard contains("\u{FFFD}") || hasDamagedReplyPrefix else { return self }
         var text = self
         // 「回复 <损坏昵称> : 正文」里的损坏昵称被剥掉后会变成突兀的「回复 :」；
-        // 先把紧跟「回复」的损坏串兜底成「吧友」，再清理其余替换符。
-        if let regex = try? NSRegularExpression(pattern: "(回复\\s*)\u{FFFD}+") {
+        // 先把紧跟「回复」的损坏串兜底成「吧友」（后面的冒号一并收掉），再清理其余替换符。
+        if let regex = try? NSRegularExpression(pattern: "(回复)\\s*\u{FFFD}+\\s*([:：])?") {
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$1吧友$2"
+            )
+        }
+        text = text.replacingOccurrences(of: "\u{FFFD}", with: "")
+        // 昵称整段缺失时数据里只剩「回复 : 正文」/「回复  : 正文」：补上吧友，
+        // 避免留下没有主语的「回复 :」。限定行首，不误伤正文里的普通文字。
+        if let regex = try? NSRegularExpression(pattern: "^(\\s*回复)\\s+([:：])") {
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$1吧友$2"
+            )
+        }
+        // 冒号后没有正文时不留孤立冒号/空格：「回复 :」→「回复吧友」。
+        if let regex = try? NSRegularExpression(pattern: "^(\\s*回复)\\s*[:：]\\s*$") {
             text = regex.stringByReplacingMatches(
                 in: text,
                 range: NSRange(text.startIndex..., in: text),
                 withTemplate: "$1吧友"
             )
         }
-        return text.replacingOccurrences(of: "\u{FFFD}", with: "")
+        if let regex = try? NSRegularExpression(pattern: "^(\\s*回复吧友)\\s*[:：]\\s*$") {
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$1"
+            )
+        }
+        return text
     }
 }
