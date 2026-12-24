@@ -36,6 +36,7 @@ final class TiebaSearchHistoryView: UIView {
       }
     }
   }
+  private let contentCanvas = UIView()
   private let content = UIStackView()
   private let palette = TiebaSimpleRowPalette.default
   private var expanded = false
@@ -60,18 +61,33 @@ final class TiebaSearchHistoryView: UIView {
     content.axis = .vertical
     content.spacing = Self.sectionGap
     content.translatesAutoresizingMaskIntoConstraints = false
-    scroll.addSubview(content)
+    contentCanvas.translatesAutoresizingMaskIntoConstraints = false
+    scroll.addSubview(contentCanvas)
+    contentCanvas.addSubview(content)
+    let contentFill = content.widthAnchor.constraint(
+      equalTo: contentCanvas.widthAnchor, constant: -32)
+    contentFill.priority = UILayoutPriority(750)
     NSLayoutConstraint.activate([
       scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
       scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
       scroll.topAnchor.constraint(equalTo: topAnchor),
       scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
-      content.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
-      content.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+      contentCanvas.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      contentCanvas.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      contentCanvas.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+      contentCanvas.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+      contentCanvas.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+      // iPad 可读宽度：内容列最宽 700 - 32，超出时居中（窄屏保持左右 16）。
+      content.centerXAnchor.constraint(equalTo: contentCanvas.centerXAnchor),
+      content.leadingAnchor.constraint(
+        greaterThanOrEqualTo: safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      content.trailingAnchor.constraint(
+        lessThanOrEqualTo: safeAreaLayoutGuide.trailingAnchor, constant: -16),
+      content.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - 32),
+      contentFill,
       // 搜索栏与历史区之间留呼吸（原 contentContainer paddingTop: 12）。
-      content.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 12),
-      content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
-      content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
+      content.topAnchor.constraint(equalTo: contentCanvas.topAnchor, constant: 12),
+      content.bottomAnchor.constraint(equalTo: contentCanvas.bottomAnchor, constant: -24),
     ])
     traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (view: TiebaSearchHistoryView, _: UITraitCollection) in
@@ -114,7 +130,11 @@ final class TiebaSearchHistoryView: UIView {
       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
     else { return }
     let converted = convert(frame, from: nil)
-    keyboardOverlap = max(0, bounds.maxY - converted.minY)
+    // 只认贴底的停靠键盘：iPad 浮动/分屏键盘悬在屏幕中部，maxY < bounds.maxY，
+    // 若按 minY 算会把整段屏幕高度误当成遮挡、给底部白塞一大块空白。
+    let docked = converted.maxY >= bounds.maxY - 1
+      && converted.maxX > bounds.minX && converted.minX < bounds.maxX
+    keyboardOverlap = docked ? max(0, bounds.maxY - converted.minY) : 0
     applyBottomInset()
   }
 
