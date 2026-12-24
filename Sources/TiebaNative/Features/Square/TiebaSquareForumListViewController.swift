@@ -333,7 +333,8 @@ final class TiebaSquareForumListViewController: UIViewController {
     self.loadedAccountUID = currentUID
     for task in followTasks.values { task.cancel() }
     followTasks.removeAll()
-    followSeq.removeAll()
+    // 保留 followSeq 单调递增：被取消的旧任务 defer 仍会按 seq 比对，
+    // 清零后新任务复用同一序号会被旧 defer 误清新条目。
     followedOverride.removeAll()
     serverLiked.removeAll()
     items = []
@@ -393,6 +394,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         else { return }
         let hadRows = !self.items.isEmpty
         self.items = result.items
+        self.reconcileFollowState(with: result.items)
         self.page = 1
         self.hasMore = result.hasMore
         self.loaded = true
@@ -601,6 +603,19 @@ final class TiebaSquareForumListViewController: UIViewController {
       reload()
     default:
       break
+    }
+  }
+
+  /// 新列表落地后用服务端关注态校正本地覆盖：只有在途关注任务保留乐观覆盖，
+  /// 否则清掉覆盖并刷新回滚基线，避免覆盖永久盖住服务端的新状态。
+  private func reconcileFollowState(with items: [TiebaSquareAPI.SquareForum]) {
+    let present = Set(items.map(\.forumId))
+    followedOverride = followedOverride.filter {
+      present.contains($0.key) && followTasks[$0.key] != nil
+    }
+    serverLiked = serverLiked.filter { present.contains($0.key) }
+    for forum in items where followTasks[forum.forumId] == nil {
+      serverLiked[forum.forumId] = forum.isLiked
     }
   }
 

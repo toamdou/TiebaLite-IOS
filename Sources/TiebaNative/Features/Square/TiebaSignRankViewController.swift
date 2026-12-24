@@ -524,6 +524,9 @@ final class TiebaSignRankViewController: UIViewController {
 
   /// 「自己高亮」：优先复用关注吧内存快照，没有快照再全量拉取（未登录/失败静默，不阻断榜单）。
   private func loadLikedForums() {
+    // 任何一次重算都作废旧拉取（含快照/登出早退路径），避免旧网络结果回写覆盖新状态。
+    likedTask?.cancel()
+    likedTask = nil
     let uid = TiebaBackgroundSnapshot.shared.uid
     guard !uid.isEmpty else {
       likedForums = []
@@ -533,7 +536,6 @@ final class TiebaSignRankViewController: UIViewController {
       applyLikedForums(snapshot)
       return
     }
-    likedTask?.cancel()
     likedTask = Task { @MainActor [weak self] in
       // 拉取失败保留现有高亮（首次失败时为空），不把网络错误伪装成「没有关注」。
       guard let forums = try? await TiebaFollowedForums.fetchAll() else { return }
