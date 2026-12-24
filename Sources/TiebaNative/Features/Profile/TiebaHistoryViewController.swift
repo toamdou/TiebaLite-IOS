@@ -287,6 +287,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         // 空态由 schema 自愈后的空行承担，不把整屏顶成"加载失败"。
         if self.entries.isEmpty {
           self.showErrorState(TiebaErrorCopy.message(for: error))
+        } else {
+          // 已有内容时保留列表，但要给出失败反馈（下拉可重试）。
+          let message = TiebaErrorCopy.message(for: error)
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error,
+            in: self.view
+          )
         }
       }
     }

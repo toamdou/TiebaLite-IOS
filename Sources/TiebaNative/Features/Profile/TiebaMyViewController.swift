@@ -233,11 +233,21 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
           self.endRefreshingAndRestoreTop()
         }
       }
-      guard let result = try? await TiebaUserAPI.profile(uid: uid) else { return }
-      guard let self, !Task.isCancelled, TiebaUserAPI.uid == uid else { return }
-      self.profile = result
-      self.profileUid = uid
-      self.applyAccount()
+      do {
+        let result = try await TiebaUserAPI.profile(uid: uid)
+        guard let self, !Task.isCancelled, TiebaUserAPI.uid == uid else { return }
+        self.profile = result
+        self.profileUid = uid
+        self.applyAccount()
+      } catch {
+        guard let self, !Task.isCancelled, TiebaUserAPI.uid == uid else { return }
+        let message = TiebaErrorCopy.message(for: error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+          style: .error,
+          in: self.view
+        )
+      }
     }
   }
 

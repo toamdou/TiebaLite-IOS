@@ -318,8 +318,8 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         constant: -TiebaDesignSystem.Space.m * 2),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
     applyHeader()
   }
@@ -372,7 +372,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         self.contentStack.isHidden = false
       } catch {
         guard let self, !Task.isCancelled else { return }
-        self.showFailure(message: error.localizedDescription)
+        self.showFailure(message: TiebaErrorCopy.message(for: error))
       }
     }
   }
@@ -536,7 +536,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         TiebaSceneHaptics.fire(target ? "toggle" : "press")
         self.showStatus(target ? "已拉黑" : "已取消拉黑")
       } catch {
-        self?.showStatus("操作失败：\(error.localizedDescription)")
+        self?.showStatus("操作失败：\(TiebaErrorCopy.message(for: error))")
       }
     }
   }

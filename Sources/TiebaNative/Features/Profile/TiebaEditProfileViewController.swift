@@ -84,7 +84,7 @@ final class TiebaEditProfileViewController: UIViewController {
         self.failedProfileReason = ""
       } catch {
         self.failedUid = target
-        self.failedProfileReason = error.localizedDescription
+        self.failedProfileReason = TiebaErrorCopy.message(for: error)
       }
     }
   }
@@ -254,7 +254,7 @@ final class TiebaEditProfileViewController: UIViewController {
         })
         (TiebaTopViewController.find() ?? self).present(alert, animated: true)
       } catch {
-        self.presentAlert("保存失败", error.localizedDescription)
+        self.presentAlert("保存失败", TiebaErrorCopy.message(for: error))
       }
     }
   }
@@ -301,7 +301,7 @@ final class TiebaEditProfileViewController: UIViewController {
         // 「头像」分组的 footer，行内按钮变「重试上传」并追加一行「换一张图」。
         // 不再飘 toast —— 用户在原地看着那一条失败的头像就能补救。
         self.portrait = uri
-        self.failedPortrait = (uri, error.localizedDescription)
+        self.failedPortrait = (uri, TiebaErrorCopy.message(for: error))
       }
     }
   }

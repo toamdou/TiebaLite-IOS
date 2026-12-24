@@ -66,8 +66,8 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
     // 本页是独立 sheet（不在路由壳的 live host 树里）：系统深浅切换时自己兜底
     // 重刷底色/列表色板（延后一拍等窗口级主题先落定）。
@@ -101,6 +101,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = theme.tint
     list.palette = TiebaChromePalette.listPalette()
+    stateView.tintColor = theme.tint
     list.refreshVisibleRowsSurface()
     if !users.isEmpty { publish(fresh: false) }
   }
@@ -127,6 +128,9 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
         loadSeq += 1
         pendingReset = true
         if users.isEmpty { showState(.loading) }
+      } else {
+        // 翻页入口已把页脚置 .loading：被在途请求挡回时收回，避免永久转圈。
+        list.footerState = hasMore ? .more : .none
       }
       list.endRefreshing()
       return
@@ -178,13 +182,19 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
         self.publish(fresh: reset)
       } catch {
         guard let self, !Task.isCancelled, seq == self.loadSeq else { return }
+        let message = TiebaErrorCopy.message(for: error)
         if self.users.isEmpty {
           self.list.footerState = .none
-          self.showState(.error(error.localizedDescription))
+          self.showState(.error(message))
         } else {
           // 失败也要复位页脚：加载更多的入口把页脚设成了 .loading，没人复位就会
           // 永远停在转圈上；翻页失败改留一颗可点的「重试」（footerTap → loadMore）。
           self.list.footerState = reset ? (self.hasMore ? .more : .none) : .retry
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+            style: .error,
+            in: self.view
+          )
         }
       }
     }

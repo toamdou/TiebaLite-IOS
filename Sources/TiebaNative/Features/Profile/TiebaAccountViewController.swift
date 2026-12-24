@@ -120,7 +120,7 @@ final class TiebaAccountViewController: UIViewController {
         TiebaSceneHaptics.fire("action-success")
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
       reload()
     }
@@ -157,7 +157,7 @@ final class TiebaAccountViewController: UIViewController {
           TiebaSceneHaptics.fire("action-success")
         } catch {
           TiebaSceneHaptics.fire("action-fail")
-          TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
         }
       } else {
         TiebaSession.deleteAccount(uid: account.uid)
@@ -176,7 +176,7 @@ final class TiebaAccountViewController: UIViewController {
         _ = TiebaNavigator.shared.goBack()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
     }
   }
