@@ -453,8 +453,8 @@ private enum TiebaHotMetrics {
     let base = TiebaSimpleText.font(size: size, weight: weight)
     let descriptor = base.fontDescriptor.addingAttributes([
       .featureSettings: [[
-        UIFontDescriptor.FeatureKey.featureIdentifier: kNumberSpacingType,
-        UIFontDescriptor.FeatureKey.typeIdentifier: kMonospacedNumbersSelector,
+        UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
+        UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector,
       ]]
     ])
     return UIFont(descriptor: descriptor, size: base.pointSize)
