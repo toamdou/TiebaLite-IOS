@@ -71,7 +71,7 @@ final class TiebaThreadMoreViewController: UIViewController {
         selected: option == sort
       )
     }
-    var actions = [
+    let actions = [
       TiebaFormRow(
         id: "share",
         kind: .link,

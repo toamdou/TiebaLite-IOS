@@ -309,12 +309,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
+        if let self, generation == self.loadGeneration {
           self.isLoadingMore = false
-          // 代际不符 = 期间已整页替换（只看楼主/倒序/跳页）：footer 交给新代际的 apply。
-          if generation == self.loadGeneration {
-            self.list.footerState = self.hasMore ? .more : .none
-          }
+          self.list.footerState = self.hasMore ? .more : .none
         }
       }
       do {

@@ -473,8 +473,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
   }
 
+  private static let maxPosts = 400
+
   private func apply(_ page: TiebaThreadFloorPage, replacing: Bool, generation: Int) {
     guard generation == loadGeneration else { return }
+    var trimmed = false
     if replacing {
       floorPost = page.floorPost
       subPosts = dedupedSubPosts(page.subPosts)
@@ -490,6 +493,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         post.id.isEmpty || seen.insert(post.id).inserted
       }
       subPosts.append(contentsOf: fresh)
+      // 长楼中楼保留上限与帖子页一致，避免连续翻页无限累积行/模型。
+      if subPosts.count > Self.maxPosts {
+        subPosts = Array(subPosts.suffix(Self.maxPosts))
+        // 裁尾丢头会整体前移行下标（行身份含位置），必须按整页替换重测。
+        trimmed = true
+      }
     }
     currentPage = page.current
     hasMore = page.hasMore
@@ -502,7 +511,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
     list.footerState = subPosts.isEmpty ? .hidden : (hasMore ? .more : .none)
     // 只有整页替换才换页键；loadMore 同页键追加，避免重绑可见子回复。
-    publish(fresh: replacing)
+    publish(fresh: replacing || trimmed)
   }
 
   /// 外观/字号/网格开关变化后重推之前：父楼模型单独挂在列表之外，它的重建判据

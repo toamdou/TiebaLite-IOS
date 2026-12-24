@@ -246,10 +246,9 @@ final class TiebaThreadFloatingBar: UIView {
     )
     guard state != appliedSurface else { return }
     appliedSurface = state
-    let surfaceTraits = UITraitCollection(traitsFrom: [
-      traitCollection,
-      UITraitCollection(userInterfaceStyle: isDark ? .dark : .light),
-    ])
+    let surfaceTraits = traitCollection.modifyingTraits { traits in
+      traits.userInterfaceStyle = isDark ? .dark : .light
+    }
     TiebaGlassContainerView.applyTactileSurface(
       to: glass,
       cornerRadius: TiebaThreadFloatingBar.cornerRadius,
@@ -262,6 +261,16 @@ final class TiebaThreadFloatingBar: UIView {
     let previousHasAgree = observedHasAgree
     let previousIsCollected = observedIsCollected
     let previousZanNum = observedZanNum
+    // 数据落地/翻页会反复以同一状态调用 configure：状态与色板都没变时直接返回，
+    // 不再每页重设图片/字体/无障碍属性并 setNeedsLayout 触发浮条重排。
+    if let previousHasAgree, let previousIsCollected, let previousZanNum,
+       previousHasAgree == hasAgree,
+       previousIsCollected == isCollected,
+       previousZanNum == zanNum,
+       self.palette == palette
+    {
+      return
+    }
     observedHasAgree = hasAgree
     observedIsCollected = isCollected
     observedZanNum = zanNum

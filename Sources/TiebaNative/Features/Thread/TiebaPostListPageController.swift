@@ -401,6 +401,9 @@ class TiebaPostListPageController: UIViewController {
     reloadTask = nil
     loadMoreTask?.cancel()
     loadMoreTask = nil
+    // 旧代际的翻页任务已作废：立即放开翻页闸门；旧任务收尾时按代际丢弃，
+    // 不能再把新代际正在进行的翻页标志清掉（否则重复触底发两页）。
+    isLoadingMore = false
   }
 
   // MARK: - 门卫 / 工具
