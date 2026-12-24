@@ -97,6 +97,11 @@ public final class TiebaMainTabBarController: UITabBarController {
     // 找不到 UIControl ⇒ 手势永远不发触觉）。底栏触觉由下面的 delegate 回调发。
   }
 
+  /// 状态栏样式沿当前选中 tab 的导航栈向上问，保证与屏内声明/主题一致。
+  public override var childForStatusBarStyle: UIViewController? {
+    selectedViewController
+  }
+
   public override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     // 入窗口后 trait 才准（viewDidLoad 时尺寸类别还是默认值），首次形态在这里落定。
@@ -559,7 +564,9 @@ public final class TiebaRouteHostViewController: UIViewController {
     // 页面里不必重复抄一份字符串）。
     navigationItem.title =
       screen.screenTitle ?? TiebaRouteTable.entry(named: route.name)?.title ?? ""
-    if let style = screen.preferredScreenStatusBarStyle { statusBarStyleOverride = style }
+    // 每屏都重新落定：上一屏的覆盖必须清掉（nil = 跟随全局默认），否则压栈/切 tab
+    // 后残留上一屏的浅色状态栏，在浅色页面（关注/动态）上白字直接不可见。
+    statusBarStyleOverride = screen.preferredScreenStatusBarStyle
     // 只在真的换了按钮对象时才写：同一份缓存 item 反复赋给 navigationItem 会让
     // UIKit 重建 customView（头像重新 load）——用户反馈「从楼中楼退回帖子时栏内头像闪一下」。
     let rightItems = screen.screenRightBarItems
@@ -585,12 +592,10 @@ public final class TiebaRouteHostViewController: UIViewController {
     // 这里只声明 navigationItem 的落位（iOS 16+，不写任何 UINavigationBarAppearance）：
     // 有搜索框的屏钉成 .stacked —— 搜索框独占栏下一整行、与大标题共存；没搜索框的屏
     // 恢复 .automatic（避免宿主复用残留上一屏的落位声明）。
-    if #available(iOS 16.0, *) {
-      let placement: UINavigationItem.SearchBarPlacement =
-        navigationItem.searchController == nil ? .automatic : .stacked
-      if navigationItem.preferredSearchBarPlacement != placement {
-        navigationItem.preferredSearchBarPlacement = placement
-      }
+    let placement: UINavigationItem.SearchBarPlacement =
+      navigationItem.searchController == nil ? .automatic : .stacked
+    if navigationItem.preferredSearchBarPlacement != placement {
+      navigationItem.preferredSearchBarPlacement = placement
     }
     // nil = 保留系统返回箭头（只替换显式声明左侧按钮的屏，如登录页的 xmark）。
     if let left = screen.screenLeftBarItems { navigationItem.leftBarButtonItems = left }
@@ -622,8 +627,14 @@ public final class TiebaRouteHostViewController: UIViewController {
   public override var preferredStatusBarStyle: UIStatusBarStyle {
     // 逐屏覆盖优先，否则用全局默认（由原生按"工具栏主色调 / 状态栏字色"
     // 偏好算出后注入）。应用内主题 ≠ 系统外观，所以不能交给 UIKit 自己判。
-    statusBarStyleOverride ?? TiebaNavigator.shared.defaultStatusBarStyle
+    if let override = statusBarStyleOverride { return override }
+    let fallback = TiebaNavigator.shared.defaultStatusBarStyle
+    if fallback != .default { return fallback }
+    // 启动早期钩子尚未落值时，直接按当前主题给可读性兜底。
+    return TiebaChromeTheme.current.dark ? .lightContent : .darkContent
   }
+
+  public override var prefersStatusBarHidden: Bool { false }
 
   /// 逐屏覆盖（原生显式设置 statusBarStyle 时才有值）。
   var statusBarStyleOverride: UIStatusBarStyle? {
@@ -645,6 +656,7 @@ public final class TiebaRouteHostViewController: UIViewController {
   /// （页面被拆/换容器）、或结构纪元前进了（页面级滚动视图挂载/栏结构变化推
   /// 纪元，见 TiebaChrome.markChromeDirty）。
   func scrollViewForSystem() -> UIScrollView? {
+    if let custom = nativeScreen?.screenPrimaryScrollView() { return custom }
     if let cached = cachedPrimaryScrollView,
       cached.window != nil,
       resolvedEpoch == TiebaChrome.structuralEpoch
@@ -655,6 +667,18 @@ public final class TiebaRouteHostViewController: UIViewController {
     cachedPrimaryScrollView = resolved
     resolvedEpoch = TiebaChrome.structuralEpoch
     return resolved
+  }
+
+  /// 回到顶部：优先让屏内自己处理（JXPaging 需同时归位主表与子列表），否则滚动主滚动视图。
+  @discardableResult
+  func scrollToTop(animated: Bool) -> Bool {
+    if let screen = nativeScreen, screen.screenScrollToTop(animated: animated) {
+      return true
+    }
+    guard let sv = scrollViewForSystem() else { return false }
+    let top = CGPoint(x: 0, y: -sv.adjustedContentInset.top)
+    sv.setContentOffset(top, animated: animated)
+    return true
   }
 
   /// 把本屏的主滚动视图交给系统跟踪（栏边缘模糊 + 底栏收纳都靠这个关联）。

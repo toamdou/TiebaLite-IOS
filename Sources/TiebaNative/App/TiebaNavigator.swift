@@ -305,9 +305,15 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return spec
   }
 
+  /// 侧边栏 tab 顺序的轻量镜像键（UserDefaults）：冷启动 install 路径绝不读 KV/SQLite，
+  /// 避免在首帧前触发开库；写入时同时镜像回旧 KV 偏好键保持兼容。
+  private static let tabOrderDefaultsKey = "tiebalite.native.tab_order"
+
   /// 侧边栏编辑保存下来的 tab 顺序（Tab 标识以逗号相连）。空 = 还没改过，用声明顺序。
   private static func savedTabOrder() -> [String] {
-    let raw = TiebaPreferences.string("tabOrder", default: "")
+    let raw =
+      UserDefaults.standard.string(forKey: tabOrderDefaultsKey)
+      ?? ""
     guard !raw.isEmpty else { return [] }
     let known = Set(TiebaRouteTable.tabNames)
     // 只认当前仍存在的 tab：版本升级删掉某个 tab 后，旧顺序里的死键不能进列表。
@@ -328,10 +334,40 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return ordered + rest
   }
 
-  /// 编辑保存时落盘（UITabBarControllerDelegate 回调里调）。
+  /// 编辑保存时落盘（UITabBarControllerDelegate 回调里调）：同步写 UserDefaults
+  /// 轻量镜像（下次冷启动 install 零 I/O 读取），KV 偏好镜像挪后台保持旧键兼容。
   static func saveTabOrder(_ identifiers: [String]) {
     guard !identifiers.isEmpty else { return }
-    TiebaPreferences.set("tabOrder", string: identifiers.joined(separator: ","))
+    let raw = identifiers.joined(separator: ",")
+    UserDefaults.standard.set(raw, forKey: tabOrderDefaultsKey)
+    Task.detached(priority: .utility) {
+      _ = TiebaPreferences.set("tabOrder", string: raw)
+    }
+  }
+
+  /// 老版本只把 tab 顺序存在 KV 偏好里：KV 预热完成后在后台迁到 UserDefaults，
+  /// 并在需要时重排已经建好的 tab（不阻塞 install / 首帧）。已有 UserDefaults 镜像
+  /// 时直接返回（install 已经按它排好）。
+  public func migrateLegacyTabOrderIfNeeded() async {
+    guard #available(iOS 18.0, *) else { return }
+    let defaults = UserDefaults.standard
+    guard defaults.object(forKey: Self.tabOrderDefaultsKey) == nil else { return }
+    let legacy = await Task.detached(priority: .utility) { () -> String in
+      TiebaPreferences.string("tabOrder", default: "")
+    }.value
+    guard !legacy.isEmpty else { return }
+    defaults.set(legacy, forKey: Self.tabOrderDefaultsKey)
+    applySavedTabOrderIfNeeded()
+  }
+
+  private func applySavedTabOrderIfNeeded() {
+    guard #available(iOS 18.0, *), let tabBar else { return }
+    let current = tabBar.tabs
+    let ordered = Self.orderedForDisplay(current)
+    guard ordered.map(\.identifier) != current.map(\.identifier) else { return }
+    let selected = tabBar.selectedRouteIndex
+    tabBar.tabs = ordered
+    if selected >= 0 { tabBar.selectRoute(selected) }
   }
 
   // MARK: - 指令
@@ -477,9 +513,8 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
   /// 让当前这一屏的列表回到顶部（双击顶栏）。
   public func scrollCurrentToTop() {
     let host = currentHost() ?? scrollableTabHost()
-    guard let host, let sv = host.scrollViewForSystem() else { return }
-    let top = CGPoint(x: 0, y: -sv.adjustedContentInset.top)
-    sv.setContentOffset(top, animated: true)
+    guard let host else { return }
+    _ = host.scrollToTop(animated: true)
   }
 
   private func scrollableTabHost() -> TiebaRouteHostViewController? {

@@ -81,30 +81,34 @@ public final class TiebaAppBootstrap {
     observeTraitChanges(on: window)
     startSplash()
     installMemoryWarningObserver()
+    observeLegacyImportFinish()
 
     DispatchQueue.main.async {
-      // [P3 冷启 I/O] 首次开库不在主线程同步等：先把 TiebaKvStore 的 open（建库 +
-      // 建表 + WAL + 等旧 MMKV 导入）挪到后台预热，随后主线程的会话快照/偏好读
-      // 直接命中已打开的连接。原行为对照：旧实现下面第一句就会在主线程同步触发
-      // openLocked，把建库与导入等待全付在首帧后的这一跳里。
       Task { @MainActor in
+        // Keychain 装载与 KV 预热并行（都在后台任务）：Keychain IPC/解压/JSON 解码
+        // 不在主线程；两者都完成后再应用启动偏好，避免旧 MMKV 导入拖住首帧。
+        async let snapshotLoaded: Void = TiebaBackgroundSnapshot.shared.loadIfNeededAsync()
+        // [P3 冷启 I/O] 先把 TiebaKvStore 的 open（建库 + 建表 + WAL）挪到后台
+        // 预热，随后主线程的偏好读直接命中已打开的连接。旧 MMKV 全量导入已在
+        // 后台独立进行，不再 await；导入完成会广播通知刷新偏好。
         await TiebaKvStore.prewarm()
-        // Keychain IPC：冷启动把持久化会话读进内存快照（原生后台签到/通知/
-        // 各页 isLoggedIn 都读它，而 TiebaSession 目前只在登录路径 load）。
-        TiebaBackgroundSnapshot.shared.load()
+        await snapshotLoaded
+        // 老版本只有 KV 里的 tab 顺序：后台迁到 UserDefaults 并重排已建好的
+        // tab，install 阶段本身不读 KV。
+        await TiebaNavigator.shared.migrateLegacyTabOrderIfNeeded()
         // 主题/偏好：SQLite 点查（此时库已预热，不再触发开库）。必须早于深链压栈。
         self.applyBootPreferences()
         #if DEBUG
+        // 无头验证入口（DEBUG 专用；release 不包含环境变量门控的自动化代码）。
         self.applyLaunchRouteIfNeeded()
         #endif
-        // 其余启动项（僵尸会话清理 / 157KB 描述符解析 / 磁盘清扫 / 后台任务重排）
+        // 其余启动项（僵尸会话清理 / 描述符解析 / 磁盘清扫 / 后台任务重排）
         // 全部离开主线程：@MainActor 类里的 Task{} 会继承主 actor，必须显式 detached。
         Task.detached(priority: .utility) { await TiebaAppBootstrap.runDeferredWork() }
       }
     }
   }
 
-  #if DEBUG
   /// 无头验证入口（仅 DEBUG）：`simctl launch <udid> <bundle> -TiebaRoute forum/iphone`
   /// 直接走 navigator 的深链解析，绕过 `simctl openurl` 在 iOS 26 上弹出的
   /// "在 TiebaLite 中打开？"系统确认框（无头模拟器里没人能点它）。
@@ -112,7 +116,12 @@ public final class TiebaAppBootstrap {
   /// 延迟 1.5s：等 splash 收起、根控制器完成首次布局，否则压栈会被随后的
   /// selectTab/popToRoot 顶掉。参数值就是深链 host+path（不含 scheme），
   /// 与 `tiebalite://<host>/<path>` 同构。
+  #if DEBUG
   private func applyLaunchRouteIfNeeded() {
+    let env = ProcessInfo.processInfo.environment
+    guard env["TIEBA_UI_TEST"] == "1" else { return }
+    if env["TIEBA_UI_TEST_UNLOCK_HIDDEN"] == "1" { TiebaHiddenFeature.unlock() }
+    TiebaUIAutopilot.startIfNeeded()
     let args = ProcessInfo.processInfo.arguments
     // -TiebaRoutePath：直接按内部路由表解析并压栈（深链语法没覆盖的页面，如
     // settings/habit，仅供无头验证用）。优先级高于 -TiebaRoute。
@@ -250,7 +259,9 @@ public final class TiebaAppBootstrap {
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { _ in
-      TiebaNuke.clearCaches()
+      // 内存告警只清 Nuke 内存层（已解码位图 + GIF 探测字典），不动 400MB 磁盘原图
+      // 缓存；手动「清理缓存」仍走 clearCaches()。见 TiebaNuke.clearMemoryCache 说明。
+      TiebaNuke.clearMemoryCache()
       TiebaFeedRowTextCanvas.invalidateCache()
       // 页缓存 L1（内存里的 JSON 响应）与字体度量缓存同样在告警时回收：
       // 前者整表 64 项、后者大字号行高表，都是纯可重建数据。
@@ -262,6 +273,7 @@ public final class TiebaAppBootstrap {
       TiebaBlockStore.clearMemoryCache()
       TiebaSymbols.clearMemoryCache()
       TiebaSkeletonBoneView.clearMemoryCache()
+      TiebaFormCellCaches.clearCaches()
       // GIF 帧缓存也要放：一屏十几张动图时，帧位图（查看器单帧 603KB × 8 帧窗）是那一刻
       // 最大的一块可回收内存。在屏的播放器只清帧（下一拍按需在后台重解，观感是"跳一帧"），
       // 离屏的直接整份回收（连 CGImageSource 里那 MB 级压缩字节一起还掉）——
@@ -272,33 +284,69 @@ public final class TiebaAppBootstrap {
     }
   }
 
+  /// 旧 MMKV 后台导入完成后（升级安装首次启动）：启动早期读到的可能还是默认
+  /// 偏好，重新应用主题/触觉/底栏收纳，并补一次 tab 顺序迁移（UserDefaults 缺省时）。
+  private func observeLegacyImportFinish() {
+    _ = NotificationCenter.default.addObserver(
+      forName: TiebaKvStore.legacyImportDidFinishNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor in
+        guard let self else { return }
+        self.applyTheme()
+        TiebaChrome.setHapticChromeHapticsEnabled(
+          TiebaPreferences.bool("hapticFeedback", default: true)
+        )
+        TiebaNavigator.shared.setTabBarMinimizeEnabled(
+          TiebaPreferences.bool("tabBarMinimizeEnabled", default: true)
+        )
+        await TiebaNavigator.shared.migrateLegacyTabOrderIfNeeded()
+      }
+    }
+  }
+
   // MARK: - 延迟启动项（首帧后、协作线程池）
 
   /// nonisolated static：@MainActor 类的实例方法默认继承主 actor，这些
   /// Keychain/JSON/磁盘工作不能占主线程；主 actor 只接收末尾的挂载点。
+  /// 独立分支并行执行，尤其不能把前台通知器/更新检查串行排在通知权限弹窗后。
   private nonisolated static func runDeferredWork() async {
-    // 预热主 API 域名的 DNS + TCP + TLS 1.3 + HTTP/2 连接池，缩短首次点进贴吧/帖子的首字节耗时。
-    TiebaHttpClient.shared.prewarmConnections()
-    // [P1 冷启 I/O] 图片缓存上限挪到这里：缩容档会同步 sweep 整个磁盘缓存目录，
-    // 放在首帧主线程上就是一次可感知的启动卡顿（B 队容器线程上进行，主线程零成本）。
-    applyCacheLimits()
-    // 旧 TiebaImageIO 磁盘目录一次性清扫（可能上百 MB，放后台不卡首帧）。
-    Task.detached(priority: .utility) {
-      TiebaNuke.removeLegacyImageCacheDirectory()
+    await withTaskGroup(of: Void.self) { group in
+      // 预热主 API 域名的 DNS + TCP + TLS 1.3 + HTTP/2 连接池，缩短首次点进贴吧/帖子的首字节耗时。
+      group.addTask(priority: .utility) {
+        TiebaHttpClient.shared.prewarmConnections()
+      }
+      // [P1 冷启 I/O] 图片缓存上限、旧 TiebaImageIO 清扫、定期自动清缓存：
+      // 全在后台；清缓存只走组件 API，不再整目录删 Caches。
+      group.addTask(priority: .utility) {
+        applyCacheLimits()
+        TiebaNuke.removeLegacyImageCacheDirectory()
+        maybeAutoCleanCache()
+        TiebaPhotoLibrary.sweepStaleTemporaryFiles(olderThan: 0)
+      }
+      // 吧头像磁盘缓存在后台读进内存：否则首个用到它的 cell 会在主线程解析整张表。
+      group.addTask(priority: .utility) {
+        TiebaForumAvatarCache.shared.warmUp()
+      }
+      // 僵尸会话清理（Keychain 读 + 可能整份删除）+ 自动签到重排，独立于通知授权。
+      group.addTask(priority: .utility) {
+        TiebaSession.purgeOrphanedSession()
+        scheduleAutoSign()
+      }
+      group.addTask(priority: .utility) {
+        await recoverLiveActivities()
+      }
+      // 通知权限可能弹窗等待用户：单独一条分支，不阻塞下面两个主 actor 挂载点。
+      group.addTask(priority: .utility) {
+        await setupNotifications()
+      }
+      // 主 actor 只接收必须挂 UI/主 actor 单例的挂载点；与权限弹窗并行启动。
+      group.addTask {
+        await MainActor.run {
+          TiebaForegroundNotifier.shared.start()
+          TiebaAppBootstrap.shared.maybeAutoCheckUpdate()
+        }
+      }
     }
-    // 吧头像磁盘缓存在后台读进内存：否则首个用到它的 cell 会在主线程解析整张表。
-    TiebaForumAvatarCache.shared.warmUp()
-    // 僵尸会话清理（Keychain 读 + 可能整份删除）：首帧前不做。
-    TiebaSession.purgeOrphanedSession()
-    maybeAutoCleanCache()
-    scheduleAutoSign()
-    await recoverLiveActivities()
-    await setupNotifications()
-    // 主 actor 只接收必须挂 UI/主 actor 单例的挂载点。
-    await MainActor.run {
-      TiebaForegroundNotifier.shared.start()
-    }
-    await MainActor.run { TiebaAppBootstrap.shared.maybeAutoCheckUpdate() }
   }
 
   /// 缓存定期自动清理（设置可选 1/3/7/15/30 天，0 = 关闭）。
@@ -313,19 +361,19 @@ public final class TiebaAppBootstrap {
     try? TiebaKvStore.shared.set(key: key, value: String(Int(now)))
   }
 
-  /// 只清图片类缓存（自动清理用，不动用户数据）。
+  /// 只清缓存类数据（自动清理用，不动用户数据）。
+  /// 只走各组件自己的清理入口：**绝不能**整目录删除 Caches —— page_cache.db
+  /// 及其 -wal/-shm 与 Nuke DataCache 目录在进程内仍有打开句柄，整删会造成
+  /// 句柄失效/数据损坏。旧目录只删已知无主的 legacy 目录。
   private nonisolated static func clearImageCaches() {
-    // 删整个 Caches 目录（Nuke DataCache 与 URLCache 都在其下；Nuke 内存层
-    // 只删目录清不到，必须再走 clearCaches）。
-    if let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
-      let contents = try? FileManager.default.contentsOfDirectory(
-        at: cacheDirectory, includingPropertiesForKeys: nil
-      )
-    {
-      for url in contents { try? FileManager.default.removeItem(at: url) }
-    }
+    // Nuke 内存 + DataCache 磁盘层（组件 API 会按目录句柄安全清理）。
     TiebaNuke.clearCaches()
+    // 页面缓存 L1 + L2（SQLite 串行队列异步 DELETE，不动库文件）。
+    TiebaPageCache.shared.clearDiskCache()
+    // URLSession 磁盘缓存。
     URLCache.shared.removeAllCachedResponses()
+    // 旧 TiebaImageIO 遗留目录（迁移后无主，组件 API 清不到它）。
+    TiebaNuke.removeLegacyImageCacheDirectory()
   }
 
   /// 冷启动重排自动签到（旧实现的自动签到排期）：BGTask 请求不保证跨启动
@@ -364,8 +412,10 @@ public final class TiebaAppBootstrap {
   /// 通知权限 + 原生后台同步注册（旧实现的通知注册）。
   private nonisolated static func setupNotifications() async {
     // 无头 UI 冒烟/截图环境：系统权限弹窗会独占模拟器窗口，导致 autopilot 无法截图。
-    // 只由显式 launch env 触发，生产构建与正常调试路径完全不变。
+    // 只由显式 launch env 触发，且只在 DEBUG 编译；生产构建与正常调试路径完全不变。
+    #if DEBUG
     if ProcessInfo.processInfo.environment["TIEBA_UI_TEST"] == "1" { return }
+    #endif
     let center = TiebaNotificationCenter.shared
     var status = await center.permissionStatus()
     if status == .notDetermined { status = await center.requestPermission() }
@@ -383,12 +433,12 @@ public final class TiebaAppBootstrap {
     }
   }
 
-  /// 自动检测更新（设置开关，默认开）：同会话一次，静默失败。
+  /// 自动检测更新（设置开关，默认开）：同会话一次，24h 持久化节流；静默失败。
   /// 结果落在 TiebaUpdateService，「关于」页读同一份状态（与旧实现同义）。
   private func maybeAutoCheckUpdate() {
     guard !autoUpdateChecked else { return }
     autoUpdateChecked = true
     guard TiebaPreferences.bool("autoCheckUpdate", default: true) else { return }
-    Task { await TiebaUpdateService.shared.check() }
+    Task { await TiebaUpdateService.shared.autoCheckIfNeeded() }
   }
 }

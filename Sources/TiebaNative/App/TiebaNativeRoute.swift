@@ -46,6 +46,13 @@ public protocol TiebaNativeScreen: UIViewController {
   /// 导航壳会对在场的每个宿主（含其子 VC 树）回调一次；需要重着色自绘内容的屏在这里
   /// 重取主题重刷（一般就是调自己的 applyPalette）。
   func screenThemeDidChange()
+  /// 双击顶栏 / 状态栏回顶时由页面自定义归位（如 JXPaging 需要同时重置主表与当前子列表）。
+  /// 返回 true 表示已处理；默认 false 由导航壳回退到主滚动视图。
+  @discardableResult
+  func screenScrollToTop(animated: Bool) -> Bool
+  /// 页面自定义交给系统跟踪的主滚动视图（如 JXPaging 选择当前子列表以支持底栏收纳/边缘效果）。
+  /// nil 表示由壳按视图树自动挑选。
+  func screenPrimaryScrollView() -> UIScrollView?
 }
 
 public extension TiebaNativeScreen {
@@ -59,6 +66,8 @@ public extension TiebaNativeScreen {
   var screenHidesSearchBarWhenScrolling: Bool { true }
   var screenPrefersNavigationBarHidden: Bool { false }
   func screenThemeDidChange() {}
+  func screenScrollToTop(animated: Bool) -> Bool { false }
+  func screenPrimaryScrollView() -> UIScrollView? { nil }
 }
 
 /// 类型化路由 → 原生页面。路由表（TiebaRoute.name）里登记过的每一条都在这里落地，
