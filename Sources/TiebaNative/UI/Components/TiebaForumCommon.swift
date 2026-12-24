@@ -72,7 +72,13 @@ final class TiebaForumAvatarView: UIView {
     }
     loadedURL = url
     initialLabel.isHidden = false
-    guard !url.isEmpty, let target = URL(string: url) else {
+    let target: URL?
+    if url.hasPrefix("file://") || url.hasPrefix("ph://") {
+      target = URL(string: url)
+    } else {
+      target = TiebaRowDict.sanitizedURL(url)
+    }
+    guard let target else {
       cancelRequest(for: imageView)
       imageView.image = nil
       return
