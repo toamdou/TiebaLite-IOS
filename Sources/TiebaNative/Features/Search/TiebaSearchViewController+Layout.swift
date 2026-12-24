@@ -103,7 +103,7 @@ extension TiebaSearchViewController {
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
     inlineLoadingIndicator.color = TiebaChromeTheme.current.tint
-    refreshSuggestionDisplay()
+    refreshSuggestionDisplay(force: true)
     if hasSearched, !list.isHidden {
       // 主题只换色：同页键重推（fresh: false）保留滚动位与页缓存。
       publish(fresh: false)

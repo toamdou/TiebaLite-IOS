@@ -76,12 +76,13 @@ extension TiebaSearchViewController {
     return out
   }
 
-  func refreshSuggestionDisplay() {
+  func refreshSuggestionDisplay(force: Bool = false) {
     suggestions = currentSuggestions()
     historyView.configure(
       suggestions: suggestions,
       history: history,
       expanded: historyViewExpanded,
+      force: force,
       emptyText: "暂无搜索历史"
     )
   }
