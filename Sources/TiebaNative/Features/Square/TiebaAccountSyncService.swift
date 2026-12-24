@@ -18,6 +18,16 @@ struct TiebaLocalDislikeForum: Codable, Equatable {
   var forumName: String
 }
 
+enum TiebaAccountSyncError: LocalizedError {
+  case accountChanged
+
+  var errorDescription: String? {
+    switch self {
+    case .accountChanged: return "账号已切换，同步已取消"
+    }
+  }
+}
+
 @MainActor
 enum TiebaAccountSyncService {
   enum Kind {
@@ -97,10 +107,16 @@ enum TiebaAccountSyncService {
         out.append(TiebaLocalDislikeForum(forumId: forumId, forumName: forumId))
       }
     }
-    return out.sorted { $0.forumId < $1.forumId }
+    return Array(out.sorted { $0.forumId < $1.forumId }.prefix(maxItems))
   }
 
   static func localDislikeCount() -> Int { min(localDislikeForums().count, maxItems) }
+
+  private static func ensureAccountUnchanged(_ accountUid: String) throws {
+    guard TiebaBackgroundSnapshot.shared.uid == accountUid else {
+      throw TiebaAccountSyncError.accountChanged
+    }
+  }
 
   /// 清除全部数据后调用：丢弃进程内镜像并等待在途写完成，避免旧数据回写。
   static func resetLocalCache() {
@@ -147,6 +163,7 @@ enum TiebaAccountSyncService {
     let accountUid = TiebaBackgroundSnapshot.shared.uid
     let localUsers = TiebaBlockStore.users().prefix(maxItems)
     let remote = try await TiebaAccountSyncAPI.blacklist()
+    try ensureAccountUnchanged(accountUid)
     var remoteUids = Set(remote.map(\.uid))
     var pushed = 0
     var failed = 0
@@ -154,20 +171,22 @@ enum TiebaAccountSyncService {
       let uid = user.uid.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !uid.isEmpty, uid.allSatisfy(\.isNumber) else { continue }
       if remoteUids.contains(uid) { continue }
+      try ensureAccountUnchanged(accountUid)
       do {
         try await TiebaAccountSyncAPI.addBlacklist(uid: uid)
         remoteUids.insert(uid)
         pushed += 1
       } catch {
+        // 请求在途切号：不能把旧账号的条目继续推到新账号名下。
+        try ensureAccountUnchanged(accountUid)
         failed += 1
       }
     }
+    try ensureAccountUnchanged(accountUid)
     let syncedAt = Date()
-    if TiebaBackgroundSnapshot.shared.uid == accountUid {
-      _ = TiebaPreferences.set(
-        Kind.blacklist.lastSyncKey(uid: accountUid), number: syncedAt.timeIntervalSince1970
-      )
-    }
+    _ = TiebaPreferences.set(
+      Kind.blacklist.lastSyncKey(uid: accountUid), number: syncedAt.timeIntervalSince1970
+    )
     return Summary(
       kind: .blacklist, pushed: pushed, fetched: 0,
       total: localBlacklistCount(), syncedAt: syncedAt, failed: failed
@@ -183,41 +202,46 @@ enum TiebaAccountSyncService {
     var remote: [TiebaSocialAPI.DislikeForum] = []
     var page = 1
     while page <= 5 {
+      try ensureAccountUnchanged(accountUid)
       let result = try await TiebaAccountSyncAPI.dislikeForums(page: page, count: 100)
+      try ensureAccountUnchanged(accountUid)
       remote.append(contentsOf: result.items)
       guard result.hasMore, !result.items.isEmpty else { break }
       page += 1
     }
+    try ensureAccountUnchanged(accountUid)
     var remoteFids = Set(remote.map(\.fid))
     // 云端 → 本地（只新增）
     var fetched = 0
     for forum in remote where !localIds.contains(forum.fid) {
       guard !forum.fid.isEmpty else { continue }
-      saveLocalDislikeForum(
+      if saveLocalDislikeForum(
         TiebaLocalDislikeForum(forumId: forum.fid, forumName: forum.fname)
-      )
+      ) {
+        fetched += 1
+      }
       localIds.insert(forum.fid)
-      fetched += 1
     }
     // 本地 → 云端（只新增）
     var pushed = 0
     var failed = 0
     for forum in local where !remoteFids.contains(forum.forumId) {
       guard let forumId = Int64(forum.forumId), forumId > 0 else { continue }
+      try ensureAccountUnchanged(accountUid)
       do {
         try await TiebaAccountSyncAPI.dislikeForum(forumId: forumId)
         remoteFids.insert(forum.forumId)
         pushed += 1
       } catch {
+        try ensureAccountUnchanged(accountUid)
         failed += 1
       }
     }
+    try ensureAccountUnchanged(accountUid)
     let syncedAt = Date()
-    if TiebaBackgroundSnapshot.shared.uid == accountUid {
-      _ = TiebaPreferences.set(
-        Kind.dislikeForums.lastSyncKey(uid: accountUid), number: syncedAt.timeIntervalSince1970
-      )
-    }
+    _ = TiebaPreferences.set(
+      Kind.dislikeForums.lastSyncKey(uid: accountUid), number: syncedAt.timeIntervalSince1970
+    )
     return Summary(
       kind: .dislikeForums, pushed: pushed, fetched: fetched,
       total: localDislikeCount(), syncedAt: syncedAt, failed: failed
@@ -243,25 +267,27 @@ enum TiebaAccountSyncService {
 
   // MARK: - 本地写
 
-  private static func saveLocalDislikeForum(_ forum: TiebaLocalDislikeForum) {
-    guard !forum.forumId.isEmpty else { return }
+  @discardableResult
+  private static func saveLocalDislikeForum(_ forum: TiebaLocalDislikeForum) -> Bool {
+    guard !forum.forumId.isEmpty else { return false }
     var existing = localDislikeForums()
     if let index = existing.firstIndex(where: { $0.forumId == forum.forumId }) {
-      guard existing[index] != forum else { return }
+      guard existing[index] != forum else { return true }
       existing[index] = forum
     } else {
-      guard existing.count < maxItems else { return }
+      guard existing.count < maxItems else { return false }
       existing.append(forum)
       existing.sort { $0.forumId < $1.forumId }
     }
-    dislikeCache = existing
     guard let data = try? JSONEncoder().encode(forum),
-          let text = String(data: data, encoding: .utf8) else { return }
+          let text = String(data: data, encoding: .utf8) else { return false }
+    dislikeCache = existing
     let key = dislikeKeyPrefix + forum.forumId
     let store = TiebaKvStore.shared
     // 串行队列直接入队（按调用顺序落库，不占协作线程、不持有无界 Task 列表）。
     dislikeWriteQueue.async {
       _ = try? store.set(key: key, value: text)
     }
+    return true
   }
 }
