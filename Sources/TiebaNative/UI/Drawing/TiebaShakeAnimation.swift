@@ -29,6 +29,9 @@ extension CALayer {
     ///   - count: 抖动次数（正负交替）
     ///   - decay: 是否逐次衰减（1/i），报错抖动一般不开，拖拽提示一般开着
     func addShakeAnimation(amplitude: CGFloat = 3.0, duration: Double = 0.3, count: Int = 4, decay: Bool = false) {
+        // Reduce Motion：左右晃动属于位移类动效，按全仓无障碍契约整段不播，
+        // 错误提示本身（标题/文案/触觉）照常传达。
+        guard TiebaReduceMotion.allowsDecorations else { return }
         let k = Float(TiebaDrawingMetrics.animationDurationFactor())
         var speed: Float = 1.0
         if k != 0 && k != 1 {
