@@ -26,9 +26,11 @@ enum TiebaHiddenFeature {
   }
 
   /// 写入旧版 userpost 开关；返回是否成功（调用方可据此让开关回弹）。
+  /// 同值写幂等：快速连点/状态回放不重复落盘与广播（避免在屏页面无谓重载/重拉）。
   @discardableResult
   static func setLegacyUserPostEnabled(_ enabled: Bool) -> Bool {
-    TiebaPreferences.set(legacyUserPostPreferenceKey, bool: enabled)
+    if legacyUserPostEnabled == enabled { return true }
+    return TiebaPreferences.set(legacyUserPostPreferenceKey, bool: enabled)
   }
 
   /// 是否启用旧版 userpost 客户端版本（`_client_version = "8.0.0"`），默认关闭。

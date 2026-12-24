@@ -29,7 +29,7 @@ private let isIpad: Bool = {
     uname(&systemInfo)
     let modelCode = withUnsafePointer(to: &systemInfo.machine) {
         $0.withMemoryRebound(to: CChar.self, capacity: 1) {
-            ptr in String.init(validatingUTF8: ptr)
+            ptr in String.init(validatingCString: ptr)
         }
     }
     
