@@ -898,10 +898,35 @@ enum TiebaThreadAPI {
     return post
   }
 
+  /// 楼中楼回复前缀的损坏昵称兜底：服务端实测把「回复 <被回复者> : 正文」拆成
+  /// 多个 PbContent，被回复者昵称单独落成一段只含 U+FFFD 的 text（例如
+  /// `" 回复 "` + `"\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"` + `" :我怎么 了"`）。
+  /// 逐段清洗会把昵称整段抹掉，只剩「回复 :」；这里按前缀上下文补回「吧友」。
+  nonisolated(unsafe) private static let damagedReplyPrefixRegex = try! NSRegularExpression(
+    pattern: "(回复\\s*)\u{FFFD}+"
+  )
+
+  private static func cleaningReplyDamage(_ raw: String) -> String {
+    guard raw.contains("\u{FFFD}") else { return raw }
+    let range = NSRange(raw.startIndex..., in: raw)
+    let replaced = damagedReplyPrefixRegex.stringByReplacingMatches(
+      in: raw, range: range, withTemplate: "$1吧友")
+    return replaced.replacingOccurrences(of: "\u{FFFD}", with: "")
+  }
+
+  private static func residualAfterRemovingDamaged(_ raw: String) -> String {
+    raw.replacingOccurrences(of: "\u{FFFD}", with: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
   private static func content(_ raw: [Tieba_PbContent]) -> [TiebaThreadContentSegment] {
-    raw.compactMap { element in
+    var segments: [TiebaThreadContentSegment] = []
+    segments.reserveCapacity(raw.count)
+    var expectingReplyTarget = false
+    for element in raw {
       switch element.type {
       case 3, 20:
+        expectingReplyTarget = false
         var image = TiebaThreadImage()
         var width = Double(element.width)
         var height = Double(element.height)
@@ -923,53 +948,86 @@ enum TiebaThreadAPI {
         image.originSrc = firstNonEmpty(element.originSrc, element.bigSrc, element.bigCdnSrc, element.src)
         image.isLongPic = element.isLongPic != 0
         image.showOriginalBtn = element.showOriginalBtn != 0
-        return .image(image)
+        segments.append(.image(image))
 
       case 2:
+        expectingReplyTarget = false
         let name = element.c
         if !name.isEmpty, let number = TiebaViewModelMapper.emoticonNumber(named: name) {
-          return .emoticon(name: name, src: TiebaViewModelMapper.buildEmoticonSrc(number))
+          segments.append(.emoticon(name: name, src: TiebaViewModelMapper.buildEmoticonSrc(number)))
+          continue
         }
         let text = element.text
         if let number = TiebaViewModelMapper.imageEmoticonNumber(text) {
-          return .emoticon(name: text, src: TiebaViewModelMapper.buildEmoticonSrc(number))
+          segments.append(.emoticon(name: text, src: TiebaViewModelMapper.buildEmoticonSrc(number)))
+          continue
         }
         if text.hasPrefix("(#"), text.hasSuffix(")"), text.count > 3 {
           let stripped = String(text.dropFirst(2).dropLast(1))
           if !stripped.isEmpty, let number = TiebaViewModelMapper.emoticonNumber(named: stripped) {
-            return .emoticon(name: stripped, src: TiebaViewModelMapper.buildEmoticonSrc(number))
+            segments.append(.emoticon(name: stripped, src: TiebaViewModelMapper.buildEmoticonSrc(number)))
+            continue
           }
         }
         if let number = TiebaViewModelMapper.emoticonNumber(named: text) {
-          return .emoticon(name: text, src: TiebaViewModelMapper.buildEmoticonSrc(number))
+          segments.append(.emoticon(name: text, src: TiebaViewModelMapper.buildEmoticonSrc(number)))
+          continue
         }
-        return .emoji(name.isEmpty ? text : name)
+        segments.append(.emoji(name.isEmpty ? text : name))
 
       case 1:
-        return .link(text: element.text.isEmpty ? element.link : element.text, url: element.link.isEmpty ? element.text : element.link)
+        expectingReplyTarget = false
+        segments.append(.link(
+          text: element.text.isEmpty ? element.link : element.text,
+          url: element.link.isEmpty ? element.text : element.link
+        ))
 
       case 5:
-        return .video(TiebaThreadVideo(
+        expectingReplyTarget = false
+        segments.append(.video(TiebaThreadVideo(
           src: firstNonEmpty(element.link, element.src),
           poster: firstNonEmpty(element.cdnSrc, element.src),
           width: element.width == 0 ? 280 : Double(element.width),
           height: element.height == 0 ? 158 : Double(element.height)
-        ))
+        )))
 
       case 9:
+        expectingReplyTarget = false
         let md5 = element.voiceMd5
         let src = md5.isEmpty
           ? element.src
           : "https://tiebac.baidu.com/c/p/voice?voice_md5=\(md5)&play_from=pb_voice_play"
-        return .audio(src: src, duration: Double(element.duringTime))
+        segments.append(.audio(src: src, duration: Double(element.duringTime)))
 
       case 4:
-        return .at(uid: String(element.uid), text: element.text)
+        let rawText = element.text
+        let cleaned = cleaningReplyDamage(rawText)
+        var target = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rawText.contains("\u{FFFD}"),
+          residualAfterRemovingDamaged(rawText).isEmpty || residualAfterRemovingDamaged(rawText) == "@"
+        {
+          target = "吧友"
+        } else if expectingReplyTarget, target.isEmpty {
+          target = "吧友"
+        }
+        expectingReplyTarget = false
+        segments.append(.at(uid: String(element.uid), text: target.isEmpty ? "吧友" : target))
 
       default:
-        return .text(element.text)
+        let rawText = element.text
+        if expectingReplyTarget, rawText.contains("\u{FFFD}") {
+          let residual = residualAfterRemovingDamaged(rawText)
+          segments.append(.text(residual.isEmpty ? "吧友" : residual))
+          expectingReplyTarget = false
+          continue
+        }
+        let cleaned = cleaningReplyDamage(rawText)
+        segments.append(.text(cleaned))
+        let trimmed = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        expectingReplyTarget = trimmed == "回复"
       }
     }
+    return segments
   }
 
   private static func firstNonEmpty(_ values: String...) -> String {
