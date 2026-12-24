@@ -293,29 +293,40 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     statusLabel.isHidden = true
     contentStack.addArrangedSubview(statusLabel)
 
+    let contentCanvas = UIView()
+    contentCanvas.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(scrollView)
     view.addSubview(stateView)
-    scrollView.addSubview(contentStack)
+    scrollView.addSubview(contentCanvas)
+    contentCanvas.addSubview(contentStack)
+    let contentFill = contentStack.widthAnchor.constraint(
+      equalTo: contentCanvas.widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
+    contentFill.priority = UILayoutPriority(750)
     NSLayoutConstraint.activate([
       scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       scrollView.topAnchor.constraint(equalTo: view.topAnchor),
       scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      contentCanvas.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+      contentCanvas.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+      contentCanvas.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+      contentCanvas.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+      contentCanvas.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+      // iPad 可读宽度：内容列最宽 700 - 2×16 居中（窄屏保持左右 16）。
+      contentStack.centerXAnchor.constraint(equalTo: contentCanvas.centerXAnchor),
       contentStack.leadingAnchor.constraint(
-        equalTo: scrollView.contentLayoutGuide.leadingAnchor,
+        greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor,
         constant: TiebaDesignSystem.Space.m),
       contentStack.trailingAnchor.constraint(
-        equalTo: scrollView.contentLayoutGuide.trailingAnchor,
+        lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor,
         constant: -TiebaDesignSystem.Space.m),
-      contentStack.topAnchor.constraint(
-        equalTo: scrollView.contentLayoutGuide.topAnchor,
-        constant: TiebaDesignSystem.Space.m),
-      contentStack.bottomAnchor.constraint(
-        equalTo: scrollView.contentLayoutGuide.bottomAnchor,
-        constant: -TiebaDesignSystem.Space.l),
       contentStack.widthAnchor.constraint(
-        equalTo: scrollView.frameLayoutGuide.widthAnchor,
-        constant: -TiebaDesignSystem.Space.m * 2),
+        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
+      contentFill,
+      contentStack.topAnchor.constraint(
+        equalTo: contentCanvas.topAnchor, constant: TiebaDesignSystem.Space.m),
+      contentStack.bottomAnchor.constraint(
+        equalTo: contentCanvas.bottomAnchor, constant: -TiebaDesignSystem.Space.l),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),

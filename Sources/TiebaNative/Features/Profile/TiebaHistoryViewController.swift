@@ -227,9 +227,17 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     topBar.addSubview(row)
     let rowHeight = row.heightAnchor.constraint(equalToConstant: 44)
     topBarRowHeight = rowHeight
+    // iPad 可读宽度：顶栏分段/清除按钮与 700pt 居中列表列对齐（窄屏保持左右 16）。
+    let rowFill = row.widthAnchor.constraint(equalTo: topBar.widthAnchor, constant: -32)
+    rowFill.priority = UILayoutPriority(750)
     NSLayoutConstraint.activate([
-      row.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 16),
-      row.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
+      row.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
+      row.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - 32),
+      row.leadingAnchor.constraint(
+        greaterThanOrEqualTo: topBar.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      row.trailingAnchor.constraint(
+        lessThanOrEqualTo: topBar.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+      rowFill,
       // 顶栏总高 44 起：分段/清除按钮垂直居中（与旧 6 + 32 + 6 视觉一致），
       // 同时给 clearButton 留出 44pt 高的命中行（按钮本体视觉尺寸不变）。
       row.topAnchor.constraint(equalTo: topBar.topAnchor),
