@@ -440,14 +440,19 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         case .blacklist: summary = try await TiebaAccountSyncService.syncBlacklist()
         case .dislikeForums: summary = try await TiebaAccountSyncService.syncDislikeForums()
         }
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: Self.successText(summary), style: .success)
+        let hadFailures = summary.failed > 0
+        TiebaSceneHaptics.fire(hadFailures ? "action-warning" : "action-success")
+        TiebaStatusPill.shared.show(
+          message: Self.successText(summary), style: hadFailures ? .error : .success)
         guard let self else { return }
         self.syncingRowIDs.remove(rowID)
         self.reload()
       } catch {
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "\(kind.title)同步失败，本地数据未受影响", style: .error)
+        TiebaStatusPill.shared.show(
+          message: "\(kind.title)同步失败，本地数据未受影响：\(TiebaErrorCopy.message(for: error))",
+          style: .error
+        )
         guard let self else { return }
         self.syncingRowIDs.remove(rowID)
         self.reload()
