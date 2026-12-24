@@ -123,23 +123,26 @@ enum TiebaMessageAPI {
   static func markSeen(counts: TiebaNotificationCounts) {
     let uid = TiebaBackgroundSnapshot.shared.uid
     guard !uid.isEmpty else { return }
-    let payload: [String: Any] = [
-      "reply": counts.reply,
-      "at": counts.at,
-      "agree": counts.agree,
-      "total": counts.total,
-    ]
-    if let data = try? JSONSerialization.data(withJSONObject: payload),
-      let text = String(data: data, encoding: .utf8)
-    {
-      // 写事务挪后台（与 feed 快照同口径）：调用线程是主线程，这里只有 KV 写。
-      let key = "tiebalite_last_notif_counts_\(uid)"
-      Task.detached(priority: .utility) {
-        do {
-          try TiebaKvStore.shared.set(key: key, value: text)
-        } catch {
-          messageLog.error("notification baseline write failed: \(error.localizedDescription, privacy: .public)")
-        }
+    // JSON 序列化与 KV 写一起挪后台（调用线程是主线程，不再在这里编码基线）。
+    let key = "tiebalite_last_notif_counts_\(uid)"
+    let reply = counts.reply
+    let at = counts.at
+    let agree = counts.agree
+    let total = counts.total
+    Task.detached(priority: .utility) {
+      let payload: [String: Any] = [
+        "reply": reply,
+        "at": at,
+        "agree": agree,
+        "total": total,
+      ]
+      guard let data = try? JSONSerialization.data(withJSONObject: payload),
+        let text = String(data: data, encoding: .utf8)
+      else { return }
+      do {
+        try TiebaKvStore.shared.set(key: key, value: text)
+      } catch {
+        messageLog.error("notification baseline write failed: \(error.localizedDescription, privacy: .public)")
       }
     }
     // 后台轮询的基线也要同写（与前台共用同一份计数快照），否则后台

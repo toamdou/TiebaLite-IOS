@@ -902,7 +902,7 @@ enum TiebaThreadAPI {
   /// 多个 PbContent，被回复者昵称单独落成一段只含 U+FFFD 的 text（例如
   /// `" 回复 "` + `"\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}"` + `" :我怎么 了"`）。
   /// 逐段清洗会把昵称整段抹掉，只剩「回复 :」；这里按前缀上下文补回「吧友」。
-  nonisolated(unsafe) private static let damagedReplyPrefixRegex = try! NSRegularExpression(
+  private static let damagedReplyPrefixRegex = try! NSRegularExpression(
     pattern: "(回复\\s*)\u{FFFD}+"
   )
 

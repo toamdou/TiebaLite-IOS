@@ -689,7 +689,7 @@ enum TiebaForumAPI {
   /// TiebaSocialAPI 的签名 JSON 通道复用同一份身份参数。
   /// 复用静态 formatter：commonRequest 每请求都调，新建 DateFormatter 的
   /// locale/calendar 解析是热路径上的纯浪费。
-  nonisolated(unsafe) private static let eventDayFormatter: DateFormatter = TiebaDateFormats.fixed("yyyyMdd")
+  private static let eventDayFormatter: DateFormatter = TiebaDateFormats.fixed("yyyyMdd")
 
   static func eventDay() -> String {
     eventDayFormatter.string(from: Date())
