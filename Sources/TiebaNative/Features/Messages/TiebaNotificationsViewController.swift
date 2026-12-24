@@ -32,6 +32,13 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 先发后到的旧响应会把较新的 markSeen 基线**覆盖回去**（消息 API 自己注释过这个后果），
   /// 表现为已读增量又被提醒一次、角标回跳（R15-3）。存储属性必须留在类体（extension 不能存）。
   var countsInFlight = false
+  /// 计数补拉合并：在途期间再次触发只记一笔，在途收尾后补拉一次。
+  var countsPending = false
+  var countsTask: Task<Void, Never>?
+
+  isolated deinit {
+    countsTask?.cancel()
+  }
 
   /// 结构转场占用位：同时只允许一个「会换页」的转场在跑。
   /// 移植自上游 MinimizedContainer.swift:603-657（canStartMutatingTransition /
@@ -52,16 +59,16 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 右栏：私信入口（F-G 只读查看；缺 WS 传输层时页内给边界态，不提供发送）。
   var screenRightBarItems: [UIBarButtonItem]? {
     guard TiebaUserAPI.isLoggedIn else { return nil }
-    return [
-      UIBarButtonItem(
-        image: UIImage(systemName: "envelope"),
-        primaryAction: UIAction { [weak self] _ in
-          guard let self else { return }
-          TiebaSceneHaptics.fire("press")
-          TiebaPrivateMessageViewController.open(from: self)
-        }
-      )
-    ]
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "envelope"),
+      primaryAction: UIAction { [weak self] _ in
+        guard let self else { return }
+        TiebaSceneHaptics.fire("press")
+        TiebaPrivateMessageViewController.open(from: self)
+      }
+    )
+    item.accessibilityLabel = "私信"
+    return [item]
   }
 
   override func viewDidLoad() {
@@ -138,14 +145,22 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     guard current.resolvedTrackedScrollView() != nil else { return }
     DispatchQueue.main.async { [weak self] in
       guard let self, let scroll = self.current?.resolvedTrackedScrollView() else { return }
+      // scrollsToTop 唯一名额由导航壳统一收敛（TiebaNavBarChrome.normalizeScrollsToTop），
+      // 这里只把当前列表交给系统跟踪，不再直接改写 scrollsToTop 与壳打架。
       self.setContentScrollView(scroll, for: .top)
       self.setContentScrollView(scroll, for: .bottom)
-      scroll.scrollsToTop = true
-      // pager 的内部横向滚动视图只在 setViewControllers 换人时变，不逐趟扫。
-      if let pagerScroll = self.resolvedPagerScrollView() {
-        pagerScroll.scrollsToTop = false
-      }
     }
+  }
+
+  /// 状态栏点按/双击顶栏回顶：当前页若自带回顶语义则委托，否则滚当前列表回顶。
+  @discardableResult
+  func screenScrollToTop(animated: Bool) -> Bool {
+    if let screen = current as? TiebaNativeScreen, screen.screenScrollToTop(animated: animated) {
+      return true
+    }
+    guard let scroll = current?.resolvedTrackedScrollView() else { return false }
+    scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: animated)
+    return true
   }
 
   /// pager 内部横向滚动视图的解析缓存（见 viewDidLayoutSubviews 注释）。
@@ -161,7 +176,9 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
-    current?.screenThemeDidChange()
+    for page in pages {
+      page.screenThemeDidChange()
+    }
   }
 
   /// 底栏重复点击：当前列表回顶 + 刷新，并刷新未读计数。

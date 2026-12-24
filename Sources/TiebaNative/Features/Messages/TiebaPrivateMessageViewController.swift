@@ -21,6 +21,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   private var groups: [TiebaMessageExtraAPI.PrivateMessageGroup] = []
   private var messages: [TiebaMessageExtraAPI.PrivateMessage] = []
   private var isLoading = false
+  private var loadTask: Task<Void, Never>?
 
   init(groupIds: [Int64] = [], peerUid: Int64 = 0, peerTitle: String = "私信") {
     self.groupIds = groupIds
@@ -31,6 +32,10 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  isolated deinit {
+    loadTask?.cancel()
+  }
 
   var screenTitle: String? { "私信 · 只读" }
 
@@ -64,6 +69,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     table.register(UITableViewCell.self, forCellReuseIdentifier: "msg")
     table.tableFooterView = makeFooter()
     stateView.isHidden = true
+    stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.load() }
     for subview in [table, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
@@ -121,6 +127,20 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     dismiss(animated: true)
   }
 
+  func screenThemeDidChange() {
+    let background = TiebaListAppearance.pageBackground
+    view.backgroundColor = background
+    table.backgroundColor = background
+    stateView.isDark = TiebaChromeTheme.current.dark
+  }
+
+  @discardableResult
+  func screenScrollToTop(animated: Bool) -> Bool {
+    guard !table.isHidden else { return false }
+    table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: animated)
+    return true
+  }
+
   // MARK: - 数据
 
   private func load() {
@@ -149,17 +169,20 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       stateView.isHidden = false
       table.isHidden = true
     }
-    Task { @MainActor in
-      defer { isLoading = false }
+    let requestedGroupIds = groupIds
+    loadTask?.cancel()
+    loadTask = Task { @MainActor [weak self] in
+      defer { self?.isLoading = false }
       do {
         let result = try await TiebaMessageExtraAPI.privateMessageGroups(
-          groupIds: groupIds,
-          lastMsgIds: groupIds.map { _ in 0 }
+          groupIds: requestedGroupIds,
+          lastMsgIds: requestedGroupIds.map { _ in 0 }
         )
-        groups = result
-        messages = result.flatMap(\.messages).sorted { $0.createTime < $1.createTime }
-        if messages.isEmpty {
-          stateView.applyListState(
+        guard !Task.isCancelled, let self else { return }
+        self.groups = result
+        self.messages = result.flatMap(\.messages).sorted { $0.createTime < $1.createTime }
+        if self.messages.isEmpty {
+          self.stateView.applyListState(
             .empty(
               image: "bubble.left.and.bubble.right",
               title: "暂无消息",
@@ -167,22 +190,23 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
               refresh: true
             )
           )
-          stateView.isHidden = false
-          table.isHidden = true
+          self.stateView.isHidden = false
+          self.table.isHidden = true
         } else {
-          stateView.isHidden = true
-          table.isHidden = false
-          table.reloadData()
-          markLatestRead()
+          self.stateView.isHidden = true
+          self.table.isHidden = false
+          self.table.reloadData()
+          self.markLatestRead()
         }
       } catch {
-        if messages.isEmpty {
-          stateView.applyListState(.error(error.localizedDescription))
-          stateView.isHidden = false
-          table.isHidden = true
+        guard !Task.isCancelled, let self else { return }
+        if self.messages.isEmpty {
+          self.stateView.applyListState(.error(TiebaErrorCopy.message(for: error)))
+          self.stateView.isHidden = false
+          self.table.isHidden = true
         } else {
-          stateView.isHidden = true
-          table.isHidden = false
+          self.stateView.isHidden = true
+          self.table.isHidden = false
         }
       }
     }

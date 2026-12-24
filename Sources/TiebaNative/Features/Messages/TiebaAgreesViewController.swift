@@ -24,9 +24,18 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private var reloadRequested = false
   private var listGeneration = 0
   private var lastLoadedAt = Date.distantPast
+  private var loadTask: Task<Void, Never>?
+  private var loadMoreTask: Task<Void, Never>?
+  /// 缓存首屏的待恢复滚动位（见 TiebaMessageListViewController 同名字段）。
+  private var pendingOffsetRestore: CGFloat?
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "agrees")
 
   private var palette: TiebaSimpleRowPalette = .default
+
+  isolated deinit {
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -54,7 +63,32 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    seedFromCacheIfNeeded()
     load()
+  }
+
+  private var cacheKey: String {
+    TiebaMessagePageCache<TiebaMessageExtraAPI.AgreeItem>.key(
+      uid: TiebaMessageCaches.currentUID(),
+      tab: "agrees"
+    )
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if !items.isEmpty {
+      TiebaMessageCaches.agrees.updateOffset(
+        list.collectionView.contentOffset.y, for: cacheKey
+      )
+    }
+    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+      loadTask?.cancel()
+      loadMoreTask?.cancel()
+      loadTask = nil
+      loadMoreTask = nil
+      isLoading = false
+      isLoadingMore = false
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -69,14 +103,24 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func applyInsets() {
-    list.contentInsetTop = 6
+    // 与消息列表同口径：全屏出血容器从屏幕顶开始，顶部让位 = 安全区 + 6。
+    list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    stateView.skeletonInsets = UIEdgeInsets(
+      top: view.safeAreaInsets.top + 8,
+      left: 16,
+      bottom: 24,
+      right: 16
+    )
   }
 
   func screenThemeDidChange() {
     applyPalette()
+    stateView.isDark = TiebaChromeTheme.current.dark
     guard !visibleItems.isEmpty else { return }
-    publish(fresh: false)
+    publish(fresh: driver.pageKey.isEmpty) { [weak self] in
+      self?.showList()
+    }
   }
 
   private func applyPalette() {
@@ -113,6 +157,49 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     republishIfEvicted()
   }
 
+  /// 首次进入：有缓存先铺上（SWR），随后网络回源刷新；不显示骨架、不丢滚动位。
+  private func seedFromCacheIfNeeded() {
+    guard items.isEmpty,
+      let entry = TiebaMessageCaches.agrees.entry(for: cacheKey)
+    else { return }
+    items = entry.items
+    hasMore = entry.hasMore
+    nextAgreeId = entry.cursor
+    page = entry.nextPage
+    lastLoadedAt = entry.lastLoadedAt
+    applyFilter()
+    guard !visibleItems.isEmpty else { return }
+    pendingOffsetRestore = entry.offsetY
+    list.footerState = hasMore ? .more : .none
+    publish(fresh: true) { [weak self] in
+      self?.showList()
+    }
+  }
+
+  private func restorePendingOffsetIfNeeded() {
+    guard let offset = pendingOffsetRestore else { return }
+    pendingOffsetRestore = nil
+    guard offset > 0, !list.isTouchInteractionActive else { return }
+    list.layoutIfNeeded()
+    list.withoutScrollCallbacks {
+      list.collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+    }
+  }
+
+  private func storeCache() {
+    TiebaMessageCaches.agrees.store(
+      .init(
+        items: items,
+        hasMore: hasMore,
+        nextPage: page,
+        cursor: nextAgreeId,
+        lastLoadedAt: lastLoadedAt,
+        offsetY: list.collectionView.contentOffset.y
+      ),
+      for: cacheKey
+    )
+  }
+
   // MARK: - 数据
 
   private func load() {
@@ -126,21 +213,30 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       list.endRefreshing()
       return
     }
-    nextAgreeId = 0
-    page = 1
-    hasMore = true
     isLoading = true
     reloadRequested = false
     listGeneration &+= 1
     let generation = listGeneration
-    if items.isEmpty { showState(.loading) }
-    let targetPage = page
-    Task { @MainActor in
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    isLoadingMore = false
+    let hadItems = !items.isEmpty
+    if !hadItems { showState(.loading) }
+    let targetPage = 1
+    let userRefresh = isUserRefresh
+    let offsetBefore = list.collectionView.contentOffset.y
+    loadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
-        if reloadRequested { load() }
+        if let self {
+          if generation == self.listGeneration { self.isLoading = false }
+          self.list.endRefreshing()
+          if !Task.isCancelled, self.reloadRequested {
+            self.reloadRequested = false
+            self.load()
+          } else if generation == self.listGeneration {
+            self.isUserRefresh = false
+          }
+        }
       }
       do {
         let result = try await TiebaMessageExtraAPI.agrees(
@@ -148,26 +244,40 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           count: 20,
           page: targetPage
         )
-        guard generation == listGeneration else { return }
-        items = result.items
-        hasMore = result.hasMore
-        nextAgreeId = result.nextAgreeId ?? items.last?.agreeId ?? 0
-        page = targetPage + 1
-        lastLoadedAt = Date()
-        isLoadingMore = false
-        applyFilter()
-        publish(fresh: true)
-        if visibleItems.isEmpty {
-          showState(.empty)
-        } else {
-          list.footerState = hasMore ? .more : .none
-          showList()
+        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        let hadRows = !self.items.isEmpty
+        self.items = result.items
+        self.hasMore = result.hasMore
+        self.nextAgreeId = result.nextAgreeId ?? self.items.last?.agreeId ?? 0
+        self.page = targetPage + 1
+        self.lastLoadedAt = Date()
+        self.isLoadingMore = false
+        self.applyFilter()
+        self.publish(fresh: !hadRows || self.driver.pageKey.isEmpty) { [weak self] in
+          guard let self, hadRows, offsetBefore > 0,
+            abs(self.list.collectionView.contentOffset.y - offsetBefore) < 1
+          else { return }
+          self.list.withoutScrollCallbacks {
+            self.list.collectionView.setContentOffset(
+              CGPoint(x: 0, y: offsetBefore), animated: false
+            )
+          }
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
-      } catch {
-        if items.isEmpty {
-          showState(.error(error.localizedDescription))
+        self.storeCache()
+        if self.visibleItems.isEmpty {
+          self.showState(.empty)
         } else {
+          self.list.footerState = self.hasMore ? .more : .none
+          self.showList()
+        }
+        if userRefresh { TiebaSceneHaptics.fire("toggle") }
+      } catch {
+        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        if self.items.isEmpty {
+          self.showState(.error(TiebaErrorCopy.message(for: error)))
+        } else {
+          self.publish(fresh: self.driver.pageKey.isEmpty)
+          self.showList()
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
@@ -186,13 +296,16 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let cursor = nextAgreeId
     let targetPage = page
     let generation = listGeneration
-    Task { @MainActor in
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
       var didFail = false
       defer {
-        isLoadingMore = false
-        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
-        if generation == listGeneration {
-          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
+        if let self {
+          self.isLoadingMore = false
+          // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
+          if generation == self.listGeneration {
+            self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+          }
         }
       }
       do {
@@ -201,18 +314,20 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           count: 20,
           page: targetPage
         )
-        guard generation == listGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
         // 游标翻页只 append；服务端可能因新赞插入而回吐重复 agree_id，去重保序。
-        let known = Set(items.map(\.agreeId))
+        let known = Set(self.items.map(\.agreeId))
         let fresh = result.items.filter { !known.contains($0.agreeId) }
-        page = targetPage + 1
-        hasMore = result.hasMore && !fresh.isEmpty
-        nextAgreeId = result.nextAgreeId ?? result.items.last?.agreeId ?? cursor
-        items.append(contentsOf: fresh)
-        lastLoadedAt = Date()
-        applyFilter()
-        publish(fresh: false)
+        self.page = targetPage + 1
+        self.hasMore = result.hasMore && !fresh.isEmpty
+        self.nextAgreeId = result.nextAgreeId ?? result.items.last?.agreeId ?? cursor
+        self.items.append(contentsOf: fresh)
+        self.lastLoadedAt = Date()
+        self.applyFilter()
+        self.publish(fresh: false)
+        self.storeCache()
       } catch {
+        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
@@ -240,11 +355,19 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   // MARK: - 发布
 
-  private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
-      guard let self else { return [] }
-      return visibleItems.map { .simple(Self.typedRow(for: $0, palette: palette)) }
-    }
+  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: { [weak self] in
+        guard let self else { return }
+        onLanded?()
+        self.restorePendingOffsetIfNeeded()
+      },
+      makeRows: { [weak self] () -> [TiebaTypedKindRow] in
+        guard let self else { return [] }
+        return visibleItems.map { .simple(Self.typedRow(for: $0, palette: palette)) }
+      }
+    )
   }
 
   private func republishIfEvicted() {
@@ -315,6 +438,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func showState(_ state: State) {
+    driver.discardPendingPublish()
     switch state {
     case .loading:
       stateView.applyListState(.loading)

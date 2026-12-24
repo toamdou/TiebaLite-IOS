@@ -24,6 +24,11 @@ final class TiebaMessageListViewController: UIViewController {
   /// 避免旧响应拼到新首屏后面、并把下一页号从 0 推进成 1（与 B3 同一套代际守卫）。
   private var listGeneration = 0
   private var lastLoadedAt = Date.distantPast
+  private var loadTask: Task<Void, Never>?
+  private var loadMoreTask: Task<Void, Never>?
+  /// 缓存首屏的待恢复滚动位：seed 发布可能被紧随其后的网络发布取消，
+  /// 因此不挂在单次 onLanded 上，而由任意一次成功落地消费。
+  private var pendingOffsetRestore: CGFloat?
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "msg-\(category.rawValue)")
 
@@ -32,6 +37,11 @@ final class TiebaMessageListViewController: UIViewController {
   init(category: TiebaMessageTab) {
     self.category = category
     super.init(nibName: nil, bundle: nil)
+  }
+
+  isolated deinit {
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
   }
 
   @available(*, unavailable)
@@ -68,7 +78,32 @@ final class TiebaMessageListViewController: UIViewController {
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    seedFromCacheIfNeeded()
     load()
+  }
+
+  private var cacheKey: String {
+    TiebaMessagePageCache<TiebaMessageItem>.key(
+      uid: TiebaMessageCaches.currentUID(),
+      tab: category.rawValue
+    )
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    if !items.isEmpty {
+      TiebaMessageCaches.list.updateOffset(
+        list.collectionView.contentOffset.y, for: cacheKey
+      )
+    }
+    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+      loadTask?.cancel()
+      loadMoreTask?.cancel()
+      loadTask = nil
+      loadMoreTask = nil
+      isLoading = false
+      isLoadingMore = false
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -101,11 +136,14 @@ final class TiebaMessageListViewController: UIViewController {
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
+    stateView.isDark = TiebaChromeTheme.current.dark
     // 行字典里的颜色（卡片底 / @赞图标等）是发布期按当时档解析成 hex 烘进去的，内容指纹
     // 含这些 hex：只重刷列表色板不重推，行内会停在旧档（白卡贴深色页）。同页键重推一次
     // 即可（fresh: false：指纹变化自动作废旧模型，滚动位置不跳）。
     guard !visibleItems.isEmpty else { return }
-    publish(fresh: false)
+    publish(fresh: driver.pageKey.isEmpty) { [weak self] in
+      self?.showList()
+    }
   }
 
   private func applyPalette() {
@@ -149,6 +187,48 @@ final class TiebaMessageListViewController: UIViewController {
     republishIfEvicted()
   }
 
+  /// 首次进入：有缓存先铺上（SWR），随后网络回源刷新；不显示骨架、不丢滚动位。
+  private func seedFromCacheIfNeeded() {
+    guard items.isEmpty,
+      let entry = TiebaMessageCaches.list.entry(for: cacheKey)
+    else { return }
+    items = entry.items
+    hasMore = entry.hasMore
+    pn = entry.nextPage
+    lastLoadedAt = entry.lastLoadedAt
+    applyFilter()
+    guard !visibleItems.isEmpty else { return }
+    pendingOffsetRestore = entry.offsetY
+    list.footerState = hasMore ? .more : .none
+    publish(fresh: true) { [weak self] in
+      self?.showList()
+    }
+  }
+
+  private func restorePendingOffsetIfNeeded() {
+    guard let offset = pendingOffsetRestore else { return }
+    pendingOffsetRestore = nil
+    guard offset > 0, !list.isTouchInteractionActive else { return }
+    list.layoutIfNeeded()
+    list.withoutScrollCallbacks {
+      list.collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+    }
+  }
+
+  private func storeCache() {
+    TiebaMessageCaches.list.store(
+      .init(
+        items: items,
+        hasMore: hasMore,
+        nextPage: pn,
+        cursor: 0,
+        lastLoadedAt: lastLoadedAt,
+        offsetY: list.collectionView.contentOffset.y
+      ),
+      for: cacheKey
+    )
+  }
+
   // MARK: - 数据
 
   private func load() {
@@ -164,44 +244,70 @@ final class TiebaMessageListViewController: UIViewController {
       list.endRefreshing()
       return
     }
-    // B2：游标重置只发生在「真正开始首屏请求」这条路径上（旧实现在 reload() 里
-    // 提前改 pn/hasMore，请求早退或与在飞请求交错时就留下坏游标）。
-    pn = 0
-    hasMore = true
     isLoading = true
     reloadRequested = false
     listGeneration &+= 1
     let generation = listGeneration
-    if items.isEmpty { showState(.loading) }
-    let target = pn
-    Task { @MainActor in
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    isLoadingMore = false
+    let hadItems = !items.isEmpty
+    if !hadItems { showState(.loading) }
+    let target = 0
+    let tab = category
+    let userRefresh = isUserRefresh
+    let offsetBefore = list.collectionView.contentOffset.y
+    loadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
-        if reloadRequested { load() }
+        if let self {
+          if generation == self.listGeneration { self.isLoading = false }
+          self.list.endRefreshing()
+          if !Task.isCancelled, self.reloadRequested {
+            self.reloadRequested = false
+            self.load()
+          } else if generation == self.listGeneration {
+            self.isUserRefresh = false
+          }
+        }
       }
       do {
-        let result = try await TiebaMessageAPI.list(tab: category, pn: target)
-        guard generation == listGeneration else { return }
-        items = result.items
-        hasMore = result.hasMore
-        pn = target + 1
-        lastLoadedAt = Date()
-        isLoadingMore = false
-        applyFilter()
-        publish(fresh: true)
-        if visibleItems.isEmpty {
-          showState(.empty)
-        } else {
-          list.footerState = hasMore ? .more : .none
-          showList()
+        let result = try await TiebaMessageAPI.list(tab: tab, pn: target)
+        guard !Task.isCancelled else { return }
+        guard let self, generation == self.listGeneration else { return }
+        let hadRows = !self.items.isEmpty
+        self.items = result.items
+        self.hasMore = result.hasMore
+        self.pn = target + 1
+        self.lastLoadedAt = Date()
+        self.isLoadingMore = false
+        self.applyFilter()
+        // 已有内容时同页键重推，保持列表可见与滚动位；首次填充才换页键。
+        self.publish(fresh: !hadRows || self.driver.pageKey.isEmpty) { [weak self] in
+          guard let self, hadRows, offsetBefore > 0,
+            abs(self.list.collectionView.contentOffset.y - offsetBefore) < 1
+          else { return }
+          self.list.withoutScrollCallbacks {
+            self.list.collectionView.setContentOffset(
+              CGPoint(x: 0, y: offsetBefore), animated: false
+            )
+          }
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
-      } catch {
-        if items.isEmpty {
-          showState(.error(error.localizedDescription))
+        self.storeCache()
+        if self.visibleItems.isEmpty {
+          self.showState(.empty)
         } else {
+          self.list.footerState = self.hasMore ? .more : .none
+          self.showList()
+        }
+        if userRefresh { TiebaSceneHaptics.fire("toggle") }
+      } catch {
+        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        if self.items.isEmpty {
+          self.showState(.error(TiebaErrorCopy.message(for: error)))
+        } else {
+          // 已有缓存/旧内容：网络失败不打断阅读，确保列表可见（seed 发布可能被本次取消）。
+          self.publish(fresh: self.driver.pageKey.isEmpty)
+          self.showList()
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
       }
@@ -209,7 +315,7 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func reload() {
-    // 只登记意图；游标重置与代际推进在 load() 里（真正发请求时才做）。
+    // 只登记意图；代际推进与刷新状态在 load() 里（真正发请求时才做）。
     reloadRequested = true
     load()
   }
@@ -219,29 +325,36 @@ final class TiebaMessageListViewController: UIViewController {
     isLoadingMore = true
     list.footerState = .loading
     let target = pn
+    let tab = category
     let generation = listGeneration
-    Task { @MainActor in
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
       var didFail = false
       defer {
-        isLoadingMore = false
-        // 首屏在翻页期间换代（reload/刷新）时，footer 归新首屏收尾，旧代不写。
-        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
-        if generation == listGeneration {
-          list.footerState = didFail ? .retry : (hasMore ? .more : .none)
+        if let self {
+          self.isLoadingMore = false
+          // 首屏在翻页期间换代（reload/刷新）时，footer 归新首屏收尾，旧代不写。
+          // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
+          if generation == self.listGeneration {
+            self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+          }
         }
       }
       do {
-        let result = try await TiebaMessageAPI.list(tab: category, pn: target)
+        let result = try await TiebaMessageAPI.list(tab: tab, pn: target)
         // 旧响应在首屏换代后才回来：整包丢弃，不改 pn、不 append（否则旧数据会被
         // 拼到新首屏后面，下一页号也会错位）。
-        guard generation == listGeneration else { return }
-        pn = target + 1
-        hasMore = result.hasMore
-        items.append(contentsOf: result.items)
-        applyFilter()
+        guard !Task.isCancelled else { return }
+        guard let self, generation == self.listGeneration else { return }
+        self.pn = target + 1
+        self.hasMore = result.hasMore
+        self.items.append(contentsOf: result.items)
+        self.applyFilter()
         // 分页同页键重推：换页键会整页重测（旧行的度量缓存全白做）。
-        publish(fresh: false)
+        self.publish(fresh: false)
+        self.storeCache()
       } catch {
+        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
@@ -272,11 +385,19 @@ final class TiebaMessageListViewController: UIViewController {
 
   // MARK: - 发布
 
-  private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
-      guard let self else { return [] }
-      return visibleItems.map { .simple(TiebaMessageAPI.typedRow(for: $0, palette: palette)) }
-    }
+  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: { [weak self] in
+        guard let self else { return }
+        onLanded?()
+        self.restorePendingOffsetIfNeeded()
+      },
+      makeRows: { [weak self] () -> [TiebaTypedKindRow] in
+        guard let self else { return [] }
+        return visibleItems.map { .simple(TiebaMessageAPI.typedRow(for: $0, palette: palette)) }
+      }
+    )
   }
 
   /// 页度量被 LRU 挤出（liveRowCount 小于行数）时整页重测（同页键，保滚动位）。
@@ -300,6 +421,7 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func showState(_ state: State) {
+    driver.discardPendingPublish()
     switch state {
     case .loading:
       stateView.applyListState(.loading)

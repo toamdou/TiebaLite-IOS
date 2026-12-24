@@ -51,12 +51,27 @@ extension TiebaNotificationsViewController {
 
 
   /// 聚焦刷新未读计数（失败不重置基线——原 loadNotificationCounts 语义）。
+  /// 在途期间的新触发合并成一次补拉，避免连续聚焦/切段时旧响应覆盖新基线。
   func refreshCounts() {
-    guard TiebaUserAPI.isLoggedIn, !countsInFlight else { return }
+    guard TiebaUserAPI.isLoggedIn else { return }
+    guard !countsInFlight else {
+      countsPending = true
+      return
+    }
     countsInFlight = true
-    Task { @MainActor in
-      defer { countsInFlight = false }
+    countsPending = false
+    countsTask = Task { @MainActor [weak self] in
+      defer {
+        if let self {
+          self.countsInFlight = false
+          if self.countsPending {
+            self.countsPending = false
+            self.refreshCounts()
+          }
+        }
+      }
       guard let counts = try? await TiebaMessageAPI.counts() else { return }
+      guard !Task.isCancelled else { return }
       TiebaMessageAPI.markSeen(counts: counts)
     }
   }

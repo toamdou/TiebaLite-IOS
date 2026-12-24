@@ -21,3 +21,48 @@ protocol TiebaMessagePage: UIViewController {
 }
 
 extension TiebaMessageListViewController: TiebaMessagePage {}
+
+/// 消息页进程内 SWR 缓存（按当前登录 uid + tab/页隔离，仅主线程读写）。
+@MainActor
+final class TiebaMessagePageCache<Item> {
+  struct Entry {
+    var items: [Item]
+    var hasMore: Bool
+    var nextPage: Int
+    var cursor: Int64
+    var lastLoadedAt: Date
+    var offsetY: CGFloat?
+  }
+
+  private var storage: [String: Entry] = [:]
+
+  static func key(uid: String, tab: String) -> String {
+    (uid.isEmpty ? "anon" : uid) + "\u{1F}" + tab
+  }
+
+  func entry(for key: String) -> Entry? { storage[key] }
+
+  func store(_ entry: Entry, for key: String) { storage[key] = entry }
+
+  func updateOffset(_ offsetY: CGFloat, for key: String) {
+    guard var entry = storage[key] else { return }
+    entry.offsetY = offsetY
+    storage[key] = entry
+  }
+
+  func removeAll() { storage.removeAll() }
+}
+
+@MainActor
+enum TiebaMessageCaches {
+  static let list = TiebaMessagePageCache<TiebaMessageItem>()
+  static let agrees = TiebaMessagePageCache<TiebaMessageExtraAPI.AgreeItem>()
+
+  static func currentUID() -> String { TiebaBackgroundSnapshot.shared.uid }
+
+  /// 清除全部数据时调用（设置页「清除全部数据」）。
+  static func clearAll() {
+    list.removeAll()
+    agrees.removeAll()
+  }
+}
