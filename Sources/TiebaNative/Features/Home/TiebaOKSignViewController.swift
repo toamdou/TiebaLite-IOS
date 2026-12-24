@@ -26,7 +26,7 @@ final class TiebaOKSignViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     form.onToggle = { [weak self] id, value in self?.handleToggle(id, value) }
     form.onPick = { [weak self] id, value in self?.handlePick(id, value) }
@@ -80,6 +80,7 @@ final class TiebaOKSignViewController: UIViewController {
   private func reload() {
     pendingProgressReload?.cancel()
     pendingProgressReload = nil
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     let dark = TiebaSettingsForm.isDark(in: self)
     TiebaSettingsForm.reload(form, isDark: dark)
 

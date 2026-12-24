@@ -513,7 +513,12 @@ extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
     let width = max(
       collectionView.bounds.width - layout.sectionInset.left - layout.sectionInset.right, 0
     )
-    let viewportHeight = max(collectionView.bounds.height - inset.top - inset.bottom, 320)
+    // 状态项占满可见区：扣掉列表 section 上下内白，否则内容比视口高 32pt，
+    // 空/欢迎态静止时也能被多拖出一段（多余滚动 + 底部留白）。
+    let sectionVertical = layout.sectionInset.top + layout.sectionInset.bottom
+    let viewportHeight = max(
+      collectionView.bounds.height - inset.top - inset.bottom - sectionVertical, 320
+    )
     // 未登录欢迎区嵌在状态项里（内层已关滚动）：AX 大字号下让状态项随内容增高，
     // 由外层列表承接滚动，避免内容被裁掉。
     let height = isLoggedIn

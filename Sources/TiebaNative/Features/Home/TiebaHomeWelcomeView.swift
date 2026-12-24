@@ -7,6 +7,7 @@ final class TiebaHomeWelcomeView: UIView {
   var onExplore: (() -> Void)?
 
   private let scrollView = UIScrollView()
+  private let contentContainer = UIView()
   private let content = UIStackView()
   private let brandRow = UIStackView()
   private let emblem = UIView()
@@ -52,36 +53,62 @@ final class TiebaHomeWelcomeView: UIView {
     scrollView.contentInsetAdjustmentBehavior = .never
     addSubview(scrollView)
 
+    contentContainer.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(contentContainer)
     content.translatesAutoresizingMaskIntoConstraints = false
     content.axis = .vertical
     content.alignment = .fill
     content.spacing = 18
-    scrollView.addSubview(content)
+    contentContainer.addSubview(content)
 
     NSLayoutConstraint.activate([
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
       scrollView.topAnchor.constraint(equalTo: topAnchor),
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      // 直接让 content 定义 scrollView 的 contentSize：默认字号内容较短时
-      // 仍从顶部 20pt 开始；AX 内容高过视口时自然变成可滚动内容。
+      // 容器决定 contentSize，高度至少铺满视口：默认字号内容较短时整块在可见区
+      // 垂直居中（不留一大片死白在底部）；AX 内容高过视口时容器随内容增高可滚动。
+      contentContainer.leadingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.leadingAnchor
+      ),
+      contentContainer.trailingAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.trailingAnchor
+      ),
+      contentContainer.topAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.topAnchor
+      ),
+      contentContainer.bottomAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.bottomAnchor
+      ),
+      contentContainer.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+      contentContainer.heightAnchor.constraint(
+        greaterThanOrEqualTo: scrollView.frameLayoutGuide.heightAnchor
+      ),
       content.leadingAnchor.constraint(
-        equalTo: scrollView.frameLayoutGuide.leadingAnchor,
+        equalTo: contentContainer.leadingAnchor,
         constant: 20
       ),
       content.trailingAnchor.constraint(
-        equalTo: scrollView.frameLayoutGuide.trailingAnchor,
+        equalTo: contentContainer.trailingAnchor,
         constant: -20
       ),
       content.topAnchor.constraint(
-        equalTo: scrollView.contentLayoutGuide.topAnchor,
+        greaterThanOrEqualTo: contentContainer.topAnchor,
         constant: 20
       ),
       content.bottomAnchor.constraint(
-        equalTo: scrollView.contentLayoutGuide.bottomAnchor,
+        lessThanOrEqualTo: contentContainer.bottomAnchor,
         constant: -20
       ),
+      content.centerYAnchor.constraint(equalTo: contentContainer.centerYAnchor),
     ])
+    // 内容较短时容器优先收成视口高（低优先级等值）；AX 内容变高时由上面的
+    // 上下 ≥20pt 约束撑开并可滚动，避免高度无解/悬空。
+    let fillViewport = contentContainer.heightAnchor.constraint(
+      equalTo: scrollView.frameLayoutGuide.heightAnchor
+    )
+    fillViewport.priority = .defaultLow
+    fillViewport.isActive = true
 
     emblem.translatesAutoresizingMaskIntoConstraints = false
     emblem.backgroundColor = .tertiarySystemFill
