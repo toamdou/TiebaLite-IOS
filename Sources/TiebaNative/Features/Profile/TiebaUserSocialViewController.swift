@@ -7,7 +7,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
   private let uid: String
   private let list = TiebaKindListContentView()
   private let stateView = UIContentUnavailableView(configuration: .loading())
-  private let segmented = UISegmentedControl(items: ["粉丝", "关注"])
+  private let segmented = TiebaScaledSegmentedControl(items: ["粉丝", "关注"])
 
   private var fans: Bool
   private var users: [TiebaProfileSocialUser] = []
@@ -19,6 +19,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
   /// 当前加载任务：离屏/关闭/释放时取消，任务在 await 期间不强持有页面。
   private var loadTask: Task<Void, Never>?
   private var traitRegistration: UITraitChangeRegistration?
+  private var contentSizeRegistration: UITraitChangeRegistration?
   /// 切段撞上在途请求时把重置挂起（早退分支只作废在途结果，不能把这次切段丢掉）。
   private var pendingReset = false
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
@@ -37,6 +38,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
+    applySegmentedTypography()
     navigationItem.titleView = segmented
     segmented.selectedSegmentIndex = fans ? 0 : 1
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
@@ -75,7 +77,25 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
       (vc: TiebaUserSocialViewController, _: UITraitCollection) in
       DispatchQueue.main.async { [weak vc] in vc?.applyTheme() }
     }
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (vc: TiebaUserSocialViewController, _: UITraitCollection) in
+      vc.handleContentSizeChange()
+    }
     reload(reset: true)
+  }
+
+  /// 分段标题随 Dynamic Type / 界面字号缩放并抬高控件高度，避免大字号下被裁。
+  private func applySegmentedTypography() {
+    let font = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+    segmented.applyScaledTitleFont(font)
+  }
+
+  private func handleContentSizeChange() {
+    guard isViewLoaded else { return }
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    applySegmentedTypography()
+    if !users.isEmpty { publish(fresh: true) }
   }
 
   override func viewDidDisappear(_ animated: Bool) {

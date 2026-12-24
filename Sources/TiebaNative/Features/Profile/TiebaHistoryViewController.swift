@@ -11,7 +11,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private let list = TiebaKindListContentView()
   private let topBar = UIView()
-  private let segmented = UISegmentedControl(items: ["贴子记录", "经过贴吧"])
+  private let segmented = TiebaScaledSegmentedControl(items: ["贴子记录", "经过贴吧"])
   private let clearButton = TiebaHistoryHitButton(type: .system)
   private let stateView = UIContentUnavailableView(configuration: .loading())
   /// 首屏浏览记录骨架（旧实现同款：thread 变体、6 行）
@@ -111,15 +111,9 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private func handleContentSizeChange() {
     guard isViewLoaded else { return }
-    applyClearButtonConfiguration()
-    topBarRowHeight?.constant = max(
-      44,
-      max(
-        ceil(clearButton.intrinsicContentSize.height),
-        ceil(segmented.intrinsicContentSize.height)
-      )
-    )
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    applyClearButtonConfiguration()
+    applySegmentedTypography()
     view.setNeedsLayout()
     guard !isLoadingRows else { return }
     let anchor = captureListAnchor()
@@ -224,6 +218,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     // 把分段控件的高度升成硬值、row 直接等于它，顶栏高度即 required 确定值
     //（口径同 TiebaForumSearchViewController 给 toolRow 定高 34）。
     segmented.setContentHuggingPriority(.required, for: .vertical)
+    applySegmentedTypography()
 
     let row = UIStackView(arrangedSubviews: [segmented, clearButton])
     row.axis = .horizontal
@@ -231,7 +226,15 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     row.alignment = .center
     row.translatesAutoresizingMaskIntoConstraints = false
     topBar.addSubview(row)
-    let rowHeight = row.heightAnchor.constraint(equalToConstant: 44)
+    let rowHeight = row.heightAnchor.constraint(
+      equalToConstant: max(
+        44,
+        max(
+          ceil(clearButton.intrinsicContentSize.height),
+          ceil(segmented.intrinsicContentSize.height)
+        )
+      )
+    )
     topBarRowHeight = rowHeight
     // iPad 可读宽度：顶栏分段/清除按钮与 700pt 居中列表列对齐（窄屏保持左右 16）。
     let rowFill = row.widthAnchor.constraint(equalTo: topBar.widthAnchor, constant: -32)
@@ -250,6 +253,26 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       row.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
       rowHeight,
     ])
+    updateTopBarHeight()
+  }
+
+  /// 分段标题跟随 Dynamic Type / 界面字号：系统默认 13pt 不缩放，大字号下会
+  /// 与旁边 AX 字号的清除按钮/列表极不协调，且固定 32pt 高度会裁字。
+  private func applySegmentedTypography() {
+    let font = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+    segmented.applyScaledTitleFont(font)
+    updateTopBarHeight()
+  }
+
+  private func updateTopBarHeight() {
+    guard isViewLoaded else { return }
+    topBarRowHeight?.constant = max(
+      44,
+      max(
+        ceil(clearButton.intrinsicContentSize.height),
+        ceil(segmented.intrinsicContentSize.height)
+      )
+    )
   }
 
   // MARK: - 数据
