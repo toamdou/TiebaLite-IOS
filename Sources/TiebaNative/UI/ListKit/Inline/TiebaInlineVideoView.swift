@@ -30,6 +30,8 @@ final class TiebaInlineVideoView: UIView {
   private var mediaToken: TiebaThreadMediaCoordinator.Token?
   /// 自动播放的延迟建播放器任务（等惯性滚动停稳，见 scheduleAutoplayIfNeeded）。
   private var pendingAutoplayWork: DispatchWorkItem?
+  /// 音频会话登记 id（按实例唯一，避免同 URL 多视图互相覆盖）。
+  private let audioSessionId = "video:\(UUID().uuidString)"
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -56,6 +58,32 @@ final class TiebaInlineVideoView: UIView {
     badgeLabel.textColor = .white
     badgeView.addSubview(badgeLabel)
     addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+    accessibilityLabel = "视频"
+    accessibilityHint = "双击播放"
+    TiebaAudioSession.register(
+      id: audioSessionId,
+      isPlaying: { [weak self] in
+        guard let self else { return false }
+        return self.isPlaying && self.player?.isMuted == false
+      },
+      pause: { [weak self] in self?.pause() },
+      resume: { [weak self] in self?.resumeIfNeeded() }
+    )
+    let center = NotificationCenter.default
+    center.addObserver(
+      self,
+      selector: #selector(handleAppDidEnterBackground),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleAppWillEnterForeground),
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -66,6 +94,14 @@ final class TiebaInlineVideoView: UIView {
       TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
     }
     teardownPlayer()
+    TiebaAudioSession.unregister(id: audioSessionId)
+    TiebaAudioSession.deactivateIfIdle()
+  }
+
+  override func accessibilityActivate() -> Bool {
+    guard !isPlaying else { return false }
+    handleTap()
+    return true
   }
 
   func configure(video: TiebaThreadVideo, preferences: TiebaPostPreferences) {
@@ -85,6 +121,7 @@ final class TiebaInlineVideoView: UIView {
       teardownPlayer()
       isPlaying = false
       userStarted = false
+      TiebaAudioSession.deactivateIfIdle()
     } else if let mediaToken {
       // 同一条视频重新配置：先注销旧句柄再注册，避免同实例残留两个 token。
       TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
@@ -93,10 +130,7 @@ final class TiebaInlineVideoView: UIView {
     self.video = video
     self.autoplay = preferences.videoAutoplay
     mediaKey = nextKey
-    posterView.alpha = 1
-    posterView.isHidden = false
-    playIcon.isHidden = false
-    badgeView.isHidden = false
+    showCover()
     tiebaPostLoadImage(
       TiebaPhotoItem.normalizedURL(video.poster),
       maxPixel: max(bounds.width, 320) * max(traitCollection.displayScale, 1),
@@ -123,6 +157,8 @@ final class TiebaInlineVideoView: UIView {
   private func scheduleAutoplayIfNeeded() {
     cancelPendingAutoplay()
     guard autoplay, !userStarted, player == nil,
+          !TiebaReduceMotion.isEnabled,
+          UIApplication.shared.applicationState == .active,
           TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
     // 行还没上屏（预取期 bounds 为零/无 window）：等下一次 runloop 再看，别提前建播放器。
     guard bounds.width > 1, let window else {
@@ -168,6 +204,8 @@ final class TiebaInlineVideoView: UIView {
     userStarted = false
     isVisible = true
     isPlaying = false
+    showCover()
+    TiebaAudioSession.deactivateIfIdle()
   }
 
   override func layoutSubviews() {
@@ -215,6 +253,7 @@ final class TiebaInlineVideoView: UIView {
     guard !isPlaying, let video else { return }
     guard let url = URL(string: video.src), !video.src.isEmpty else { return }
     isPlaying = true
+    isAccessibilityElement = false
     // 首帧策略（上游 MediaPlayer：缩略图一直盖到首帧就绪）：海报先**不**藏，改压到播放器视图之上，
     // 等 item readyToPlay 再淡出 —— 否则从点击到首帧之间是一块黑。
     posterView.alpha = 1
@@ -230,7 +269,8 @@ final class TiebaInlineVideoView: UIView {
     let item = AVPlayerItem(url: url)
     item.preferredForwardBufferDuration = 5
     let player = AVPlayer(playerItem: item)
-    player.isMuted = true
+    // 自动播放静音开播（不打断用户音乐）；用户点按主动播放时带声音并激活音频会话。
+    player.isMuted = !userStarted
     player.actionAtItemEnd = .pause
     self.player = player
     endObserver = NotificationCenter.default.addObserver(
@@ -257,6 +297,9 @@ final class TiebaInlineVideoView: UIView {
     }
     observeFirstFrame(item)
     activateMedia()
+    if !player.isMuted {
+      TiebaAudioSession.activate()
+    }
     player.play()
   }
 
@@ -308,11 +351,9 @@ final class TiebaInlineVideoView: UIView {
     guard isPlaying else { return }
     isPlaying = false
     teardownPlayer()
-    posterView.isHidden = false
-    posterView.alpha = 1
-    playIcon.isHidden = false
-    badgeView.isHidden = false
+    showCover()
     deactivateMedia()
+    TiebaAudioSession.deactivateIfIdle()
   }
 
   /// 行重配后不再显示视频时调用（隐藏不等于暂停）。
@@ -326,7 +367,28 @@ final class TiebaInlineVideoView: UIView {
     player?.pause()
     isPlaying = false
     teardownPlayer()
+    showCover()
     deactivateMedia()
+    TiebaAudioSession.deactivateIfIdle()
+  }
+
+  /// 离屏/暂停/播完/失败统一回到封面态（海报 + 播放键 + 角标），避免销毁播放器后留下空白。
+  private func showCover() {
+    waitSpinner.stopAnimating()
+    posterView.isHidden = false
+    posterView.alpha = 1
+    playIcon.isHidden = false
+    badgeView.isHidden = false
+    isAccessibilityElement = true
+  }
+
+  @objc private func handleAppDidEnterBackground() {
+    cancelPendingAutoplay()
+    pause()
+  }
+
+  @objc private func handleAppWillEnterForeground() {
+    resumeIfNeeded()
   }
 
   private func resumeIfNeeded() {
@@ -341,6 +403,7 @@ final class TiebaInlineVideoView: UIView {
     // 留着播放器让 AVKit 显示「重播」，等视图被放回行内时再由 didAddSubview 收尾。
     if let controllerView = playerController?.view, controllerView.superview !== self {
       deactivateMedia()
+      TiebaAudioSession.deactivateIfIdle()
       return
     }
     finishPlayback()
@@ -349,11 +412,9 @@ final class TiebaInlineVideoView: UIView {
   /// 播放结束的收尾（行内）：海报 + 播放键复位、播放器释放。
   private func finishPlayback() {
     teardownPlayer()
-    posterView.alpha = 1
-    posterView.isHidden = false
-    playIcon.isHidden = false
-    badgeView.isHidden = false
+    showCover()
     deactivateMedia()
+    TiebaAudioSession.deactivateIfIdle()
   }
 
   private func activateMedia() {

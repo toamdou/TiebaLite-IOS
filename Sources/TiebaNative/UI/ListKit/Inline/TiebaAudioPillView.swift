@@ -144,6 +144,8 @@ final class TiebaAudioPillView: UIView {
     player?.pause()
     if let timeObserver { player?.removeTimeObserver(timeObserver) }
     if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+    // 视图销毁时若正在播，注销句柄后必须归还音频会话（否则音乐仍被抢占）。
+    TiebaAudioSession.deactivateIfIdle()
   }
 
   override func didMoveToWindow() {
@@ -222,6 +224,7 @@ final class TiebaAudioPillView: UIView {
     scrubMultiplier = 1
     isScrubbing = false
     updateRate()
+    TiebaAudioSession.deactivateIfIdle()
   }
 
   override func layoutSubviews() {

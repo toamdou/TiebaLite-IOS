@@ -341,6 +341,7 @@ final class TiebaFeedRowMediaItemView: UIView {
     setPlaceholderLoading(false)
     if !loaded {
       // 失败态保持中性占位底（不继续扫光），与加载中区分，也不留旧图。
+      imageView.image = nil
       imageView.backgroundColor = palette.placeholder
     }
   }

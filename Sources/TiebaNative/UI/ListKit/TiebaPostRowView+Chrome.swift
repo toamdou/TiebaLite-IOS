@@ -95,11 +95,16 @@ extension TiebaPostRowView {
       guard view.window != nil, view.tiebaIsVisibleInWindow else { return }
       self.revealGifBadge(for: view)
       guard self.model?.preferences.imageLoadType != "all_no" else { return }
+      // 目标尺寸单位是像素（TiebaGIFPlayer.resizedFrame 以 scale = 1 出图）：
+      // 展示像素 = 视图点数 × 屏幕 scale，上界仍为源像素（只降不升）。
       let screenScale = view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 3
-      var target = view.bounds.size
+      var target = CGSize(
+        width: view.bounds.width * screenScale,
+        height: view.bounds.height * screenScale
+      )
       if naturalPixelSize.width > 1, naturalPixelSize.height > 1 {
-        target.width = min(target.width, naturalPixelSize.width / screenScale)
-        target.height = min(target.height, naturalPixelSize.height / screenScale)
+        target.width = min(target.width, naturalPixelSize.width)
+        target.height = min(target.height, naturalPixelSize.height)
       }
       tiebaLoadGifImage(
         playURL,

@@ -89,6 +89,8 @@ final class TiebaAudioWaveformBarView: UIView {
   private func invalidateBarImages() {
     bakedActiveImage = nil
     bakedInactiveImage = nil
+    bakedActive = nil
+    bakedInactive = nil
     bakedSize = .zero
     bakeBarImages()
   }
