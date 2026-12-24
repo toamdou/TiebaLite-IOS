@@ -49,6 +49,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
     // 页面在屏时偏好改了（本页写入也经广播回环）就地回推，不整表重建。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
@@ -226,11 +227,17 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   /// 界面字号滑杆。无动画——重建本身就是一次硬切，这里再叠动画只会打架。
   override func reload() {
     super.reload()
+    applyFormControlTint()
     form.setHidden(
       id: Self.uiSizeRow,
       hidden: TiebaTypography.snapshot().followsBody,
       animated: false
     )
+  }
+
+  /// 滑杆等系统控件继承 form.tintColor：显式主题下跟主题主色，默认档跟系统 tint。
+  private func applyFormControlTint() {
+    form.tintColor = formTintHex.flatMap { TiebaFormColor.hex($0) } ?? .tintColor
   }
 
   /// 「阅读字号」分组的行：正文滑杆 + 帖子标题滑杆 + 界面滑杆 + 跟随开关。
@@ -329,6 +336,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     // 主题/主色/深浅都会影响表单染色：不重建行，但染色与深浅要跟着重算。
     form.tintHex = formTintHex
     form.isDark = formIsDark
+    applyFormControlTint()
     form.setValue(id: "lightTheme", value: lightTheme)
     form.setValue(id: "darkTheme", value: darkTheme)
     if showsCustomPrimaryRow {

@@ -53,6 +53,7 @@ final class TiebaAboutViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
     view.backgroundColor = .systemGroupedBackground
     form.translatesAutoresizingMaskIntoConstraints = false
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
@@ -198,7 +199,7 @@ final class TiebaAboutViewController: UIViewController {
       ("repoTbclient", "tbclient.protobuf · n0099", "curlybraces"),
     ]
 
-    var heroRows = [
+    let heroRows = [
       TiebaFormRow(
         id: "hero",
         kind: .hero,
@@ -210,23 +211,29 @@ final class TiebaAboutViewController: UIViewController {
         imageName: "AboutIcon.png"
       )
     ]
+    var sections = [
+      TiebaFormSection(rows: heroRows),
+    ]
     if TiebaHiddenFeature.isUnlocked {
       let legacyOn = TiebaHiddenFeature.legacyUserPostEnabled
-      heroRows.append(TiebaFormRow(
-        id: "hiddenFeature",
-        kind: .link,
-        title: "隐藏功能",
-        subtitle: legacyOn ? "旧版历史动态接口：已开启" : "旧版历史动态接口：已关闭",
-        icon: "clock.arrow.circlepath"
-      ))
+      // 解锁行独立成组：与居中 hero 行同组时会继承一条起点不一致的分隔线。
+      sections.append(TiebaFormSection(rows: [
+        TiebaFormRow(
+          id: "hiddenFeature",
+          kind: .link,
+          title: "隐藏功能",
+          subtitle: legacyOn ? "旧版历史动态接口：已开启" : "旧版历史动态接口：已关闭",
+          icon: "clock.arrow.circlepath"
+        )
+      ]))
     }
-    return [
-      TiebaFormSection(rows: heroRows),
+    sections.append(
       TiebaFormSection(
         title: "更新",
         footer: Self.updateFooter,
         rows: updateRows
-      ),
+      ))
+    sections.append(
       TiebaFormSection(
         title: "仓库与致谢",
         footer: Self.reposFooter,
@@ -238,8 +245,8 @@ final class TiebaAboutViewController: UIViewController {
             icon: item.icon
           )
         }
-      ),
-    ]
+      ))
+    return sections
   }
 
   // MARK: - 动作

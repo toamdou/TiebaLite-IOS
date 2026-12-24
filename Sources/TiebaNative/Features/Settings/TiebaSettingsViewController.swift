@@ -12,6 +12,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedToggles()
     }

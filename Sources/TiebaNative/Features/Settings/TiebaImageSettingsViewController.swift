@@ -28,6 +28,7 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
     // 在屏时被别处改写就就地回推行值（选择器仍过白名单，与 makeSections 同规则）。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
@@ -60,11 +61,15 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
   }
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    func picker(_ id: String, _ title: String, _ table: [(value: String, label: String)], fallback: String) -> TiebaFormRow {
+    func picker(
+      _ id: String, _ title: String, _ table: [(value: String, label: String)], fallback: String,
+      icon: String
+    ) -> TiebaFormRow {
       TiebaFormRow(
         id: id,
         kind: .picker,
         title: title,
+        icon: icon,
         value: TiebaPreferences.string(id, allowed: table.map(\.value), default: fallback),
         options: options(table)
       )
@@ -83,14 +88,20 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
       TiebaFormSection(
         title: "图片加载",
         rows: [
-          picker("imageLoadType", "图片加载策略", Self.loadTypes, fallback: "smart_origin"),
-          picker("dataSaverMode", "大图清晰度", Self.dataSaver, fallback: "high"),
+          picker(
+            "imageLoadType", "图片加载策略", Self.loadTypes, fallback: "smart_origin",
+            icon: "wand.and.stars"),
+          picker(
+            "dataSaverMode", "大图清晰度", Self.dataSaver, fallback: "high",
+            icon: "photo.on.rectangle"),
         ]
       ),
       TiebaFormSection(
         title: "图片水印",
         rows: [
-          picker("imageWatermark", "水印样式", Self.watermarks, fallback: "none"),
+          picker(
+            "imageWatermark", "水印样式", Self.watermarks, fallback: "none",
+            icon: "paintbrush"),
           toggle("imageWatermarkEnabled", "图片右下角水印", "signature", fallback: false),
         ]
       ),

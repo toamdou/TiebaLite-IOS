@@ -17,6 +17,11 @@ import UIKit
 // MARK: - 顶层（三个入口）
 
 final class TiebaHabitSettingsViewController: TiebaFormPageController {
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
+  }
+
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     [
       TiebaFormSection(
@@ -142,6 +147,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     super.viewDidLoad()
     title = page.title
     navigationItem.largeTitleDisplayMode = .never
+    additionalSafeAreaInsets.bottom = 16
     // 在屏时被别处改写就就地回推行值（枚举仍过白名单，脏值不进选择器）。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()

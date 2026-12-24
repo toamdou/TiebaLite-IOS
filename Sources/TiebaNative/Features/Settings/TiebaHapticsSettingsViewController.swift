@@ -85,6 +85,7 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
     prefToken = TiebaPreferenceChange.observe(keys: TiebaHapticsCatalog.preferenceKeys) {
       [weak self] in
       self?.refreshDisplayedValues()
@@ -240,6 +241,7 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     super.viewDidLoad()
     title = "按场景微调"
     navigationItem.largeTitleDisplayMode = .never
+    additionalSafeAreaInsets.bottom = 16
     prefToken = TiebaPreferenceChange.observe(keys: TiebaHapticsCatalog.preferenceKeys) {
       [weak self] in
       self?.refreshDisplayedValues()

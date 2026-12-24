@@ -36,6 +36,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    additionalSafeAreaInsets.bottom = 16
     // 在屏时被别处改写就就地回推行值（本页三个选择器数值都过白名单/数字字面量）。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
