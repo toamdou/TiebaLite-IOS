@@ -308,7 +308,8 @@ final class TiebaAboutViewController: UIViewController {
     resetUnlockTaps()
     TiebaHiddenFeature.unlock()
     TiebaSceneHaptics.fire("action-success")
-    reloadSections()
+    // 解锁偏好变更会经 hiddenFeaturePrefToken 观察者触发一次 reloadSections，
+    // 这里不再重复重载整表。
     TiebaToast.show("隐藏功能已解锁", success: true)
   }
 

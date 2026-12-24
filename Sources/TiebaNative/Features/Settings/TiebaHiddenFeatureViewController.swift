@@ -1,6 +1,6 @@
 // TiebaHiddenFeatureViewController —— 隐藏功能设置页（关于页版本号连点 5 次后出现）
 //
-// 单个开关：启用旧版 userpost 协议（Proto 8.0.0）拉取用户历史回复/主题帖，
+// 单个开关：启用旧版 userpost 协议（`_client_version = "8"`）拉取用户历史回复/主题帖，
 // 以取回新版接口隐藏或拦截的部分历史动态。表单样式与其余设置页一致
 //（TiebaFormPageController + TiebaFormListView），偏好读写走 TiebaHiddenFeature。
 import UIKit
@@ -57,7 +57,7 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
     return [
       TiebaFormSection(
         title: "历史动态",
-        footer: "开启后，查看用户历史回复与主题帖时改用旧版客户端协议（v8.0.0）请求 /c/u/feed/userpost，以取回部分被新版接口隐藏或拦截的历史动态。仅影响用户历史动态的拉取；若对方开启了“隐藏所有动态”，即使开启本项也可能无法获取。",
+        footer: "开启后，查看用户历史回复与主题帖时改用旧版客户端协议（v8）请求 /c/u/feed/userpost，以取回部分被新版接口隐藏或拦截的历史动态。仅影响用户历史动态的拉取；若对方开启了“隐藏所有动态”，即使开启本项也可能无法获取。",
         rows: [
           TiebaFormRow(
             id: Self.toggleRowID,
@@ -76,10 +76,14 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
   override func handle(_ event: TiebaFormEvent) {
     switch event {
     case .toggle(let id, let value) where id == Self.toggleRowID:
-      TiebaHiddenFeature.legacyUserPostEnabled = value
+      let wrote = TiebaHiddenFeature.setLegacyUserPostEnabled(value)
       let saved = TiebaHiddenFeature.legacyUserPostEnabled
-      if saved != value {
+      if !wrote || saved != value {
+        // 受控开关：视图不会自行回写模型。写入失败必须强制 reapply 让开关弹回旧值。
+        form.sections = makeSections(dark: formIsDark)
+        applySwitchAccessibility()
         reportWriteFailure()
+        return
       }
       form.setValue(id: Self.toggleRowID, value: saved ? "1" : "0")
       applySwitchAccessibility()
