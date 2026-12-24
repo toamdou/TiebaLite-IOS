@@ -739,6 +739,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         // 已发布页仍持有被删项 → 必须换页键重推（同页键只重配可见行）。
         self.rebuildRows()
         self.publish(fresh: true)
+        UIAccessibility.post(notification: .announcement, argument: "已删除记录")
         TiebaSceneHaptics.fire("action-success")
       } catch {
         guard let self, !Task.isCancelled, self.loadSeq == seq, self.activeTab == tab else { return }
@@ -779,6 +780,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
           self.entries = []
           self.rebuildRows()
           self.publish(fresh: true)
+          UIAccessibility.post(notification: .announcement, argument: "已清空记录")
           TiebaSceneHaptics.fire("action-success")
         } catch {
           guard let self, !Task.isCancelled,

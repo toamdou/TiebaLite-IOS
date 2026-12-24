@@ -179,6 +179,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       size: TiebaDesignSystem.Typography.title,
       weight: .semibold
     )
+    nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
     nameLabel.numberOfLines = 0
     nameLabel.lineBreakMode = .byWordWrapping
@@ -186,6 +187,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       size: TiebaDesignSystem.Typography.meta,
       weight: .regular
     )
+    subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
     subtitleLabel.numberOfLines = 0
     subtitleLabel.lineBreakMode = .byWordWrapping
@@ -193,6 +195,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       size: TiebaDesignSystem.Typography.caption,
       weight: .semibold
     )
+    roleLabel.adjustsFontForContentSizeCategory = true
     roleLabel.textColor = TiebaChromeTheme.current.tint
     roleLabel.textAlignment = .center
     roleLabel.layer.cornerRadius = TiebaDesignSystem.Radius.micro
@@ -233,11 +236,13 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       size: TiebaDesignSystem.Typography.heading,
       weight: .bold
     )
+    levelValueLabel.adjustsFontForContentSizeCategory = true
     levelValueLabel.textColor = TiebaChromeTheme.current.tint
     levelTitleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body,
       weight: .medium
     )
+    levelTitleLabel.adjustsFontForContentSizeCategory = true
     levelTitleLabel.textColor = .label
     levelRow.addArrangedSubview(levelValueLabel)
     levelRow.addArrangedSubview(levelTitleLabel)
@@ -246,8 +251,10 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       size: TiebaDesignSystem.Typography.meta,
       weight: .regular
     )
+    scoreLabel.adjustsFontForContentSizeCategory = true
     scoreLabel.textColor = .secondaryLabel
     scoreLabel.numberOfLines = 0
+    progressView.accessibilityLabel = "本吧经验进度"
     progressView.progressTintColor = TiebaChromeTheme.current.tint
     progressView.trackTintColor = .tertiarySystemFill
     levelStack.addArrangedSubview(levelRow)
@@ -279,6 +286,9 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       UIAction { [weak self] _ in self?.copyUid() }, for: .touchUpInside)
     blockButton.addAction(
       UIAction { [weak self] _ in self?.toggleBlock() }, for: .touchUpInside)
+    for button in [primaryButton, blockButton, copyButton] {
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    }
     let actions = UIStackView(arrangedSubviews: [primaryButton, blockButton, copyButton])
     actions.axis = .vertical
     actions.spacing = TiebaDesignSystem.Space.s
@@ -289,6 +299,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       size: TiebaDesignSystem.Typography.caption,
       weight: .regular
     )
+    statusLabel.adjustsFontForContentSizeCategory = true
     statusLabel.textColor = .secondaryLabel
     statusLabel.textAlignment = .center
     statusLabel.numberOfLines = 0
@@ -583,6 +594,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     statusHideWorkItem?.cancel()
     statusLabel.text = text
     statusLabel.isHidden = false
+    UIAccessibility.post(notification: .announcement, argument: text)
     let item = DispatchWorkItem { [weak self] in self?.statusLabel.isHidden = true }
     statusHideWorkItem = item
     DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: item)
