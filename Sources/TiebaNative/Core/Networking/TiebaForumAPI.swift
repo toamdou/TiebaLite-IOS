@@ -184,8 +184,23 @@ enum TiebaForumAPI {
       let url = content.link.isEmpty ? content.text : content.link
       return .link(url: url, title: content.text.isEmpty ? url : content.text)
     case 3, 20:
-      let src = firstNonEmpty(content.cdnSrc, content.bigCdnSrc, content.src, content.bigSrc)
-      return .image(src: src, width: CGFloat(content.width), height: CGFloat(content.height))
+      let src = TiebaViewModelMapper.toHttpsImgUrl(
+        firstNonEmpty(content.cdnSrc, content.bigCdnSrc, content.src, content.bigSrc)
+      )
+      var width = CGFloat(content.width)
+      var height = CGFloat(content.height)
+      if width <= 0 || height <= 0 {
+        let parts = content.bsize.split(separator: ",")
+        if parts.count == 2 {
+          if width <= 0, let parsed = Double(parts[0].trimmingCharacters(in: .whitespaces)), parsed > 0 {
+            width = CGFloat(parsed)
+          }
+          if height <= 0, let parsed = Double(parts[1].trimmingCharacters(in: .whitespaces)), parsed > 0 {
+            height = CGFloat(parsed)
+          }
+        }
+      }
+      return .image(src: src, width: width, height: height)
     case 10:
       return .lineBreak
     default:

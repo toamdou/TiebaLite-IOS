@@ -719,12 +719,12 @@ enum TiebaThreadAPI {
   /// 线程级 media → 图片段。三档：src=显示（列表静图）、bigSrc=查看器默认、
   /// originSrc=查看原图。
   private static func image(_ media: Tieba_Media) -> TiebaThreadImage? {
-    let display = firstNonEmpty(media.bigPic, media.srcPic, media.originPic)
+    let display = mediaURL(firstNonEmpty(media.bigPic, media.srcPic, media.originPic, media.dynamicPic))
     guard !display.isEmpty else { return nil }
     var image = TiebaThreadImage()
     image.src = display
-    image.bigSrc = firstNonEmpty(media.srcPic, media.bigPic, media.originPic)
-    image.originSrc = firstNonEmpty(media.originPic, media.bigPic, media.srcPic)
+    image.bigSrc = mediaURL(firstNonEmpty(media.srcPic, media.bigPic, media.originPic, media.dynamicPic))
+    image.originSrc = mediaURL(firstNonEmpty(media.originPic, media.bigPic, media.srcPic, media.dynamicPic))
     image.width = media.width == 0 ? 300 : Double(media.width)
     image.height = media.height == 0 ? 300 : Double(media.height)
     image.isLongPic = media.isLongPic != 0
@@ -808,7 +808,7 @@ enum TiebaThreadAPI {
       item.id = Int(option.id)
       item.num = Int(option.num)
       item.text = option.text
-      item.image = option.image
+      item.image = mediaURL(option.image)
       item.index = offset + 1
       return item
     }
@@ -819,9 +819,13 @@ enum TiebaThreadAPI {
     var info = TiebaThreadInfo()
     info.id = String(raw.id != 0 ? raw.id : raw.threadID)
     info.title = raw.title
-    info.forumId = String(raw.forumID != 0 ? raw.forumID : (forum?.id ?? 0))
-    info.forumName = raw.forumName.isEmpty ? (forum?.name ?? "") : raw.forumName
-    info.forumAvatar = forum?.avatar ?? ""
+    let forumInfo = raw.hasForumInfo ? raw.forumInfo : nil
+    info.forumId = String(
+      raw.forumID != 0 ? raw.forumID : (forum?.id ?? forumInfo?.id ?? 0))
+    let forumName = firstNonEmpty(raw.forumName, forum?.name ?? "", forumInfo?.name ?? "")
+    info.forumName = forumName
+    let avatarRaw = firstNonEmpty(forumInfo?.avatar ?? "", forum?.avatar ?? "")
+    info.forumAvatar = TiebaRowDict.avatarURL(avatarRaw)?.absoluteString ?? avatarRaw
     let author = raw.hasAuthor ? raw.author : Tieba_User()
     info.authorId = String(author.id != 0 ? author.id : raw.authorID)
     info.authorName = author.name
@@ -935,8 +939,10 @@ enum TiebaThreadAPI {
         if width == 0 || height == 0 {
           let parts = element.bsize.split(separator: ",")
           if parts.count == 2 {
-            width = Double(parts[0]) ?? width
-            height = Double(parts[1]) ?? height
+            let parsedW = Double(parts[0].trimmingCharacters(in: .whitespaces))
+            let parsedH = Double(parts[1].trimmingCharacters(in: .whitespaces))
+            if width == 0, let parsedW { width = parsedW }
+            if height == 0, let parsedH { height = parsedH }
           }
         }
         image.width = width == 0 ? 300 : width
@@ -945,9 +951,9 @@ enum TiebaThreadAPI {
         // （列表显示）；big_cdn_src=w=1920 保留动图字节（查看器默认/播放）；
         // origin_src=原图（查看原图）。cdn_src_active 是 w=720 动图档，与
         // big_cdn_src 同字节但更大（CDN 对 GIF 不重采样反膨胀），不用。
-        image.src = firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.cdnSrcActive, element.src)
-        image.bigSrc = firstNonEmpty(element.bigCdnSrc, element.cdnSrcActive, element.bigSrc, element.src)
-        image.originSrc = firstNonEmpty(element.originSrc, element.bigSrc, element.bigCdnSrc, element.src)
+        image.src = mediaURL(firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.cdnSrcActive, element.src))
+        image.bigSrc = mediaURL(firstNonEmpty(element.bigCdnSrc, element.cdnSrcActive, element.bigSrc, element.src))
+        image.originSrc = mediaURL(firstNonEmpty(element.originSrc, element.bigSrc, element.bigCdnSrc, element.src))
         image.isLongPic = element.isLongPic != 0
         image.showOriginalBtn = element.showOriginalBtn != 0
         segments.append(.image(image))
@@ -987,8 +993,8 @@ enum TiebaThreadAPI {
       case 5:
         expectingReplyTarget = false
         segments.append(.video(TiebaThreadVideo(
-          src: firstNonEmpty(element.link, element.src),
-          poster: firstNonEmpty(element.cdnSrc, element.src),
+          src: mediaURL(firstNonEmpty(element.link, element.src)),
+          poster: mediaURL(firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.src)),
           width: element.width == 0 ? 280 : Double(element.width),
           height: element.height == 0 ? 158 : Double(element.height)
         )))
@@ -997,7 +1003,7 @@ enum TiebaThreadAPI {
         expectingReplyTarget = false
         let md5 = element.voiceMd5
         let src = md5.isEmpty
-          ? element.src
+          ? mediaURL(element.src)
           : "https://tiebac.baidu.com/c/p/voice?voice_md5=\(md5)&play_from=pb_voice_play"
         segments.append(.audio(src: src, duration: Double(element.duringTime)))
 
@@ -1033,6 +1039,16 @@ enum TiebaThreadAPI {
   }
 
   private static func firstNonEmpty(_ values: String...) -> String {
-    values.first { !$0.isEmpty } ?? ""
+    for value in values {
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    return ""
+  }
+
+  /// 图/视频/音频 URL 归一：协议相对 // 与 http:// 统一升级 https（ATS 禁明文）。
+  private static func mediaURL(_ raw: String) -> String {
+    guard !raw.isEmpty else { return "" }
+    return TiebaViewModelMapper.toHttpsImgUrl(raw)
   }
 }

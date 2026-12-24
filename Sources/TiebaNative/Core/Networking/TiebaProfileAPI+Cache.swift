@@ -348,6 +348,8 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       for key in keys where !key.isEmpty {
         if memory[key] != nil { continue }
         if isNegativeLocked(key, now: now) { continue }
+        // 缓存 schema 未就绪时补查会反复排队：给待查队列设上界，避免大列表滚动无限堆积。
+        if pendingLookup.count >= Self.maxEntries * 2 { break }
         pendingLookup.insert(key)
       }
       guard pendingLookup.isEmpty == false, lookupScheduled == false else { return false }
@@ -415,7 +417,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       }
     }
     guard changed else { return false }
-    Self.enqueueAvatarUpsert(key: key, avatar: avatar)
+    Self.enqueueAvatarUpsert(key: key, avatar: avatar, epoch: epoch)
     return true
   }
 
@@ -639,7 +641,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     return result ?? [:]
   }
 
-  private static func enqueueAvatarUpsert(key: String, avatar: String) {
+  private static func enqueueAvatarUpsert(key: String, avatar: String, epoch: Int) {
     guard TiebaDatabaseSchema.isCacheSchemaReady, avatar.isEmpty == false else { return }
     let now = Int(Date().timeIntervalSince1970 * 1000)
     let sql = """
@@ -653,6 +655,9 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       """
     let pruneSQL = Self.pruneAvatarSQL
     TiebaSQLite.shared.enqueue(database: TiebaDatabaseSchema.mainDatabaseName) { db in
+      // 入队后、执行前可能已被 clearAll 清表（epoch 递增）：旧补查结果不得再写回。
+      let isCurrent = shared.lock.withLock { shared.epoch == epoch }
+      guard isCurrent else { return }
       guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return }
       defer { prepared.recycle() }
       let statement = prepared.statement
@@ -684,21 +689,25 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
         fetched_at = excluded.fetched_at,
         last_access_at = excluded.last_access_at;
       """
-    let result = try? TiebaSQLite.shared.transaction(database: TiebaDatabaseSchema.mainDatabaseName) { db in
-      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return }
-      defer { prepared.recycle() }
-      let statement = prepared.statement
-      for (key, avatar) in entries where avatar.isEmpty == false {
-        sqlite3_reset(statement)
-        sqlite3_clear_bindings(statement)
-        TiebaSQLiteCore.bind(statement, 1, key)
-        TiebaSQLiteCore.bind(statement, 2, avatar)
-        sqlite3_bind_int64(statement, 3, Int64(now))
-        sqlite3_bind_int64(statement, 4, Int64(now))
-        _ = sqlite3_step(statement)
+    do {
+      try TiebaSQLite.shared.transaction(database: TiebaDatabaseSchema.mainDatabaseName) { db in
+        guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return }
+        defer { prepared.recycle() }
+        let statement = prepared.statement
+        for (key, avatar) in entries where avatar.isEmpty == false {
+          sqlite3_reset(statement)
+          sqlite3_clear_bindings(statement)
+          TiebaSQLiteCore.bind(statement, 1, key)
+          TiebaSQLiteCore.bind(statement, 2, avatar)
+          sqlite3_bind_int64(statement, 3, Int64(now))
+          sqlite3_bind_int64(statement, 4, Int64(now))
+          _ = sqlite3_step(statement)
+        }
       }
+      return true
+    } catch {
+      return false
     }
-    return result != nil
   }
 
   /// 手动清理缓存（设置页）：立即清空内存/负缓存，并在后台清 SQLite 表与旧 KV 键。

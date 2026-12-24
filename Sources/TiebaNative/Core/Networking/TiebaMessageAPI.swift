@@ -234,9 +234,9 @@ enum TiebaMessageAPI {
     item.fromUserName = text(
       replyer["name_show"] ?? replyer["name"] ?? raw["user_name"] ?? raw["userName"] ?? raw["name"]
     )
-    item.fromUserPortrait = text(
+    item.fromUserPortrait = TiebaSimpleRowParser.cleanPortrait(text(
       replyer["portrait"] ?? raw["user_portrait"] ?? raw["userPortrait"] ?? raw["portrait"]
-    )
+    ))
     item.threadTitle = text(raw["thread_title"] ?? raw["threadTitle"] ?? raw["title"])
     item.content = text(raw["content"] ?? raw["reply_content"] ?? raw["replyContent"] ?? raw["summary"])
     let time = TiebaJSON.doubleValue(

@@ -221,7 +221,7 @@ enum TiebaProfileAPI {
       detail.uid = rawUid == "0" ? uid : rawUid
       detail.name = user.name
       detail.nameShow = user.nameShow
-      detail.portrait = user.portrait
+      detail.portrait = TiebaSimpleRowParser.cleanPortrait(user.portrait)
       detail.sex = Int(user.sex)
       detail.intro = user.intro
       detail.fansNum = Int(user.fansNum)
@@ -410,6 +410,7 @@ enum TiebaProfileAPI {
   // MARK: 关注 / 拉黑
 
   static func follow(portrait: String, follow: Bool) async throws {
+    let portrait = TiebaSimpleRowParser.cleanPortrait(portrait)
     guard !portrait.isEmpty else { throw TiebaForumAPIError.invalidURL }
     let tbs = TiebaBackgroundSnapshot.shared.tbs
     guard !tbs.isEmpty else { throw TiebaProfileError.missingTbs }

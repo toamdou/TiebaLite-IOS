@@ -75,7 +75,8 @@ enum TiebaUserAPI {
     account.uid = TiebaJSON.stringValue(object["uid"]) ?? ""
     account.name = TiebaJSON.stringValue(object["name"]) ?? ""
     account.nameShow = TiebaJSON.stringValue(object["nameShow"]) ?? ""
-    account.portrait = TiebaJSON.stringValue(object["portrait"]) ?? ""
+    account.portrait = TiebaSimpleRowParser.cleanPortrait(
+      TiebaJSON.stringValue(object["portrait"]) ?? "")
     account.intro = TiebaJSON.stringValue(object["intro"]) ?? ""
     account.fansNum = TiebaJSON.intValue(object["fansNum"]) ?? 0
     account.concernNum = TiebaJSON.intValue(object["concernNum"]) ?? 0
