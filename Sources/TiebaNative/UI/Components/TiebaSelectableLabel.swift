@@ -130,7 +130,8 @@ enum TiebaTextLinkSafety {
     // 再叠一层同形字判定（host 里拉丁字母与非拉丁字符混排）：tiebaParseUrl 内部已豁免白名单。tel:
     // 的免确认直通已按安全审计 S2 移除——电话链接同样参与伪装检测。
     let parsed = tiebaParseUrl(url: url, wasConcealed: concealed)
-    concealed = parsed.concealed
+    // 白名单宿主只能豁免同形字（非拉丁混排），不能把双向控制符伪装一并洗白。
+    concealed = parsed.concealed || hasBidiControl
     return concealed ? parsed.string : nil
   }
 
