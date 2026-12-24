@@ -392,6 +392,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         self.page = 1
         self.hasMore = result.hasMore
         self.loaded = true
+        self.footerRetryNeedsReload = false
         self.storeCache(for: key)
         guard !result.items.isEmpty else {
           self.showState(
@@ -456,6 +457,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         self.items.append(contentsOf: result.items)
         self.page = next
         self.hasMore = result.hasMore
+        self.footerRetryNeedsReload = false
         self.storeCache(for: requestKey)
         self.list.footerState = result.hasMore ? .more : .none
         self.publish(fresh: false)
@@ -629,7 +631,10 @@ final class TiebaSquareForumListViewController: UIViewController {
       await previous?.value
       guard !Task.isCancelled else { return }
       do {
-        let tbs = (try? await TiebaSession.requireTbs()) ?? ""
+        // tbs 续期失败按真实错误提示（原来吞成空串，服务端只会回笼统的缺少 tbs）；
+        // 续期期间若已切号/离页被取消，不得继续发出关注写请求。
+        let tbs = try await TiebaSession.requireTbs()
+        try Task.checkCancellation()
         if follow {
           _ = try await TiebaForumFeedAPI.like(
             forumId: String(id), forumName: forumName, tbs: tbs

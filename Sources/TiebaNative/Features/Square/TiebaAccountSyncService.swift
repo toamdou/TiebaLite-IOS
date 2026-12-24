@@ -19,10 +19,12 @@ struct TiebaLocalDislikeForum: Codable, Equatable {
 }
 
 enum TiebaAccountSyncError: LocalizedError {
+  case notLoggedIn
   case accountChanged
 
   var errorDescription: String? {
     switch self {
+    case .notLoggedIn: return "请先登录后再同步"
     case .accountChanged: return "账号已切换，同步已取消"
     }
   }
@@ -30,7 +32,7 @@ enum TiebaAccountSyncError: LocalizedError {
 
 @MainActor
 enum TiebaAccountSyncService {
-  enum Kind {
+  enum Kind: Hashable, Sendable {
     case blacklist
     case dislikeForums
 
@@ -52,7 +54,7 @@ enum TiebaAccountSyncService {
     }
   }
 
-  struct Summary {
+  struct Summary: Sendable {
     let kind: Kind
     /// 本次推到云端的条数。
     let pushed: Int
@@ -64,6 +66,14 @@ enum TiebaAccountSyncService {
     /// 推送失败条数（失败不影响本地）。
     let failed: Int
   }
+
+  /// 同账号同类型的在途同步任务：重复触发（连点/离页重进/多入口）合并
+  /// 到同一趟，避免对同一账号并发推送同一条目或互相覆盖上次同步时间。
+  private struct SyncKey: Hashable, Sendable {
+    let kind: Kind
+    let uid: String
+  }
+  private static var inFlight: [SyncKey: Task<Summary, Error>] = [:]
 
   /// 本地保留上限（FEATURES.md 要求的上限保护）。
   static let maxItems = 500
@@ -158,9 +168,33 @@ enum TiebaAccountSyncService {
 
   // MARK: - 同步
 
+  /// 单飞入口：校验登录与账号归属，同账号同类型复用在途任务。
+  private static func runSync(_ kind: Kind) async throws -> Summary {
+    let accountUid = TiebaBackgroundSnapshot.shared.uid
+    guard isLoggedIn, !accountUid.isEmpty else {
+      throw TiebaAccountSyncError.notLoggedIn
+    }
+    let key = SyncKey(kind: kind, uid: accountUid)
+    if let existing = Self.inFlight[key] {
+      return try await existing.value
+    }
+    let task = Task<Summary, Error> { @MainActor in
+      defer { Self.inFlight[key] = nil }
+      switch kind {
+      case .blacklist: return try await Self.performSyncBlacklist(accountUid: accountUid)
+      case .dislikeForums: return try await Self.performSyncDislikeForums(accountUid: accountUid)
+      }
+    }
+    Self.inFlight[key] = task
+    return try await task.value
+  }
+
   /// 黑名单：本地 → 云端（只新增）。云端多出来的条目**不**落本地（以本地为准）。
   static func syncBlacklist() async throws -> Summary {
-    let accountUid = TiebaBackgroundSnapshot.shared.uid
+    try await runSync(.blacklist)
+  }
+
+  private static func performSyncBlacklist(accountUid: String) async throws -> Summary {
     let localUsers = TiebaBlockStore.users().prefix(maxItems)
     let remote = try await TiebaAccountSyncAPI.blacklist()
     try ensureAccountUnchanged(accountUid)
@@ -195,7 +229,10 @@ enum TiebaAccountSyncService {
 
   /// 反感吧：双向但**只增不删**——云端已有的补进本地，本地已有的推去云端。
   static func syncDislikeForums() async throws -> Summary {
-    let accountUid = TiebaBackgroundSnapshot.shared.uid
+    try await runSync(.dislikeForums)
+  }
+
+  private static func performSyncDislikeForums(accountUid: String) async throws -> Summary {
     let local = localDislikeForums()
     var localIds = Set(local.map(\.forumId))
     // 拉云端（分页，最多 5 页 = 上限 500 条）
@@ -260,8 +297,11 @@ enum TiebaAccountSyncService {
 
   /// 本地新增反感吧后异步推送云端（失败静默）。
   static func pushDislikeForum(forumId: Int64, forumName: String) async {
-    guard isLoggedIn, forumId > 0 else { return }
-    saveLocalDislikeForum(TiebaLocalDislikeForum(forumId: "\(forumId)", forumName: forumName))
+    guard isLoggedIn, !TiebaBackgroundSnapshot.shared.uid.isEmpty, forumId > 0 else { return }
+    // 本地落库失败（满 500/编码失败）时不推云端，守住「以本地为准」契约。
+    guard saveLocalDislikeForum(
+      TiebaLocalDislikeForum(forumId: "\(forumId)", forumName: forumName)
+    ) else { return }
     try? await TiebaAccountSyncAPI.dislikeForum(forumId: forumId)
   }
 

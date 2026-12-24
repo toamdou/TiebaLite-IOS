@@ -424,6 +424,7 @@ final class TiebaSignRankViewController: UIViewController {
         self.page = 1
         self.hasMore = result.hasMore
         self.loaded = true
+        self.footerRetryNeedsReload = false
         self.storeCache(for: key)
         guard !result.items.isEmpty else {
           self.showState(
@@ -490,6 +491,7 @@ final class TiebaSignRankViewController: UIViewController {
         self.items.append(contentsOf: result.items)
         self.page = next
         self.hasMore = result.hasMore
+        self.footerRetryNeedsReload = false
         self.storeCache(for: requestKey)
         self.list.footerState = result.hasMore ? .more : .none
         self.publish(fresh: false)
