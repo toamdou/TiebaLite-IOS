@@ -22,7 +22,33 @@ struct TiebaPostBlockFilter: Sendable {
   /// [算法审查 40 §4.E] Explore 页与消息页收敛到本类型后，用它替代原来各自的 `words.isEmpty`。
   var isEmpty: Bool { words.isEmpty && whitelistLiterals == nil && blacklistLiterals == nil }
 
+  /// 按屏蔽表 changeVersion 缓存已编译结果：以前每次 page publish 都重新拼数组
+  /// 并查询正则缓存；屏蔽项增删/内存告警会让 changeVersion 递增，下次 load 自动重建。
+  private struct CachedFilter {
+    let version: Int
+    let filter: TiebaPostBlockFilter
+  }
+
+  private static let cache = TiebaMutex<CachedFilter?>(nil)
+
+  static func clearCache() {
+    cache.withLock { $0 = nil }
+  }
+
   static func load() -> TiebaPostBlockFilter {
+    let version = TiebaBlockStore.changeVersion
+    if let cached = cache.withLock({ $0 }), cached.version == version {
+      return cached.filter
+    }
+    let filter = build()
+    let latest = TiebaBlockStore.changeVersion
+    cache.withLock {
+      $0 = latest == version ? CachedFilter(version: version, filter: filter) : nil
+    }
+    return filter
+  }
+
+  private static func build() -> TiebaPostBlockFilter {
     let stored: [TiebaBlockedWord] = TiebaBlockStore.words().filter { !$0.keyword.isEmpty }
     var filter = TiebaPostBlockFilter()
     // 只有正则词留在逐条表里：编译走 BlockStore 的记忆化（整页测量每行都调 load，正则只编一次）。
