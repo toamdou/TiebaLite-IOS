@@ -157,7 +157,8 @@ final class TiebaSearchHistoryView: UIView {
       content.addArrangedSubview(suggestionSection(suggestions))
     }
     if history.isEmpty {
-      content.addArrangedSubview(emptyState())
+      // 正在展示联想词时不叠「搜索贴吧、帖子和用户」的空白占位，避免建议区下方像空结果。
+      if suggestions.isEmpty { content.addArrangedSubview(emptyState()) }
     } else {
       content.addArrangedSubview(historySection(history))
     }
@@ -314,6 +315,8 @@ final class TiebaSearchHistoryView: UIView {
     label.font = .preferredFont(forTextStyle: .subheadline)
     label.adjustsFontForContentSizeCategory = true
     label.textColor = palette.base.textSecondary
+    label.numberOfLines = 0
+    label.textAlignment = .center
     let column = UIStackView(arrangedSubviews: [icon, label])
     column.axis = .vertical
     column.alignment = .center

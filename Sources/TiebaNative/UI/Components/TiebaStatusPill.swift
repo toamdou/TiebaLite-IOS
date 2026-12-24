@@ -213,8 +213,9 @@ private final class TiebaStatusPillView: UIView {
         )
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
-        titleLabel.numberOfLines = 1
-        titleLabel.lineBreakMode = .byTruncatingTail
+        // 大字号/长错误文案换行完整展示（高度由 fittingSize 按换行结果计算）。
+        titleLabel.numberOfLines = 0
+        titleLabel.lineBreakMode = .byWordWrapping
         titleLabel.textAlignment = .left
         titleLabel.isUserInteractionEnabled = false
         titleLabel.isAccessibilityElement = false
@@ -283,6 +284,9 @@ private final class TiebaStatusPillView: UIView {
         self.style = style
         titleLabel.text = message
         accessibilityLabel = message
+        if UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
         iconView.image = TiebaSymbols.image(style.symbolName, pointSize: 13.0, weight: .semibold)
         iconView.tintColor = styleTintColor
         if styleChanged {
