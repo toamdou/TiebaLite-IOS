@@ -55,6 +55,8 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   /// 才 invalidateLayout，数据刷新不再无条件重算整份 compositional layout。
   private var lastAppliedSectionKinds: [Section]?
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private var preferenceObservation: TiebaPreferenceObservation?
+  private var segmentHeightConstraint: NSLayoutConstraint?
   private var lastLayoutWidth: CGFloat = 0
   private var loadMoreCheckScheduled = false
   private var groups: [TiebaForumAPI.TiebaForumMembers.Group] = []
@@ -125,13 +127,14 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
 
     stateView.translatesAutoresizingMaskIntoConstraints = false
     skeletonView.isHidden = true
-    // [修复] 分段栏的竖向尺寸必须是「硬要求」：它此前只靠内在高度（hugging/压缩阻力都是软优先级），
-    // 而 stateView（UIContentUnavailableView 自带 ~87pt 内在高度、优先 750）与 collectionView 四边同框，
-    // 求解器可能把高度让给分段栏、把列表压到只剩内在高度（与「浏览记录」页同一类挤压，那页实测 picker 被顶到屏幕正中）。
-    // 钉死竖向 hugging/压缩阻力后，分段栏 = 内在高度、列表拿走其余全部，挤压在约束层面不可能发生。
-    segmented.setContentHuggingPriority(.required, for: .vertical)
+    // [修复] 分段栏的竖向尺寸由 applySegmentStyle 的高度约束（按 Dynamic Type 字号算）钉死：
+    // 此前只靠内在高度（hugging/压缩阻力都是软优先级），而 stateView（UIContentUnavailableView
+    // 自带 ~87pt 内在高度、优先 750）与 collectionView 四边同框，求解器可能把高度让给分段栏、
+    // 把列表压到只剩内在高度（与「浏览记录」页同一类挤压，那页实测 picker 被顶到屏幕正中）。
+    // 高度约束本身是 required，分段栏按字号定高、列表拿走其余全部，挤压在约束层面不可能发生。
     segmented.setContentCompressionResistancePriority(.required, for: .vertical)
     view.addSubview(segmented)
+    applySegmentStyle()
     view.addSubview(collectionView)
     view.addSubview(stateView)
     view.addSubview(skeletonView)
@@ -166,6 +169,14 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       name: TiebaSession.didChangeNotification,
       object: nil
     )
+    // 应用内界面字号（设置页滑杆）变化时同步刷新分段标题字体与高度约束。
+    preferenceObservation = TiebaPreferenceChange.observe(keys: [
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+      TiebaTypography.followsBodyKey, TiebaTypography.legacyScaleKey,
+    ]) { [weak self] in
+      guard let self, self.isViewLoaded else { return }
+      self.handleContentSizeChange()
+    }
     loadMembers()
   }
 
@@ -213,8 +224,31 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     collectionView.reloadData()
   }
 
+  /// 分段标题字体（界面级 footnote + Dynamic Type + 应用内字号）与高度约束：
+  /// 系统 UISegmentedControl 不会随标题字体自动增高，AX 大字号下必须按行高同步定高，
+  /// 否则标题会被胶囊上下裁切；AX 档按内容分配两段宽度，避免「等级排行」横向截断。
+  private func applySegmentStyle() {
+    let font = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+    segmented.setTitleTextAttributes([.font: font], for: .normal)
+    segmented.setTitleTextAttributes([.font: font], for: .selected)
+    segmented.apportionsSegmentWidthsByContent =
+      segmented.traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    let height = max(32, ceil(font.lineHeight + 16))
+    if let segmentHeightConstraint {
+      if abs(segmentHeightConstraint.constant - height) > 0.5 {
+        segmentHeightConstraint.constant = height
+        segmented.setNeedsLayout()
+      }
+    } else {
+      let constraint = segmented.heightAnchor.constraint(equalToConstant: height)
+      constraint.isActive = true
+      segmentHeightConstraint = constraint
+    }
+  }
+
   private func handleContentSizeChange() {
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    applySegmentStyle()
     collectionView.collectionViewLayout.invalidateLayout()
     collectionView.reloadData()
   }
