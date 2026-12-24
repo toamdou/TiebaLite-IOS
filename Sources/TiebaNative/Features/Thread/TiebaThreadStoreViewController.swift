@@ -490,6 +490,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     list.palette = TiebaChromePalette.listPalette()
     skeletonView.isDark = TiebaChromeTheme.current.dark
     view.backgroundColor = TiebaChromeTheme.current.background
+    view.tintColor = TiebaChromeTheme.current.tint
   }
 
   private func showLoginState() {

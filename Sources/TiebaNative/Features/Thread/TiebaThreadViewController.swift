@@ -215,8 +215,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func applyPalette() {
     super.applyPalette()
-    // Conversation reading canvas 与主题背景同源；层级由 hairline/shadow 表达。
-    view.backgroundColor = TiebaChromeTheme.current.background
+    // 画布与列表行同色（扁平档纯白 / 卡片档分组底 / 主题自定义底），
+    // 顶部遮罩、下拉露白与行间空隙都吃这一层，不能停在默认浅灰。
+    view.backgroundColor = TiebaListAppearance.pageBackground
     list.backgroundColor = .clear
     layoutTopScrollScrim()
   }

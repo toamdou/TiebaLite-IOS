@@ -31,10 +31,33 @@ private final class TiebaTopScrollEdgeScrim: UIView {
   func apply(color: UIColor, solidHeight: CGFloat, traits: UITraitCollection) {
     guard bounds.width > 0, bounds.height > 0 else { return }
     let solid = min(max(solidHeight, 0), bounds.height)
-    let key = "\(color.hashValue)|\(traits.userInterfaceStyle.rawValue)|\(Int(solid.rounded()))|\(Int(bounds.width.rounded()))|\(Int(bounds.height.rounded()))"
+    let resolved = color.resolvedColor(with: traits)
+    // 动态色转 CGColor 后不随 trait 自动变：键必须用**解析后的 RGBA**，
+    // 不能用 UIColor.hashValue（动态 provider / 同 trait 换主题底时不稳定）。
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 0
+    if !resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+      var white: CGFloat = 0
+      if resolved.getWhite(&white, alpha: &a) {
+        r = white
+        g = white
+        b = white
+      }
+    }
+    let key = [
+      "\(Int((r * 255).rounded()))",
+      "\(Int((g * 255).rounded()))",
+      "\(Int((b * 255).rounded()))",
+      "\(Int((a * 255).rounded()))",
+      "\(traits.userInterfaceStyle.rawValue)",
+      "\(Int(solid.rounded()))",
+      "\(Int(bounds.width.rounded()))",
+      "\(Int(bounds.height.rounded()))",
+    ].joined(separator: "|")
     guard key != appliedKey else { return }
     appliedKey = key
-    let resolved = color.resolvedColor(with: traits)
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     gradient.frame = bounds

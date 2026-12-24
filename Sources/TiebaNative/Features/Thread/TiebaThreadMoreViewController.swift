@@ -5,7 +5,7 @@ import UIKit
 ///
 /// 点行先收起 sheet；本页 viewDidDisappear（收起转场结束）时经 TiebaThreadMoreSignal
 /// 把动作交给帖子页（旧实现事件通道的原生替身）。
-final class TiebaThreadMoreViewController: UIViewController {
+final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
   private let threadId: String
   private let seeLz: Bool
   private let sort: TiebaThreadSort
@@ -25,10 +25,7 @@ final class TiebaThreadMoreViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.translatesAutoresizingMaskIntoConstraints = false
-    form.isDark = TiebaChromeTheme.current.dark
-    form.applyThemeAppearance()
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     form.onPick = { [weak self] group, value in
       guard group == "sort" else { return }
@@ -41,10 +38,28 @@ final class TiebaThreadMoreViewController: UIViewController {
       form.topAnchor.constraint(equalTo: view.topAnchor),
       form.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    form.sections = sections()
+    applyTheme()
     // 初始 0.3 档较低，表格底部紧贴 sheet 圆角；留一点额外底部安全区，
     // 让滚到底时最后一行（分享）能完整露出，不被圆角/手势条压住。
     additionalSafeAreaInsets.bottom = 16
+  }
+
+  /// 主题变化（含跟随系统时的实时切换）：sheet 是 in-window presentation，
+  /// 不走宿主的 nav chrome，底色/主色/行图标色都要在这里现取重刷。
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    applyTheme()
+  }
+
+  private func applyTheme() {
+    let theme = TiebaChromeTheme.current
+    view.backgroundColor = theme.groupedBackground
+    view.tintColor = theme.tint
+    form.isDark = theme.dark
+    form.tintHex = TiebaSettingsForm.tintHex(dark: theme.dark)
+    form.applyThemeAppearance()
+    let next = sections()
+    if next != form.sections { form.sections = next }
   }
 
   private func sections() -> [TiebaFormSection] {

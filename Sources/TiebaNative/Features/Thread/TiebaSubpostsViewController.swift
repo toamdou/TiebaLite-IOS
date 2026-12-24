@@ -293,9 +293,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   override func applyPalette() {
     super.applyPalette()
-    // 页面画布 = 主题背景；父楼滚动头内部底色透明，由页面底承托。
-    let background = TiebaChromeTheme.current.background
-    view.backgroundColor = background
+    // 页面画布 = 与行同色的页面底（扁平档纯白 / 卡片档分组底 / 主题自定义底）；
+    // 父楼滚动头与「全部回复」条内部底色透明，由页面底承托。
+    view.backgroundColor = TiebaListAppearance.pageBackground
     list.backgroundColor = .clear
     parentHeaderView.applyPalette(list.palette)
     layoutTopScrollScrim()
