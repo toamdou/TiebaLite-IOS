@@ -172,6 +172,7 @@ extension TiebaSearchViewController {
     list.footerState = activeTab == .thread && hasMore ? .more : .none
     // 行测量 + 设页完成后才显示（reveal）：否则上一 tab 的旧结果会多停一帧。
     // 切到缓存 tab 属于换内容：回到顶部，不能沿用上一 tab 的滚动偏移。
+    currentState = nil
     stateView.isHidden = true
     publish(fresh: true, reveal: true, resetOffset: true)
   }
@@ -565,11 +566,21 @@ extension TiebaSearchViewController {
     if reveal {
       onLanded = { [weak self] in
         guard let self else { return }
-        if resetOffset {
-          self.list.scrollToTop(animated: false)
+        // 编辑态（历史/建议区）只静默换页，不能把列表顶到历史区上面；退出编辑后
+        // updateChrome 会按 currentState=nil 显示新页。
+        if self.searchBar.isFirstResponder {
+          self.currentState = nil
+          self.stateView.isHidden = true
+          self.list.isHidden = true
+          if resetOffset {
+            self.list.scrollToTop(animated: false)
+          }
+          return
         }
         self.showList()
-        if let preservedOffset {
+        if resetOffset {
+          self.list.scrollToTop(animated: false)
+        } else if let preservedOffset {
           self.list.collectionView.layoutIfNeeded()
           self.list.withoutScrollCallbacks {
             self.list.collectionView.setContentOffset(

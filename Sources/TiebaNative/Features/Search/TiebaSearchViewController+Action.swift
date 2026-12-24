@@ -277,10 +277,12 @@ extension TiebaSearchViewController: UISearchBarDelegate {
   func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
     updateChrome()
     refreshSuggestionDisplay()
+    scheduleScopeBarOverlapUpdate()
   }
 
   func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
     updateChrome()
+    scheduleScopeBarOverlapUpdate()
   }
 
   func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
@@ -308,5 +310,6 @@ extension TiebaSearchViewController: UISearchBarDelegate {
     remoteSuggestions = []
     refreshHistory()
     updateChrome()
+    scheduleScopeBarOverlapUpdate()
   }
 }

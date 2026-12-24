@@ -196,6 +196,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     }
     // 排序按钮只在贴 tab 出结果后出现：数据/主题变化后向宿主同步一次顶栏。
     syncBarItems()
+    scheduleScopeBarOverlapUpdate()
     // 深链带关键词（tiebalite://search?q=…）：出现后直接出结果，不再抢焦点。
     if !initialKeyword.isEmpty, !hasSearched {
       let keyword = initialKeyword
@@ -278,6 +279,16 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     historyView.contentInsetTop = overlap > 0 ? overlap + 4 : 0
     inlineTopConstraint?.constant = extra > 0 ? extra : 8
     stateTopConstraint?.constant = overlap
+  }
+
+  /// 系统 scope 分段在聚焦/取消时会做出现/消失动画，内容视图本身不触发布局：
+  /// 立刻量一次并在动画落定后再补量一次，避免悬浮分段长期盖住首行或残留内白。
+  func scheduleScopeBarOverlapUpdate() {
+    updateScopeBarOverlapIfNeeded()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+      guard let self, self.view.window != nil else { return }
+      self.updateScopeBarOverlapIfNeeded()
+    }
   }
 
   var historyViewExpanded = false

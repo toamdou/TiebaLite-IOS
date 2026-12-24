@@ -13,10 +13,9 @@ extension TiebaSearchViewController {
   /// 搜索栏挂宿主 navigationItem.searchController：系统负责键盘/清空钮/取消钮/
   /// 分段栏（scopeButtonTitles）与导航栏联动，低版本 iOS 17 同样可用。
   func setupSearchBar() {
-    guard let host = parent as? TiebaRouteHostViewController else {
-      preconditionFailure("搜索页必须挂在 TiebaRouteHostViewController 下")
+    if let host = parent as? TiebaRouteHostViewController {
+      self.host = host
     }
-    self.host = host
     searchController.searchBar.delegate = self
     searchController.searchBar.placeholder = "搜吧、搜贴、搜人"
     searchController.searchBar.returnKeyType = .search
@@ -128,7 +127,9 @@ extension TiebaSearchViewController {
     }
     currentState = state
     stateView.state = state
-    stateView.isHidden = false
+    // 编辑态（历史/建议区）不露出结果状态：只记账，退出编辑后由 updateChrome 还原。
+    let editing = searchBar.isFirstResponder
+    stateView.isHidden = editing
     list.isHidden = true
   }
 
