@@ -405,7 +405,16 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyHeader() {
-    avatarView.configure(url: card?.portrait ?? portrait, initial: displayName)
+    let rawPortrait: String
+    if let cardPortrait = card?.portrait, !cardPortrait.isEmpty {
+      rawPortrait = cardPortrait
+    } else {
+      rawPortrait = portrait
+    }
+    avatarView.configure(
+      url: TiebaSimpleRowParser.avatarURL(rawPortrait)?.absoluteString ?? "",
+      initial: displayName
+    )
     nameLabel.text = displayName
     let name = (card?.forumName.isEmpty == false ? card?.forumName : nil) ?? forumName
     subtitleLabel.text = name.isEmpty ? "吧内资料" : "\(name)吧"

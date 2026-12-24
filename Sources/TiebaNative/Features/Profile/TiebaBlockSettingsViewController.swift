@@ -157,7 +157,7 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
           kind: .avatar,
           title: user.displayName,
           subtitle: blacklistDetail(user),
-          avatarURL: user.portrait,
+          avatarURL: TiebaSimpleRowParser.avatarURL(user.portrait)?.absoluteString ?? "",
           initials: String(user.displayName.prefix(1)),
           trailingStyle: "button",
           trailingIcon: "minus.circle.fill",

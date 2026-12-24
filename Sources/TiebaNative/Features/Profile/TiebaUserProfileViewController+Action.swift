@@ -70,6 +70,8 @@ extension TiebaUserProfileViewController {
       handleHeaderAction(action: action, payload: payload)
     case .rowTap(let index, let region, let actionIndex):
       handleRowTap(index: index, region: region, actionIndex: actionIndex)
+    case .mediaAction(let index, _, let action, let url, let originURL):
+      handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .reachEnd, .footerTap:
       loadMore()
     case .refreshRequested:
@@ -199,6 +201,27 @@ extension TiebaUserProfileViewController {
       }
     default:
       openThread(item)
+    }
+  }
+
+  /// 行内图片长按菜单（保存照片 / 分享照片）：与动态流/搜索同口径（originURL 优先）。
+  func handleMediaAction(index: Int, action: String, url: String?, originURL: String?) {
+    let contentIndex = index - (forumCardRow == nil ? 0 : 1)
+    guard rows.indices.contains(contentIndex),
+      case .feed(let input) = rows[contentIndex]
+    else { return }
+    let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
+    guard !source.isEmpty else { return }
+    let forumName = input.item.forumName
+    if action == "save-image" {
+      TiebaFeedImageActions.save(url: source, forumName: forumName, presenter: self)
+    } else {
+      TiebaFeedImageActions.share(
+        url: source,
+        forumName: forumName,
+        presenter: self,
+        sourceRect: CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+      )
     }
   }
 

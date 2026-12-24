@@ -795,6 +795,9 @@ private final class TiebaMyAccountCell: UITableViewCell {
     placeholderView.isHidden = loggedIn
     if loggedIn {
       avatarView.configure(url: avatarURL, initial: initial)
+    } else {
+      // 退出登录：取消在途头像请求并清旧图，避免隐藏视图继续下载/复用残留。
+      avatarView.configure(url: "", initial: "")
     }
     accessibilityLabel = subtitle.isEmpty ? name : "\(name)，\(subtitle)"
     accessibilityHint = loggedIn ? "打开个人主页" : "登录百度账号"

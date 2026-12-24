@@ -598,13 +598,13 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       }
       let images = (page.posts.first?.images ?? []).map { image in
         TiebaTypedFeedMedia(
-          src: image.src,
-          smallSrc: image.bigSrc,
-          originSrc: image.originSrc,
+          src: Self.httpsImageURL(image.src),
+          smallSrc: Self.httpsImageURL(image.bigSrc),
+          originSrc: Self.httpsImageURL(image.originSrc),
           width: Double(image.width),
           height: Double(image.height)
         )
-      }
+      }.filter { !$0.src.isEmpty }
       backfillExtra[threadId] = HistoryBackfill(mediaList: images, forumAvatar: thread.forumAvatar)
       backfillFailedAt[threadId] = nil
       // DB 只补空字段：内存条目同步同一规则（行渲染立刻能看到补上的作者）。
@@ -694,6 +694,13 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     default:
       break
     }
+  }
+
+  /// pbPage 图片字段可能是 http:// 或协议相对 //，统一升 https（否则 Nuke 拿相对 URL 必失败）。
+  private static func httpsImageURL(_ value: String) -> String {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    return TiebaViewModelMapper.toHttpsImgUrl(trimmed)
   }
 
   private func openThread(_ entry: TiebaHistoryEntry) {
