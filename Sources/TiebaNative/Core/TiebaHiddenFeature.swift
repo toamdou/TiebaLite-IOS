@@ -18,10 +18,11 @@ enum TiebaHiddenFeature {
     TiebaPreferences.bool(unlockedPreferenceKey, default: false)
   }
 
-  /// 解锁隐藏功能（幂等）。
-  static func unlock() {
-    guard !isUnlocked else { return }
-    TiebaPreferences.set(unlockedPreferenceKey, bool: true)
+  /// 解锁隐藏功能（幂等）；返回最终是否已解锁（写盘失败时调用方不应提示成功）。
+  @discardableResult
+  static func unlock() -> Bool {
+    if isUnlocked { return true }
+    return TiebaPreferences.set(unlockedPreferenceKey, bool: true)
   }
 
   /// 写入旧版 userpost 开关；返回是否成功（调用方可据此让开关回弹）。
