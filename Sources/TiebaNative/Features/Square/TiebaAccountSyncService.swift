@@ -315,7 +315,7 @@ enum TiebaAccountSyncService {
     let forumId = input.forumId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !forumId.isEmpty else { return false }
     let name = input.forumName.trimmingCharacters(in: .whitespacesAndNewlines)
-    let forum = TiebaLocalDislikeForum(forumId: forumId, forumName: name.isEmpty ? forumId : input.forumName)
+    let forum = TiebaLocalDislikeForum(forumId: forumId, forumName: name.isEmpty ? forumId : name)
     var existing = localDislikeForums()
     if let index = existing.firstIndex(where: { $0.forumId == forum.forumId }) {
       guard existing[index] != forum else { return true }

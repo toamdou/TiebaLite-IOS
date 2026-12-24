@@ -611,6 +611,8 @@ final class TiebaSquareForumListViewController: UIViewController {
       return
     }
     let id = forum.forumId
+    // 关注写请求归属发起时的账号：切号/登出后在途任务不得落到新账号或改动新列表状态。
+    let requestUID = TiebaSquareCaches.currentUID()
     if serverLiked[id] == nil { serverLiked[id] = forum.isLiked }
     let before = followedOverride[id] ?? forum.isLiked
     guard before != follow else {
@@ -633,12 +635,13 @@ final class TiebaSquareForumListViewController: UIViewController {
       }
       // 同一吧的请求按点按顺序串行：快速连点不会乱序落地。
       await previous?.value
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, TiebaSquareCaches.currentUID() == requestUID else { return }
       do {
         // tbs 续期失败按真实错误提示（原来吞成空串，服务端只会回笼统的缺少 tbs）；
         // 续期期间若已切号/离页被取消，不得继续发出关注写请求。
         let tbs = try await TiebaSession.requireTbs()
         try Task.checkCancellation()
+        guard TiebaSquareCaches.currentUID() == requestUID else { return }
         if follow {
           _ = try await TiebaForumFeedAPI.like(
             forumId: String(id), forumName: forumName, tbs: tbs
@@ -648,12 +651,16 @@ final class TiebaSquareForumListViewController: UIViewController {
             forumId: String(id), forumName: forumName, tbs: tbs
           )
         }
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, TiebaSquareCaches.currentUID() == requestUID else {
+          return
+        }
         self.serverLiked[id] = follow
         TiebaSceneHaptics.fire("action-success")
         self.showPill(success: true, text: follow ? "已关注 \(forumName)" : "已取消关注")
       } catch {
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, TiebaSquareCaches.currentUID() == requestUID else {
+          return
+        }
         if self.followedOverride[id] == follow {
           let rollback = self.serverLiked[id] ?? before
           self.followedOverride[id] = rollback
