@@ -513,6 +513,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private func handleEvent(_ event: TiebaKindListEvent) {
     switch event {
     case .refreshRequested:
+      TiebaSceneHaptics.fire("press")
       reload()
     case .reachEnd, .footerTap:
       loadMore()

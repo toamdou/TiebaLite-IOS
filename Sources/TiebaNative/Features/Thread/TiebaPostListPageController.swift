@@ -479,6 +479,8 @@ class TiebaPostListPageController: UIViewController {
     loadGeneration += 1
     isLoading = false
     isUserRefresh = false
+    // 切号作废旧代际的加载态药丸（旧任务 defer 因代际不符不会再收它）。
+    pill.hide()
     reload()
   }
 

@@ -17,7 +17,6 @@ extension TiebaThreadViewController {
       guard let thread else { return }
       agreeThread(thread)
     case .collect:
-      TiebaSceneHaptics.fire("favorite")
       toggleCollect()
     case .more:
       TiebaSceneHaptics.fire("sheet-present")
@@ -77,6 +76,8 @@ extension TiebaThreadViewController {
   /// 失败时留在里面等于把"没收藏成功"的帖子塞进收藏页。
   private func toggleCollect() {
     guard requireLogin(), runOnce("collect") else { return }
+    // 触觉放在登录/去重闸门之后：未登录或连点被忽略时不该响「收藏」。
+    TiebaSceneHaptics.fire("favorite")
     let wasCollected = isCollected
     let next = !wasCollected
     applyCollectedState(next)
@@ -178,7 +179,7 @@ extension TiebaThreadViewController {
   /// 额外同步主贴行的 isAgree/agreeNum（两处显示同一个"已赞"状态）。
   private func agreeMainPost(_ post: TiebaThreadPost) {
     guard requireLogin(), runOnce("threadAgree") else { return }
-    TiebaSceneHaptics.fire("like")
+    // 触觉已由行视图的 handleAgree 发过（TiebaPostRowView+Action），这里不再重复发。
     // 优先信 thread（浮条的数据源）；线程信息还没回来时退回主贴行自己。
     let next = !(thread?.hasAgree ?? post.isAgree)
     applyAgreeState(next, toMainPostId: post.id)
@@ -513,6 +514,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       return
     }
     let targetThreadId = thread?.id ?? threadId
+    TiebaSceneHaptics.fire("toggle")
     patchPost(postId) { post in
       guard var updated = post.poll else { return }
       updated.applyingVote(indexes: nextPolled)

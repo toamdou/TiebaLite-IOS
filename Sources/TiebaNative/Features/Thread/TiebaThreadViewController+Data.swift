@@ -67,9 +67,14 @@ extension TiebaThreadViewController {
     let seeLz = self.seeLz
     let sort = self.sort
     cancelLoadTasks()
+    // 跳页要等一次服务端往返：与切排序/只看楼主同口径挂加载药丸，别让用户以为没点到。
+    pill.show(text: "正在加载", progress: nil)
     reloadTask = Task { @MainActor [weak self] in
       defer {
-        if let self, generation == self.loadGeneration { self.isLoading = false }
+        if let self, generation == self.loadGeneration {
+          self.isLoading = false
+          self.pill.hide()
+        }
       }
       do {
         let result = try await TiebaThreadAPI.page(
