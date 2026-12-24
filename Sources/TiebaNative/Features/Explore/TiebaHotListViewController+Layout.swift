@@ -331,9 +331,9 @@ final class TiebaHotListCell: UICollectionViewCell {
     forumChip.isHidden = item.forumName.isEmpty
     forumChip.backgroundColor = palette.placeholder
 
-    replyLabel.text = TiebaForumFormat.count(Int(item.replyNum))
-    agreeLabel.text = TiebaForumFormat.count(Int(thread.agreeNum))
-    hotLabel.text = TiebaForumFormat.count(Int(thread.hotNum))
+    replyLabel.text = TiebaForumFormat.count(item.replyNum)
+    agreeLabel.text = TiebaForumFormat.count(thread.agreeNum)
+    hotLabel.text = TiebaForumFormat.count(thread.hotNum)
     hotLabel.textColor = palette.warning
     flameIcon.tintColor = palette.warning
 
