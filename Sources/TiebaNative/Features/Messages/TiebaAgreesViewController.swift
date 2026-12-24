@@ -404,11 +404,13 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       subtitle = "【\(item.objectType.title)】"
     }
     let content = item.postText.isEmpty ? item.threadTitle : item.postText
+    let displayContent = content.isEmpty ? "..." : content
+    let card = palette.base.card
     return TiebaTypedSimpleRow(
       variant: .message,
-      a11y: "\(item.displayName) 赞了\(item.objectType.title)",
+      a11y: "\(item.displayName) 赞了\(item.objectType.title)，\(displayContent)",
       name: item.displayName,
-      content: content.isEmpty ? "..." : content,
+      content: displayContent,
       threadTitle: subtitle,
       time: TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000),
       avatar: item.avatarURL?.absoluteString ?? "",
@@ -430,9 +432,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       timeWeight: 400,
       timeLineHeight: 13,
       colors: TiebaTypedSimpleRowColors(
-        bg: TiebaMessageAPI.hex(palette.base.card),
-        unreadDotColor: TiebaMessageAPI.hex(palette.base.primary),
-        iconColor: TiebaMessageAPI.hex(palette.success)
+        bg: TiebaMessageAPI.hex(card),
+        unreadDotColor: TiebaMessageAPI.hex(
+          TiebaMessageAPI.accessibleColor(palette.base.primary, on: card)),
+        iconColor: TiebaMessageAPI.hex(
+          TiebaMessageAPI.accessibleColor(palette.success, on: card))
       )
     )
   }

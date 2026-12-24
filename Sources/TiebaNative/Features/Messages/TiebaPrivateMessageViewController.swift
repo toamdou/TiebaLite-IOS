@@ -23,6 +23,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   private var messages: [TiebaMessageExtraAPI.PrivateMessage] = []
   private var isLoading = false
   private var loadTask: Task<Void, Never>?
+  private var styleRegistration: UITraitChangeRegistration?
 
   init(groupIds: [Int64] = [], peerUid: Int64 = 0, peerTitle: String = "私信") {
     self.groupIds = groupIds
@@ -71,7 +72,17 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     table.tableFooterView = makeFooter()
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.onButtonPress = { [weak self] _ in self?.load() }
+    stateView.onButtonPress = { [weak self] id in
+      if id == "login" {
+        TiebaNavigator.shared.navigate(.login)
+      } else {
+        self?.load()
+      }
+    }
+    styleRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (controller: TiebaPrivateMessageViewController, _) in
+      controller.refreshTypography()
+    }
     for subview in [table, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
@@ -93,24 +104,36 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   }
 
   /// 私信通道不可用的边界态（不是错误：能力尚未接入）。
+  /// 传输层缺失不可通过重试恢复，因此不给会原地空转的「刷新」按钮。
   private func showUnavailable() {
     stateView.applyListState(
       .empty(
         image: "lock.slash",
         title: "私信通道尚未接入",
         subtitle: "贴吧私信依赖 WebSocket（ws_sec_key）传输层，当前版本只提供只读编解码，不提供发送。",
-        refresh: true
+        refresh: false
       )
     )
     stateView.isHidden = false
     table.isHidden = true
   }
 
-  private func makeFooter() -> UIView {
+  private func applyFooterFont() {
     footerLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.meta,
       weight: .regular
     )
+  }
+
+  /// Dynamic Type 档位变化：表格行与页脚都按新档位重算字体/行高。
+  private func refreshTypography() {
+    applyFooterFont()
+    table.reloadData()
+    view.setNeedsLayout()
+  }
+
+  private func makeFooter() -> UIView {
+    applyFooterFont()
     footerLabel.textColor = tiebaTertiaryLabel
     footerLabel.textAlignment = .center
     footerLabel.numberOfLines = 0
@@ -169,14 +192,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       return
     }
     guard TiebaUserAPI.isLoggedIn else {
-      stateView.applyListState(
-        .empty(
-          image: "person.crop.circle.badge.questionmark",
-          title: "请先登录",
-          subtitle: "登录后可查看私信",
-          refresh: true
-        )
-      )
+      stateView.state = .login(text: "请先登录", secondary: "登录后可查看私信")
       stateView.isHidden = false
       table.isHidden = true
       return
