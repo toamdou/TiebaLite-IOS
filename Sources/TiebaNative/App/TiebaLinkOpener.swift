@@ -45,21 +45,34 @@ enum TiebaLinkOpener {
 
   /// 贴吧站内链接直达（旧实现的站内直达入口，2026-08-29 用户反馈）：帖子 /p/<tid> 与
   /// 吧 /f?kw=<吧名> 命中时原生压栈站内页；短链无法静态还原，维持原行为。
+  /// 分享链接带的 pid（目标楼层）与 see_lz=1 一并透传，避免点开分享帖丢锚点。
   private static func openTiebaInApp(_ raw: String) -> Bool {
     guard let components = URLComponents(string: raw),
       let host = components.host?.lowercased(),
       host == "tieba.baidu.com" || host == "www.tieba.baidu.com"
     else { return false }
+    let query = { (name: String) in
+      components.queryItems?.first(where: { $0.name == name })?.value
+    }
     // /p/<tid>：其后可能还有路径与查询（?pn=2 等），取紧邻的数字段。
     if components.path.hasPrefix("/p/") {
       let threadId = components.path.dropFirst(3).prefix { $0.isNumber }
-      if !threadId.isEmpty {
-        return TiebaNavigator.shared.navigate(.thread(id: String(threadId)))
+      if !threadId.isEmpty, threadId.count <= 20 {
+        let pid = query("pid").flatMap { value -> String? in
+          guard !value.isEmpty, value.count <= 20, value.allSatisfy({ $0.isNumber }) else {
+            return nil
+          }
+          return value
+        }
+        let seeLz = query("see_lz") == "1"
+        return TiebaNavigator.shared.navigate(
+          .thread(id: String(threadId), postId: pid, seeLz: seeLz)
+        )
       }
     }
     // /f?kw=<吧名>
     if components.path == "/f",
-      let kw = components.queryItems?.first(where: { $0.name == "kw" })?.value, !kw.isEmpty
+      let kw = query("kw"), !kw.isEmpty, kw.count <= 64
     {
       // 类型化参数直接带吧名：路径段编码（原 .urlPathAllowed）已无处需要。
       return TiebaNavigator.shared.navigate(.forum(name: kw))

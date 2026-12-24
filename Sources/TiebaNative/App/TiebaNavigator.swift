@@ -389,6 +389,15 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     if let tabIdx = entry?.tabIndex {
       // tab 根屏：语义是"切到那个 tab"，不是压栈。旧实现里
       // 打开 tab 根屏的 push 同样只是切 tab。
+      // iPad 每 tab 独立栈：显式打开根屏（深链/通知/程序化跳转）要落回该 tab 栈底，
+      // 否则会被该 tab 原有的二级页挡住，初始分段也会投给被埋住的根屏。
+      // 手机单栈由 selectTab 里的 popToRoot 统一收敛。
+      if let tabBar, tabBar.traitCollection.userInterfaceIdiom == .pad,
+        let nav = tabNavs[tabIdx], nav.viewControllers.count > 1
+      {
+        nav.popToRootViewController(animated: false)
+        pruneHosts()
+      }
       selectTab(tabIdx)
       // 深链参数（notifications/2 → 初始分段）交给已原生的根屏；未实现的根屏
       // 无接收方，参数照旧丢弃。本类已 @MainActor，navigate 的调用点都在主线程，
@@ -664,7 +673,14 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // 其余走 URLComponents），结果是 absoluteString 里**含**自有深链子串的外来 URL 也会被吞掉
     // ——例如推送 payload 的 https 链接 query 里塞一段 tblite://thread/456，就会盖过真实路径。
     // 现在统一结构化解析一次，按 scheme/host/path/query 判定；解析不出来就返回 false（不消费）。
-    guard let components = URLComponents(string: url.absoluteString) else { return false }
+    let inputScheme = url.scheme?.lowercased() ?? ""
+    guard let components = URLComponents(string: url.absoluteString) else {
+      // 自有 scheme 但结构坏到无法解析：同样落「找不到页面」，不静默吞掉。
+      if inputScheme == "tiebalite" || inputScheme == "tblite" {
+        return navigateNotFound(url.absoluteString)
+      }
+      return false
+    }
     let scheme = components.scheme?.lowercased() ?? ""
     let host = components.host?.lowercased() ?? ""
     let path = components.path
@@ -689,18 +705,24 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
         // 安全审计 S8：tid 与百度系深链共用同一份校验（纯数字 + 长度上限）。
         guard let rawTid = path.split(separator: "/").first.map(String.init),
           let tid = Self.normalizedThreadId(rawTid)
-        else { break }
-        return navigateDeepLink("thread/\(tid)")
+        else { return navigateNotFound(host + path) }
+        return openThread(
+          id: tid,
+          postId: Self.normalizedThreadId(query("pid")),
+          seeLz: Self.isTruthyFlag(query("see_lz") ?? query("seeLz"))
+        )
       case "forum":
         // 吧名可含斜杠转义与百分号编码：切段在 percentEncodedPath 上做（%2F 不会被当成
         // 分隔符），再对**每段各解码一次**——整串解码会把字面量 %252F 二次解码。
         let raw = encodedPath.hasPrefix("/") ? String(encodedPath.dropFirst()) : encodedPath
-        guard !raw.isEmpty else { break }
+        guard !raw.isEmpty else { return navigateNotFound(host + path) }
         let decodedName = raw.split(separator: "/", omittingEmptySubsequences: false)
           .map { $0.removingPercentEncoding ?? String($0) }
           .joined(separator: "/")
         // 安全审计 S8：吧名长度上限（与 extractForumName 共用校验）。
-        guard let name = Self.normalizedForumName(decodedName) else { break }
+        guard let name = Self.normalizedForumName(decodedName) else {
+          return navigateNotFound(host + path)
+        }
         // 解码后的吧名重新编码再拼路由：字面量 / ? & % 会让 parse 切错段或查询串。
         return navigateDeepLink("forum/\(TiebaRoutePath.segment(name))")
       case "search":
@@ -713,14 +735,26 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
         // 浏览记录：tab=forum 时直接开吧历史分段。
         return navigateDeepLink(query("tab") == "forum" ? "history?tab=forum" : "history")
       default:
-        break
+        // 其它自有深链（tiebalite://settings/oksign、tblite://user/123?tab=…）：
+        // host + percentEncodedPath + query 就是路由表路径，交给唯一解析器；
+        // 未登记/畸形路径统一落「找不到页面」，有返回可用。
+        let combinedPath = (host.isEmpty ? "" : "/" + host) + encodedPath
+        let queryPart = components.percentEncodedQuery.map { "?" + $0 } ?? ""
+        let rawPath = combinedPath.isEmpty ? "/" : combinedPath + queryPart
+        if let route = TiebaRouteTable.parse(path: rawPath) {
+          return navigate(route)
+        }
+        return navigateNotFound(rawPath)
       }
-      return false
     }
 
     // 百度系 URL（com.baidu.tieba:// / *.tieba.baidu.com）：同样只认结构化字段。
     if let tid = Self.extractThreadId(scheme: scheme, host: host, path: path, query: query) {
-      return navigateDeepLink("thread/\(tid)")
+      return openThread(
+        id: tid,
+        postId: Self.normalizedThreadId(query("pid")),
+        seeLz: Self.isTruthyFlag(query("see_lz") ?? query("seeLz"))
+      )
     }
     if let name = Self.extractForumName(scheme: scheme, host: host, path: path, query: query) {
       return navigateDeepLink("forum/\(TiebaRoutePath.segment(name))")
@@ -728,11 +762,37 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return false
   }
 
+  /// 帖子深链（含分享链接的 pid 锚点与只看楼主标记）→ 同一类型化路由入口。
+  @discardableResult
+  private func openThread(id: String, postId: String?, seeLz: Bool) -> Bool {
+    var path = "thread/\(id)"
+    var parts: [String] = []
+    if let postId, !postId.isEmpty {
+      parts.append("postId=\(TiebaRoutePath.segment(postId))")
+    }
+    if seeLz { parts.append("seeLz=1") }
+    if !parts.isEmpty { path += "?" + parts.joined(separator: "&") }
+    return navigateDeepLink(path)
+  }
+
+  private static func isTruthyFlag(_ raw: String?) -> Bool {
+    guard let raw else { return false }
+    let value = raw.lowercased()
+    return value == "1" || value == "true"
+  }
+
   /// 深链字符串 → 类型化路由 → 同一条构造路径。解析不出就落「找不到页面」
   ///（旧行为：打错的深链不静默吞掉，也不空白）。
   @discardableResult
   private func navigateDeepLink(_ path: String) -> Bool {
     navigate(TiebaRouteTable.parse(path: path) ?? .notFound(path: path))
+    return true
+  }
+
+  /// 已知无法解析的自有深链：落「找不到页面」（带返回/返回首页），表示已消费。
+  @discardableResult
+  private func navigateNotFound(_ path: String) -> Bool {
+    navigate(.notFound(path: path))
     return true
   }
 
