@@ -34,10 +34,13 @@ enum TiebaEntrance {
   }
 
   /// 淡入上移入场。模型值保持终态，动画只作用于 presentation。
+  /// @MainActor：CALayer 是主 actor 隔离的 UIKit 状态，入口统一由编译器收口。
+  @MainActor
   static func play(on view: UIView) {
     play(on: view, index: 0)
   }
 
+  @MainActor
   static func play(on view: UIView, index: Int) {
     let layer = view.layer
     layer.removeAnimation(forKey: animationKey)
@@ -65,6 +68,7 @@ enum TiebaEntrance {
   }
 
   /// 移除在途入场（复用复位用；与 animationKey 配套）。
+  @MainActor
   static func cancel(on view: UIView) {
     view.layer.removeAnimation(forKey: animationKey)
   }
