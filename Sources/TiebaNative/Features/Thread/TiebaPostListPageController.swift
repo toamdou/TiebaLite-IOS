@@ -219,6 +219,14 @@ class TiebaPostListPageController: UIViewController {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
+    // 列表用 contentInsetAdjustmentBehavior = .never：滚动条内白需与内容内白同步，
+    // 否则底部滚动条会压进 Home Indicator 区域。
+    let indicatorInsets = UIEdgeInsets(
+      top: list.contentInsetTop, left: 0, bottom: list.contentInsetBottom, right: 0
+    )
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     syncContentScrollView()
     layoutTopScrollScrim()
     updateTopScrollEdgeScrim()
