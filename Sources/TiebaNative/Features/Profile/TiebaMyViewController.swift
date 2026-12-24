@@ -79,6 +79,14 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       )
       return
     }
+    guard refreshControl.isRefreshing == false else { return }
+    TiebaSceneHaptics.fire("press")
+    refreshControl.beginRefreshing()
+    let reveal = max(refreshControl.bounds.height, 44)
+    tableView.setContentOffset(
+      CGPoint(x: tableView.contentOffset.x, y: top - reveal),
+      animated: !TiebaReduceMotion.isEnabled
+    )
     reload(force: true)
   }
 
@@ -136,6 +144,19 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     reload(force: true)
   }
 
+  /// 结束刷新并把程序化拉出的刷新偏移收回静止位（用户手拖时交给橡皮筋自己回）。
+  private func endRefreshingAndRestoreTop() {
+    refreshControl.endRefreshing()
+    let top = -tableView.adjustedContentInset.top
+    guard !tableView.isDragging, !tableView.isDecelerating,
+      tableView.contentOffset.y < top - 0.5
+    else { return }
+    tableView.setContentOffset(
+      CGPoint(x: tableView.contentOffset.x, y: top),
+      animated: !TiebaReduceMotion.isEnabled
+    )
+  }
+
   // MARK: - 数据
 
   private func reload(force: Bool) {
@@ -146,7 +167,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       profileUid = ""
     }
     applyAccount()
-    refreshControl.endRefreshing()
     let uid = (account?.uid).flatMap { $0.isEmpty ? nil : $0 } ?? TiebaUserAPI.uid
     guard loggedIn, !uid.isEmpty else {
       profileTask?.cancel()
@@ -155,9 +175,13 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       isLoadingProfile = false
       profile = nil
       profileUid = ""
+      endRefreshingAndRestoreTop()
       return
     }
-    if !force, profile != nil, profileUid == uid { return }
+    if !force, profile != nil, profileUid == uid {
+      endRefreshingAndRestoreTop()
+      return
+    }
     // 同 uid 已有在途请求不重复发；切号/换 uid 则作废旧请求并立即拉新账号资料，
     // 否则旧任务期间 isLoadingProfile 会挡住新账号（登出再登录也会漏拉）。
     if isLoadingProfile, profileTaskUid == uid { return }
@@ -170,6 +194,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
           self.isLoadingProfile = false
           self.profileTask = nil
           self.profileTaskUid = ""
+          self.endRefreshingAndRestoreTop()
         }
       }
       guard let result = try? await TiebaUserAPI.profile(uid: uid) else { return }
