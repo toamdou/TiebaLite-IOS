@@ -100,6 +100,7 @@ extension TiebaHomeViewController {
     let generation = followedForumsGeneration
     guard isLoggedIn else {
       isLoading = false
+      isUserRefresh = false
       endRefreshingAndRestoreTopIfNeeded()
       forums = []
       showState(compactLoginState)

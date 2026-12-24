@@ -23,6 +23,11 @@ final class TiebaOKSignViewController: UIViewController {
   private var helpButton: UIButton?
   /// 进度观察者合并重载：签到每完成一个吧都会回调一次，合并到一个短窗口内只重建一次表单。
   private var pendingProgressReload: DispatchWorkItem?
+  /// 会话变化订阅（冷启动快照回填 / 登录 / 切号 / 登出）：登录页是上推表单，
+  /// 关闭后宿主页不会收到 viewWillAppear，必须靠广播刷新登录门控与状态行。
+  private var sessionObserver: TiebaPreferenceObservation?
+  private var observedLoggedIn = false
+  private var observedUid = ""
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -34,6 +39,24 @@ final class TiebaOKSignViewController: UIViewController {
     TiebaSettingsForm.pin(form, in: view)
     installHelpButton()
     observerID = service.addProgressObserver { [weak self] in self?.scheduleProgressReload() }
+    observedLoggedIn = TiebaUserAPI.isLoggedIn
+    observedUid = TiebaBackgroundSnapshot.shared.uid
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+        let uid = TiebaBackgroundSnapshot.shared.uid
+        guard loggedIn != self.observedLoggedIn || uid != self.observedUid else { return }
+        self.observedLoggedIn = loggedIn
+        self.observedUid = uid
+        self.reload()
+      }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     reload()
   }
 
@@ -130,7 +153,6 @@ final class TiebaOKSignViewController: UIViewController {
         kind: .prominentButton,
         title: loggedIn ? "一键签到" : "请先登录",
         icon: "checkmark.circle.fill",
-        disabled: !loggedIn,
         override: TiebaFormColor.resolve(accent),
         buttonLarge: true
       ),
@@ -372,7 +394,10 @@ final class TiebaOKSignViewController: UIViewController {
   private func startSign() {
     guard TiebaUserAPI.isLoggedIn else {
       let alert = UIAlertController(title: "提示", message: "请先登录后再使用一键签到", preferredStyle: .alert)
-      alert.addAction(UIAlertAction(title: "知道了", style: .cancel))
+      alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+      alert.addAction(UIAlertAction(title: "去登录", style: .default) { _ in
+        TiebaNavigator.shared.navigate(.login)
+      })
       present(alert, animated: true)
       return
     }
