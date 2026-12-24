@@ -82,7 +82,8 @@ extension TiebaThreadViewController {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(result, replacing: true, generation: generation)
         if result.current == page {
-          self.scrollListToTop(animated: true)
+          // 新页异步测量落地后再归位：在旧页上先滚会导致新页落位时偏移被截断在中途。
+          self.pendingScrollRepliesToTop = true
           self.floatingBar.resetAtTop()
         } else {
           TiebaStatusPill.shared.show(message: "跳转失败", style: .error)

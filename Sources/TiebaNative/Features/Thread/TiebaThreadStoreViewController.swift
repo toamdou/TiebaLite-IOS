@@ -204,8 +204,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       forWidth: min(max(view.bounds.width - 24, 0), TiebaLayout.floatingMaxWidth)
     )
     let bottomExtra: CGFloat = 24 + max(52, undoHeight + 8)
+    let bottom = view.safeAreaInsets.bottom + bottomExtra
     list.contentInsetTop = top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + bottomExtra
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // 骨架与首行同起点（原 skeletonWrap paddingTop Spacing.sm）
     skeletonView.contentInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
   }
@@ -276,13 +281,19 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
             self.skeletonView.isHidden = true
             self.list.isHidden = false
           }
-          guard hadItems, offsetBefore > 0,
-            abs(self.list.collectionView.contentOffset.y - offsetBefore) < 1
-          else { return }
+          guard hadItems, offsetBefore > 0 else { return }
+          let scrollView = self.list.collectionView
+          scrollView.layoutIfNeeded()
+          let minY = -scrollView.adjustedContentInset.top
+          let maxY = max(
+            minY,
+            scrollView.contentSize.height - scrollView.bounds.height
+              + scrollView.adjustedContentInset.bottom
+          )
+          let targetY = min(max(offsetBefore, minY), maxY)
+          guard abs(scrollView.contentOffset.y - targetY) > 0.5 else { return }
           self.list.withoutScrollCallbacks {
-            self.list.collectionView.setContentOffset(
-              CGPoint(x: 0, y: offsetBefore), animated: false
-            )
+            scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
           }
         }
         self.ensureAvatars()
