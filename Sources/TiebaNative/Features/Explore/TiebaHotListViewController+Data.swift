@@ -134,8 +134,26 @@ extension TiebaHotListViewController {
   /// 页面聚焦（tab 选中/从二级页返回）：不拉网络，只做可见行预热与布局复查。
   func handleFocus() {
     guard isViewLoaded else { return }
+    refilterThreadsIfNeeded()
     collectionView.collectionViewLayout.invalidateLayout()
     scheduleWarmupForVisibleRows()
+  }
+
+  func filterSignature() -> String {
+    "\(TiebaBlockStore.changeVersion)#\(TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true))"
+      + "#\(TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true))"
+  }
+
+  /// 屏蔽词/拉黑用户或过滤偏好在别处变化后，重新过滤已在屏的热榜缓存行。
+  func refilterThreadsIfNeeded() {
+    let signature = filterSignature()
+    guard signature != lastFilterSignature else { return }
+    lastFilterSignature = signature
+    guard !threads.isEmpty else { return }
+    let filtered = visibleThreads(threads)
+    guard filtered.count != threads.count else { return }
+    threads = filtered
+    applyThreadRemoval()
   }
 
   /// 页被切到前台：布局可能因离屏期间 trait/字号变化过期，失效一次并预热可见行。
@@ -184,6 +202,7 @@ extension TiebaHotListViewController {
         self.topics = hot.topics
         self.tabs = hot.tabs
         self.threads = self.visibleThreads(hot.threads)
+        self.lastFilterSignature = self.filterSignature()
         // 内容已到：先复位重载态再刷新页头，spinner/半透明才不会永久停在页头。
         self.isReloading = false
         // 页脚回到「全部展示」：上一次失败留下的重试药丸在这里清掉。

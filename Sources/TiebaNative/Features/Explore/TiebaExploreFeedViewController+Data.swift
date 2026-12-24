@@ -236,12 +236,29 @@ extension TiebaExploreFeedViewController {
 
   func rowSignature() -> String {
     let options = TiebaTypedFeedRowOptions.current()
+    let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
+    let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
+    let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
     return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)#\(expandedIds.count)"
+      + "#\(TiebaBlockStore.changeVersion)#\(filterAds)#\(filterDeleted)#\(filterReply)"
   }
 
   func republishIfPreferencesChanged() {
-    guard !items.isEmpty, rowSignature() != lastRowSignature else { return }
+    guard !items.isEmpty else { return }
+    let signature = rowSignature()
+    guard signature != lastRowSignature else { return }
+    // 屏蔽表或过滤开关可能已在设置页/其它页面变化：缓存里的旧条目也要重过筛，不能只重排版。
+    items = TiebaFeedFilter.visible(
+      items,
+      filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
+    )
+    if items.isEmpty {
+      publishFresh()
+      cancelPendingTopAnchorRefresh()
+      showState(emptyState, animated: true)
+      return
+    }
     publishFresh()
   }
 

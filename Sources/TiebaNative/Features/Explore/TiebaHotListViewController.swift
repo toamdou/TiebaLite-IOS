@@ -36,6 +36,8 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   /// 页脚三态（与 KindList 同一口径）：内容全部展示 = .none，刷新失败且旧内容仍在
   /// = .retry；首次加载/空列表由 stateView 接管，页脚整体收起（.hidden）。
   var footerState: TiebaKindFooterState = .none
+  /// 落地时所用屏蔽表/过滤偏好指纹：聚焦发现条目被其它页面改动时据此重筛缓存行。
+  var lastFilterSignature = ""
   /// 首屏 fluid 入场（照帖子页/首页）：只在首次拿到内容的这一批可见行播一次，
   /// 滚动进屏不重播（与入口动画偏好无关，纯首屏装饰）。
   var entrancePending = false
