@@ -67,12 +67,14 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     load()
   }
 
-  private var cacheKey: String {
+  private func makeCacheKey(uid: String) -> String {
     TiebaMessagePageCache<TiebaMessageExtraAPI.AgreeItem>.key(
-      uid: TiebaMessageCaches.currentUID(),
+      uid: uid,
       tab: "agrees"
     )
   }
+
+  private var cacheKey: String { makeCacheKey(uid: TiebaMessageCaches.currentUID()) }
 
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
@@ -181,7 +183,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     }
   }
 
-  private func storeCache() {
+  private func storeCache(for key: String) {
     TiebaMessageCaches.agrees.store(
       .init(
         items: items,
@@ -191,7 +193,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         lastLoadedAt: lastLoadedAt,
         offsetY: list.collectionView.contentOffset.y
       ),
-      for: cacheKey
+      for: key
     )
   }
 
@@ -218,6 +220,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let hadItems = !items.isEmpty
     if !hadItems { showState(.loading) }
     let targetPage = 1
+    let requestUID = TiebaMessageCaches.currentUID()
+    let requestKey = makeCacheKey(uid: requestUID)
     let userRefresh = isUserRefresh
     let offsetBefore = list.collectionView.contentOffset.y
     loadTask = Task { @MainActor [weak self] in
@@ -239,7 +243,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           count: 20,
           page: targetPage
         )
-        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.listGeneration,
+          TiebaMessageCaches.currentUID() == requestUID
+        else { return }
         let hadRows = !self.items.isEmpty
         self.items = result.items
         self.hasMore = result.hasMore
@@ -258,7 +264,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
             )
           }
         }
-        self.storeCache()
+        self.storeCache(for: requestKey)
         if self.visibleItems.isEmpty {
           self.showState(.empty)
         } else {
@@ -267,7 +273,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         }
         if userRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.listGeneration,
+          TiebaMessageCaches.currentUID() == requestUID
+        else { return }
         if self.items.isEmpty {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
@@ -290,6 +298,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     list.footerState = .loading
     let cursor = nextAgreeId
     let targetPage = page
+    let requestUID = TiebaMessageCaches.currentUID()
+    let requestKey = makeCacheKey(uid: requestUID)
     let generation = listGeneration
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
@@ -309,7 +319,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           count: 20,
           page: targetPage
         )
-        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.listGeneration,
+          TiebaMessageCaches.currentUID() == requestUID
+        else { return }
         // 游标翻页只 append；服务端可能因新赞插入而回吐重复 agree_id，去重保序。
         let known = Set(self.items.map(\.agreeId))
         let fresh = result.items.filter { !known.contains($0.agreeId) }
@@ -320,9 +332,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         self.lastLoadedAt = Date()
         self.applyFilter()
         self.publish(fresh: false)
-        self.storeCache()
+        self.storeCache(for: requestKey)
       } catch {
-        guard !Task.isCancelled, let self, generation == self.listGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.listGeneration,
+          TiebaMessageCaches.currentUID() == requestUID
+        else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
