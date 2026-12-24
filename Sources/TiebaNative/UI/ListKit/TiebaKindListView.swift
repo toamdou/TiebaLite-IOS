@@ -528,7 +528,8 @@ public final class TiebaKindListContentView: UIView {
       object: nil,
       queue: .main
     ) { [weak self] _ in
-      self?.refreshVisibleRowsAccessibilityLayout()
+      // queue: .main 保证主线程执行；显式进入主 actor 调用隔离方法。
+      MainActor.assumeIsolated { self?.refreshVisibleRowsAccessibilityLayout() }
     }
   }
 
