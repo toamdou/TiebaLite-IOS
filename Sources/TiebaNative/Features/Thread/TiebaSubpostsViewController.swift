@@ -254,10 +254,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
     // E6 计数条：条数优先取服务端的楼中楼总数，首包未回时退回已加载条数。
     let total = model.map { $0.post.subPostNum > 0 ? $0.post.subPostNum : subPosts.count } ?? 0
+    // 有父楼但可见子回复全被屏蔽词/屏蔽用户过滤掉时，也必须展示空态（与 effective rows 同口径）。
     parentHeaderView.configure(
       model: model,
       totalCount: total,
-      showsEmpty: model != nil && subPosts.isEmpty
+      showsEmpty: model != nil && rowPosts.isEmpty
     )
     if invalidateHeader { list.invalidateHeaderHeightPreservingAnchor() }
   }
@@ -270,7 +271,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let expanded = model.expandedContext()
     parentModel = expanded
     let total = expanded.post.subPostNum > 0 ? expanded.post.subPostNum : subPosts.count
-    parentHeaderView.configure(model: expanded, totalCount: total, showsEmpty: subPosts.isEmpty)
+    parentHeaderView.configure(model: expanded, totalCount: total, showsEmpty: rowPosts.isEmpty)
     list.invalidateHeaderHeightPreservingAnchor()
     applyInsets()
     view.setNeedsLayout()
@@ -881,7 +882,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 点赞：乐观翻转 + 失败回滚。父楼与子回复共用网络路径，但分别刷新固定摘要
   /// 与 conversation 行，避免父楼重建时连带重绑整页子回复。
   private func toggleAgree(_ post: TiebaThreadPost, objType: Int) {
-    guard requireLogin(), runOnce("agree:\(post.id)") else { return }
+    guard !post.id.isEmpty, requireLogin(), runOnce("agree:\(post.id)") else { return }
     let next = post.isAgree == false
     patchPost(post.id) {
       $0.isAgree = next
@@ -943,9 +944,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
 
   private func threadURL(postId: String) -> String {
-    postId.isEmpty
-      ? "https://tieba.baidu.com/p/\(threadId)"
-      : "https://tieba.baidu.com/p/\(threadId)?pid=\(postId)"
+    let tid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+      .addingPercentEncoding(withAllowedCharacters: .tiebaThreadPathSegmentAllowed) ?? threadId
+    let pid = postId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !pid.isEmpty else { return "https://tieba.baidu.com/p/\(tid)" }
+    let encodedPid = pid.addingPercentEncoding(withAllowedCharacters: .tiebaURLQueryValueAllowed) ?? pid
+    return "https://tieba.baidu.com/p/\(tid)?pid=\(encodedPid)"
   }
 
   private func openImageBrowser(post: TiebaThreadPost, index: Int, rect: CGRect) {

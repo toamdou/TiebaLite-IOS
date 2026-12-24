@@ -142,7 +142,7 @@ extension TiebaThreadViewController {
       agreeMainPost(post)
       return
     }
-    guard requireLogin(), runOnce("agree:\(post.id)") else { return }
+    guard !post.id.isEmpty, requireLogin(), runOnce("agree:\(post.id)") else { return }
     let next = !post.isAgree
     patchPost(post.id) {
       $0.isAgree = next
@@ -490,20 +490,23 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       TiebaStatusPill.shared.show(message: "投票已结束", style: .info)
       return
     }
+    let validIndexes = Set(poll.options.map(\.index))
+    guard validIndexes.contains(optionIndex) else { return }
     guard requireLogin(), runOnce("poll:\(postId)") else { return }
-    var nextPolled = poll.polledIndexes
+    let current = poll.polledIndexes.filter { validIndexes.contains($0) }
+    var nextPolled = current
     if poll.isMulti {
       if let index = nextPolled.firstIndex(of: optionIndex) {
         nextPolled.remove(at: index)
       } else {
         nextPolled.append(optionIndex)
       }
-    } else if poll.hasVoted(optionIndex) {
+    } else if current.contains(optionIndex) {
       nextPolled = []
     } else {
       nextPolled = [optionIndex]
     }
-    guard nextPolled != poll.polledIndexes else {
+    guard nextPolled != current else {
       finishOnce("poll:\(postId)")
       return
     }
@@ -513,7 +516,10 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       finishOnce("poll:\(postId)")
       return
     }
-    let targetThreadId = thread?.id ?? threadId
+    let targetThreadId: String = {
+      if let id = thread?.id, !id.isEmpty { return id }
+      return threadId
+    }()
     TiebaSceneHaptics.fire("toggle")
     patchPost(postId) { post in
       guard var updated = post.poll else { return }
@@ -569,7 +575,10 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       post.disagreeNum = max(0, post.disagreeNum + (next ? 1 : -1))
     }
     republishRow(postId: postId)
-    let targetThreadId = self.thread?.id ?? threadId
+    let targetThreadId: String = {
+      if let id = thread?.id, !id.isEmpty { return id }
+      return threadId
+    }()
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("disagree:\(postId)") }
       do {
