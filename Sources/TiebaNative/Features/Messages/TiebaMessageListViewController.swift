@@ -248,7 +248,7 @@ final class TiebaMessageListViewController: UIViewController {
     loadMoreTask?.cancel()
     loadMoreTask = nil
     isLoadingMore = false
-    let hadItems = !items.isEmpty
+    let hadItems = !visibleItems.isEmpty
     if !hadItems { showState(.loading) }
     let target = 0
     let tab = category
@@ -274,7 +274,7 @@ final class TiebaMessageListViewController: UIViewController {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        let hadRows = !self.items.isEmpty
+        let hadRows = !self.visibleItems.isEmpty
         self.items = result.items
         self.hasMore = result.hasMore
         self.pn = target + 1
@@ -304,7 +304,7 @@ final class TiebaMessageListViewController: UIViewController {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        if self.items.isEmpty {
+        if self.visibleItems.isEmpty {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
           // 已有缓存/旧内容：网络失败不打断阅读，确保列表可见（seed 发布可能被本次取消）。

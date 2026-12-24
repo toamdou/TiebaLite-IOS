@@ -217,7 +217,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     loadMoreTask?.cancel()
     loadMoreTask = nil
     isLoadingMore = false
-    let hadItems = !items.isEmpty
+    let hadItems = !visibleItems.isEmpty
     if !hadItems { showState(.loading) }
     let targetPage = 1
     let requestUID = TiebaMessageCaches.currentUID()
@@ -246,7 +246,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        let hadRows = !self.items.isEmpty
+        let hadRows = !self.visibleItems.isEmpty
         self.items = result.items
         self.hasMore = result.hasMore
         self.nextAgreeId = result.nextAgreeId ?? self.items.last?.agreeId ?? 0
@@ -276,7 +276,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        if self.items.isEmpty {
+        if self.visibleItems.isEmpty {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
           self.publish(fresh: self.driver.pageKey.isEmpty)
