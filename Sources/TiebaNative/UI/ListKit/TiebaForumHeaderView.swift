@@ -625,6 +625,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // 氛围光宽度跟随页头/卡片实际宽度：init 里 applySpec 时 bounds 还是零，
+    // 旋转 / 分屏改宽也不会重新 applySpec，不在这里更新就会停在 0 或旧宽度。
+    ambientGlowLayer.frame = CGRect(x: 0, y: 0, width: max(card.bounds.width, bounds.width), height: 96)
     // 通栏 1px 发际线（取代旧的 shadowPath 离屏阴影轮廓）。
     let thickness = 1 / max(traitCollection.displayScale, 1)
     hairline.frame = CGRect(x: 0, y: bounds.height - thickness, width: bounds.width, height: thickness)
