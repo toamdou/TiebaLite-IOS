@@ -395,6 +395,7 @@ final class TiebaFormRowCell: UITableViewCell {
     }
     // 纯图标按钮的命中区：图标本身约 17pt，给到 44 的行高（不改变布局宽度）。
     button.widthAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     stack.addArrangedSubview(button)
 
     stack.translatesAutoresizingMaskIntoConstraints = true
