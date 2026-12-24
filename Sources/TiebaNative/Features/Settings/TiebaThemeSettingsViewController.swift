@@ -417,7 +417,10 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     // 跟随开关决定界面字号滑杆在不在表里：走 setHidden 的插入/删除动画（用户
     // 明确要求显隐要有动画）。幂等：值没变时 setHidden 直接返回。
     if showsUIFontSliderRow != !typography.followsBody {
-      showsUIFontSliderRow = !typography.followsBody
+      // 正文行的示例文案随跟随态变化：先用父类 reload 重建 sections（此时尚未
+      // 隐藏行，结构不变只重配可见 cell），再由下面 setHidden 做显示/收起动画。
+      // 不能用 self.reload()：它会无动画地 setHidden，吃掉这次动画。
+      super.reload()
       form.setHidden(id: Self.uiSizeRow, hidden: typography.followsBody, animated: true)
     }
     form.setValue(

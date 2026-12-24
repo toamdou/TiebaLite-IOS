@@ -265,6 +265,32 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     )
   }
 
+  /// 重置/清除偏好后把已下发的运行态同步回默认：主题与深浅、触觉总闸、底栏收纳、
+  /// 图片缓存上限，并广播一次全量偏好刷新（在屏页的控件/配色随之回到默认档）。
+  private func applyResetRuntimeDefaults() {
+    let systemStyle = view.window?.windowScene?.traitCollection.userInterfaceStyle
+      ?? traitCollection.userInterfaceStyle
+    let dark = TiebaSettingsForm.isDark(systemIsDark: systemStyle == .dark)
+    let accent = TiebaThemePalette.accent(
+      themeName: TiebaThemePalette.themeName(dark: dark),
+      customPrimary: TiebaPreferenceSnapshot.string("customPrimaryColor"),
+      isDark: dark
+    )
+    TiebaSettingsForm.applyTheme(dark: dark, accentHex: accent)
+    TiebaChrome.setChromeDarkMode(
+      TiebaPreferences.bool("followSystemDarkMode", default: true) ? nil : dark
+    )
+    TiebaChrome.setHapticChromeHapticsEnabled(
+      TiebaPreferences.bool("hapticFeedback", default: true)
+    )
+    TiebaNavigator.shared.setTabBarMinimizeEnabled(
+      TiebaPreferences.bool("tabBarMinimizeEnabled", default: true)
+    )
+    applyCacheLimit(mb: TiebaPreferences.number("cacheMaxSizeMb", default: 400))
+    TiebaPreferenceChange.post("")
+    _ = TiebaChrome.forceNavBarLiquidGlass()
+  }
+
   private func clearImageCache() {
     setBusy(true)
     Task { @MainActor [weak self] in
@@ -328,7 +354,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             try TiebaSQLite.shared.deleteDatabase(named: Self.legacyKvDatabase)
           }
         }.value
-        guard self != nil else { return }
+        guard let self else { return }
+        self.applyResetRuntimeDefaults()
         TiebaBlockStore.clearMemoryCache()
         // 恢复默认后同步收掉后台派生状态：自动签到排期与签名偏好重置一致，
         // UserDefaults 轻量镜像（tab 顺序/更新节流/间隔）也回到默认。
@@ -424,6 +451,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
           TiebaPhotoLibrary.sweepStaleTemporaryFiles(olderThan: 0)
         }.value
         TiebaNavigator.shared.setTabBadge(index: 2, text: "")
+        self?.applyResetRuntimeDefaults()
         // 清会话后通知在屏页（关注页/账号页/前台轮询）同步退出登录态并撤下角标基线。
         NotificationCenter.default.post(name: TiebaSession.didChangeNotification, object: nil)
         // 已投递/待投递的本地通知可能含旧账号消息内容与深链：一并清掉，角标归零。
