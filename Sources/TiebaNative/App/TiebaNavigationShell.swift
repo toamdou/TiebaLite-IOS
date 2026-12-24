@@ -605,7 +605,12 @@ public final class TiebaRouteHostViewController: UIViewController {
       navigationItem.preferredSearchBarPlacement = placement
     }
     // nil = 保留系统返回箭头（只替换显式声明左侧按钮的屏，如登录页的 xmark）。
-    if let left = screen.screenLeftBarItems { navigationItem.leftBarButtonItems = left }
+    // 必须与上次比较：宿主复用到不声明左按钮的屏时把旧 xmark/按钮清掉，
+    // 同时同实例重复同步不触发 UIKit 重建。
+    let leftItems = screen.screenLeftBarItems
+    if !barButtonItemsEqual(navigationItem.leftBarButtonItems, leftItems) {
+      navigationItem.leftBarButtonItems = leftItems
+    }
   }
 
   /// 按「数量 + 每个 item 是否为同一实例」比较：同一实例＝UIKit 无需重建视图。
