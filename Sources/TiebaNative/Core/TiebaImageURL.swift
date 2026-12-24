@@ -6,7 +6,14 @@ import Foundation
 /// 留在媒体层会把行模型拖成它的下游。TiebaPhotoItem.normalizedURL 仍保留为转发入口。
 enum TiebaImageURL {
   static func normalized(_ raw: String) -> URL? {
-    let upgraded = raw.hasPrefix("http://") ? "https://" + raw.dropFirst("http://".count) : raw
-    return URL(string: upgraded)
+    let value = TiebaViewModelMapper.toHttpsImgUrl(raw)
+    guard !value.isEmpty else { return nil }
+    let encoded = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+    let url: URL? = URL(string: value) ?? encoded.flatMap { URL(string: $0) }
+    guard let url,
+      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+      let host = url.host, !host.isEmpty
+    else { return nil }
+    return url
   }
 }

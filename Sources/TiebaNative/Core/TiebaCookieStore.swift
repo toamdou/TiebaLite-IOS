@@ -39,7 +39,10 @@ enum TiebaCookieStore {
     guard !domain.isEmpty else { return false }
     let normalizedHost = host.lowercased()
     let normalizedDomain = domain.lowercased()
-    return normalizedHost == normalizedDomain || normalizedHost.hasSuffix(".\(normalizedDomain)")
+    if normalizedHost == normalizedDomain { return true }
+    // 单标签域名（com / co 等公共后缀）不得后缀匹配任意主机，避免宽域 cookie 串站。
+    guard normalizedDomain.contains(".") else { return false }
+    return normalizedHost.hasSuffix(".\(normalizedDomain)")
   }
 
   /// 写一条 cookie。url 只用于域名校验——host 与 domain 不匹配时抛错（与旧实现
