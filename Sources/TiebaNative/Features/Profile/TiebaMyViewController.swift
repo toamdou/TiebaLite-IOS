@@ -21,6 +21,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   private var profile: TiebaUserProfile?
   private var profileUid = ""
   private var isLoadingProfile = false
+  private var profileTask: Task<Void, Never>?
+  private var profileTaskUid = ""
   private var loggedIn = false
 
   private var commonRows: [TiebaFormRow] = []
@@ -147,20 +149,34 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     refreshControl.endRefreshing()
     let uid = (account?.uid).flatMap { $0.isEmpty ? nil : $0 } ?? TiebaUserAPI.uid
     guard loggedIn, !uid.isEmpty else {
+      profileTask?.cancel()
+      profileTask = nil
+      profileTaskUid = ""
+      isLoadingProfile = false
       profile = nil
       profileUid = ""
       return
     }
     if !force, profile != nil, profileUid == uid { return }
-    guard !isLoadingProfile else { return }
+    // 同 uid 已有在途请求不重复发；切号/换 uid 则作废旧请求并立即拉新账号资料，
+    // 否则旧任务期间 isLoadingProfile 会挡住新账号（登出再登录也会漏拉）。
+    if isLoadingProfile, profileTaskUid == uid { return }
+    profileTask?.cancel()
     isLoadingProfile = true
-    Task { @MainActor in
-      defer { isLoadingProfile = false }
+    profileTaskUid = uid
+    profileTask = Task { @MainActor [weak self] in
+      defer {
+        if let self, self.profileTaskUid == uid {
+          self.isLoadingProfile = false
+          self.profileTask = nil
+          self.profileTaskUid = ""
+        }
+      }
       guard let result = try? await TiebaUserAPI.profile(uid: uid) else { return }
-      guard TiebaUserAPI.uid == uid else { return }
-      profile = result
-      profileUid = uid
-      applyAccount()
+      guard let self, !Task.isCancelled, TiebaUserAPI.uid == uid else { return }
+      self.profile = result
+      self.profileUid = uid
+      self.applyAccount()
     }
   }
 

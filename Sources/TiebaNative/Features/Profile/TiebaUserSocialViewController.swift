@@ -126,6 +126,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
       if reset {
         loadSeq += 1
         pendingReset = true
+        if users.isEmpty { showState(.loading) }
       }
       list.endRefreshing()
       return
@@ -283,7 +284,10 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     fans = segmented.selectedSegmentIndex == 0
     list.scrollToTop(animated: false)
     users = []
-    publish(fresh: true)
+    hasMore = false
+    list.footerState = .none
+    // 新段清空后直接进入加载态（reload 在途时挂起重载也会先显示 loading），
+    // 不能先 publish 空行把「暂无粉丝/关注」当新段结果闪出来。
     reload(reset: true)
   }
 

@@ -53,6 +53,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var forumContext: TiebaForumLevelContext?
   var forumCard: TiebaUserCardAPI.ForumUserCard?
   var forumCardRequested = false
+  /// 上次出现时的登录态：从登录页返回后需重拉资料（关注态/页头动作随账号变化）。
+  var lastObservedLoggedIn: Bool?
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
   var rowItems: [ProfileRowItem] = []
@@ -113,6 +115,15 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     reload()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+    if let last = lastObservedLoggedIn, last != loggedIn {
+      reload()
+    }
+    lastObservedLoggedIn = loggedIn
   }
 
   override func viewDidLayoutSubviews() {

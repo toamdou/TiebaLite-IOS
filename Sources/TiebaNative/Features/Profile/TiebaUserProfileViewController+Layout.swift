@@ -42,7 +42,9 @@ extension TiebaUserProfileViewController {
       "following": isFollowing,
       "blocked": isBlocked,
       "own": isOwn,
-      "loggedIn": !TiebaBackgroundSnapshot.shared.bduss.isEmpty,
+      // 页头仅用 loggedIn 控制关注/拉黑动作行显隐；未登录也保留按钮，点按由动作层引导登录
+      //（toggleFollow/toggleBlock 已有未登录守卫）。
+      "loggedIn": true,
       "tabs": visibleTabs.map(\.label),
       // 标签只管显示，回传的是值：页头把标签当值传回来会把「贴子」当成数据 tab 名。
       "tabValues": visibleTabs.map(\.value),
