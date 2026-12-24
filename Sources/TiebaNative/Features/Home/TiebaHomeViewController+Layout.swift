@@ -168,8 +168,11 @@ extension TiebaHomeViewController {
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(collectionView)
     NSLayoutConstraint.activate([
-      collectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      // 左右贴安全区：全屏自动内白在横屏刘海/灵动岛或分屏下会把 adjustedContentInset
+      // 的左右安全区再叠进内容坐标，而 sectionInset/itemSize 按 bounds 宽算，行会整体
+      // 偏移/溢出；把列表自身收进安全区后左右 adjusted 恒 0，700pt 列仍在安全区内居中。
+      collectionView.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      collectionView.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       // 全屏穿透：列表铺到屏幕顶，内容从悬浮顶栏（玻璃件）下滚过。
       collectionView.topAnchor.constraint(equalTo: view.topAnchor),
       collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
