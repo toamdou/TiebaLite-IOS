@@ -477,9 +477,15 @@ enum TiebaVisitHistoryStore {
   private static func loadFavoriteImagesFromKV() -> [String: [String]] {
     guard let raw = TiebaKvStore.shared.get(key: favoriteImagesKey),
       let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: [String]]
+      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return [:] }
-    return object
+    // 逐条容错：单条类型损坏只丢弃该条，不把其余收藏图片快照整批清空。
+    var result: [String: [String]] = [:]
+    for (tid, value) in object {
+      guard let images = value as? [String] else { continue }
+      result[tid] = images
+    }
+    return result
   }
 
   /// 全量快照（L1 命中零解析；返回字典副本，调用方可安全读取）。
@@ -508,12 +514,13 @@ enum TiebaVisitHistoryStore {
 
   /// 收藏时保存主贴图片快照（最多 6 张；总条目封顶 200）。
   static func saveFavoriteImages(tid: String, images: [String]) {
-    guard !tid.isEmpty, !images.isEmpty else { return }
+    let limited = Array(images.prefix(6))
+    guard !tid.isEmpty, !limited.isEmpty else { return }
     let snapshot: [String: [String]] = {
       favoriteImagesLock.lock()
       defer { favoriteImagesLock.unlock() }
       var map = favoriteImagesCache ?? loadFavoriteImagesFromKV()
-      map[tid] = images
+      map[tid] = limited
       if map.count > 200 {
         for key in map.keys.sorted().prefix(map.count - 200) {
           map.removeValue(forKey: key)
