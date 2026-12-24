@@ -252,6 +252,7 @@ extension TiebaSearchViewController {
       try TiebaBlockStore.add(user: user)
     } catch {
       TiebaSceneHaptics.fire("action-fail")
+      TiebaStatusPill.shared.show(message: "屏蔽失败，请重试", style: .error, in: view)
       return
     }
     TiebaSceneHaptics.fire("action-success")

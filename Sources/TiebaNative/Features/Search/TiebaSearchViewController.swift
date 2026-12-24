@@ -218,6 +218,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     suggestTask?.cancel()
     uidMatchTask?.cancel()
     historyTask?.cancel()
+    for task in likeTasks.values { task.cancel() }
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -265,6 +266,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     cancelUIDMatch()
     historyTask?.cancel()
     historyTask = nil
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
   }
 
   override func viewDidLayoutSubviews() {
