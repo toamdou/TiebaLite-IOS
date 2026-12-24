@@ -31,7 +31,9 @@ public nonisolated struct TiebaSimpleRowPalette: @unchecked Sendable, Equatable 
     textDisabled: TiebaSimpleRowPalette.adaptive(light: 0x3C3C43, lightAlpha: 0.2,
                                                  dark: 0xEBEBF5, darkAlpha: 0.2),
     success: TiebaSimpleRowPalette.adaptive(light: 0x34C759, dark: 0x30D158),
-    textOnPrimary: .white
+    // 默认头像底是 secondarySystemBackground（浅色近白），原 `.white` 首字几乎不可见；
+    // 与 onTint 同口径按底色亮度动态选深/浅字。
+    textOnPrimary: TiebaChromeTheme.onTint(for: .secondarySystemBackground)
   )
 
   /// 主题字典 → 色板；缺失/解析失败的键保留默认值（旧实现不下发时行为与
@@ -48,7 +50,16 @@ public nonisolated struct TiebaSimpleRowPalette: @unchecked Sendable, Equatable 
     apply("surfaceSecondary") { palette.surfaceSecondary = $0 }
     apply("textDisabled") { palette.textDisabled = $0 }
     apply("success") { palette.success = $0 }
-    apply("textOnPrimary") { palette.textOnPrimary = $0 }
+    var hasTextOnPrimary = false
+    if let raw = dict["textOnPrimary"] as? String, let color = tiebaColor(from: raw) {
+      palette.textOnPrimary = color
+      hasTextOnPrimary = true
+    }
+    if !hasTextOnPrimary {
+      // 主题只覆盖了 avatarFallback 而没给配对的 textOnPrimary：按实际底色重算，
+      // 避免沿用默认底色对应的字色。
+      palette.textOnPrimary = TiebaChromeTheme.onTint(for: palette.base.avatarFallback)
+    }
     self = palette
   }
 
