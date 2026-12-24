@@ -190,12 +190,22 @@ extension TiebaUserProfileViewController {
         isThread: tab == "threads",
         detail: detail
       )
+      let filter = TiebaPostBlockFilter.load()
+      let items = result.items.filter { item in
+        TiebaFeedFilter.isVisible(
+          item,
+          filterAds: false,
+          filterDeleted: false,
+          filterReply: false,
+          filter: filter
+        )
+      }
       let options = TiebaTypedFeedRowOptions.current(
         closeMenuOptions: ["block", "copy-title"],
         imageContextMenu: true,
         cardContextMenu: false
       )
-      let prepared: [TiebaTypedKindRow] = result.items.map { item in
+      let prepared: [TiebaTypedKindRow] = items.map { item in
         .feed(TiebaTypedFeedRowInput(
           item: item,
           options: options,
@@ -206,7 +216,7 @@ extension TiebaUserProfileViewController {
       }
       return FetchResult(
         rows: prepared,
-        items: result.items.map { .post($0) },
+        items: items.map { .post($0) },
         hasMore: result.hasMore
       )
     }

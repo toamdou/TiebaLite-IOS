@@ -111,7 +111,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       action: #selector(closeTapped)
     )
     buildStaticLayout()
-    blocked = TiebaBlockStore.users().contains { $0.uid == userUid }
+    syncBlockedState()
     updateBlockButton()
     applyTheme()
     // 本页是独立 sheet（不在路由壳的 live host 树里）：系统深浅切换时自己兜底重刷。
@@ -120,6 +120,12 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
       DispatchQueue.main.async { [weak vc] in vc?.applyTheme() }
     }
     load()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    syncBlockedState()
+    updateBlockButton()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -437,6 +443,12 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     return userUid
   }
 
+  /// 以当前有效 uid 对齐本地拉黑态（资料卡加载后 uid 才确定，且别处可能已改屏蔽表）。
+  private func syncBlockedState() {
+    let uid = effectiveUid
+    blocked = !uid.isEmpty && TiebaBlockStore.users().contains { $0.uid == uid }
+  }
+
   private func applyHeader() {
     let rawPortrait: String
     if let cardPortrait = card?.portrait, !cardPortrait.isEmpty {
@@ -509,6 +521,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     }()
     primaryButton.isEnabled = !effectiveUid.isEmpty
     copyButton.isEnabled = !effectiveUid.isEmpty
+    syncBlockedState()
     updateBlockButton()
   }
 
@@ -587,9 +600,10 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
             uid: uid,
             username: targetName
           )
-          try TiebaBlockStore.add(user: record)
+          // 服务端已生效：本地持久化失败只影响后续本地过滤，不能把结果报成操作失败。
+          try? TiebaBlockStore.add(user: record)
         } else {
-          try TiebaBlockStore.removeUser(uid: uid)
+          try? TiebaBlockStore.removeUser(uid: uid)
         }
         guard let self else { return }
         self.blocked = target

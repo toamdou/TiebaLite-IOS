@@ -153,6 +153,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    // 本地屏蔽表可能已在资料卡/屏蔽设置里被改动：回来时重新对齐页头拉黑态。
+    let wasBlocked = isBlocked
+    registerBlockedState()
+    if wasBlocked != isBlocked { syncHeader() }
     let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
     let uid = TiebaBackgroundSnapshot.shared.uid
     if let last = lastObservedLoggedIn,
