@@ -33,6 +33,10 @@ final class TiebaSquareForumListViewController: UIViewController {
   private var items: [TiebaSquareAPI.SquareForum] = []
   /// 关注态的本地覆盖（乐观更新；服务端字段只给初始值，见 rows）。
   private var followedOverride: [Int64: Bool] = [:]
+  /// 最后一次服务端确认的关注态：连续快速点按失败时回滚到它，而不是回滚到过期快照。
+  private var serverLiked: [Int64: Bool] = [:]
+  /// 每个吧的关注请求串行链：同一吧的连续点按按顺序发出，避免乱序响应把状态拨回。
+  private var followTasks: [Int64: Task<Void, Never>] = [:]
   private var className = ""
   private var page = 1
   private var hasMore = false
@@ -41,6 +45,20 @@ final class TiebaSquareForumListViewController: UIViewController {
   private var requestSeq = 0
   private var chipButtons: [UIButton] = []
   private var selectedChipIndex = 0
+  private var loadTask: Task<Void, Never>?
+  private var loadMoreTask: Task<Void, Never>?
+  /// 切分类后等待新列表落地时回顶（若期间用户已开始拖动则不抢滚动）。
+  private var pendingScrollToTop = false
+  /// 首次进入有缓存时恢复上次滚动位（切分类始终回顶，不恢复旧分类位置）。
+  private var pendingRestoreOffset: CGFloat?
+  /// 同分类刷新恢复位时记录请求发起时的偏移；期间用户拖动过就放弃恢复，避免抢滚动。
+  private var pendingRestoreOffsetGuard: CGFloat?
+
+  isolated deinit {
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
+    for task in followTasks.values { task.cancel() }
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -63,6 +81,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     stateView.skeletonVariant = .row
     stateView.skeletonCount = 6
     stateView.isHidden = true
+    stateView.isDark = TiebaChromeTheme.current.dark
     for subview in [list, stateView, pill] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
@@ -109,7 +128,7 @@ final class TiebaSquareForumListViewController: UIViewController {
       chipsScroll.topAnchor.constraint(equalTo: view.topAnchor),
       chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      chipsScroll.heightAnchor.constraint(equalToConstant: 40),
+      chipsScroll.heightAnchor.constraint(equalToConstant: 44),
       chipsStack.topAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.topAnchor),
       chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.bottomAnchor),
       chipsStack.leadingAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.leadingAnchor),
@@ -120,37 +139,78 @@ final class TiebaSquareForumListViewController: UIViewController {
       var config = UIButton.Configuration.gray()
       config.title = category.title
       config.cornerStyle = .capsule
-      config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
-      config.baseForegroundColor = TiebaChromeTheme.current.background.isBright
-        ? .label : .white
+      config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
+      config.baseForegroundColor = .label
       let button = UIButton(configuration: config)
       button.tag = index
+      button.accessibilityLabel = "分类：\(category.title)"
       button.addTarget(self, action: #selector(handleChipTap(_:)), for: .touchUpInside)
       chipButtons.append(button)
       chipsStack.addArrangedSubview(button)
+    }
+    applyChipSelection()
+  }
+
+  private func applyChipSelection() {
+    let tint = TiebaChromeTheme.current.tint
+    for (offset, button) in chipButtons.enumerated() {
+      let selected = offset == selectedChipIndex
+      button.configuration?.baseBackgroundColor = selected
+        ? tint.withAlphaComponent(0.18) : nil
+      button.configuration?.baseForegroundColor = selected ? tint : .secondaryLabel
+      button.accessibilityTraits = selected ? [.button, .selected] : .button
     }
   }
 
   private func selectChip(index: Int) {
     guard Self.categories.indices.contains(index) else { return }
     selectedChipIndex = index
-    let tint = TiebaChromeTheme.current.tint
-    for (offset, button) in chipButtons.enumerated() {
-      let selected = offset == index
-      button.configuration?.baseBackgroundColor = selected
-        ? tint.withAlphaComponent(0.18) : nil
-      button.configuration?.baseForegroundColor = selected ? tint : .secondaryLabel
-    }
+    applyChipSelection()
     let next = Self.categories[index].value
     guard next != className || !loaded else { return }
+    // 首次进入（className 未变）不算换分类：保留缓存滚动位；只有真正切分类才回顶（P1-10）。
+    let switching = next != className
+    if switching { saveCurrentOffset() }
     className = next
-    reload()
+    loaded = false
+    if switching {
+      pendingScrollToTop = true
+      pendingRestoreOffset = nil
+      pendingRestoreOffsetGuard = nil
+    }
+    reload(switching: switching)
   }
 
   @objc private func handleChipTap(_ sender: UIButton) {
     guard Self.categories.indices.contains(sender.tag) else { return }
     TiebaSceneHaptics.fire("segment")
     selectChip(index: sender.tag)
+  }
+
+  // MARK: - 缓存
+
+  private var cacheKey: String {
+    TiebaSquareCaches.key(uid: TiebaSquareCaches.currentUID(), scope: "forums|\(className)")
+  }
+
+  private func saveCurrentOffset() {
+    guard !items.isEmpty else { return }
+    TiebaSquareCaches.forums.updateOffset(
+      list.collectionView.contentOffset.y, for: cacheKey
+    )
+  }
+
+  private func storeCache() {
+    TiebaSquareCaches.forums.store(
+      .init(
+        items: items,
+        hasMore: hasMore,
+        page: page,
+        lastLoadedAt: Date(),
+        offsetY: list.collectionView.contentOffset.y
+      ),
+      for: cacheKey
+    )
   }
 
   // MARK: - 数据
@@ -160,33 +220,84 @@ final class TiebaSquareForumListViewController: UIViewController {
     reload()
   }
 
-  private func reload() {
+  private func reload(switching: Bool = false) {
     requestSeq += 1
     let seq = requestSeq
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
     isLoading = true
-    showState(.loading)
-    Task { @MainActor in
+    let targetClass = className
+    let key = cacheKey
+    let cached = TiebaSquareCaches.forums.entry(for: key)
+    if let cached, !cached.items.isEmpty {
+      // SWR：先铺缓存（不显示骨架、不换页键之外的重建），随后回源刷新。
+      items = cached.items
+      page = cached.page
+      hasMore = cached.hasMore
+      loaded = true
+      if !switching, driver.pageKey.isEmpty, let offset = cached.offsetY, offset > 0 {
+        pendingRestoreOffset = offset
+        pendingRestoreOffsetGuard = nil
+      }
+      list.footerState = cached.hasMore ? .more : .none
+      publish(fresh: driver.pageKey.isEmpty || switching, reveal: true, scrollToTop: switching)
+    } else if switching || items.isEmpty {
+      items = []
+      page = 1
+      hasMore = false
+      loaded = false
+      showState(.loading)
+      // showState 会清掉待回顶标记；切分类无缓存时仍需在新列表落地后回顶（P1-10）。
+      if switching { pendingScrollToTop = true }
+    }
+    let offsetBefore = list.collectionView.contentOffset.y
+    loadTask = Task { @MainActor [weak self] in
       defer {
-        if seq == requestSeq { isLoading = false }
+        if let self, seq == self.requestSeq {
+          self.isLoading = false
+        }
       }
       do {
         let result = try await TiebaSquareAPI.squareForums(
-          className: className, page: 1, count: 30
+          className: targetClass, page: 1, count: 30
         )
-        guard seq == requestSeq else { return }
-        items = result.items
-        page = 1
-        hasMore = result.hasMore
-        loaded = true
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        let hadRows = !self.items.isEmpty
+        self.items = result.items
+        self.page = 1
+        self.hasMore = result.hasMore
+        self.loaded = true
+        self.storeCache()
         guard !result.items.isEmpty else {
-          showState(.empty(image: "square.grid.2x2", text: "这个分类下还没有吧", retryTitle: "刷新"))
+          self.showState(
+            .empty(image: "square.grid.2x2", text: "这个分类下还没有吧", retryTitle: "刷新")
+          )
           return
         }
-        list.footerState = result.hasMore ? .more : .none
-        publish(fresh: true, reveal: true)
+        self.list.footerState = result.hasMore ? .more : .none
+        let fresh = !hadRows || self.driver.pageKey.isEmpty
+        if !switching, hadRows, offsetBefore > 0 {
+          self.pendingRestoreOffset = offsetBefore
+          self.pendingRestoreOffsetGuard = offsetBefore
+        }
+        self.publish(fresh: fresh, reveal: true, scrollToTop: switching)
       } catch {
-        guard seq == requestSeq else { return }
-        showState(.error(message: error.localizedDescription))
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        if self.items.isEmpty {
+          self.showState(
+            .error(
+              message: TiebaErrorCopy.message(for: error),
+              image: "exclamationmark.triangle"
+            )
+          )
+        } else {
+          // 已有内容保留，翻页/刷新失败只给可点重试页脚，不清空列表。
+          self.publish(
+            fresh: self.driver.pageKey.isEmpty, reveal: true, scrollToTop: switching
+          )
+          self.list.footerState = .retry
+          self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+        }
       }
     }
   }
@@ -197,42 +308,72 @@ final class TiebaSquareForumListViewController: UIViewController {
     list.footerState = .loading
     let next = page + 1
     let seq = requestSeq
-    Task { @MainActor in
+    let targetClass = className
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
       defer {
-        if seq == requestSeq { isLoading = false }
+        if let self, seq == self.requestSeq {
+          self.isLoading = false
+        }
       }
       do {
         let result = try await TiebaSquareAPI.squareForums(
-          className: className, page: next, count: 30
+          className: targetClass, page: next, count: 30
         )
-        guard seq == requestSeq else { return }
-        items.append(contentsOf: result.items)
-        page = next
-        hasMore = result.hasMore
-        list.footerState = result.hasMore ? .more : .none
-        publish(fresh: false)
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        self.items.append(contentsOf: result.items)
+        self.page = next
+        self.hasMore = result.hasMore
+        self.storeCache()
+        self.list.footerState = result.hasMore ? .more : .none
+        self.publish(fresh: false)
       } catch {
-        guard seq == requestSeq else { return }
-        list.footerState = hasMore ? .more : .none
-        pill.showResult(success: false, text: "加载失败")
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        self.list.footerState = .retry
+        self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
       }
     }
   }
 
   // MARK: - 行
 
-  private func publish(fresh: Bool, reveal: Bool = false) {
-    var onLanded: (@MainActor () -> Void)?
-    if reveal {
-      onLanded = { [weak self] in
+  private func publish(fresh: Bool, reveal: Bool = false, scrollToTop: Bool = false) {
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: { [weak self] in
         guard let self else { return }
-        stateView.isHidden = true
-        list.isHidden = false
+        if reveal {
+          self.stateView.isHidden = true
+          self.list.isHidden = false
+        }
+        if scrollToTop, self.pendingScrollToTop {
+          self.pendingScrollToTop = false
+          // 异步落地时若用户已开始拖动，不强行把列表拽回顶部。
+          if !self.list.isTouchInteractionActive {
+            self.list.scrollToTop(animated: false)
+          }
+        }
+        if let offset = self.pendingRestoreOffset {
+          self.pendingRestoreOffset = nil
+          let guardOffset = self.pendingRestoreOffsetGuard
+          self.pendingRestoreOffsetGuard = nil
+          let movedByUser = guardOffset.map {
+            abs(self.list.collectionView.contentOffset.y - $0) > 1
+          } ?? false
+          if offset > 0, !scrollToTop, !movedByUser, !self.list.isTouchInteractionActive {
+            self.list.layoutIfNeeded()
+            self.list.withoutScrollCallbacks {
+              self.list.collectionView.setContentOffset(
+                CGPoint(x: 0, y: offset), animated: false
+              )
+            }
+          }
+        }
+      },
+      makeRows: { [weak self] in
+        self?.typedRows() ?? []
       }
-    }
-    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] in
-      self?.typedRows() ?? []
-    }
+    )
   }
 
   private func typedRows() -> [TiebaTypedKindRow] {
@@ -252,7 +393,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         paddingH: 14,
         paddingV: 11,
         gap: 12,
-        radius: 20,
+        radius: TiebaDesignSystem.Radius.card,
         borderWidth: 0.5,
         avatarSize: 46,
         chevronSize: 13,
@@ -273,6 +414,10 @@ final class TiebaSquareForumListViewController: UIViewController {
   }
 
   private func showState(_ state: TiebaState) {
+    pendingRestoreOffset = nil
+    pendingRestoreOffsetGuard = nil
+    pendingScrollToTop = false
+    driver.discardPendingPublish()
     stateView.state = state
     stateView.isHidden = false
     stateView.isDark = TiebaChromeTheme.current.dark
@@ -305,6 +450,8 @@ final class TiebaSquareForumListViewController: UIViewController {
       }
     case .reachEnd:
       loadMore()
+    case .footerTap:
+      if list.footerState == .retry { reload() } else { loadMore() }
     case .refreshRequested:
       reload()
     default:
@@ -318,51 +465,57 @@ final class TiebaSquareForumListViewController: UIViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
-    let before = followedOverride[forum.forumId] ?? forum.isLiked
+    let id = forum.forumId
+    if serverLiked[id] == nil { serverLiked[id] = forum.isLiked }
+    let before = followedOverride[id] ?? forum.isLiked
     guard before != follow else {
       pill.showResult(success: true, text: follow ? "已关注" : "已取消关注")
       return
     }
-    followedOverride[forum.forumId] = follow
+    followedOverride[id] = follow
     TiebaSceneHaptics.fire("favorite")
     publish(fresh: false)
-    Task { @MainActor in
+    let previous = followTasks[id]
+    let forumName = forum.name
+    let task = Task { @MainActor [weak self] in
+      // 同一吧的请求按点按顺序串行：快速连点不会乱序落地。
+      await previous?.value
+      guard !Task.isCancelled, let self else { return }
       do {
         let tbs = (try? await TiebaSession.requireTbs()) ?? ""
         if follow {
           _ = try await TiebaForumFeedAPI.like(
-            forumId: String(forum.forumId), forumName: forum.name, tbs: tbs
+            forumId: String(id), forumName: forumName, tbs: tbs
           )
         } else {
           try await TiebaForumFeedAPI.unlike(
-            forumId: String(forum.forumId), forumName: forum.name, tbs: tbs
+            forumId: String(id), forumName: forumName, tbs: tbs
           )
         }
+        guard !Task.isCancelled else { return }
+        self.serverLiked[id] = follow
         TiebaSceneHaptics.fire("action-success")
-        pill.showResult(success: true, text: follow ? "已关注 \(forum.name)" : "已取消关注")
+        self.pill.showResult(success: true, text: follow ? "已关注 \(forumName)" : "已取消关注")
       } catch {
-        followedOverride[forum.forumId] = before
+        guard !Task.isCancelled else { return }
+        if self.followedOverride[id] == follow {
+          let rollback = self.serverLiked[id] ?? before
+          self.followedOverride[id] = rollback
+          self.publish(fresh: false)
+        }
         TiebaSceneHaptics.fire("action-fail")
-        pill.showResult(success: false, text: follow ? "关注失败，请稍后重试" : "取关失败，请稍后重试")
-        publish(fresh: false)
+        self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
       }
     }
+    followTasks[id] = task
   }
 }
 
 extension TiebaSquareForumListViewController: TiebaSquareReloadable, TiebaSquareThemeable {
   func squareThemeDidChange() {
-    selectChip(index: selectedChipIndex)
+    stateView.isDark = TiebaChromeTheme.current.dark
+    applyChipSelection()
     // 已发布的行字色/底色在字典里是发布时刻的色板：重推一遍。
-    if !items.isEmpty { publish(fresh: false) }
-  }
-}
-
-private extension UIColor {
-  /// 粗略亮度判断：用于 chip 选中态的默认前景色（浅底深字/深底浅字）。
-  var isBright: Bool {
-    var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-    guard getRed(&red, green: &green, blue: &blue, alpha: &alpha) else { return true }
-    return (0.299 * red + 0.587 * green + 0.114 * blue) > 0.6
+    if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty, reveal: true) }
   }
 }

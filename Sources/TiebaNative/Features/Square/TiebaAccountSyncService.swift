@@ -55,6 +55,14 @@ enum TiebaAccountSyncService {
   /// 本地保留上限（FEATURES.md 要求的上限保护）。
   static let maxItems = 500
   private static let dislikeKeyPrefix = "@tiebalite:dislike_forum:"
+  /// 反感吧进程内镜像：saveLocalDislikeForum 单次扫描后在此维护，
+  /// 避免每次保存/计数都重新扫 KV；写库走串行后台队列，不阻塞主线程。
+  private static var dislikeCache: [TiebaLocalDislikeForum]?
+  private static var pendingWrites: [Task<Void, Never>] = []
+  private static let dislikeWriteQueue = DispatchQueue(
+    label: "com.tiebalite.account-sync.dislike-writes",
+    qos: .utility
+  )
 
   // MARK: - 本地状态
 
@@ -65,6 +73,13 @@ enum TiebaAccountSyncService {
   }
 
   static func localDislikeForums() -> [TiebaLocalDislikeForum] {
+    if let dislikeCache { return dislikeCache }
+    let loaded = scanLocalDislikeForums()
+    dislikeCache = loaded
+    return loaded
+  }
+
+  private static func scanLocalDislikeForums() -> [TiebaLocalDislikeForum] {
     let store = TiebaKvStore.shared
     let prefix = dislikeKeyPrefix
     var out: [TiebaLocalDislikeForum] = []
@@ -84,6 +99,18 @@ enum TiebaAccountSyncService {
   }
 
   static func localDislikeCount() -> Int { min(localDislikeForums().count, maxItems) }
+
+  /// 清除全部数据后调用：丢弃进程内镜像并等待在途写完成，避免旧数据回写。
+  static func resetLocalCache() {
+    dislikeCache = nil
+  }
+
+  /// 等待在途的反感吧 KV 写入完成（清除全部数据前调用）。
+  static func flushPendingWrites() async {
+    let tasks = pendingWrites
+    pendingWrites.removeAll()
+    for task in tasks { await task.value }
+  }
 
   static func lastSyncDate(_ kind: Kind) -> Date? {
     let value = TiebaPreferences.number(kind.lastSyncKey, default: 0)
@@ -206,11 +233,27 @@ enum TiebaAccountSyncService {
 
   private static func saveLocalDislikeForum(_ forum: TiebaLocalDislikeForum) {
     guard !forum.forumId.isEmpty else { return }
-    guard localDislikeForums().count < maxItems
-      || localDislikeForums().contains(where: { $0.forumId == forum.forumId })
-    else { return }
+    var existing = localDislikeForums()
+    if let index = existing.firstIndex(where: { $0.forumId == forum.forumId }) {
+      guard existing[index] != forum else { return }
+      existing[index] = forum
+    } else {
+      guard existing.count < maxItems else { return }
+      existing.append(forum)
+      existing.sort { $0.forumId < $1.forumId }
+    }
+    dislikeCache = existing
     guard let data = try? JSONEncoder().encode(forum),
           let text = String(data: data, encoding: .utf8) else { return }
-    try? TiebaKvStore.shared.set(key: dislikeKeyPrefix + forum.forumId, value: text)
+    let key = dislikeKeyPrefix + forum.forumId
+    let store = TiebaKvStore.shared
+    let queue = dislikeWriteQueue
+    let task = Task.detached(priority: .utility) {
+      // 串行队列保证同一 key 的连续更新按调用顺序落库；不阻塞主线程。
+      queue.sync {
+        _ = try? store.set(key: key, value: text)
+      }
+    }
+    pendingWrites.append(task)
   }
 }

@@ -98,17 +98,17 @@ final class TiebaSquareViewController: UIViewController {
     if activeIndex >= 0, pages.indices.contains(activeIndex), pages[activeIndex] === next {
       return
     }
-    for child in children where child !== next {
-      detach(child)
+    // 子页只 attach 一次并常驻：切换只切可见性，不 detach/reattach，
+    // 这样列表滚动位置、已加载数据与在途请求都不丢（P2-7）。
+    for (offset, page) in pages.enumerated() where offset != index {
+      guard page.parent === self else { continue }
+      page.view.isHidden = true
     }
     if next.parent !== self {
       attach(next)
     }
     view.bringSubviewToFront(container)
     next.view.isHidden = false
-    if activeIndex >= 0, pages.indices.contains(activeIndex), pages[activeIndex] !== next {
-      pages[activeIndex].view.isHidden = true
-    }
     activeIndex = index
     (next as? TiebaSquareReloadable)?.squareReloadIfNeeded()
   }
@@ -126,12 +126,6 @@ final class TiebaSquareViewController: UIViewController {
     child.didMove(toParent: self)
   }
 
-  private func detach(_ child: UIViewController) {
-    guard child.parent === self else { return }
-    child.willMove(toParent: nil)
-    child.view.removeFromSuperview()
-    child.removeFromParent()
-  }
 }
 
 /// 子页首次出现时才发请求（Explore 只有在用户切换到「广场」分段时才会 attach 容器，

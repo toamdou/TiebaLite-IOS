@@ -3,7 +3,8 @@
 // 数据：TiebaSquareAPI.rankForums(forumName:type:page:)（sign/index 落地页）。
 // 该页是「贴吧排行榜」目录级榜单（以某个吧所属目录为单位统计），没有真·全站榜，
 // 所以页内提供目录 chip；默认「游戏」，切换目录即换 kw。
-// 自己高亮：拉取关注吧列表（TiebaProfileAPI.likedForums），命中的行加「我关注」badge。
+// 自己高亮：优先复用已关注吧内存快照（TiebaFollowedForums.currentSnapshot()），
+// 没有快照时再拉全量关注吧列表，命中的行加「我关注」badge。
 import UIKit
 
 final class TiebaSignRankViewController: UIViewController {
@@ -41,6 +42,21 @@ final class TiebaSignRankViewController: UIViewController {
   private var loaded = false
   private var requestSeq = 0
   private var chipButtons: [UIButton] = []
+  private var loadTask: Task<Void, Never>?
+  private var loadMoreTask: Task<Void, Never>?
+  private var likedTask: Task<Void, Never>?
+  /// 切目录/周期后等待新列表落地时回顶（若期间用户已开始拖动则不抢滚动）。
+  private var pendingScrollToTop = false
+  /// 首次进入有缓存时恢复上次滚动位（切目录/周期始终回顶）。
+  private var pendingRestoreOffset: CGFloat?
+  /// 同分类刷新恢复位时记录请求发起时的偏移；期间用户拖动过就放弃恢复，避免抢滚动。
+  private var pendingRestoreOffsetGuard: CGFloat?
+
+  isolated deinit {
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
+    likedTask?.cancel()
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -51,6 +67,7 @@ final class TiebaSignRankViewController: UIViewController {
     stateView.skeletonVariant = .row
     stateView.skeletonCount = 8
     stateView.isHidden = true
+    stateView.isDark = TiebaChromeTheme.current.dark
     for subview in [list, stateView, pill] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
@@ -96,13 +113,14 @@ final class TiebaSignRankViewController: UIViewController {
 
     typeControl.selectedSegmentIndex = TiebaSquareAPI.RankType.allCases.firstIndex(of: type) ?? 0
     typeControl.addTarget(self, action: #selector(handleTypeChange), for: .valueChanged)
+    typeControl.accessibilityLabel = "榜单周期"
     if #available(iOS 26.0, *) {
       typeControl.selectedSegmentTintColor = nil
     }
 
     noteLabel.numberOfLines = 0
     noteLabel.text = "贴吧排行榜以目录为单位统计（选任一同目录吧名即可切换目录）"
-    noteLabel.font = .preferredFont(forTextStyle: .caption1)
+    noteLabel.font = TiebaSimpleText.uiFont(style: .caption1)
     noteLabel.textColor = .secondaryLabel
     noteLabel.translatesAutoresizingMaskIntoConstraints = false
     typeControl.translatesAutoresizingMaskIntoConstraints = false
@@ -113,7 +131,7 @@ final class TiebaSignRankViewController: UIViewController {
       chipsScroll.topAnchor.constraint(equalTo: view.topAnchor),
       chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      chipsScroll.heightAnchor.constraint(equalToConstant: 40),
+      chipsScroll.heightAnchor.constraint(equalToConstant: 44),
       chipsStack.topAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.topAnchor),
       chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.bottomAnchor),
       chipsStack.leadingAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.leadingAnchor),
@@ -130,9 +148,11 @@ final class TiebaSignRankViewController: UIViewController {
       var config = UIButton.Configuration.gray()
       config.title = catalog.title
       config.cornerStyle = .capsule
-      config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
+      config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 14)
+      config.baseForegroundColor = .label
       let button = UIButton(configuration: config)
       button.tag = index
+      button.accessibilityLabel = "目录：\(catalog.title)"
       button.addTarget(self, action: #selector(handleChipTap(_:)), for: .touchUpInside)
       chipButtons.append(button)
       chipsStack.addArrangedSubview(button)
@@ -147,15 +167,23 @@ final class TiebaSignRankViewController: UIViewController {
       button.configuration?.baseBackgroundColor = selected
         ? tint.withAlphaComponent(0.18) : nil
       button.configuration?.baseForegroundColor = selected ? tint : .secondaryLabel
+      button.accessibilityTraits = selected ? [.button, .selected] : .button
     }
   }
 
   private func selectCatalog(index: Int, force: Bool = false) {
     guard Self.catalogs.indices.contains(index) else { return }
     guard force || index != catalogIndex else { return }
+    let switching = index != catalogIndex
+    if switching { saveCurrentOffset() }
     catalogIndex = index
     applyChipSelection()
-    reload(resetHighlight: force || likedForums.isEmpty)
+    if switching {
+      pendingScrollToTop = true
+      pendingRestoreOffset = nil
+      pendingRestoreOffsetGuard = nil
+    }
+    reload(resetHighlight: force || likedForums.isEmpty, switching: switching)
   }
 
   @objc private func handleChipTap(_ sender: UIButton) {
@@ -168,8 +196,42 @@ final class TiebaSignRankViewController: UIViewController {
     guard let next = TiebaSquareAPI.RankType(rawValue: typeControl.selectedSegmentIndex),
           next != type else { return }
     TiebaSceneHaptics.fire("segment")
+    saveCurrentOffset()
     type = next
-    reload()
+    pendingScrollToTop = true
+    pendingRestoreOffset = nil
+    pendingRestoreOffsetGuard = nil
+    reload(switching: true)
+  }
+
+  // MARK: - 缓存
+
+  private var cacheKey: String {
+    let keyword = Self.catalogs[catalogIndex].keyword
+    return TiebaSquareCaches.key(
+      uid: TiebaSquareCaches.currentUID(),
+      scope: "rank|\(keyword)|\(type.rawValue)"
+    )
+  }
+
+  private func saveCurrentOffset() {
+    guard !items.isEmpty else { return }
+    TiebaSquareCaches.rank.updateOffset(
+      list.collectionView.contentOffset.y, for: cacheKey
+    )
+  }
+
+  private func storeCache() {
+    TiebaSquareCaches.rank.store(
+      .init(
+        items: items,
+        hasMore: hasMore,
+        page: page,
+        lastLoadedAt: Date(),
+        offsetY: list.collectionView.contentOffset.y
+      ),
+      for: cacheKey
+    )
   }
 
   // MARK: - 数据
@@ -179,37 +241,85 @@ final class TiebaSignRankViewController: UIViewController {
     reload(resetHighlight: true)
   }
 
-  private func reload(resetHighlight: Bool = false) {
+  private func reload(resetHighlight: Bool = false, switching: Bool = false) {
     requestSeq += 1
     let seq = requestSeq
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
     let keyword = Self.catalogs[catalogIndex].keyword
+    let targetType = type
     isLoading = true
-    showState(.loading)
-    if resetHighlight {
-      loadLikedForums()
+    let key = cacheKey
+    let cached = TiebaSquareCaches.rank.entry(for: key)
+    if let cached, !cached.items.isEmpty {
+      items = cached.items
+      page = cached.page
+      hasMore = cached.hasMore
+      loaded = true
+      if !switching, driver.pageKey.isEmpty, let offset = cached.offsetY, offset > 0 {
+        pendingRestoreOffset = offset
+        pendingRestoreOffsetGuard = nil
+      }
+      list.footerState = cached.hasMore ? .more : .none
+      publish(fresh: driver.pageKey.isEmpty || switching, reveal: true, scrollToTop: switching)
+    } else if switching || items.isEmpty {
+      items = []
+      page = 1
+      hasMore = false
+      loaded = false
+      showState(.loading)
+      // showState 会清掉待回顶标记；切目录/周期无缓存时仍需在新列表落地后回顶（P1-10）。
+      if switching { pendingScrollToTop = true }
     }
-    Task { @MainActor in
+    if resetHighlight { loadLikedForums() }
+    let offsetBefore = list.collectionView.contentOffset.y
+    loadTask = Task { @MainActor [weak self] in
       defer {
-        if seq == requestSeq { isLoading = false }
+        if let self, seq == self.requestSeq {
+          self.isLoading = false
+        }
       }
       do {
         let result = try await TiebaSquareAPI.rankForums(
-          forumName: keyword, type: type, page: 1
+          forumName: keyword, type: targetType, page: 1
         )
-        guard seq == requestSeq else { return }
-        items = result.items
-        page = 1
-        hasMore = result.hasMore
-        loaded = true
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        let hadRows = !self.items.isEmpty
+        self.items = result.items
+        self.page = 1
+        self.hasMore = result.hasMore
+        self.loaded = true
+        self.storeCache()
         guard !result.items.isEmpty else {
-          showState(.empty(image: "trophy", text: "这个目录暂时没有榜单数据", retryTitle: "刷新"))
+          self.showState(
+            .empty(image: "trophy", text: "这个目录暂时没有榜单数据", retryTitle: "刷新")
+          )
           return
         }
-        list.footerState = result.hasMore ? .more : .none
-        publish(fresh: true, reveal: true)
+        self.list.footerState = result.hasMore ? .more : .none
+        let fresh = !hadRows || self.driver.pageKey.isEmpty
+        if !switching, hadRows, offsetBefore > 0 {
+          self.pendingRestoreOffset = offsetBefore
+          self.pendingRestoreOffsetGuard = offsetBefore
+        }
+        self.publish(fresh: fresh, reveal: true, scrollToTop: switching)
       } catch {
-        guard seq == requestSeq else { return }
-        showState(.error(message: error.localizedDescription))
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        if self.items.isEmpty {
+          self.showState(
+            .error(
+              message: TiebaErrorCopy.message(for: error),
+              image: "exclamationmark.triangle"
+            )
+          )
+        } else {
+          // 已有缓存/旧内容：失败不打断阅读，确保列表可见（seed 发布可能被后续发布取消）。
+          self.publish(
+            fresh: self.driver.pageKey.isEmpty, reveal: true, scrollToTop: switching
+          )
+          self.list.footerState = .retry
+          self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
+        }
       }
     }
   }
@@ -220,67 +330,99 @@ final class TiebaSignRankViewController: UIViewController {
     list.footerState = .loading
     let next = page + 1
     let keyword = Self.catalogs[catalogIndex].keyword
+    let targetType = type
     let seq = requestSeq
-    Task { @MainActor in
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
       defer {
-        if seq == requestSeq { isLoading = false }
+        if let self, seq == self.requestSeq {
+          self.isLoading = false
+        }
       }
       do {
         let result = try await TiebaSquareAPI.rankForums(
-          forumName: keyword, type: type, page: next
+          forumName: keyword, type: targetType, page: next
         )
-        guard seq == requestSeq else { return }
-        items.append(contentsOf: result.items)
-        page = next
-        hasMore = result.hasMore
-        list.footerState = result.hasMore ? .more : .none
-        publish(fresh: false)
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        self.items.append(contentsOf: result.items)
+        self.page = next
+        self.hasMore = result.hasMore
+        self.storeCache()
+        self.list.footerState = result.hasMore ? .more : .none
+        self.publish(fresh: false)
       } catch {
-        guard seq == requestSeq else { return }
-        list.footerState = hasMore ? .more : .none
-        pill.showResult(success: false, text: "加载失败")
+        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        self.list.footerState = .retry
+        self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
       }
     }
   }
 
-  /// 「自己高亮」：关注吧名单（未登录/失败静默，不阻断榜单本身）。
+  /// 「自己高亮」：优先复用关注吧内存快照，没有快照再全量拉取（未登录/失败静默，不阻断榜单）。
   private func loadLikedForums() {
     let uid = TiebaBackgroundSnapshot.shared.uid
     guard !uid.isEmpty else {
       likedForums = []
       return
     }
-    Task { @MainActor in
-      var names: Set<String> = []
-      var cursor = 1
-      while cursor <= 5 {
-        guard let result = try? await TiebaProfileAPI.likedForums(uid: uid, page: cursor) else {
-          break
-        }
-        names.formUnion(result.items.map(\.forumName).filter { !$0.isEmpty })
-        guard result.hasMore, !result.items.isEmpty else { break }
-        cursor += 1
-      }
-      guard names != likedForums else { return }
-      likedForums = names
-      if !items.isEmpty { publish(fresh: false) }
+    if let snapshot = TiebaFollowedForums.currentSnapshot() {
+      applyLikedForums(snapshot)
+      return
     }
+    likedTask?.cancel()
+    likedTask = Task { @MainActor [weak self] in
+      let forums = (try? await TiebaFollowedForums.fetchAll()) ?? []
+      guard !Task.isCancelled, let self, TiebaBackgroundSnapshot.shared.uid == uid else { return }
+      self.applyLikedForums(forums)
+    }
+  }
+
+  private func applyLikedForums(_ forums: [TiebaForumInfo]) {
+    let names = Set(forums.map(\.forumName).filter { !$0.isEmpty })
+    guard names != likedForums else { return }
+    likedForums = names
+    if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty, reveal: true) }
   }
 
   // MARK: - 行
 
-  private func publish(fresh: Bool, reveal: Bool = false) {
-    var onLanded: (@MainActor () -> Void)?
-    if reveal {
-      onLanded = { [weak self] in
+  private func publish(fresh: Bool, reveal: Bool = false, scrollToTop: Bool = false) {
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: { [weak self] in
         guard let self else { return }
-        stateView.isHidden = true
-        list.isHidden = false
+        if reveal {
+          self.stateView.isHidden = true
+          self.list.isHidden = false
+        }
+        if scrollToTop, self.pendingScrollToTop {
+          self.pendingScrollToTop = false
+          // 异步落地时若用户已开始拖动，不强行把列表拽回顶部。
+          if !self.list.isTouchInteractionActive {
+            self.list.scrollToTop(animated: false)
+          }
+        }
+        if let offset = self.pendingRestoreOffset {
+          self.pendingRestoreOffset = nil
+          let guardOffset = self.pendingRestoreOffsetGuard
+          self.pendingRestoreOffsetGuard = nil
+          let movedByUser = guardOffset.map {
+            abs(self.list.collectionView.contentOffset.y - $0) > 1
+          } ?? false
+          if offset > 0, !scrollToTop, !movedByUser, !self.list.isTouchInteractionActive {
+            self.list.layoutIfNeeded()
+            self.list.withoutScrollCallbacks {
+              self.list.collectionView.setContentOffset(
+                CGPoint(x: 0, y: offset), animated: false
+              )
+            }
+          }
+        }
+      },
+      makeRows: { [weak self] in
+        self?.typedRows() ?? []
       }
-    }
-    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] in
-      self?.typedRows() ?? []
-    }
+    )
   }
 
   private func typedRows() -> [TiebaTypedKindRow] {
@@ -300,7 +442,7 @@ final class TiebaSignRankViewController: UIViewController {
         paddingH: 14,
         paddingV: 11,
         gap: 12,
-        radius: 20,
+        radius: TiebaDesignSystem.Radius.card,
         borderWidth: 0.5,
         avatarSize: 46,
         subtitleMarginTop: 2,
@@ -320,6 +462,10 @@ final class TiebaSignRankViewController: UIViewController {
   }
 
   private func showState(_ state: TiebaState) {
+    pendingRestoreOffset = nil
+    pendingRestoreOffsetGuard = nil
+    pendingScrollToTop = false
+    driver.discardPendingPublish()
     stateView.state = state
     stateView.isHidden = false
     stateView.isDark = TiebaChromeTheme.current.dark
@@ -342,6 +488,8 @@ final class TiebaSignRankViewController: UIViewController {
       TiebaNavigator.shared.navigate(.forum(name: items[index].name))
     case .reachEnd:
       loadMore()
+    case .footerTap:
+      if list.footerState == .retry { reload() } else { loadMore() }
     case .refreshRequested:
       reload()
     default:
@@ -352,8 +500,9 @@ final class TiebaSignRankViewController: UIViewController {
 
 extension TiebaSignRankViewController: TiebaSquareReloadable, TiebaSquareThemeable {
   func squareThemeDidChange() {
+    stateView.isDark = TiebaChromeTheme.current.dark
     applyChipSelection()
     noteLabel.textColor = .secondaryLabel
-    if !items.isEmpty { publish(fresh: false) }
+    if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty, reveal: true) }
   }
 }
