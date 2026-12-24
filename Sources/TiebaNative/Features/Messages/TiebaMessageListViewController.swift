@@ -326,7 +326,9 @@ final class TiebaMessageListViewController: UIViewController {
           self.list.footerState = self.hasMore ? .more : .none
           self.publish(fresh: self.driver.pageKey.isEmpty)
           self.showList()
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          TiebaStatusPill.shared.show(
+          message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
+        )
         }
       }
     }
@@ -379,7 +381,9 @@ final class TiebaMessageListViewController: UIViewController {
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
         didFail = true
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        TiebaStatusPill.shared.show(
+          message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
+        )
       }
     }
   }

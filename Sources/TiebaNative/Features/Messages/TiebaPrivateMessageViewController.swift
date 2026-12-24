@@ -255,8 +255,13 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
           self.stateView.isHidden = false
           self.table.isHidden = true
         } else {
+          // 已有消息保留展示，刷新失败给非阻断反馈（不把内容清成错误态）。
           self.stateView.isHidden = true
           self.table.isHidden = false
+          TiebaStatusPill.shared.show(
+            message: "加载失败：\(TiebaErrorCopy.message(for: error))",
+            style: .error
+          )
         }
       }
     }
