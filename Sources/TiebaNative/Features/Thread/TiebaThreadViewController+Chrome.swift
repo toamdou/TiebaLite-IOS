@@ -26,11 +26,12 @@ final class TiebaThreadForumAvatarItem: UIView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(button)
-    nameLabel.font = TiebaFont.with(size: 13, weight: .semibold)
+    nameLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
     nameLabel.textColor = TiebaChromeTheme.current.navTint
     nameLabel.lineBreakMode = .byTruncatingTail
     nameLabel.textAlignment = .left
     nameLabel.isUserInteractionEnabled = false
+    nameLabel.isAccessibilityElement = false
     // 整块 customView 都由按钮 + 文字组成，文字也跟随按钮点击（点在哪都进吧）。
     addSubview(nameLabel)
   }
@@ -61,6 +62,13 @@ final class TiebaThreadForumAvatarItem: UIView {
   }
 
   override var intrinsicContentSize: CGSize { CGSize(width: contentWidth, height: Self.avatarSide) }
+
+  /// 导航栏里的 customView 高 30pt：扩到 44pt 命中区，避免吧名/头像点不中。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dy = max(0, (44 - bounds.height) / 2)
+    let dx = max(0, (44 - bounds.width) / 2)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
 
   override func layoutSubviews() {
     super.layoutSubviews()
@@ -122,6 +130,19 @@ final class TiebaThreadFloatingBar: UIView {
   private var observedIsCollected: Bool?
   private var observedZanNum: Int?
 
+  /// 上次已装配的玻璃表面参数：configure / layoutSubviews 每帧都会来，
+  /// 只有尺寸/圆角/深浅/缩放/降低透明度任一变化时才重跑 applyTactileSurface。
+  private struct AppliedSurface: Equatable {
+    var size: CGSize
+    var cornerRadius: CGFloat
+    var isDark: Bool
+    var displayScale: CGFloat
+    var reduceTransparency: Bool
+  }
+  private var appliedSurface: AppliedSurface?
+  /// registerForTraitChanges 的返回值需持有，否则登记会随令牌释放失效。
+  private var traitRegistration: UITraitChangeRegistration?
+
   private var barHidden = false
   /// 滚动方向门：累积 ΔY > 14pt 才翻转（上游 ListView.swift:1023-1029），见 TiebaScrollDirectionGate。
   private var scrollDirectionGate = TiebaScrollDirectionGate()
@@ -154,11 +175,13 @@ final class TiebaThreadFloatingBar: UIView {
     agreeIcon.contentMode = .scaleAspectFit
     agreeIcon.isUserInteractionEnabled = false
     addSubview(agreeIcon)
-    // 帖子详情的点赞数（正文级）：固定 12pt 等宽数字，与心形图标水平并排（♡ 128）。
-    // 固定字号是刻意的：计数只是数量级提示，不随 Dynamic Type 放大去挤占 54pt 胶囊。
-    agreeCount.font = TiebaFont.with(size: 12, weight: .semibold, traits: .monospacedNumbers)
+    // 帖子详情的点赞数：界面字号 + Dynamic Type 缩放，等宽数字，与心形图标水平并排。
+    agreeCount.font = TiebaFont.tabular(
+      TiebaSimpleText.font(size: 12, weight: .semibold)
+    )
     agreeCount.textAlignment = .center
     agreeCount.isUserInteractionEnabled = false
+    agreeCount.isAccessibilityElement = false
     addSubview(agreeCount)
     copyButton.addTarget(self, action: #selector(handleCopy), for: .touchUpInside)
     agreeButton.addTarget(self, action: #selector(handleAgree), for: .touchUpInside)
@@ -172,9 +195,43 @@ final class TiebaThreadFloatingBar: UIView {
         for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
       )
     }
+    traitRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self, UITraitDisplayScale.self,
+      UITraitPreferredContentSizeCategory.self,
+    ]) {
+      (self: TiebaThreadFloatingBar, _: UITraitCollection) in
+      self.appliedSurface = nil
+      self.agreeCount.font = TiebaFont.tabular(
+        TiebaSimpleText.font(size: 12, weight: .semibold)
+      )
+      self.setNeedsLayout()
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+  private func applySurfaceIfNeeded() {
+    let isDark = palette.isNight || traitCollection.userInterfaceStyle == .dark
+    let state = AppliedSurface(
+      size: bounds.size,
+      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
+      isDark: isDark,
+      displayScale: traitCollection.displayScale,
+      reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+    )
+    guard state != appliedSurface else { return }
+    appliedSurface = state
+    let surfaceTraits = UITraitCollection(traitsFrom: [
+      traitCollection,
+      UITraitCollection(userInterfaceStyle: isDark ? .dark : .light),
+    ])
+    TiebaGlassContainerView.applyTactileSurface(
+      to: glass,
+      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
+      elevation: .floatingBar,
+      traits: surfaceTraits
+    )
+  }
 
   func configure(hasAgree: Bool, zanNum: Int, isCollected: Bool, palette: TiebaFeedRowPalette) {
     let previousHasAgree = observedHasAgree
@@ -184,17 +241,7 @@ final class TiebaThreadFloatingBar: UIView {
     observedIsCollected = isCollected
     observedZanNum = zanNum
     self.palette = palette
-    let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
-    let surfaceTraits = UITraitCollection(traitsFrom: [
-      traitCollection,
-      UITraitCollection(userInterfaceStyle: darkAppearance ? .dark : .light),
-    ])
-    TiebaGlassContainerView.applyTactileSurface(
-      to: glass,
-      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
-      elevation: .floatingBar,
-      traits: surfaceTraits
-    )
+    applySurfaceIfNeeded()
     agreeIcon.image = hasAgree ? Self.heartFillIcon : Self.heartIcon
     agreeIcon.tintColor = hasAgree ? palette.liked : palette.text
     agreeHighlight.backgroundColor = palette.liked.withAlphaComponent(0.12)
@@ -251,8 +298,9 @@ final class TiebaThreadFloatingBar: UIView {
   /// 且同方向连读滚动只翻转一次（累加清零），不再每帧重判。
   func handleScroll(_ scrollView: UIScrollView) {
     let y = scrollView.contentOffset.y
-    let threshold = max(scrollView.adjustedContentInset.top, 0) + 10
-    let isAtTop = y < threshold
+    // contentOffset 静止位 = -adjustedContentInset.top；按相对内容顶的位移判回顶，
+    // 不再把 inset 重复加进阈值（旧式 y < inset + 10 在顶部区多算了一整段 inset）。
+    let isAtTop = y + scrollView.adjustedContentInset.top <= 10
     if isAtTop {
       if barHidden { setBarHidden(false) }
       // 回顶 = 位置被外力重置，累加量作废（否则回顶那一大段位移会被算成一次翻转）。
@@ -310,17 +358,7 @@ final class TiebaThreadFloatingBar: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     glass.frame = bounds
-    let darkAppearance = palette.isNight || traitCollection.userInterfaceStyle == .dark
-    let surfaceTraits = UITraitCollection(traitsFrom: [
-      traitCollection,
-      UITraitCollection(userInterfaceStyle: darkAppearance ? .dark : .light),
-    ])
-    TiebaGlassContainerView.applyTactileSurface(
-      to: glass,
-      cornerRadius: TiebaThreadFloatingBar.cornerRadius,
-      elevation: .floatingBar,
-      traits: surfaceTraits
-    )
+    applySurfaceIfNeeded()
     // 先让 stack 落位：下面 layoutAgreeContent 读的是 agreeButton.frame（箭头/计数）。
     buttonStack.frame = bounds
     buttonStack.layoutIfNeeded()

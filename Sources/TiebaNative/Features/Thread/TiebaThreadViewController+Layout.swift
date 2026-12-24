@@ -53,6 +53,10 @@ extension TiebaThreadViewController {
       isCollected: isCollected,
       palette: list.palette.base
     )
+    guard mainPost != nil || !posts.isEmpty else { return }
+    // 行模型色板/卡片底色是发布期解析的：清复用备忘并换页键重测，避免旧主题色残留。
+    discardReuseMemoForAppearance()
+    publish(fresh: true)
   }
 
   func handleScroll(_ scrollView: UIScrollView) {

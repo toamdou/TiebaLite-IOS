@@ -23,6 +23,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var loadSeq = 0
   private var appeared = false
   private var removed: (item: TiebaTypedFeedItem, index: Int)?
+  private var reloadTask: Task<Void, Never>?
+  private var loadMoreTask: Task<Void, Never>?
+  private var uncollectTask: Task<Void, Never>?
+  private var undoTask: Task<Void, Never>?
+  /// 头像补齐回调合并：N 个回调只触发一次重排 + 重推；新 reload 递增代际丢弃旧回调。
+  private var avatarEpoch = 0
+  private var coalescedAvatarWork: DispatchWorkItem?
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "threadstore")
 
@@ -75,11 +82,34 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     reload()
   }
 
+  isolated deinit {
+    reloadTask?.cancel()
+    loadMoreTask?.cancel()
+    uncollectTask?.cancel()
+    undoTask?.cancel()
+    coalescedAvatarWork?.cancel()
+  }
+
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     // 从帖子页取消收藏/重新收藏后返回本页：每次出现重拉（首次由 viewDidLoad 负责）。
     if appeared { reload() }
     appeared = true
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+      reloadTask?.cancel()
+      reloadTask = nil
+      loadMoreTask?.cancel()
+      loadMoreTask = nil
+      uncollectTask?.cancel()
+      uncollectTask = nil
+      undoTask?.cancel()
+      undoTask = nil
+      driver.cancelPendingPublish()
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -95,6 +125,9 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   // MARK: - 数据
 
   private func reload() {
+    avatarEpoch += 1
+    coalescedAvatarWork?.cancel()
+    coalescedAvatarWork = nil
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       items = []
       showLoginState()
@@ -107,33 +140,49 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     isLoading = true
     loadSeq += 1
     let seq = loadSeq
-    if items.isEmpty { showState(.loading) }
-    Task { @MainActor in
+    let hadItems = !items.isEmpty
+    if !hadItems { showState(.loading) }
+    let offsetBefore = list.collectionView.contentOffset.y
+    reloadTask?.cancel()
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    isLoadingMore = false
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        list.endRefreshing()
+        self?.isLoading = false
+        self?.list.endRefreshing()
       }
       do {
         let result = try await TiebaProfileAPI.favorites(page: 1)
-        guard seq == loadSeq else { return }
-        items = decorate(result.items)
-        page = 1
-        hasMore = result.hasMore
+        guard !Task.isCancelled, let self, seq == self.loadSeq else { return }
+        self.items = self.decorate(result.items)
+        self.page = 1
+        self.hasMore = result.hasMore
         // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
-        list.revealWhenReady { [weak self] in
+        self.list.revealWhenReady { [weak self] in
           self?.stateView.isHidden = true
           self?.skeletonView.isHidden = true
           self?.list.isHidden = false
         }
-        list.footerState = hasMore ? .more : .none
-        publish(fresh: true)
-        ensureAvatars()
+        self.list.footerState = self.hasMore ? .more : .none
+        // 已有列表内容时同页键重推：保留滚动位置/页键，不整页 reload 换键。
+        self.publish(fresh: !hadItems || self.driver.pageKey.isEmpty) { [weak self] in
+          guard let self, hadItems, offsetBefore > 0,
+            abs(self.list.collectionView.contentOffset.y - offsetBefore) < 1
+          else { return }
+          self.list.withoutScrollCallbacks {
+            self.list.collectionView.setContentOffset(
+              CGPoint(x: 0, y: offsetBefore), animated: false
+            )
+          }
+        }
+        self.ensureAvatars()
       } catch {
-        guard seq == loadSeq else { return }
-        if items.isEmpty {
-          showState(.error(error.localizedDescription))
+        guard !Task.isCancelled, let self, seq == self.loadSeq else { return }
+        if self.items.isEmpty {
+          self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
-          pill.showResult(success: false, text: "刷新失败")
+          self.pill.showResult(success: false, text: "刷新失败")
         }
       }
     }
@@ -147,24 +196,29 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     // 它会自增 loadSeq，这里再把旧数据集的第 N+1 页 append 进新 rows，就是同一帖两行、
     // 页序错乱，而且此后每次 loadMore 都在脏集合上继续翻（R17-6）。
     let seq = loadSeq
-    Task { @MainActor in
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
-        isLoadingMore = false
-        list.footerState = hasMore ? .more : .none
+        self.isLoadingMore = false
+        if seq == self.loadSeq {
+          self.list.footerState = self.hasMore ? .more : .none
+        }
       }
       do {
-        let target = page + 1
+        let target = self.page + 1
         let result = try await TiebaProfileAPI.favorites(page: target)
         // reload 在这段 await 期间完成过 → 这一页属于旧数据集，丢掉（defer 会把页脚收回）。
-        guard seq == loadSeq else { return }
-        page = target
-        hasMore = result.hasMore
-        items.append(contentsOf: decorate(result.items))
+        guard !Task.isCancelled, seq == self.loadSeq else { return }
+        self.page = target
+        self.hasMore = result.hasMore
+        self.items.append(contentsOf: self.decorate(result.items))
         // 分页同页键重推（换页键会整页重测）。
-        publish(fresh: false)
-        ensureAvatars()
+        self.publish(fresh: false)
+        self.ensureAvatars()
       } catch {
-        pill.showResult(success: false, text: "加载失败")
+        guard !Task.isCancelled, seq == self.loadSeq else { return }
+        self.pill.showResult(success: false, text: "加载失败")
       }
     }
   }
@@ -185,21 +239,42 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func ensureAvatars() {
+    let seq = loadSeq
+    let epoch = avatarEpoch
     let pending = TiebaForumAvatarCache.entries(
       from: items.map { (forumId: $0.forumId, forumName: $0.forumName) }
     )
     guard !pending.isEmpty else { return }
     TiebaForumAvatarCache.shared.ensure(entries: pending) { [weak self] in
-      guard let self, !self.items.isEmpty else { return }
+      guard let self, !self.items.isEmpty,
+        self.loadSeq == seq, self.avatarEpoch == epoch
+      else { return }
+      self.scheduleCoalescedAvatarRepublish()
+    }
+  }
+
+  /// 头像补齐回调可能短时间连续到达 N 个：debounce 合并成一次 decorate + 同页重推，
+  /// 避免每个回调都整页重算/重测。
+  private func scheduleCoalescedAvatarRepublish() {
+    coalescedAvatarWork?.cancel()
+    let seq = loadSeq
+    let epoch = avatarEpoch
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, !self.items.isEmpty,
+        self.loadSeq == seq, self.avatarEpoch == epoch
+      else { return }
+      self.coalescedAvatarWork = nil
       self.items = self.decorate(self.items)
       self.publish(fresh: false)
     }
+    coalescedAvatarWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
   }
 
   // MARK: - 强类型发布
 
-  private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
+  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
       if items.isEmpty { return emptyRows() }
       let options = TiebaTypedFeedRowOptions.current(
@@ -256,11 +331,14 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
+    view.backgroundColor = TiebaChromeTheme.current.background
+    if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty) }
   }
 
   private func applyPalette() {
     list.palette = TiebaChromePalette.listPalette()
     skeletonView.isDark = TiebaChromeTheme.current.dark
+    view.backgroundColor = TiebaChromeTheme.current.background
   }
 
   private func showLoginState() {
@@ -340,23 +418,27 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     guard !tid.isEmpty else { return }
     let index = items.firstIndex { $0.threadId == tid }
     items.removeAll { $0.threadId == tid }
-    publish(fresh: true)
+    // 同页键更新：diffable 局部移除该行，不整页 reload / 不丢滚动位。
+    publish(fresh: false)
     removed = (item, index ?? items.count)
     undoBar.show(text: "已取消收藏")
-    Task { @MainActor in
+    uncollectTask?.cancel()
+    uncollectTask = Task { @MainActor [weak self] in
       do {
         try await TiebaProfileAPI.removeFavorite(tid: tid)
         TiebaVisitHistoryStore.removeFavoriteImages(tid: tid)
         TiebaSceneHaptics.fire("action-success")
       } catch {
-        if !items.contains(where: { $0.threadId == tid }) {
-          let target = min(max(removed?.index ?? items.count, 0), items.count)
-          items.insert(item, at: target)
+        guard !Task.isCancelled, let self else { return }
+        if !self.items.contains(where: { $0.threadId == tid }) {
+          let target = min(max(self.removed?.index ?? self.items.count, 0), self.items.count)
+          self.items.insert(item, at: target)
         }
-        publish(fresh: true)
-        undoBar.hide()
+        self.publish(fresh: self.driver.pageKey.isEmpty)
+        self.undoBar.hide()
         TiebaSceneHaptics.fire("action-fail")
-        pill.showResult(success: false, text: "取消收藏失败")
+        let detail = TiebaErrorCopy.message(for: error)
+        self.pill.showResult(success: false, text: detail.isEmpty ? "取消收藏失败" : detail)
       }
     }
   }
@@ -370,16 +452,19 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     if !items.contains(where: { $0.threadId == tid }) {
       let target = min(max(pending.index, 0), items.count)
       items.insert(pending.item, at: target)
-      publish(fresh: true)
+      publish(fresh: false)
     }
     TiebaSceneHaptics.fire("action-success")
     let postId = pending.item.firstPostId
     let safePostId = postId == tid ? "" : postId
-    Task { @MainActor in
+    undoTask?.cancel()
+    undoTask = Task { @MainActor [weak self] in
       do {
         try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: safePostId, store: true)
       } catch {
-        pill.showResult(success: false, text: "恢复收藏失败")
+        guard !Task.isCancelled, let self else { return }
+        let detail = TiebaErrorCopy.message(for: error)
+        self.pill.showResult(success: false, text: detail.isEmpty ? "恢复收藏失败" : detail)
       }
     }
   }
@@ -395,7 +480,7 @@ private final class TiebaThreadStoreUndoBar: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 20
+    layer.cornerRadius = TiebaDesignSystem.Radius.card
     layer.cornerCurve = .continuous
     clipsToBounds = true
     // 液态玻璃底（与同批 FAB 的 .glass() 同材质；部署底线 iOS 26，恒可用）。
@@ -413,6 +498,8 @@ private final class TiebaThreadStoreUndoBar: UIView {
     label.textColor = .label
     button.setTitle("撤销", for: .normal)
     button.titleLabel?.font = TiebaSimpleText.uiFont(style: .footnote)
+    button.accessibilityLabel = "撤销取消收藏"
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     button.addTarget(self, action: #selector(handleUndo), for: .touchUpInside)
     let stack = UIStackView(arrangedSubviews: [label, button])
     stack.axis = .horizontal
@@ -423,8 +510,8 @@ private final class TiebaThreadStoreUndoBar: UIView {
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: 0),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: 0),
     ])
   }
 

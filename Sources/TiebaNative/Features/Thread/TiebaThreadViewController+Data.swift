@@ -16,30 +16,38 @@ extension TiebaThreadViewController {
     loadGeneration += 1
     let generation = loadGeneration
     isLoading = true
+    pendingScrollRepliesToTop = false
     // 换档要等一次服务端往返（~1.3s）：期间挂个 spinner 药丸，否则点完界面毫无反应
     //（用户实证"没有加载动画"）。
     pill.show(text: "正在加载", progress: nil)
-    Task { @MainActor in
+    let threadId = self.threadId
+    let seeLz = self.seeLz
+    let sort = self.sort
+    cancelLoadTasks()
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        if generation == self.loadGeneration { self.isLoading = false }
-        self.isUserRefresh = false
-        self.list.endRefreshing()
+        if let self, generation == self.loadGeneration { self.isLoading = false }
+        self?.isUserRefresh = false
+        self?.list.endRefreshing()
       }
       do {
         let page = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
+          threadId: threadId,
           page: 1,
           postId: nil,
-          seeLz: self.seeLz,
-          sort: self.sort,
+          seeLz: seeLz,
+          sort: sort,
           // 换排序/只看楼主是用户显式动作，他要的是按新档位重新拉一遍，不吃缓存。
           preferCache: false
         )
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(page, replacing: true, generation: generation, keepMain: true)
         if generation == self.loadGeneration { self.pill.hide() }
       } catch {
-        guard generation == self.loadGeneration else { return }
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
+        self.pendingScrollRepliesToTop = false
+        self.pill.hide()
+        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
     }
   }
@@ -47,21 +55,26 @@ extension TiebaThreadViewController {
   func jump(to page: Int) {
     guard !isLoading else { return }
     isLoading = true
+    pendingScrollRepliesToTop = false
     loadGeneration += 1
     let generation = loadGeneration
-    Task { @MainActor in
+    let threadId = self.threadId
+    let seeLz = self.seeLz
+    let sort = self.sort
+    cancelLoadTasks()
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        if generation == self.loadGeneration { self.isLoading = false }
+        if let self, generation == self.loadGeneration { self.isLoading = false }
       }
       do {
         let result = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
+          threadId: threadId,
           page: page,
           postId: nil,
-          seeLz: self.seeLz,
-          sort: self.sort
+          seeLz: seeLz,
+          sort: sort
         )
-        guard generation == self.loadGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(result, replacing: true, generation: generation)
         if result.current == page {
           self.list.scrollToTop(animated: true)
@@ -69,8 +82,8 @@ extension TiebaThreadViewController {
           TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
         }
       } catch {
-        guard generation == self.loadGeneration else { return }
-        TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
+        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
     }
   }
@@ -120,6 +133,10 @@ extension TiebaThreadViewController {
     } else {
       showList()
       list.footerState = posts.isEmpty ? .empty : (hasMore ? .more : .none)
+      // 切排序/只看楼主是换了一批回复行：落地后滚回回复顶部，别停在旧深滚动位。
+      if replacing, keepMain {
+        pendingScrollRepliesToTop = true
+      }
       // ⚠️ 只有"整页替换"才换页键。loadMore 是**追加**：换键 = 快照里所有
       // item 标识 (pageKey#index) 全变 → TiebaKindListView 走 applySnapshotUsingReloadData，
       // 可见楼层 cell 全部回收重建（每行 UITextView 全文重排 10-30ms、图片请求重发、
@@ -156,6 +173,8 @@ extension TiebaThreadViewController {
     var posts: [TiebaThreadPost] = []
     var identities: [TiebaRowDiff.Entry.Identity] = []
     var fingerprints: [String: String] = [:]
+    var postIds: [String] = []
+    var indexById: [String: Int] = [:]
   }
 
   /// publish 的统一实现。
@@ -165,23 +184,40 @@ extension TiebaThreadViewController {
   ///   `publishPrepared`（fresh 换键 / appendOnly 判据都归它）。
   func publish(fresh: Bool, samePageAppend: Bool) {
     // 行来源 = 钉住的主贴（第 0 行）+ 回复；主贴卡与回复工具栏只挂在第 0 行上。
-    let allSource = threadPageSource
+    // 不在这里先拼出整页 source（O(N) 数组分配），只在首屏两段发布时取头部前缀，
+    // 完整 source 留到后台 prepare 里拼。
+    let mainSource = mainPost
+    let postsSource = posts
+    let totalCount = (mainSource == nil ? 0 : 1) + postsSource.count
     // [B5] 首屏两段发布（见 scheduleFirstScreenTailAppend）：首次填充整页时第一段只发
     // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层后台测完后经同页增量入口补齐。
     if fresh { cancelFirstScreenStaging() }
-    let staging = fresh && !hasLandedFirstPage && allSource.count > firstScreenHeadCount
+    let staging = fresh && !hasLandedFirstPage && totalCount > firstScreenHeadCount
     if staging { firstScreenStagingActive = true }
-    let source = staging ? Array(allSource.prefix(firstScreenHeadCount)) : allSource
+    let headCount = firstScreenHeadCount
+    let stagingPrefix: [TiebaThreadPost]? = staging
+      ? Array(((mainSource.map { [$0] } ?? []) + postsSource).prefix(headCount))
+      : nil
     let generation = loadGeneration
-    // 纯追加判据：新行以旧行**逐行为前缀**（只比 id，O(行数) 的整数比较）。
-    // 加载下一页时成立 ⇒ 驱动不换页键 ⇒ diffable 只 insert 尾部，既有 cell 不销毁。
-    // 内容变化（点赞/编辑/换排序）由内容身份 diffable 处理，不该靠换页键 ——
-    // 换键是整页 reload，而那恰好发生在"滚到底加载下一页"这一刻。
-    let previousIds = lastPublishedModels.map(\.post.id)
-    let appendOnly =
-      !previousIds.isEmpty
-      && source.count >= previousIds.count
-      && zip(source, previousIds).allSatisfy { $0.id == $1 }
+    // 纯追加判据：新行以旧行**逐行为前缀**（只比 id）。直接比已缓存的上一轮 id 列表，
+    // 不再每次发布先 map 出整页 id 数组；完整的模型字典/指纹计算在后台 prepare 里做。
+    let appendOnly: Bool = {
+      guard !staging else { return false }
+      let previousIds = lastPublishedPostIds
+      guard !previousIds.isEmpty, totalCount >= previousIds.count else { return false }
+      var index = 0
+      if let mainSource {
+        if index < previousIds.count {
+          guard mainSource.id == previousIds[index] else { return false }
+          index += 1
+        }
+      }
+      for post in postsSource where index < previousIds.count {
+        guard post.id == previousIds[index] else { return false }
+        index += 1
+      }
+      return index == previousIds.count
+    }()
     let threadAuthorId = thread?.authorId ?? ""
     let forumName = thread?.forumName ?? ""
     let threadTitle = thread?.title ?? ""
@@ -195,11 +231,8 @@ extension TiebaThreadViewController {
     let accountUid = TiebaBackgroundSnapshot.shared.uid
     let hideBlocked = TiebaPreferenceSnapshot.bool("hideBlockedContent", default: false)
     // 行复用输入：上一轮模型/指纹 + 宽度/工具栏（变化即全量重造）。
-    // 工具栏指纹**不含页码**：翻页只刷工具栏，见下面 toolbarFingerprint 的注释。
-    let previousById = Dictionary(
-      lastPublishedModels.map { ($0.post.id, $0) },
-      uniquingKeysWith: { first, _ in first }
-    )
+    // 上一轮模型按 id 建字典（O(N) 哈希）放到后台 prepare 里，避免主线程整页建表。
+    let previousModels = lastPublishedModels
     let previousFingerprints = lastPublishedFingerprints
     let previousWidth = lastPublishedWidth
     let previousToolbar = lastPublishedToolbar
@@ -208,11 +241,27 @@ extension TiebaThreadViewController {
     let toolbarFingerprint = "\(toolbar.replyNum)|\(toolbar.seeLz)|\(toolbar.sort.rawValue)"
     let box = PreparedThreadPage()
     let prepare: @Sendable (String, CGFloat) -> Void = { key, width in
+      guard !Task.isCancelled else { return }
+      let source: [TiebaThreadPost]
+      if let stagingPrefix {
+        source = stagingPrefix
+      } else if let mainSource {
+        source = [mainSource] + postsSource
+      } else {
+        source = postsSource
+      }
+      let previousById = Dictionary(
+        previousModels.map { ($0.post.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
       var identities: [TiebaRowDiff.Entry.Identity] = []
       var fingerprints: [String: String] = [:]
+      var postIds: [String] = []
+      var indexById: [String: Int] = [:]
       for post in source {
+        if Task.isCancelled { return }
         // 主贴缺失（深链落中间页/切排序）时第 0 行不能顶替成主贴：它会被渲染成主贴卡
         //（放大头像、注入标题、挂主帖工具栏）并躲过下面的 hideBlocked 过滤 —— 与 apply() 同口径。
         let isMain = mainId.map { $0 == post.id } ?? false
@@ -233,6 +282,8 @@ extension TiebaThreadViewController {
         {
           models.append(prev)
           kept.append(post)
+          postIds.append(post.id)
+          indexById[post.id] = models.count - 1
           continue
         }
         models.append(TiebaPostRowModel(
@@ -254,16 +305,24 @@ extension TiebaThreadViewController {
           heroThreadId: isMain ? heroThreadId : nil
         ))
         kept.append(post)
+        postIds.append(post.id)
+        indexById[post.id] = models.count - 1
       }
+      if Task.isCancelled { return }
       box.models = models
       box.posts = kept
       box.identities = identities
       box.fingerprints = fingerprints
+      box.postIds = postIds
+      box.indexById = indexById
     }
     let land: @MainActor (String) -> Void = { [weak self] key in
       guard let self else { return }
       self.hasLandedFirstPage = true
       self.rowPosts = box.posts
+      self.rowIdentities = box.identities
+      self.rowIndexById = box.indexById
+      self.lastPublishedPostIds = box.postIds
       self.lastPublishedModels = box.models
       self.lastPublishedFingerprints = box.fingerprints
       self.lastPublishedWidth = self.driver.publishedWidth
@@ -279,6 +338,10 @@ extension TiebaThreadViewController {
       // 主贴行（下标 0）的模型实例没换，重配时 apply 直接返回 —— 页码必须显式只刷工具栏，
       // 否则翻页后工具栏还停在上一个页码。
       self.list.refreshToolbar(index: 0)
+      if self.pendingScrollRepliesToTop {
+        self.pendingScrollRepliesToTop = false
+        self.list.scrollToTop(animated: false)
+      }
       self.refreshMediaVisibility()
       // [B5] 头批（主贴 + 前 4 楼）已上屏：让帧后把其余楼层经同页增量入口补齐。
       if staging {
@@ -303,7 +366,7 @@ extension TiebaThreadViewController {
   }
 
   /// 取消渐进发布（下一趟 fresh 发布直接对齐全量）。
-  private func cancelFirstScreenStaging() {
+  func cancelFirstScreenStaging() {
     firstScreenTailTask?.cancel()
     firstScreenTailTask = nil
     firstScreenStagingActive = false

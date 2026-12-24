@@ -12,6 +12,12 @@ import UIKit
 class TiebaPostListPageController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
 
+  isolated deinit {
+    reloadTask?.cancel()
+    loadMoreTask?.cancel()
+    _driver?.cancelPendingPublish()
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     // iOS Settings 里改字号的实时回归：只重排当前行模型/量高，不重建数据源。
@@ -36,6 +42,11 @@ class TiebaPostListPageController: UIViewController {
 
   /// 发布给列表的行数据（应用 hideBlockedContent 过滤后，与行下标一一对应）。
   var rowPosts: [TiebaThreadPost] = []
+  /// 当前行内容身份（与 rowPosts 同序，随整页发布更新；单行点赞/点踩只改对应槽位，
+  /// 不再每次重算整页 O(N) 指纹）。
+  var rowIdentities: [TiebaRowDiff.Entry.Identity] = []
+  /// postId → rowPosts 下标（随整页发布重建；单行更新时免去线性查找）。
+  var rowIndexById: [String: Int] = [:]
   /// 行页驱动：**页键、宽度闸门、发布序号、回主双守卫都归它**。
   /// 子类只负责「造模型 + 整页测量」（帖子行模型带页级上下文，字典还原不出来）。
   ///
@@ -57,6 +68,9 @@ class TiebaPostListPageController: UIViewController {
   var isLoading = false
   var isLoadingMore = false
   var isUserRefresh = false
+  /// 当前刷新/翻页任务句柄（子类用 `[weak self]` 启动；新请求或离开页面时取消）。
+  var reloadTask: Task<Void, Never>?
+  var loadMoreTask: Task<Void, Never>?
   var inFlight: Set<String> = []
   var mediaVisibleKeys: Set<String> = []
   var visibleRange: (start: Int, end: Int)?
@@ -150,6 +164,15 @@ class TiebaPostListPageController: UIViewController {
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     TiebaThreadMediaCoordinator.shared.setVisibleKeys([])
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    // 真正离开页面（pop/dismiss）才取消在途请求与测量；push 子页（楼中楼/看图）不打断本页加载。
+    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+      cancelLoadTasks()
+      _driver?.cancelPendingPublish()
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -266,14 +289,28 @@ class TiebaPostListPageController: UIViewController {
   func refreshMediaVisibility() {
     var keys: Set<String> = []
     let range = visibleRange ?? (0, max(rowPosts.count - 1, 0))
-    let indices = rowPosts.indices.filter { $0 >= range.start && $0 <= range.end }
-    for model in indices.compactMap({ TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: $0) }) {
-      if let video = model.video, !video.src.isEmpty { keys.insert("v:\(video.src)") }
-      if let audio = model.audio, !audio.src.isEmpty { keys.insert("a:\(audio.src)") }
+    let start = max(range.start, 0)
+    let end = min(range.end, rowPosts.count - 1)
+    if start <= end {
+      for index in start...end {
+        guard let model = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: index) else {
+          continue
+        }
+        if let video = model.video, !video.src.isEmpty { keys.insert("v:\(video.src)") }
+        if let audio = model.audio, !audio.src.isEmpty { keys.insert("a:\(audio.src)") }
+      }
     }
     guard keys != mediaVisibleKeys else { return }
     mediaVisibleKeys = keys
     TiebaThreadMediaCoordinator.shared.setVisibleKeys(keys)
+  }
+
+  /// 取消本页在途的刷新/翻页任务（新代际接管、或页面真正离开时调用）。
+  func cancelLoadTasks() {
+    reloadTask?.cancel()
+    reloadTask = nil
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
   }
 
   // MARK: - 门卫 / 工具
@@ -314,18 +351,27 @@ class TiebaPostListPageController: UIViewController {
     guard let rowIndex = rowPosts.firstIndex(where: { $0.id == post.id }),
           let model = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: rowIndex)
     else { return }
-    let items = model.images.compactMap {
-      TiebaPhotoItem(image: $0, preferences: model.preferences)
+    // 非法 URL 的图片会被 compactMap 丢弃 ⇒ 查看器页号与行内图片下标不再相等。
+    // 建双向映射：initialIndex 用「原始下标 → 有效页号」，退出几何用「有效页号 → 原始下标」。
+    var items: [TiebaPhotoItem] = []
+    var indexMap: [Int: Int] = [:]
+    var reverseMap: [Int] = []
+    for (rawIndex, image) in model.images.enumerated() {
+      guard let item = TiebaPhotoItem(image: image, preferences: model.preferences) else { continue }
+      indexMap[rawIndex] = items.count
+      reverseMap.append(rawIndex)
+      items.append(item)
     }
     guard !items.isEmpty else { return }
-    // 页号 == 行内图片下标（仅 url 非法的条目被丢弃）；退出时按当前页现算矩形
-    // （行不可见/滑出视口 → nil，框架 Fade 收尾）。
+    let initialIndex = indexMap[index] ?? 0
+    let pageToRaw = reverseMap
     let sourceProvider: TiebaPhotoBrowser.SourceFrameProvider = { [weak self] pageIndex in
-      self?.list.postImageWindowRect(rowIndex: rowIndex, imageIndex: pageIndex)
+      let rawIndex = pageToRaw.indices.contains(pageIndex) ? pageToRaw[pageIndex] : pageIndex
+      return self?.list.postImageWindowRect(rowIndex: rowIndex, imageIndex: rawIndex)
     }
     TiebaPhotoBrowser.present(
       items: items,
-      initialIndex: index,
+      initialIndex: initialIndex,
       transition: TiebaPhotoTransition(frame: rect, contextTitle: contextTitle),
       sourceFrameProvider: sourceProvider
     )

@@ -50,12 +50,16 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 重造整页（触底加载 400 楼全部重测，后台数百 ms 与滚动抢 CPU）。
   var lastPublishedModels: [TiebaPostRowModel] = []
   var lastPublishedFingerprints: [String: String] = [:]
+  /// 上一轮发布的行 id（与 lastPublishedModels 同序）：纯追加判据直接比它，免去每次 map 整页 id。
+  var lastPublishedPostIds: [String] = []
   var lastPublishedWidth: CGFloat = 0
   var lastPublishedToolbar = ""
   /// 首屏尾批任务（B5 两段发布的第二段）。
   var firstScreenTailTask: Task<Void, Never>?
   /// 首屏两段发布是否处于「头批已发、尾批未发」的窗口（首次填充时短暂为 true）。
   var firstScreenStagingActive = false
+  /// 切排序/只看楼主成功后，下一次落地要把列表滚回回复顶部（而不是停在旧深滚动位）。
+  var pendingScrollRepliesToTop = false
   /// 首个页面是否已落地：渐进发布只发生在它之前（之后的 fresh 换页说明已有内容、
   /// 骨架早撤了，再做截断只会让已渲染的列表闪一下缺行）。
   var hasLandedFirstPage = false
@@ -101,9 +105,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  deinit {
+  isolated deinit {
+    firstScreenTailTask?.cancel()
     if let moreSignalToken {
-      Task { @MainActor in TiebaThreadMoreSignal.shared.remove(moreSignalToken) }
+      TiebaThreadMoreSignal.shared.remove(moreSignalToken)
     }
   }
 
@@ -178,6 +183,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     super.viewWillDisappear(animated)
   }
 
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
+      cancelFirstScreenStaging()
+    }
+  }
+
   /// 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
   override func refreshPreferences() {
     showShortcut = TiebaPreferenceSnapshot.bool("showShortcutInThread", default: true)
@@ -185,8 +197,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func applyPalette() {
     super.applyPalette()
-    // Conversation reading canvas 与 hero 都回到系统内容面；层级由 hairline/shadow 表达。
-    view.backgroundColor = .systemBackground
+    // Conversation reading canvas 与主题背景同源；层级由 hairline/shadow 表达。
+    view.backgroundColor = TiebaChromeTheme.current.background
     list.backgroundColor = .clear
   }
 
@@ -223,31 +235,40 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     isLoading = true
     loadGeneration += 1
     let generation = loadGeneration
+    pendingScrollRepliesToTop = false
     if posts.isEmpty { showState(.loading) }
-    Task { @MainActor in
+    let threadId = self.threadId
+    let postId = self.postId
+    let seeLz = self.seeLz
+    let sort = self.sort
+    let preferCache = !self.isUserRefresh
+    let isUserRefresh = self.isUserRefresh
+    cancelLoadTasks()
+    reloadTask = Task { @MainActor [weak self] in
       defer {
         // 期间被更新的代际（切排序/切只看楼主）接管：它自己收尾 isLoading。
-        if generation == self.loadGeneration { self.isLoading = false }
-        self.isUserRefresh = false
-        self.list.endRefreshing()
+        if let self, generation == self.loadGeneration { self.isLoading = false }
+        self?.isUserRefresh = false
+        self?.list.endRefreshing()
       }
       do {
         let page = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
+          threadId: threadId,
           page: 1,
-          postId: self.postId,
-          seeLz: self.seeLz,
-          sort: self.sort,
+          postId: postId,
+          seeLz: seeLz,
+          sort: sort,
           // 首次进入 / 返回本页：先拿缓存，命中即出内容（SWR 再后台补新）。
           // 只有下拉刷新才绕过缓存。
-          preferCache: !self.isUserRefresh
+          preferCache: preferCache
         )
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(page, replacing: true, generation: generation)
-        if generation == self.loadGeneration, self.isUserRefresh {
+        if generation == self.loadGeneration, isUserRefresh {
           TiebaSceneHaptics.fire("toggle")
         }
       } catch {
-        guard generation == self.loadGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
         // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
         // 点进来正是这条路径）。清掉锚点重取一次：帖子本体还在就正常打开，只是
@@ -260,7 +281,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           return
         }
         if self.posts.isEmpty {
-          self.showState(.error(error.localizedDescription))
+          self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)
         }
@@ -273,27 +294,35 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     isLoadingMore = true
     list.footerState = .loading
     let generation = loadGeneration
-    Task { @MainActor in
+    let threadId = self.threadId
+    let seeLz = self.seeLz
+    let sort = self.sort
+    let preferCache = !self.isUserRefresh
+    let targetPage = currentPage + 1
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
       defer {
-        self.isLoadingMore = false
-        // 代际不符 = 期间已整页替换（只看楼主/倒序/跳页）：footer 交给新代际的 apply。
-        if generation == self.loadGeneration {
-          self.list.footerState = self.hasMore ? .more : .none
+        if let self {
+          self.isLoadingMore = false
+          // 代际不符 = 期间已整页替换（只看楼主/倒序/跳页）：footer 交给新代际的 apply。
+          if generation == self.loadGeneration {
+            self.list.footerState = self.hasMore ? .more : .none
+          }
         }
       }
       do {
         let page = try await TiebaThreadAPI.page(
-          threadId: self.threadId,
-          page: self.currentPage + 1,
+          threadId: threadId,
+          page: targetPage,
           postId: nil,
-          seeLz: self.seeLz,
-          sort: self.sort,
-          preferCache: !self.isUserRefresh
+          seeLz: seeLz,
+          sort: sort,
+          preferCache: preferCache
         )
-        guard generation == self.loadGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(page, replacing: false, generation: generation)
       } catch {
-        guard generation == self.loadGeneration else { return }
+        guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         TiebaStatusPill.shared.show(message: "加载失败", style: .error)
       }
     }
@@ -304,6 +333,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   override func discardReuseMemoForAppearance() {
     lastPublishedModels = []
     lastPublishedFingerprints = [:]
+    lastPublishedPostIds = []
     lastPublishedWidth = 0
     lastPublishedToolbar = ""
   }

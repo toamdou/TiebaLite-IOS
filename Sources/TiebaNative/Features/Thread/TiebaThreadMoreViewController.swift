@@ -25,9 +25,10 @@ final class TiebaThreadMoreViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.translatesAutoresizingMaskIntoConstraints = false
     form.isDark = TiebaChromeTheme.current.dark
+    form.applyThemeAppearance()
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     form.onPick = { [weak self] group, value in
       guard group == "sort" else { return }
