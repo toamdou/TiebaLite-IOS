@@ -6,8 +6,13 @@ extension TiebaUserProfileViewController {
   func applyInsets() {
     // 顶部让位 = 状态栏 + 导航栏 + 资料卡上方留白。
     let top = view.safeAreaInsets.top + Metrics.headerTopGap
+    let bottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l
     list.contentInsetTop = top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // 骨架与真实行同栅格：左右各一层 16pt（Space.m），不再与行内 padding 叠第二层。
     skeletonView.contentInsets = UIEdgeInsets(
       top: top,

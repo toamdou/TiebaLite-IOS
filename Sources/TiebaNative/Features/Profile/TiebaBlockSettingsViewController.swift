@@ -54,6 +54,19 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
     words = TiebaBlockStore.words()
     users = TiebaBlockStore.users()
     super.viewDidLoad()
+    let center = NotificationCenter.default
+    center.addObserver(
+      self,
+      selector: #selector(handleKeyboardFrameChange(_:)),
+      name: UIResponder.keyboardWillChangeFrameNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleKeyboardWillHide(_:)),
+      name: UIResponder.keyboardWillHideNotification,
+      object: nil
+    )
     loadBlacklist()
     loadDislikeForums()
   }
@@ -447,6 +460,47 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
   /// 旧文案约定：无服务端/本地错误描述时用「网络错误，请稍后重试」。
   private func message(for error: Error) -> String {
     (error as? LocalizedError)?.errorDescription ?? "网络错误，请稍后重试"
+  }
+
+  // MARK: - 键盘避让
+
+  @objc private func handleKeyboardFrameChange(_ note: Notification) {
+    guard let view = viewIfLoaded, view.window != nil,
+      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+    else { return }
+    let converted = view.convert(frame, from: nil)
+    // 只认贴底停靠键盘；iPad 浮动/分屏键盘悬空时不抬内白。
+    let docked = converted.maxY >= view.bounds.maxY - 1
+      && converted.maxX > view.bounds.minX && converted.minX < view.bounds.maxX
+    applyKeyboardOverlap(docked ? max(0, view.bounds.maxY - converted.minY) : 0, note: note)
+  }
+
+  @objc private func handleKeyboardWillHide(_ note: Notification) {
+    guard viewIfLoaded?.window != nil else { return }
+    applyKeyboardOverlap(0, note: note)
+  }
+
+  /// 把键盘遮挡折进底部安全区：表单表格自动内白/滚动条随之抬高，输入行可滚到键盘上方。
+  private func applyKeyboardOverlap(_ overlap: CGFloat, note: Notification) {
+    guard let view = viewIfLoaded else { return }
+    let baseBottom = max(view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom, 0)
+    let target = max(baseBottom, overlap)
+    let extra = max(0, target - baseBottom)
+    guard abs(additionalSafeAreaInsets.bottom - extra) > 0.5 else { return }
+    let duration =
+      (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
+    let curve =
+      (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt) ?? 7
+    UIView.animate(
+      withDuration: duration,
+      delay: 0,
+      options: [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState]
+    ) {
+      var insets = self.additionalSafeAreaInsets
+      insets.bottom = extra
+      self.additionalSafeAreaInsets = insets
+      view.layoutIfNeeded()
+    }
   }
 
   /// 贴吧号：1…20 位 ASCII 数字（与搜索页 uid 精准命中口径一致）。

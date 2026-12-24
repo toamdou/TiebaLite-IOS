@@ -170,8 +170,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 顶部内白 = 旧实现的 listContent.paddingTop(2)（列表已在顶栏之下，
   /// 不再叠加安全区）；底部 = insets.bottom + Spacing.lg(16)，与该页同值。
   private func applyInsets() {
-    list.contentInsetTop = 2
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    let top: CGFloat = 2
+    let bottom = view.safeAreaInsets.bottom + 16
+    list.contentInsetTop = top
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // 骨架与首行同起点（原 skeletonWrap paddingTop 2）
     skeletonView.contentInsets = UIEdgeInsets(top: 2, left: 0, bottom: 16, right: 0)
   }

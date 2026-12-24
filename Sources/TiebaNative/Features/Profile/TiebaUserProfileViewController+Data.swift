@@ -137,8 +137,10 @@ extension TiebaUserProfileViewController {
         listLoading = false
         list.alpha = 1
         if canKeepOldContent {
-          // 同 tab 刷新失败：保留旧内容/旧空态，只弹错误药丸。
+          // 同 tab 刷新失败：保留旧内容/旧空态，只弹错误药丸；页脚收回（刷新前可能
+          // 正在翻页而停在 .loading）。
           listLoadFailed = false
+          list.footerState = hasMore ? .more : .none
           if rows.isEmpty { publish(fresh: true) }
         } else {
           // 切 tab/首屏失败且没有本 tab 内容：清空并放「加载失败」占位（不是假空态）。

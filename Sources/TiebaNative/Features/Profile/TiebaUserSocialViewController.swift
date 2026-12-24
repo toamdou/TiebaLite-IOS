@@ -112,8 +112,14 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     // 固定不自调 inset（contentInsetAdjustmentBehavior = .never）、本页此前只设了 bottom ⇒
     // 首行用户卡上半被悬浮导航栏盖住、scrollToTop 停在栏下、下拉刷新 spinner 静止位也在栏后。
     // 与全仓其它列表页同口径（Forum / UserProfile / History / ThreadStore）补上顶部让位。
-    list.contentInsetTop = view.safeAreaInsets.top
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
+    let top = view.safeAreaInsets.top
+    let bottom = view.safeAreaInsets.bottom + 24
+    list.contentInsetTop = top
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // 行宽契约 = 列表宽 − 2×horizontalInset（本表 10pt 内缩）。
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
   }
