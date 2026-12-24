@@ -228,9 +228,9 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     // 转场期间记账的宽度在这里补交给驱动（驱动内部判"宽度真变了才重推"，也会把
     // 宽度未就位时暂存的那次发布连同 reveal 钩子一起补发）。
     if pendingWidth > 0 {
-      let width = pendingWidth
       pendingWidth = 0
-      driver.updateWidth(width)
+      let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
+      if width > 0 { driver.updateWidth(width) }
     }
     // 排序按钮只在贴 tab 出结果后出现：数据/主题变化后向宿主同步一次顶栏。
     syncBarItems()
@@ -240,6 +240,25 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       let keyword = initialKeyword
       initialKeyword = ""
       commit(keyword)
+    }
+  }
+
+  override func viewWillTransition(
+    to size: CGSize,
+    with coordinator: UIViewControllerTransitionCoordinator
+  ) {
+    super.viewWillTransition(to: size, with: coordinator)
+    // 旋转 / 分屏尺寸变化期间 viewDidLayoutSubviews 把行宽记进 pendingWidth（避免把整页
+    // 测量压进转场）；转场结束必须补交，否则结果行会停在旧宽度（行高按旧宽度测量，
+    // 新宽度下被闸门拒绝），分段遮罩重叠量也要按新栏位重测。
+    coordinator.animate { _ in } completion: { [weak self] _ in
+      guard let self, self.isViewLoaded else { return }
+      self.view.layoutIfNeeded()
+      let width = TiebaLayout.quantize(
+        self.list.bounds.width - self.list.horizontalInset * 2)
+      self.pendingWidth = 0
+      if width > 0 { self.driver.updateWidth(width) }
+      self.scheduleScopeBarOverlapUpdate()
     }
   }
 
