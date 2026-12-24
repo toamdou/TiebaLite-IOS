@@ -192,8 +192,9 @@ public nonisolated struct TiebaTypedFeedItem: Codable, Hashable, Sendable {
 
   /// 复制帖子纯文本（标题 + 正文，不含图片）。
   public var plainTextForCopy: String {
-    let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    let a = abstractText.trimmingCharacters(in: .whitespacesAndNewlines)
+    // 与界面展示同源：先清掉解码损坏留下的 U+FFFD，复制结果里不留成串菱形问号。
+    let t = title.tiebaWithoutReplacementCharacters.trimmingCharacters(in: .whitespacesAndNewlines)
+    let a = abstractText.tiebaWithoutReplacementCharacters.trimmingCharacters(in: .whitespacesAndNewlines)
     if t.isEmpty { return a }
     if a.isEmpty || a == t { return t }
     return "\(t)\n\(a)"
