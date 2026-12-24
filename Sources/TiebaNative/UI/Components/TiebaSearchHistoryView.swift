@@ -18,6 +18,9 @@ final class TiebaSearchHistoryView: UIView {
   var onToggleExpand: (() -> Void)?
 
   private let scroll = UIScrollView()
+  /// 底部内白 = max(安全区, 键盘遮挡高度)：键盘弹出时历史/建议最后一行仍可滚到键盘上方。
+  private var safeBottomInset: CGFloat = 0
+  private var keyboardOverlap: CGFloat = 0
 
   /// 顶部内白（搜索页系统 scope 分段悬浮遮住内容时，由页面量出后下发）。
   var contentInsetTop: CGFloat = 0 {
@@ -79,6 +82,19 @@ final class TiebaSearchHistoryView: UIView {
         expanded: view.expanded
       )
     }
+    let center = NotificationCenter.default
+    center.addObserver(
+      self,
+      selector: #selector(handleKeyboardFrameChange(_:)),
+      name: UIResponder.keyboardWillChangeFrameNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleKeyboardWillHide(_:)),
+      name: UIResponder.keyboardWillHideNotification,
+      object: nil
+    )
   }
 
   @available(*, unavailable)
@@ -88,9 +104,29 @@ final class TiebaSearchHistoryView: UIView {
     super.safeAreaInsetsDidChange()
     // 本视图铺到屏幕底（含 Home Indicator 区域）：底部内白跟随安全区，
     // 滚到最后的药丸不会被横条压住；顶部由页面按 scope bar 单独下发。
-    let bottom = safeAreaInsets.bottom
-    scroll.contentInset.bottom = bottom
-    scroll.verticalScrollIndicatorInsets.bottom = bottom
+    safeBottomInset = safeAreaInsets.bottom
+    applyBottomInset()
+  }
+
+  @objc private func handleKeyboardFrameChange(_ note: Notification) {
+    guard window != nil,
+      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+    else { return }
+    let converted = convert(frame, from: nil)
+    keyboardOverlap = max(0, bounds.maxY - converted.minY)
+    applyBottomInset()
+  }
+
+  @objc private func handleKeyboardWillHide(_ note: Notification) {
+    keyboardOverlap = 0
+    applyBottomInset()
+  }
+
+  private func applyBottomInset() {
+    let inset = max(safeBottomInset, keyboardOverlap)
+    guard abs(scroll.contentInset.bottom - inset) > 0.5 else { return }
+    scroll.contentInset.bottom = inset
+    scroll.verticalScrollIndicatorInsets.bottom = inset
   }
 
   func configure(
