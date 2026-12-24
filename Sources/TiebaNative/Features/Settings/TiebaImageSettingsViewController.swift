@@ -144,6 +144,7 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
       default: return
       }
       guard allowed.contains(value) else { return }
+      TiebaSceneHaptics.fire("toggle")
       super.handle(event)
     default:
       break

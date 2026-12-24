@@ -341,7 +341,16 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
       TiebaFormSection(
         footer: "恢复默认会清除所有场景的自定义覆盖（不影响总开关「振动反馈」）。",
         rows: [
-          TiebaFormRow(id: "resetAll", kind: .button, title: "恢复默认", icon: "arrow.counterclockwise")
+          TiebaFormRow(
+            id: "resetAll",
+            kind: .confirm,
+            title: "恢复默认",
+            icon: "arrow.counterclockwise",
+            destructive: true,
+            confirmTitle: "恢复默认触觉设置",
+            confirmMessage: "将清除所有场景的自定义力度与波形覆盖，恢复为内置默认（不影响总开关「振动反馈」）。",
+            confirmLabel: "恢复默认"
+          )
         ]
       ),
     ]
@@ -353,7 +362,7 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     switch event {
     case .pick(let id, let value):
       handlePick(id, value)
-    case .press(let id):
+    case .confirm(let id):
       if id == "resetAll" { resetAll() }
     default:
       break
@@ -393,7 +402,11 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     }
     // 写入成功才回推选中值 + 回放试听（写失败时选择器保持旧档）。
     form.setValue(id: id, value: value)
-    if prefix != "realtime" { TiebaSceneHaptics.fire(key) }
+    if prefix == "realtime" {
+      TiebaSceneHaptics.fire("toggle")
+    } else {
+      TiebaSceneHaptics.fire(key)
+    }
   }
 
   private func resetAll() {
@@ -405,6 +418,8 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
       reportWriteFailure()
       return
     }
+    TiebaSceneHaptics.fire("action-success")
+    TiebaToast.show("已恢复默认触觉设置", success: true)
     reload()
   }
 }
