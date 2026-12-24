@@ -27,10 +27,26 @@ extension TiebaSearchViewController {
     // 「贴 / 吧 / 人」= 系统分段（scope bar），替代旧实现自绘 UISegmentedControl。
     searchController.searchBar.scopeButtonTitles = Tab.allCases.map(\.title)
     searchController.searchBar.selectedScopeButtonIndex = Tab.thread.rawValue
+    applyScopeBarTypography()
     // 结果由本页自己画（searchResultsController = nil），不要系统盖一层遮罩。
     searchController.obscuresBackgroundDuringPresentation = false
     // 保留导航栏（返回键）在搜索激活时仍可见，不整条顶栏消失。
     searchController.hidesNavigationBarDuringPresentation = false
+  }
+
+  /// 系统 scope 分段默认 13pt 不随 Dynamic Type 放大。系统分段高度固定（~32pt），
+  /// 完整 AX 字号会裁字，故按 footnote 缩放并以 20pt 封顶，兼顾可读与不裁切。
+  func applyScopeBarTypography() {
+    let base = UIFont.systemFont(
+      ofSize: 13 * TiebaTypography.uiScale(),
+      weight: .medium
+    )
+    let font = UIFontMetrics(forTextStyle: .footnote)
+      .scaledFont(for: base, maximumPointSize: 20)
+    let attributes: [NSAttributedString.Key: Any] = [.font: font]
+    searchBar.setScopeBarButtonTitleTextAttributes(attributes, for: .normal)
+    searchBar.setScopeBarButtonTitleTextAttributes(attributes, for: .selected)
+    searchBar.setNeedsLayout()
   }
 
   /// 搜索栏挂在宿主上：离开本屏（push/切屏/弹面板）时摘掉，回来再挂，避免
@@ -110,6 +126,7 @@ extension TiebaSearchViewController {
     view.backgroundColor = TiebaListAppearance.pageBackground
     scopeBackdrop.backgroundColor = TiebaListAppearance.pageBackground
     list.palette = TiebaChromePalette.listPalette()
+    applyScopeBarTypography()
     refreshSuggestionDisplay(force: true)
     if hasSearched, currentState == nil {
       // 同页键重发：按新选项重建行输入并保留滚动位。

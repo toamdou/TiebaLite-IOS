@@ -219,6 +219,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
     lastPreferenceSignature = preferenceSignature()
+    applyScopeBarTypography()
     scheduleScopeBarOverlapUpdate()
     guard hasSearched, currentState == nil, !list.isHidden else { return }
     publish(fresh: true)
