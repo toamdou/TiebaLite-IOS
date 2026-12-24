@@ -20,6 +20,9 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     modalPresentationCapturesStatusBarAppearance = true
+    // 查看器恒黑底：顶栏圆钮/重试钮的 .glass() 与胶囊都是白前景，浅色 trait 下
+    // 系统玻璃会渲染成浅色（白图标低对比）。整屏固定深色，玻璃/菜单/弹窗统一按深色。
+    overrideUserInterfaceStyle = .dark
     // [按上游调参] 交互式下拉关闭的判据与收尾：Vendor 只留旋钮（它不能反向依赖本模块），
     // 值在这里从 TiebaMotionSpec 注入 —— 全仓手感参数只有一份出处。
     //   判据：速度 > 1000pt/s 或进度 > 0.2（上游 NavigationContainer.swift:285）；
