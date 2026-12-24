@@ -262,8 +262,9 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       }
       do {
         let result = try await TiebaProfileAPI.favorites(page: 1)
+        let imageMap = await TiebaVisitHistoryStore.favoriteImagesMapAsync()
         guard !Task.isCancelled, let self, seq == self.loadSeq else { return }
-        self.items = self.decorate(result.items)
+        self.items = self.decorate(result.items, images: imageMap)
         self.page = 1
         self.hasMore = result.hasMore
         self.list.footerState = self.hasMore ? .more : .none
@@ -336,11 +337,14 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   }
 
   /// 行补充：本地图片快照（服务端不带图）+ 吧头像（全站统一缓存）。
-  private func decorate(_ source: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
-    let images = TiebaVisitHistoryStore.favoriteImagesMap()
+  private func decorate(
+    _ source: [TiebaTypedFeedItem],
+    images: [String: [String]]? = nil
+  ) -> [TiebaTypedFeedItem] {
+    let imageMap = images ?? TiebaVisitHistoryStore.favoriteImagesMap()
     return source.map { item in
       var next = item
-      next.mediaList = (images[item.threadId] ?? []).compactMap { raw in
+      next.mediaList = (imageMap[item.threadId] ?? []).compactMap { raw in
         let src = TiebaViewModelMapper.toHttpsImgUrl(
           raw.trimmingCharacters(in: .whitespacesAndNewlines)
         )
