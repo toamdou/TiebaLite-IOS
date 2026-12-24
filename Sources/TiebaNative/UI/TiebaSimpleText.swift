@@ -51,6 +51,9 @@ nonisolated enum TiebaSimpleText {
     let size: CGFloat
     // UIFont.Weight.rawValue 是 CGFloat（不是 UInt）。
     let weightRaw: CGFloat
+    // UIFontMetrics 的缩放比例由 textStyle 决定：同一个 scaledSize 可能来自不同
+    // 基准字号（例如正文级 12pt×1.42 与界面级 17pt×1.0），键里少了 style 会串用字体。
+    let styleRaw: String
   }
 
   private static let fontCacheReset: Void = {
@@ -111,7 +114,8 @@ nonisolated enum TiebaSimpleText {
     // 应用内倍率先乘进字号，再过系统 Dynamic Type（UIFontMetrics 的基准字号
     // 也跟着缩，这样系统档与应用档是叠乘而不是互相覆盖）。
     let scaledSize = max(size * max(scale, 0.1), 1)
-    let key = FontKey(size: scaledSize, weightRaw: weight.rawValue)
+    let style = textStyle(for: size)
+    let key = FontKey(size: scaledSize, weightRaw: weight.rawValue, styleRaw: style.rawValue)
     return fontCacheLock.withLock {
       let generation = TiebaTypography.generation
       if fontCacheGeneration != generation {
@@ -119,7 +123,7 @@ nonisolated enum TiebaSimpleText {
         fontCacheGeneration = generation
       }
       if let cached = fontCache[key] { return cached }
-      let font = UIFontMetrics(forTextStyle: textStyle(for: size))
+      let font = UIFontMetrics(forTextStyle: style)
         .scaledFont(for: UIFont.systemFont(ofSize: scaledSize, weight: weight))
       fontCache[key] = font
       return font
@@ -131,10 +135,19 @@ nonisolated enum TiebaSimpleText {
   /// - Parameter scale: 应用内倍率。**必须**与构造 font 时用的那一级一致
   ///   （正文级传 TiebaTypography.bodyScale()，界面级传 uiScale()），否则字大了
   ///   行盒没大，多行文本会互相压。
-  static func lineHeight(_ explicit: Double?, font: UIFont, scale: CGFloat) -> CGFloat {
+  /// - Parameter textStyle: 字标的基准字号未随 Dynamic Type 放大时的样式。缺省按
+  ///   font.pointSize 推断——那已经是缩放后的字号，大字号档下会误落到更大的样式；
+  ///   调用方有原始基准字号时应显式传入 `textStyle(for: baseSize)`。
+  static func lineHeight(
+    _ explicit: Double?,
+    font: UIFont,
+    scale: CGFloat,
+    textStyle: UIFont.TextStyle? = nil
+  ) -> CGFloat {
     guard let explicit, explicit > 0 else { return ceil(font.lineHeight) }
+    let style = textStyle ?? Self.textStyle(for: font.pointSize)
     return ceil(
-      UIFontMetrics(forTextStyle: textStyle(for: font.pointSize))
+      UIFontMetrics(forTextStyle: style)
         .scaledValue(for: CGFloat(explicit) * max(scale, 0.1)))
   }
 
