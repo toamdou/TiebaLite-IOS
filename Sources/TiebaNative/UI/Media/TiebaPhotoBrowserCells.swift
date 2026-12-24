@@ -199,10 +199,12 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   func configure(
     item: TiebaPhotoItem,
     index: Int,
+    totalCount: Int = 1,
     targetPixelSize: CGSize,
     containerSize: CGSize,
     seedImage: UIImage? = nil
   ) {
+    updateAccessibility(index: index, totalCount: totalCount, item: item)
     guard appliedURL != item.url else { return }
     appliedURL = item.url
     currentItem = item
@@ -276,6 +278,32 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       containerSize: containerSize,
       generation: generation
     )
+  }
+
+  /// 读屏：整格是一张图（标签含页序），长按菜单改为自定义动作，VoiceOver 可达。
+  private func updateAccessibility(index: Int, totalCount: Int, item: TiebaPhotoItem) {
+    imageView.isAccessibilityElement = true
+    imageView.accessibilityTraits = .image
+    imageView.accessibilityLabel = totalCount > 1
+      ? "第 \(index + 1) 张图片，共 \(totalCount) 张"
+      : "图片"
+    let showsOrigin = item.originUrl != nil
+    let showsViewOriginal = item.canViewOriginal && item.originUrl != nil
+    imageView.accessibilityCustomActions = TiebaPhotoBrowserSession.menuActions
+      .filter { spec in
+        switch spec.action {
+        case .saveOriginal: return showsOrigin
+        case .viewOriginal: return showsViewOriginal
+        case .save, .share: return true
+        }
+      }
+      .map { spec in
+        UIAccessibilityCustomAction(name: spec.title) { [weak self] _ in
+          guard let self else { return false }
+          self.onMenuAction?(spec.action.rawValue)
+          return true
+        }
+      }
   }
 
   func cancelLoading() {

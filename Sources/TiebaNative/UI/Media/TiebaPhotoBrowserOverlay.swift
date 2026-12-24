@@ -363,6 +363,13 @@ final class TiebaPhotoBrowserCircleButton: UIButton {
     }
   }
 
+  /// 视觉 40pt，命中区扩到 44pt（与 TiebaUpdateDialogButton 同一口径）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let inset = max((44 - min(bounds.width, bounds.height)) / 2, 0)
+    return bounds.insetBy(dx: -inset, dy: -inset).contains(point)
+  }
+
   /// 入场动画键（重播前先摘掉在途的一段）。
   private static let entranceKey = "tieba.glassControl.entrance"
   /// 进场关键帧数组静态缓存（缓动烘进采样点；每次播放只建动画对象）。

@@ -544,6 +544,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     imageCell.configure(
       item: displayItem(at: index),
       index: index,
+      totalCount: items.count,
       targetPixelSize: downsamplingPixelSize(for: browser),
       containerSize: browser.view.bounds.size,
       // 初始页：把转场起手那张位图当首帧垫上（缩放动画结束时屏幕上就是它），
