@@ -98,10 +98,20 @@ public struct TiebaChromeTheme: Sendable {
   /// 近黑 `#121214` 亮度≈0.0061，与白对比度相等点 L≈0.193。
   /// 例：#0066D6（L≈0.144）→ 白字 5.42:1；#64A5FF（L≈0.368）→ 近黑 7.46:1；
   /// #FFB3B7（L≈0.569）→ 近黑 11.0:1。
+  ///
+  /// 返回**动态色**并按随后渲染的 trait（而非调用瞬间的 `UITraitCollection.current`）
+  /// 解析：tint 是动态色时（默认主题亮/暗两端不同），在手动深色窗口或视图 trait
+  /// 尚未成为 current 的构造期取值，静态结果会在深色界面沿用亮色分支（白字压浅蓝）。
   public static func onTint(for tint: UIColor) -> UIColor {
-    let luminance = relativeLuminance(of: tint)
+    UIColor { traits in
+      onTint(forResolved: tint, traits: traits)
+    }
+  }
+
+  private static func onTint(forResolved tint: UIColor, traits: UITraitCollection) -> UIColor {
+    let luminance = relativeLuminance(of: tint, in: traits)
     let whiteContrast = 1.05 / (luminance + 0.05)
-    let darkContrast = (luminance + 0.05) / (relativeLuminance(of: darkOnTint) + 0.05)
+    let darkContrast = (luminance + 0.05) / (relativeLuminance(of: darkOnTint, in: traits) + 0.05)
     return whiteContrast >= darkContrast ? .white : darkOnTint
   }
 
@@ -121,7 +131,12 @@ public struct TiebaChromeTheme: Sendable {
 
   /// sRGB 相对亮度（按当前 trait 解析动态色）。
   public static func relativeLuminance(of color: UIColor) -> CGFloat {
-    let resolved = color.resolvedColor(with: .current)
+    relativeLuminance(of: color, in: .current)
+  }
+
+  /// sRGB 相对亮度（按指定 trait 解析动态色，供动态色 provider 内部使用）。
+  private static func relativeLuminance(of color: UIColor, in traits: UITraitCollection) -> CGFloat {
+    let resolved = color.resolvedColor(with: traits)
     var r: CGFloat = 0
     var g: CGFloat = 0
     var b: CGFloat = 0
