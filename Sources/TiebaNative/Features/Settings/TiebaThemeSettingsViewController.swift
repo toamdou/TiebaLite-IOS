@@ -42,11 +42,16 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   private var styleRegistration: UITraitChangeRegistration?
   /// 字号落库后的延迟重排句柄（见 scheduleTypographyRefresh）。
   private var typographyRefresh: DispatchWorkItem?
+  /// 最后一次字号滑杆事件时间：单个延迟句柄按它判断是否已静默 0.35s，避免逐事件重建定时器。
+  private var lastTypographySlideAt: CFAbsoluteTime = 0
   /// 离开页面时还有未落地的字号重排：下次出现补一次整表重排（含表头/表脚字体）。
   private var needsTypographyRefreshOnAppear = false
+  /// applyChrome 延迟执行的原生壳全树重扫：连续切主题/开关时合并为最后一次，避免排队多次重扫。
+  private var chromeGlassRefresh: DispatchWorkItem?
 
   isolated deinit {
     typographyRefresh?.cancel()
+    chromeGlassRefresh?.cancel()
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -525,16 +530,28 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   /// 重建（拖动当场断掉），所以等 0.35s 没有新事件再做。字体与行高都由 cell
   /// 现算，reload 之后整页（含离屏行）就是新字号。
   private func scheduleTypographyRefresh() {
-    typographyRefresh?.cancel()
+    lastTypographySlideAt = CFAbsoluteTimeGetCurrent()
+    // 已有在途延迟句柄时只更新时间戳，不逐事件 cancel/重建（拖动 60Hz 也不堆定时器）。
+    guard typographyRefresh == nil else { return }
+    scheduleTypographyRefreshWork(after: 0.35)
+  }
+
+  private func scheduleTypographyRefreshWork(after delay: TimeInterval) {
     let item = DispatchWorkItem { [weak self] in
       guard let self else { return }
+      let elapsed = CFAbsoluteTimeGetCurrent() - self.lastTypographySlideAt
+      if elapsed < 0.35 {
+        // 静默窗口内仍有新事件：补一次剩余等待，等真正松手/停下再重排。
+        self.scheduleTypographyRefreshWork(after: 0.35 - elapsed)
+        return
+      }
       self.typographyRefresh = nil
       self.form.refreshTypography()
       // 全仓度量缓存由字号世代失效（TiebaRowDiff 指纹），这里只需让 UI 也重排。
       self.view.setNeedsLayout()
     }
     typographyRefresh = item
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
   }
 
   private func handlePick(_ id: String, _ value: String) {
@@ -583,9 +600,13 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     )
     // 整树重扫（栏/滚动件遍历 + 材质写入）是这条链路里最贵的一步，放在开关自己
     // 那 0.25s 动画的同一帧里就会把动画卡住（真机反馈"开关动画很不流畅"）。
-    // 配色与栏外观上面已经改完，这里只把重扫挪到动画之后。
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+    // 配色与栏外观上面已经改完，这里只把重扫挪到动画之后；连续切换只保留最后一次，
+    // 避免多次全树重扫在动画后排队。
+    chromeGlassRefresh?.cancel()
+    let item = DispatchWorkItem {
       _ = TiebaChrome.forceNavBarLiquidGlass()
     }
+    chromeGlassRefresh = item
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
   }
 }

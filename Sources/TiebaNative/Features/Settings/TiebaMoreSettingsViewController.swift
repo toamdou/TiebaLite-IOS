@@ -293,12 +293,12 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             try TiebaSQLite.shared.deleteDatabase(named: Self.legacyKvDatabase)
           }
         }.value
-        guard let self else { return }
+        guard self != nil else { return }
         TiebaBlockStore.clearMemoryCache()
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "设置已重置", style: .success)
       } catch {
-        guard let self else { return }
+        guard self != nil else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(
           message: "重置失败：\(TiebaErrorCopy.message(for: error))",
@@ -356,11 +356,11 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaNavigator.shared.setTabBadge(index: 2, text: "")
         // 清会话后通知在屏页（关注页/账号页/前台轮询）同步退出登录态并撤下角标基线。
         NotificationCenter.default.post(name: TiebaSession.didChangeNotification, object: nil)
-        guard let self else { return }
+        guard self != nil else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已清除全部数据", style: .success)
       } catch {
-        guard let self else { return }
+        guard self != nil else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(
           message: "清除失败：\(TiebaErrorCopy.message(for: error))",
