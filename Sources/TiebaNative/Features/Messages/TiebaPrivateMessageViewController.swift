@@ -214,6 +214,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
           self.stateView.isHidden = true
           self.table.isHidden = false
           self.table.reloadData()
+          self.scrollToLatest()
           self.markLatestRead()
         }
       } catch {
@@ -228,6 +229,14 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
         }
       }
     }
+  }
+
+  /// 会话按时间升序展示：加载完成定位到最新一条（底部）。
+  private func scrollToLatest() {
+    guard !messages.isEmpty else { return }
+    table.layoutIfNeeded()
+    let last = IndexPath(row: messages.count - 1, section: 0)
+    table.scrollToRow(at: last, at: .bottom, animated: false)
   }
 
   /// 末条已读回执：set_msg_readed（WS）。失败静默 —— 只读查看不能因回执失败而中断。
