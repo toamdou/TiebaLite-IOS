@@ -101,12 +101,18 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     }
   }
 
-  private static func sanitizedCustomPrimary(_ raw: String) -> String {
+  private static func normalizedCustomPrimary(_ raw: String) -> String? {
     let upper = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-    guard upper.count == 7, upper.hasPrefix("#"),
-      UInt32(upper.dropFirst(), radix: 16) != nil
-    else { return TiebaThemePalette.defaultCustomPrimary }
+    guard upper.count == 7, upper.hasPrefix("#") else { return nil }
+    let digits = upper.dropFirst()
+    guard digits.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+      UInt32(digits, radix: 16) != nil
+    else { return nil }
     return upper
+  }
+
+  private static func sanitizedCustomPrimary(_ raw: String) -> String {
+    normalizedCustomPrimary(raw) ?? TiebaThemePalette.defaultCustomPrimary
   }
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
@@ -593,10 +599,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
 
   /// 系统取色器回调恒为 #RRGGBB；归一为大写后落库（坏值静默丢弃）。
   private func handleColor(_ value: String) {
-    let upper = value.uppercased()
-    guard upper.count == 7, upper.hasPrefix("#"), UInt32(upper.dropFirst(), radix: 16) != nil else {
-      return
-    }
+    guard let upper = Self.normalizedCustomPrimary(value) else { return }
     guard write("customPrimaryColor", string: upper) else { return }
     applyChrome()
   }
