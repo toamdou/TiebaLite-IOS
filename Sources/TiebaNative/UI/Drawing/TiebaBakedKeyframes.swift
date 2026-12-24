@@ -83,12 +83,6 @@ enum TiebaBakedKeyframes {
         }
     }
 
-    static func points(from: CGPoint, to: CGPoint, count: Int = defaultCount, easing: TiebaBakedEasing) -> [NSValue] {
-        return easing.progress(count: count).map { fraction in
-            NSValue(cgPoint: CGPoint(x: from.x + (to.x - from.x) * fraction, y: from.y + (to.y - from.y) * fraction))
-        }
-    }
-
     static func sizes(from: CGSize, to: CGSize, count: Int = defaultCount, easing: TiebaBakedEasing) -> [NSValue] {
         return easing.progress(count: count).map { fraction in
             NSValue(cgSize: CGSize(width: from.width + (to.width - from.width) * fraction, height: from.height + (to.height - from.height) * fraction))
