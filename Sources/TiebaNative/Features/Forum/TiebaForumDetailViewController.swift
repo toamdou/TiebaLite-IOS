@@ -307,7 +307,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   }
 
   private var levelEntrySubtitle: String {
-    guard let levelInfo else {
+    guard let levelInfo, levelInfo.levelId > 0 else {
       return "查看 1–18 级头衔与升级经验门槛"
     }
     let title = levelInfo.levelName.isEmpty ? "吧等级" : levelInfo.levelName

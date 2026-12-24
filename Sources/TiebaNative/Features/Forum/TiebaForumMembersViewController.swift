@@ -942,6 +942,8 @@ final class MemberGridCell: UICollectionViewCell {
 
   private let avatar = TiebaForumAvatarView(size: 58)
   private let nameLabel = UILabel()
+  /// 不可见占位：钉出固定两行昵称高度，避免同行 1 行/2 行昵称把 Lv 徽标挤到不同高度。
+  private let nameGuide = UILabel()
   private let levelNameLabel = UILabel()
   private let levelBadge = TiebaMemberBadgeLabel()
   private var heightFingerprint = ""
@@ -954,6 +956,13 @@ final class MemberGridCell: UICollectionViewCell {
     nameLabel.textAlignment = .center
     nameLabel.numberOfLines = 2
     nameLabel.lineBreakMode = .byTruncatingTail
+    nameGuide.font = nameLabel.font
+    nameGuide.adjustsFontForContentSizeCategory = true
+    nameGuide.numberOfLines = 2
+    nameGuide.text = "国\n国"
+    nameGuide.isHidden = true
+    nameGuide.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(nameGuide)
     levelNameLabel.font = TiebaSimpleText.uiFont(style: .caption2)
     levelNameLabel.adjustsFontForContentSizeCategory = true
     levelNameLabel.textColor = TiebaAccessibleColors.metadata
@@ -978,6 +987,8 @@ final class MemberGridCell: UICollectionViewCell {
       stack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -10),
       stack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 4),
       stack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -4),
+      nameGuide.widthAnchor.constraint(equalTo: nameLabel.widthAnchor),
+      nameLabel.heightAnchor.constraint(greaterThanOrEqualTo: nameGuide.heightAnchor),
     ])
   }
 

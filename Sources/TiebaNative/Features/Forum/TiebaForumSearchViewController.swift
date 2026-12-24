@@ -10,6 +10,9 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   /// 空串（而非 nil）= 显式清掉路由表的默认标题。
   var screenTitle: String? { "" }
 
+  /// 搜索栏由导航壳统一挂到宿主 titleView（压栈落位、退栈清除）。
+  var screenTitleView: UIView? { searchBarBox }
+
   /// 裸 UISearchBar 挂宿主 navigationItem.titleView（占满返回键与尾随项之间的
   /// 整条；外观/键盘/清空钮由系统承担），外套 TiebaSearchFieldBox 对齐返回键。
   /// ⚠️ 不用 UISearchController：iOS 26 的 .integrated 把搜索栏摆到**尾随边**
@@ -161,16 +164,15 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   // MARK: - 顶部控件
 
-  /// 搜索栏挂宿主 navigationItem.titleView（本屏 chrome = .standard，宿主即栈里那屏）。
+  /// 搜索栏挂宿主 navigationItem.titleView（本屏 chrome = .standard，宿主由导航壳落位）。
   private func setupSearchBar() {
     searchBar.delegate = self
     searchBar.placeholder = "搜索吧内帖子..."
     searchBar.returnKeyType = .search
     searchBar.autocorrectionType = .no
-    guard let host = parent as? TiebaRouteHostViewController else {
+    guard parent is TiebaRouteHostViewController else {
       preconditionFailure("吧内搜索必须挂在 TiebaRouteHostViewController 下")
     }
-    host.navigationItem.titleView = searchBarBox
   }
 
   private func setupToolButtons() {
@@ -231,7 +233,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     historyView.configure(
       suggestions: [],
       history: items,
-      expanded: historyExpanded
+      expanded: historyExpanded,
+      emptyText: forumName.isEmpty ? "搜索本吧帖子" : "搜索\(forumName)吧内帖子"
     )
   }
 

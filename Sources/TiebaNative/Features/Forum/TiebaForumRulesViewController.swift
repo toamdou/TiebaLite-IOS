@@ -245,7 +245,8 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 内容
 
   private func buildSections(_ rules: TiebaForumRules) {
-    let title = rules.title.isEmpty ? "\(name.isEmpty ? "本" : name)吧吧规" : rules.title
+    let rawTitle = rules.title.isEmpty ? "\(name.isEmpty ? "本" : name)吧吧规" : rules.title
+    let title = rawTitle.replacingOccurrences(of: "吧吧规", with: "吧规")
     var head: [Row] = [.title(title)]
     if !rules.authorName.isEmpty || !rules.publishTime.isEmpty {
       head.append(
