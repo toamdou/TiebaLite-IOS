@@ -7,12 +7,15 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
 
   /// 1–18 级头衔表入口（F-G）。走壳的右栏项，不额外改共享导航基础设施。
   var screenRightBarItems: [UIBarButtonItem]? {
-    [UIBarButtonItem(
+    let item = UIBarButtonItem(
       image: UIImage(systemName: "list.number"),
       style: .plain,
       target: self,
       action: #selector(openLevelTableFromChrome)
-    )]
+    )
+    item.accessibilityLabel = "吧等级头衔"
+    item.accessibilityHint = "查看等级头衔与升级经验"
+    return [item]
   }
 
   @objc private func openLevelTableFromChrome() {
@@ -600,7 +603,9 @@ private final class TiebaForumProfileCell: UITableViewCell {
     stack.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(stack)
     avatarView.translatesAutoresizingMaskIntoConstraints = false
+    avatarView.accessibilityElementsHidden = true
     chip.translatesAutoresizingMaskIntoConstraints = false
+    chipIcon.isAccessibilityElement = false
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: contentView.layoutMarginsGuide.trailingAnchor),
@@ -693,11 +698,13 @@ private final class TiebaForumTrendCell: UITableViewCell {
     titleLabel.font = TiebaSimpleText.font(size: 17, weight: .semibold)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
+    titleLabel.numberOfLines = 0
+    titleLabel.lineBreakMode = .byWordWrapping
     titleLabel.text = "近 7 天活跃 / 签到"
 
     legendLabel.font = TiebaSimpleText.font(size: 11, weight: .regular)
     legendLabel.adjustsFontForContentSizeCategory = true
-    legendLabel.numberOfLines = 2
+    legendLabel.numberOfLines = 0
 
     chart.translatesAutoresizingMaskIntoConstraints = false
     let stack = UIStackView(arrangedSubviews: [titleLabel, legendLabel, chart])

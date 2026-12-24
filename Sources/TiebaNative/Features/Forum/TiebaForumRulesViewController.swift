@@ -504,6 +504,7 @@ private final class TiebaRuleSectionHeaderView: UITableViewHeaderFooterView {
     chip.font = TiebaSimpleText.font(size: 13, weight: .heavy)
     chip.adjustsFontForContentSizeCategory = true
     chip.textAlignment = .center
+    chip.isAccessibilityElement = false
     chip.translatesAutoresizingMaskIntoConstraints = false
     chipBox.layer.cornerRadius = TiebaDesignSystem.Radius.media
     chipBox.translatesAutoresizingMaskIntoConstraints = false
@@ -548,6 +549,8 @@ private final class TiebaRuleSectionHeaderView: UITableViewHeaderFooterView {
     applyTheme()
     chip.text = "\(number)"
     titleLabel.text = title
+    titleLabel.accessibilityLabel = "第\(number)条，\(title)"
+    titleLabel.accessibilityTraits = .header
   }
 }
 
@@ -599,7 +602,8 @@ private final class TiebaRuleAuthorCell: UITableViewCell {
     timeLabel.font = TiebaSimpleText.uiFont(style: .caption1)
     timeLabel.adjustsFontForContentSizeCategory = true
     timeLabel.textColor = TiebaAccessibleColors.metadata
-    timeLabel.numberOfLines = 1
+    timeLabel.numberOfLines = 0
+    timeLabel.lineBreakMode = .byWordWrapping
     let column = UIStackView(arrangedSubviews: [nameLabel, timeLabel])
     column.axis = .vertical
     column.spacing = 2
@@ -758,6 +762,9 @@ private final class TiebaRuleImageCell: UITableViewCell {
     ruleImageView.clipsToBounds = true
     ruleImageView.layer.cornerRadius = TiebaDesignSystem.Radius.media
     ruleImageView.backgroundColor = .secondarySystemFill
+    ruleImageView.isAccessibilityElement = true
+    ruleImageView.accessibilityLabel = "吧规图片"
+    ruleImageView.accessibilityTraits = .image
     ruleImageView.translatesAutoresizingMaskIntoConstraints = false
     placeholder.text = "[图片]"
     placeholder.font = TiebaSimpleText.uiFont(style: .subheadline)
@@ -874,8 +881,11 @@ private final class TiebaRuleLinkCell: UITableViewCell {
     config.baseForegroundColor = TiebaChromeTheme.current.tint
     config.background.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.08)
     config.background.cornerRadius = TiebaDesignSystem.Radius.micro
-    config.titleLineBreakMode = .byTruncatingTail
+    config.titleLineBreakMode = .byWordWrapping
+    config.titleAlignment = .leading
     button.configuration = config
+    button.titleLabel?.numberOfLines = 0
+    button.accessibilityHint = "打开链接"
   }
 }
 

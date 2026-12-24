@@ -252,7 +252,12 @@ extension TiebaForumViewController {
     hasMores[tab] = result.hasMore && !(page > 1 && result.threads.isEmpty)
     boardRevision[tab] = (boardRevision[tab] ?? 0) + 1
     // 用户主动刷新（下拉/FAB）成功才有触觉；首次载入/切 tab 静默（原 refreshTab 同）。
-    if page == 1, userInitiated { TiebaSceneHaptics.fire("toggle") }
+    if page == 1, userInitiated {
+      TiebaSceneHaptics.fire("toggle")
+      if tab == currentTab {
+        UIAccessibility.post(notification: .announcement, argument: "刷新完成")
+      }
+    }
     recordVisitIfNeeded()
     // 翻页页不携带 card/classifies：页头规格与更多菜单未变，跳过整趟页头刷新/量高/
     // 重建 UIMenu（否则每次触底翻页都会 setNeedsLayout + 重测页头）。

@@ -168,6 +168,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private func setupSearchBar() {
     searchBar.delegate = self
     searchBar.placeholder = "搜索吧内帖子..."
+    searchBar.accessibilityLabel = "吧内搜索"
     searchBar.returnKeyType = .search
     searchBar.autocorrectionType = .no
     guard parent is TiebaRouteHostViewController else {
@@ -215,15 +216,21 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
       }
     })
     var sortConfig = sortButton.configuration
-    sortConfig?.title = sorts.first { $0.value == sortType }?.title ?? "排序"
+    let sortTitle = sorts.first { $0.value == sortType }?.title ?? "排序"
+    sortConfig?.title = sortTitle
     sortConfig?.image = UIImage(systemName: "arrow.up.arrow.down")
     sortButton.configuration = sortConfig
+    sortButton.accessibilityLabel = "排序方式"
+    sortButton.accessibilityValue = sortTitle
+    sortButton.accessibilityHint = "打开排序菜单"
     var filterConfig = filterButton.configuration
-    filterConfig?.title = filters.first { $0.value == filterType }?.title ?? "筛选"
-    // 先取值再写回：同一 Optional 存储的读写重叠会触发独占访问错误（Swift 5/6 都报）。
-    let filterTitle = filterConfig?.title
-    filterConfig?.image = filterTitle == nil ? nil : UIImage(systemName: "line.3.horizontal.decrease.circle")
+    let filterTitle = filters.first { $0.value == filterType }?.title ?? "筛选"
+    filterConfig?.title = filterTitle
+    filterConfig?.image = UIImage(systemName: "line.3.horizontal.decrease.circle")
     filterButton.configuration = filterConfig
+    filterButton.accessibilityLabel = "筛选范围"
+    filterButton.accessibilityValue = filterTitle
+    filterButton.accessibilityHint = "打开筛选菜单"
   }
 
   // MARK: - 历史
@@ -399,10 +406,19 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
             text: "未找到相关内容",
             secondary: "换个关键词试试吧"
           ))
+          if reset {
+            UIAccessibility.post(notification: .announcement, argument: "未找到相关内容")
+          }
         } else {
           self.list.footerState = self.hasMore ? .more : .none
           self.showList()
           if userInitiated { TiebaSceneHaptics.fire("toggle") }
+          if reset {
+            UIAccessibility.post(
+              notification: .announcement,
+              argument: userInitiated ? "刷新完成" : "找到 \(self.hits.count) 条结果"
+            )
+          }
         }
       } catch {
         guard seq == self.requestSeq, !Task.isCancelled else { return }

@@ -205,7 +205,7 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
     summaryColors.iconBg = theme.badgeBg
     rows.append(.simple(TiebaTypedSimpleRow(
       variant: .summary,
-      a11y: "\(forumLabel)管理团队",
+      a11y: "\(forumLabel)管理团队，共 \(total) 名吧务成员",
       title: "\(forumLabel)管理团队",
       subtitle: "共 \(total) 名吧务成员",
       icon: "shield.lefthalf.filled",
@@ -225,22 +225,28 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
 
     for role in team.roles {
       let roleName = role.name.isEmpty ? "吧务" : role.name
+      let roleCount = role.members.isEmpty ? "" : "\(role.members.count)人"
       rows.append(.simple(TiebaTypedSimpleRow(
         variant: .section,
-        a11y: roleName,
+        a11y: roleCount.isEmpty ? roleName : "\(roleName)，\(roleCount)",
         title: roleName,
-        count: role.members.isEmpty ? "" : "\(role.members.count)人",
+        count: roleCount,
         colors: theme
       )))
       items.append(nil)
 
       for member in role.members {
+        let subtitle = member.levelName.isEmpty ? member.roleName : "\(member.roleName) · \(member.levelName)"
+        let badge = member.userLevel > 0 ? "Lv.\(member.userLevel)" : ""
+        let spoken = [member.displayName, subtitle, badge]
+          .filter { !$0.isEmpty }
+          .joined(separator: "，")
         rows.append(.simple(TiebaTypedSimpleRow(
           variant: .user,
-          a11y: member.displayName,
+          a11y: spoken,
           title: member.displayName,
-          subtitle: member.levelName.isEmpty ? member.roleName : "\(member.roleName) · \(member.levelName)",
-          badge: member.userLevel > 0 ? "Lv.\(member.userLevel)" : "",
+          subtitle: subtitle,
+          badge: badge,
           avatar: member.portrait,
           avatarInitial: String(member.displayName.prefix(1)),
           showsChevron: true,
