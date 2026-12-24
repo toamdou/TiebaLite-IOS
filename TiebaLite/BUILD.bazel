@@ -47,9 +47,6 @@ filegroup(
         # 必须是随包分发的松散文件；原先是读 expo.icon 里的源图，而 .icon 文档只被
         # actool 编进 Assets.car、源文件不进包 ⇒ 那条路径一直是悬空的。
         "AboutIcon.png",
-        # 运行时必需：信息流端点（frsPage/feedThreadList/userLike）走 TiebaSwiftProto
-        # 描述符解码（TiebaProtoRegistry.loadBundled），删掉即 preconditionFailure。
-        "//Sources/TiebaNative:Proto/proto-descriptors.json",
     ],
 )
 
