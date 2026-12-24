@@ -45,6 +45,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private var historyTask: Task<Void, Never>?
   private var lastLayoutWidth: CGFloat = 0
   private var lastLayoutInsetBottom: CGFloat = -1
+  private var keyboardOverlap: CGFloat = 0
 
   private static let maxHistory = 10
   /// 搜索结果列表上限：翻页去重后不再无限累积行模型/富文本（与吧页 200 / 帖页 400 同纪律）。
@@ -116,6 +117,19 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     ])
     list.isHidden = true
     stateView.isHidden = true
+    let center = NotificationCenter.default
+    center.addObserver(
+      self,
+      selector: #selector(handleKeyboardFrameChange(_:)),
+      name: UIResponder.keyboardWillChangeFrameNotification,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleKeyboardWillHide(_:)),
+      name: UIResponder.keyboardWillHideNotification,
+      object: nil
+    )
     refreshHistory()
   }
 
@@ -127,14 +141,36 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
       lastLayoutWidth = width
       driver.updateWidth(width)
     }
-    let insetBottom = view.safeAreaInsets.bottom + 16
-    if abs(insetBottom - lastLayoutInsetBottom) > 0.5 {
-      lastLayoutInsetBottom = insetBottom
-      list.contentInsetBottom = insetBottom
-      list.collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
-        top: 0, left: 0, bottom: insetBottom, right: 0
-      )
-    }
+    applyListBottomInset()
+  }
+
+  /// 结果列表同样不自动避让键盘：重新点搜索框编辑时，末行要能滚到键盘上方；
+  /// 历史区自己有键盘处理，这里只管结果列表（iPad 浮动键盘不按遮挡计）。
+  private func applyListBottomInset() {
+    let insetBottom = max(view.safeAreaInsets.bottom, keyboardOverlap) + 16
+    guard abs(insetBottom - lastLayoutInsetBottom) > 0.5 else { return }
+    lastLayoutInsetBottom = insetBottom
+    list.contentInsetBottom = insetBottom
+    list.collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
+      top: 0, left: 0, bottom: insetBottom, right: 0
+    )
+  }
+
+  @objc private func handleKeyboardFrameChange(_ note: Notification) {
+    guard isViewLoaded, view.window != nil,
+          let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+    else { return }
+    let converted = view.convert(frame, from: nil)
+    let docked = converted.maxY >= view.bounds.maxY - 1
+      && converted.maxX > view.bounds.minX && converted.minX < view.bounds.maxX
+    keyboardOverlap = docked ? max(0, view.bounds.maxY - converted.minY) : 0
+    applyListBottomInset()
+  }
+
+  @objc private func handleKeyboardWillHide(_ note: Notification) {
+    guard isViewLoaded else { return }
+    keyboardOverlap = 0
+    applyListBottomInset()
   }
 
   private func applyTheme() {
@@ -164,6 +200,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   isolated deinit {
     searchTask?.cancel()
     historyTask?.cancel()
+    NotificationCenter.default.removeObserver(self)
   }
 
   // MARK: - 顶部控件

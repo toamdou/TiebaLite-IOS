@@ -892,6 +892,7 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private let rows: [TiebaForumStatAPI.ForumLevelRow]
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private var headerWidth: CGFloat = 0
 
   init(currentLevel: Int, currentTitle: String) {
     rows = TiebaForumLevelCatalog.rows(currentLevel: currentLevel, currentTitle: currentTitle)
@@ -913,18 +914,18 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
     table.delegate = self
     table.backgroundColor = TiebaListAppearance.pageBackground
     table.register(UITableViewCell.self, forCellReuseIdentifier: "level")
-    table.tableHeaderView = makeHeader()
     view.addSubview(table)
     TiebaForumReadableColumn.constrain(table, in: view)
     NSLayoutConstraint.activate([
       table.topAnchor.constraint(equalTo: view.topAnchor),
       table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    rebuildHeader()
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaForumLevelTableViewController, _: UITraitCollection) in
       TiebaTypography.invalidateForSystemContentSizeCategoryChange()
-      controller.table.tableHeaderView = controller.makeHeader()
+      controller.rebuildHeader()
       controller.table.reloadData()
     }
   }
@@ -933,17 +934,41 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
     dismiss(animated: true)
   }
 
-  private func makeHeader() -> UIView {
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    let width = table.bounds.width
+    if width > 1, abs(width - headerWidth) > 0.5 {
+      rebuildHeader()
+    }
+  }
+
+  /// 表格在 iPad/宽屏下收进 700pt 居中列；页头宽度必须随表格实际宽（旋转/分屏也会变），
+  /// 否则页头文字按旧宽或固定 320 排版，超宽会横向溢出、过窄会留大片空白。
+  private func rebuildHeader() {
+    let tableWidth = table.bounds.width
+    let width: CGFloat
+    if tableWidth > 1 {
+      width = tableWidth
+    } else if view.bounds.width > 1 {
+      width = min(view.bounds.width, TiebaLayout.maxContentWidth)
+    } else {
+      width = 320
+    }
+    headerWidth = width
+    table.tableHeaderView = makeHeader(width: width)
+  }
+
+  private func makeHeader(width: CGFloat) -> UIView {
     let label = UILabel()
     label.font = TiebaSimpleText.font(size: 12, weight: .regular)
     label.adjustsFontForContentSizeCategory = true
     label.textColor = TiebaAccessibleColors.metadata
     label.numberOfLines = 0
     label.text = "等级头衔由各吧自定义；升级经验门槛为累计值（Lv.2 需 5 经验，之后逐级递增）。当前等级已高亮。"
-    let width = min(max(view.bounds.width, 320), TiebaLayout.maxContentWidth)
-    let size = label.sizeThatFits(CGSize(width: width - 48, height: .greatestFiniteMagnitude))
-    label.frame = CGRect(x: 20, y: 8, width: width - 40, height: size.height + 12)
-    let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: size.height + 20))
+    let safeWidth = max(width, 1)
+    let size = label.sizeThatFits(CGSize(width: max(safeWidth - 48, 1), height: .greatestFiniteMagnitude))
+    label.frame = CGRect(x: 20, y: 8, width: max(safeWidth - 40, 1), height: size.height + 12)
+    let container = UIView(frame: CGRect(x: 0, y: 0, width: safeWidth, height: size.height + 20))
     container.addSubview(label)
     return container
   }

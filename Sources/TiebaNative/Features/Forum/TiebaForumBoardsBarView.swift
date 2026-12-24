@@ -10,6 +10,10 @@ import UIKit
 private final class TiebaForumBoardsScrollView: UIScrollView {
   let edgeFadeLayer = CAGradientLayer()
   private var appliedFade = ""
+  private var lastLayoutSize: CGSize = .zero
+  /// 嵌套在 UIVisualEffectView.contentView 里：本视图 bounds 往往晚于外层栏布局就位，
+  /// 尺寸变化时回调外层重排胶囊/选中项，避免首次布局/旋屏仍按旧宽高摆放。
+  var onLayoutSizeChange: ((CGSize) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -81,6 +85,10 @@ private final class TiebaForumBoardsScrollView: UIScrollView {
     }
     CATransaction.commit()
     updateEdgeFade()
+    if bounds.size != lastLayoutSize {
+      lastLayoutSize = bounds.size
+      onLayoutSizeChange?(bounds.size)
+    }
   }
 }
 
@@ -177,6 +185,12 @@ final class TiebaForumBoardsBarView: UIView {
     scrollView.alwaysBounceHorizontal = true
     scrollView.contentInsetAdjustmentBehavior = .never
     contentHost.addSubview(scrollView)
+    scrollView.onLayoutSizeChange = { [weak self] _ in
+      guard let self else { return }
+      self.layoutButtons(animatedLens: false)
+      self.needsScrollSelectedIntoView = false
+      self.scrollSelectedIntoView(animated: false)
+    }
 
     activeLens.isUserInteractionEnabled = false
     activeLens.layer.cornerRadius = Self.minimumPillHeight / 2
@@ -256,7 +270,7 @@ final class TiebaForumBoardsBarView: UIView {
     layoutButtons(animatedLens: false)
     let sizeChanged = bounds.size != lastLayoutSize
     if sizeChanged || needsScrollSelectedIntoView {
-      needsScrollSelectedIntoView = false
+      if scrollView.bounds.width > 0 { needsScrollSelectedIntoView = false }
       scrollSelectedIntoView(animated: false)
     }
     if sizeChanged {
