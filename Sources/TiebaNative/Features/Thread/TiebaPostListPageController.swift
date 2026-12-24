@@ -452,6 +452,7 @@ class TiebaPostListPageController: UIViewController {
 
   /// 取消本页在途的刷新/翻页任务（新代际接管、或页面真正离开时调用）。
   func cancelLoadTasks() {
+    let wasLoadingMore = isLoadingMore
     reloadTask?.cancel()
     reloadTask = nil
     loadMoreTask?.cancel()
@@ -459,6 +460,10 @@ class TiebaPostListPageController: UIViewController {
     // 旧代际的翻页任务已作废：立即放开翻页闸门；旧任务收尾时按代际丢弃，
     // 不能再把新代际正在进行的翻页标志清掉（否则重复触底发两页）。
     isLoadingMore = false
+    // 被取消的翻页不会走自己的 defer 复位页脚；不恢复会永久停在 .loading。
+    if wasLoadingMore, !list.isHidden {
+      list.footerState = hasMore ? .more : .none
+    }
   }
 
   // MARK: - 门卫 / 工具

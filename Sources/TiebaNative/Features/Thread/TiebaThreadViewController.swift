@@ -15,6 +15,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 进帖定位锚点（回复 pid）。带锚点取页失败时会清空重试一次（见 reload），
   /// 所以是 var。
   var postId: String?
+  /// 带锚点首包失败后清锚点重试：等重试真正成功再提示「回复可能已被删除」。
+  var pendingAnchorRecoveryNotice = false
   private let fromFavorites: Bool
   let knownSnapshot: TiebaThreadSnapshot?
   /// 右上角吧名栏的构建缓存：每次 apply/loadMore 都走 syncNativeScreenChrome →
@@ -203,6 +205,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // 收藏态是本页本地乐观值（帖子首包不返回 store 态）：换号/登出后不能沿用
     // 旧账号的星标，等新账号内容落地后再由用户重新操作。
     cancelFirstScreenStaging()
+    pendingAnchorRecoveryNotice = false
     isCollected = false
     syncFloatingBar()
     super.sessionDidChange()
@@ -280,6 +283,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         )
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(page, replacing: true, generation: generation)
+        if self.pendingAnchorRecoveryNotice {
+          self.pendingAnchorRecoveryNotice = false
+          TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
+        }
         if generation == self.loadGeneration, isUserRefresh {
           TiebaSceneHaptics.fire("toggle")
         }
@@ -287,15 +294,16 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
         // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
-        // 点进来正是这条路径）。清掉锚点重取一次：帖子本体还在就正常打开，只是
-        // 落不到被推荐的那一楼。
-        if let anchored = self.postId, !anchored.isEmpty {
+        // 点进来正是这条路径）。只有服务端业务错误才清锚点重取；网络抖动/离线不能
+        // 丢掉用户要定位的楼层，直接按错误展示让用户重试。
+        if let anchored = self.postId, !anchored.isEmpty, error is TiebaViewModelError {
           self.postId = nil
+          self.pendingAnchorRecoveryNotice = true
           self.isLoading = false
           self.reload()
-          TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
           return
         }
+        self.pendingAnchorRecoveryNotice = false
         if self.posts.isEmpty, self.mainPost == nil {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {

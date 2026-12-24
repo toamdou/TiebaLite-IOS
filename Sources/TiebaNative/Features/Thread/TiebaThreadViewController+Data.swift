@@ -141,6 +141,10 @@ extension TiebaThreadViewController {
     if posts.isEmpty, page.hasMore {
       hasMore = true
     }
+    // 翻页返回空页（服务端 has_more 仍为真）直接收口，避免触底反复请求同一页。
+    if !replacing, page.posts.isEmpty {
+      hasMore = false
+    }
     // 主贴是钉住的：没有回复时不能走整页空态（那会把主贴卡一起藏起来——用户
     // 实证"点只看楼主后整页变暂无回复、连主贴都没了"），只在页脚说明。
     if posts.isEmpty, mainPost == nil {

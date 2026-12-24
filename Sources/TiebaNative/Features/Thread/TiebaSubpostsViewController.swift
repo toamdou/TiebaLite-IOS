@@ -396,10 +396,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let postId = self.postId
     let forumId = self.forumId
     let isUserRefresh = self.isUserRefresh
-    reloadTask?.cancel()
-    loadMoreTask?.cancel()
-    loadMoreTask = nil
-    isLoadingMore = false
+    cancelLoadTasks()
     reloadTask = Task { @MainActor [weak self] in
       defer {
         if let self, generation == self.loadGeneration {
@@ -512,6 +509,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
     currentPage = page.current
     hasMore = page.hasMore
+    // 翻页空页直接收口 hasMore，防触底无限请求。
+    if !replacing, page.subPosts.isEmpty {
+      hasMore = false
+    }
     // 父楼是滚动头：没有父楼才走整页空态；有父楼但没有楼中楼时在滚动头内展示空态，
     // 父楼摘要不能消失。
     if floorPost == nil, subPosts.isEmpty {
