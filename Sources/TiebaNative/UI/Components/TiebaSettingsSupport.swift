@@ -185,8 +185,12 @@ enum TiebaSettingsForm {
 /// 轻量 Toast（沿用旧实现 Toast 的 pill 形态；TiebaPhotoBrowserPillView 是既有的原生实现）。
 @MainActor
 enum TiebaToast {
+  /// 当前提示（weak）：新提示顶替旧提示，避免多条隐藏浮层在宿主上堆积。
+  private static weak var activeToast: TiebaPhotoBrowserPillView?
+
   static func show(_ text: String, success: Bool = true) {
     guard let host = TiebaTopViewController.find() else { return }
+    activeToast?.removeFromSuperview()
     let pill = TiebaPhotoBrowserPillView()
     pill.translatesAutoresizingMaskIntoConstraints = false
     host.view.addSubview(pill)
@@ -197,6 +201,9 @@ enum TiebaToast {
         constant: -24
       ),
     ])
+    // 自动收起/手动收起后从宿主摘除（否则每次 Toast 都留下一个隐藏视图）。
+    pill.onHidden = { [weak pill] in pill?.removeFromSuperview() }
+    activeToast = pill
     pill.showResult(success: success, text: text)
   }
 }

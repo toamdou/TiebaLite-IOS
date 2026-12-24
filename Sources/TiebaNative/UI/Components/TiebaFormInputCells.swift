@@ -74,6 +74,18 @@ final class TiebaFormInputCell: TiebaFormBaseCell {
     owningTableView = Self.nearestTableView(from: self)
   }
 
+  /// 离窗/复用即收键盘：否则被重载/推走的行仍占着第一响应者，
+  /// 复用给下一行时后续输入会落到错误行。
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { endEditing(true) }
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    endEditing(true)
+  }
+
   private static func nearestTableView(from cell: UITableViewCell) -> UITableView? {
     var view: UIView? = cell.superview
     while let current = view {

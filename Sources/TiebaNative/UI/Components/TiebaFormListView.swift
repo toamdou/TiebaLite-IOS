@@ -672,8 +672,9 @@ final class TiebaFormListView: UIView {
       message: row.confirmMessage,
       preferredStyle: .actionSheet
     )
-    sheet.addAction(UIAlertAction(title: row.confirmLabel ?? "确定", style: .destructive, handler: { [weak self] _ in
-      TiebaSceneHaptics.fire("destructive")
+    let confirmStyle: UIAlertAction.Style = row.destructive ? .destructive : .default
+    sheet.addAction(UIAlertAction(title: row.confirmLabel ?? "确定", style: confirmStyle, handler: { [weak self] _ in
+      if row.destructive { TiebaSceneHaptics.fire("destructive") }
       self?.onConfirm?(row.id)
     }))
     sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -753,19 +754,22 @@ extension TiebaFormListView: UITableViewDataSource, UITableViewDelegate {
 
   public func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
+    tableView.endEditing(true)
     guard let row = row(at: indexPath), !row.disabled else { return }
-    TiebaSceneHaptics.fire("press")
     switch row.kind {
     case .toggle:
       // SwiftUI 的 Toggle 行点行内任意处都可切换（不是只能点开关）；
       // ListItem + trailing Switch 的行不是（switchRowTap = false）。
       guard row.switchRowTap else { return }
       guard let cell = tableView.cellForRow(at: indexPath) as? TiebaFormRowCell else { return }
+      // 触觉由 toggleChanged 统一发 "toggle"（避免叠加一次 press）。
       cell.flipToggle()
     case .link, .button, .confirm, .menu, .prominentButton:
+      TiebaSceneHaptics.fire("press")
       handleRowPress(row)
     case .option:
       // Picker(.inline) 的一档：点行即选中（id 即 group，见头注释）。
+      TiebaSceneHaptics.fire("press")
       onPick?(row.id, row.value ?? "")
     default:
       break
