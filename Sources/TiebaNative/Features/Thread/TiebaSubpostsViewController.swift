@@ -582,7 +582,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         if Task.isCancelled { return }
         if hideBlocked {
           if blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName) { continue }
-          if blockFilter.isContentBlocked(post.plainText) { continue }
+          // U+FE0F 变体选择符可插进关键词中间绕过匹配，与行内文本过滤同口径先剥掉。
+          if blockFilter.isContentBlocked(post.plainText.strippedEmoji) { continue }
         }
         models.append(TiebaPostRowModel(
           pageKey: key,

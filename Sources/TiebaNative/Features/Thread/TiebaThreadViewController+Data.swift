@@ -282,7 +282,8 @@ extension TiebaThreadViewController {
         let isMain = mainId.map { $0 == post.id } ?? false
         if hideBlocked, !isMain {
           if blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName) { continue }
-          if blockFilter.isContentBlocked(post.plainText) { continue }
+          // U+FE0F 变体选择符可插进关键词中间绕过匹配，与行内文本过滤同口径先剥掉。
+          if blockFilter.isContentBlocked(post.plainText.strippedEmoji) { continue }
         }
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
         let fingerprint = Self.postFingerprint(post)
