@@ -299,22 +299,32 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
     let cell = tableView.dequeueReusableCell(withIdentifier: "msg", for: indexPath)
     let message = messages[indexPath.row]
     let senderName = message.userName.isEmpty ? "贴吧用户" : message.userName
+    let contentText = message.content.isEmpty ? "[非文本消息]" : message.content
+    let time = TiebaTimeText.label(ms: message.createTime.timeIntervalSince1970 * 1000)
     var content = cell.defaultContentConfiguration()
-    content.text = message.content.isEmpty ? "[非文本消息]" : message.content
+    content.text = contentText
     content.textProperties.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body,
       weight: .regular
     )
     content.textProperties.numberOfLines = 0
     content.textProperties.lineBreakMode = .byWordWrapping
-    content.secondaryText = "\(senderName) · \(TiebaTimeText.label(ms: message.createTime.timeIntervalSince1970 * 1000))"
+    content.secondaryText = time.isEmpty ? senderName : "\(senderName) · \(time)"
     content.secondaryTextProperties.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.caption,
       weight: .regular
     )
     content.secondaryTextProperties.color = TiebaAccessibleColors.metadata
+    // 大字号下发送者与时间也允许换行，避免单行截断。
+    content.secondaryTextProperties.numberOfLines = 0
+    content.secondaryTextProperties.lineBreakMode = .byWordWrapping
     cell.contentConfiguration = content
     cell.selectionStyle = .none
+    cell.isAccessibilityElement = true
+    cell.accessibilityLabel = [senderName, time, contentText]
+      .filter { !$0.isEmpty }
+      .joined(separator: "，")
+    cell.accessibilityTraits = .staticText
     return cell
   }
 

@@ -422,14 +422,16 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     }
     let content = hasPostText ? item.postText : item.threadTitle
     let displayContent = content.isEmpty ? "…" : content
+    let time = TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000)
+    let timeSuffix = time.isEmpty ? "" : "，\(time)"
     let card = palette.base.card
     return TiebaTypedSimpleRow(
       variant: .message,
-      a11y: "\(item.displayName) 赞了\(item.objectType.title)，\(displayContent)",
+      a11y: "\(item.displayName) 赞了\(item.objectType.title)，\(displayContent)\(timeSuffix)",
       name: item.displayName,
       content: displayContent,
       threadTitle: subtitle,
-      time: TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000),
+      time: time,
       avatar: item.avatarURL?.absoluteString ?? "",
       avatarInitial: item.displayName.isEmpty ? "吧" : String(item.displayName.prefix(1)),
       icon: "hand.thumbsup.fill",
