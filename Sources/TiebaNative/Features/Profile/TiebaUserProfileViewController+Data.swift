@@ -385,10 +385,31 @@ extension TiebaUserProfileViewController {
         content = emptyRows()
       }
     } else {
-      content = rows
+      content = refreshedRows(rows)
     }
     guard let cardRow = forumCardRow else { return content }
     return [cardRow] + content
+  }
+
+  /// fetch 时行已固化当时的字号/隐藏媒体/主题色：发布前按当前偏好重写行输入，
+  /// 让设置页改动（含旧版 userpost 之外的显示项）无需重拉网络即可生效。
+  func refreshedRows(_ source: [TiebaTypedKindRow]) -> [TiebaTypedKindRow] {
+    let options = TiebaTypedFeedRowOptions.current(
+      closeMenuOptions: ["block", "copy-title"],
+      imageContextMenu: true,
+      cardContextMenu: false
+    )
+    let colors = TiebaTypedSimpleRowColors.currentTheme()
+    return source.map { row in
+      switch row {
+      case .feed(var input):
+        input.options = options
+        return .feed(input)
+      case .simple(var simple):
+        simple.colors = colors
+        return .simple(simple)
+      }
+    }
   }
 
   var forumCardRow: TiebaTypedKindRow? {

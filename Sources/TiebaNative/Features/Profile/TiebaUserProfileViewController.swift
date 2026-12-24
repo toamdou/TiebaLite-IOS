@@ -58,6 +58,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var lastObservedLoggedIn: Bool?
   var lastObservedUid: String?
   var sessionObserver: TiebaPreferenceObservation?
+  /// 显示偏好订阅（字号/隐藏媒体/外观档等）：行输入与页头即时跟随设置变化。
+  var preferenceObservation: TiebaPreferenceObservation?
+  /// 隐藏功能开关订阅：旧版 userpost 切换后重拉当前列表。
+  var hiddenFeatureObservation: TiebaPreferenceObservation?
   /// 首屏/资料刷新任务：离屏/出栈时取消，避免旧请求持有页面继续跑。
   var reloadTask: Task<Void, Never>?
   /// 切 tab / 翻页的列表任务：同上取消。
@@ -148,6 +152,22 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       }
     }
     sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
+    preferenceObservation = TiebaPreferenceChange.observe(keys: [
+      "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+      TiebaListAppearance.key,
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+    ]) { [weak self] in
+      guard let self, self.isViewLoaded else { return }
+      self.applyPalette()
+      self.syncHeader()
+      self.publish(fresh: false)
+    }
+    hiddenFeatureObservation = TiebaPreferenceChange.observe(
+      keys: [TiebaHiddenFeature.legacyUserPostPreferenceKey]
+    ) { [weak self] in
+      guard let self, self.isViewLoaded, self.activeTab != "forums" else { return }
+      self.reload()
+    }
     reload()
   }
 
