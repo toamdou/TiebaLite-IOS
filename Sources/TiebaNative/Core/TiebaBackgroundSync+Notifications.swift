@@ -9,6 +9,8 @@ extension TiebaBackgroundSync {
     // 走 TiebaMessageAPI.counts 共用 coalescingKey（msg-counts|uid）：与前台消息页
     // 同时在途的 /c/s/msg 计数请求合并为一条，避免重复网络与重复通知基线抖动。
     let counts = try await TiebaMessageAPI.counts()
+    // 请求在途期间切号/登出：结果属于旧账号，不能记到旧 uid 基线或触发通知/角标。
+    guard TiebaBackgroundSnapshot.shared.uid == uid else { return }
     let reply = counts.reply
     let at = counts.at
     let agree = counts.agree

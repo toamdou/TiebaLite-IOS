@@ -135,8 +135,12 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       // 到期不只是上报完成：还要取消在飞工作并按指数退避重排下一次。改前只取消
       // 在飞请求，不重排会导致后续后台同步静默停摆（旧实现同样吞掉过期路径）。
       work.cancel()
-      self.reschedule(forIdentifier: taskHandle.identifier, backoff: true)
-      self.finish(taskHandle, completion: completion, success: false)
+      self.completeOnce(
+        taskHandle: taskHandle,
+        completion: completion,
+        success: false,
+        backoff: true
+      )
     }
     // ⚠️ 闭包内必须显式 self.（2026-09-12 补）：work.run 的闭包是
     // @escaping @Sendable，Swift 要求显式捕获语义；漏写会编译失败。
@@ -148,19 +152,55 @@ final class TiebaBackgroundSync: @unchecked Sendable {
         } else if taskHandle.identifier == Self.autoSignTaskIdentifier {
           try await self.performAutoSign()
         }
-        if Task.isCancelled { return }
-        self.reschedule(forIdentifier: taskHandle.identifier, backoff: false)
-        self.finish(taskHandle, completion: completion, success: true)
+        if Task.isCancelled {
+          self.completeOnce(
+            taskHandle: taskHandle,
+            completion: completion,
+            success: false,
+            backoff: true
+          )
+          return
+        }
+        self.completeOnce(
+          taskHandle: taskHandle,
+          completion: completion,
+          success: true,
+          backoff: false
+        )
       } catch {
         if Task.isCancelled {
-          // 到期处理器已负责退避重排与上报完成；这里不再覆盖它的调度。
+          // 到期处理器已负责退避重排与上报完成；这里同样走一次性收口，
+          // 谁先拿到 completion 谁负责收尾，不会覆盖已写入的退避。
+          self.completeOnce(
+            taskHandle: taskHandle,
+            completion: completion,
+            success: false,
+            backoff: true
+          )
           return
         }
         Self.log.error("background task \(taskHandle.identifier, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-        self.reschedule(forIdentifier: taskHandle.identifier, backoff: false)
-        self.finish(taskHandle, completion: completion, success: false)
+        self.completeOnce(
+          taskHandle: taskHandle,
+          completion: completion,
+          success: false,
+          backoff: false
+        )
       }
     }
+  }
+
+  /// 过期处理器与工作体并发收口：抢到 completion 的一方负责重排下一次与
+  /// setTaskCompleted；后到者直接退出，避免重复提交/退避被成功路径清零。
+  private func completeOnce(
+    taskHandle: BackgroundTaskHandle,
+    completion: TaskCompletionFlag,
+    success: Bool,
+    backoff: Bool
+  ) {
+    guard completion.take() else { return }
+    reschedule(forIdentifier: taskHandle.identifier, backoff: backoff)
+    taskHandle.complete(success)
   }
 
   /// 按 identifier 重排下一次调度。BGTask 本体不进 @Sendable 工作体
@@ -242,11 +282,6 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       done = true
       return true
     }
-  }
-
-  private func finish(_ task: BackgroundTaskHandle, completion: TaskCompletionFlag, success: Bool) {
-    guard completion.take() else { return }
-    task.complete(success)
   }
 
   /// 后台任务工作体句柄：expirationHandler（系统队列）与工作体的创建可能交错，

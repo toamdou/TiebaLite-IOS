@@ -68,7 +68,13 @@ final class TiebaForegroundNotifier {
     }
     Task {
       let status = await TiebaNotificationCenter.shared.permissionStatus()
-      guard Self.allowsDelivery(status) else { return }
+      // 权限查询在途期间可能已登出或撤销授权：先复核登录态再注册；
+      // 未授权则撤销已有后台轮询（不能保留上一个账号登记的 BGTask）。
+      guard TiebaSession.isLoggedIn else { return }
+      guard Self.allowsDelivery(status) else {
+        TiebaBackgroundSync.shared.cancelNotificationSync()
+        return
+      }
       try? TiebaBackgroundSync.shared.registerNotificationPoll(minutes: Self.preferredBackgroundMinutes)
       self.poll(force: true)
     }

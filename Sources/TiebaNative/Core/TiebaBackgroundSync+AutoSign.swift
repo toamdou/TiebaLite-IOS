@@ -16,7 +16,7 @@ extension TiebaBackgroundSync {
   func performAutoSign() async throws {
     let snapshot = TiebaBackgroundSnapshot.shared
     guard !snapshot.tbs.isEmpty, !snapshot.forumIds.isEmpty else { return }
-
+    let uid = snapshot.uid
     let day = dayKey()
 
     // Coordination with the foreground sign channel:
@@ -38,6 +38,8 @@ extension TiebaBackgroundSync {
     }
 
     let list = try await TiebaSignAPI.msign(forumIds: targets)
+    // 请求在途期间切号/登出：签到结果不能写进旧账号的协调状态/摘要/通知。
+    guard TiebaBackgroundSnapshot.shared.uid == uid else { return }
 
     var success = 0
     var fail = 0
