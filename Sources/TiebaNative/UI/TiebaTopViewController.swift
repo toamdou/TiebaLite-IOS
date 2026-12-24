@@ -15,6 +15,7 @@
 // primaryScrollView）：全仓唯一一份。
 import UIKit
 
+@MainActor
 enum TiebaTopViewController {
   static func find() -> UIViewController? {
     let windows = UIApplication.shared.connectedScenes
@@ -34,11 +35,9 @@ extension UIView {
   /// 深度优先遍历子树（含自身）。视图树遍历的唯一写法：栏收集、滚动边缘效果
   /// 扫描、scrollsToTop 收敛都走这里，避免"每处各写一遍递归"再漂移。
   ///
-  /// nonisolated：chrome 侧（TiebaChrome 的 force/tick 路径）是**非隔离**类型，
-  /// 从那里传闭包进来会被当成跨隔离域发送（"(UIView) -> Void" 非 Sendable）而
-  /// 编译失败；这些遍历契约上都在主线程（调用点全部由主线程入口兜底），
-  /// 所以这里不设隔离，由调用方保证线程。
-  nonisolated func forEachSubviewRecursively(_ body: (UIView) -> Void) {
+  /// 与 UIView 同属主 actor 隔离（闭包在主线程内执行，调用点全部是主线程 UIKit
+  /// 路径）；不要加 nonisolated，否则子视图访问会丢失主 actor 检查。
+  func forEachSubviewRecursively(_ body: (UIView) -> Void) {
     body(self)
     for sub in subviews { sub.forEachSubviewRecursively(body) }
   }
