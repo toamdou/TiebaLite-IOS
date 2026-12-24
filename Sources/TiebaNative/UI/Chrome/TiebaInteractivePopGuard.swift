@@ -37,7 +37,7 @@ enum TiebaInteractivePopGuard {
       if current is TiebaHorizontalGestureHost {
         return true
       }
-      if let scrollView = current as? UIScrollView, isHorizontallyScrollable(scrollView) {
+      if let scrollView = current as? UIScrollView, blocksPop(scrollView) {
         return true
       }
       node = current.superview
@@ -45,12 +45,15 @@ enum TiebaInteractivePopGuard {
     return false
   }
 
-  /// 横向可滚动：内容比视口宽，且横向确实可滚（未被禁用）。
+  /// 横向可滚动且确实能向右滑回上一页（contentOffset.x > 0）才屏蔽返回。
   /// 留 1pt 容差，避免等宽容器（含 0.5pt 舍入）被误判。
-  private static func isHorizontallyScrollable(_ scrollView: UIScrollView) -> Bool {
+  /// 典型场景：JXPaging 容器在首个吧时 offset.x == 0，右滑无页可切，应放行返回手势；
+  /// 在后续吧（offset.x > 0）时才由横滑容器接管。
+  private static func blocksPop(_ scrollView: UIScrollView) -> Bool {
     guard scrollView.isScrollEnabled else { return false }
     let overflow = scrollView.contentSize.width - scrollView.bounds.width
-    return overflow > 1
+    guard overflow > 1 else { return false }
+    return scrollView.contentOffset.x > 0.5
   }
 
 }

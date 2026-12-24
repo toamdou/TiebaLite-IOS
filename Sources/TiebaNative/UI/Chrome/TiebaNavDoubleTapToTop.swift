@@ -11,8 +11,6 @@ extension TiebaChrome {
   enum DoubleTapState {
     /// 双击门卫 delegate 的关联对象键（见 installNavDoubleTapToTop）。
     nonisolated(unsafe) static var gateKey: UInt8 = 0
-    /// 双击窗口内的首次单击时刻（0 = 未武装）。
-    nonisolated(unsafe) static var lastTapAt: CFTimeInterval = 0
   }
 
   /// 双击判定窗（对齐底栏双击 400ms）。
@@ -50,11 +48,15 @@ extension TiebaChrome {
 
 /// 导航栏单击手势：双击判定在本类（安装幂等判重也按本类型）。
 private final class NavDoubleTapGesture: UITapGestureRecognizer {
+  /// 双击窗口内的首次单击时刻（0 = 未武装）。按栏实例隔离，避免 A 屏单击
+  /// 与 B 屏单击在 400ms 内误配成双击。
+  private var lastTapAt: CFTimeInterval = 0
+
   /// 单击只武装，窗口内第二击才回顶（见 installNavDoubleTapToTop 头注释）。
   @objc func navDoubleTapped(_ recognizer: UITapGestureRecognizer) {
     let now = CACurrentMediaTime()
-    let elapsed = now - TiebaChrome.DoubleTapState.lastTapAt
-    TiebaChrome.DoubleTapState.lastTapAt = elapsed < TiebaChrome.navDoubleTapWindow ? 0 : now
+    let elapsed = now - lastTapAt
+    lastTapAt = elapsed < TiebaChrome.navDoubleTapWindow ? 0 : now
     guard elapsed < TiebaChrome.navDoubleTapWindow,
       TiebaPreferenceSnapshot.bool("navBarDoubleTapToTop", default: true)
     else { return }

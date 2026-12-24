@@ -46,7 +46,7 @@ enum TiebaSystemUI {
     let previous = window.backgroundColor
     let shouldAnimate = previous != nil && previous != color
       && window.windowScene?.activationState == .foregroundActive
-      && !UIAccessibility.isReduceMotionEnabled
+      && !TiebaReduceMotion.isEnabled
     if shouldAnimate {
       UIView.animate(
         withDuration: 0.25,
