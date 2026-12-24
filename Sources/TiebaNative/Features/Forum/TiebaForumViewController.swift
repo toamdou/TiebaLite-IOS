@@ -57,6 +57,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var headerHeightNeedsUpdate = true
   var boardLists: [Int: TiebaForumBoardListView] = [:]
   var currentPalette = TiebaChromePalette.listPalette()
+  /// 页头专用色板：暗色下把作为填充色的 primary 压深，保证关注按钮等白字对比度。
+  var currentHeaderPalette = TiebaChromePalette.listPalette()
   lazy var pagingView = JXPagingView(delegate: self, listContainerType: .scrollView)
   var sortType = 0
   var classifyId: String?

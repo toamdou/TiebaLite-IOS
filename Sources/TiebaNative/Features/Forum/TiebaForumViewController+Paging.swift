@@ -192,7 +192,7 @@ extension TiebaForumViewController {
     header.onAction = { [weak self] action, payload in
       self?.handleHeaderAction(action, payload)
     }
-    header.applyPalette(currentPalette)
+    header.applyPalette(currentHeaderPalette)
     // JXPagingView 会把 tableHeaderView 拉满容器宽；外面包一层居中宿主，
     // 页头本体按有效列宽（iPad 700pt）布局，与列表行同列。
     let headerContainer = UIView()

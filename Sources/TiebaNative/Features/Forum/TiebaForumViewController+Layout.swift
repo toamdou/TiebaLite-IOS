@@ -79,7 +79,7 @@ extension TiebaForumViewController {
       headerHeightNeedsUpdate = true
       view.setNeedsLayout()
     }
-    stateHeader?.applyPalette(currentPalette)
+    stateHeader?.applyPalette(currentHeaderPalette)
     stateHeaderHost.isHidden = false
   }
 
@@ -117,10 +117,10 @@ extension TiebaForumViewController {
   }
 
   func applyFabConfiguration() {
-    // style.txt：iOS 26 起原生 prominentGlass 圆钮（50×50，不再手写缩放/阴影）；
-    // 17 上退回既有玻璃档，无材质差异。
+    // 用系统 .glass() 圆钮：材质随深浅色自适应（暗色为深色玻璃 + 浅色图标），
+    // 不再用 .prominentGlass()（其把 tintColor 当填充，曾把暗色图标底色渲成近白）。
     var config: UIButton.Configuration = if #available(iOS 26.0, *) {
-      .prominentGlass()
+      .glass()
     } else {
       .gray()
     }
@@ -129,10 +129,13 @@ extension TiebaForumViewController {
       systemName: fabFunction == "back_to_top" ? "arrow.up" : "arrow.clockwise",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
     )
-    config.baseForegroundColor = TiebaSimpleRowPalette.default.base.text
+    let foreground = TiebaSimpleRowPalette.default.base.text
+    config.baseForegroundColor = foreground
+    config.baseBackgroundColor = nil
+    fab.tintColor = foreground
     fab.configuration = config
     fab.accessibilityLabel = fabFunction == "back_to_top" ? "回到顶部" : "刷新"
-    fab.accessibilityHint = fabFunction == "back_to_top" ? "双击回到列表顶部" : "双击刷新当前分段"
+    fab.accessibilityHint = fabFunction == "back_to_top" ? "回到列表顶部" : "刷新当前分段"
   }
 
   func setFabPresentation(scale: CGFloat, animated: Bool, spring: Bool) {
@@ -228,23 +231,59 @@ extension TiebaForumViewController {
     palette.base.chip = .secondarySystemFill
     palette.base.onChip = TiebaAccessibleColors.metadata
     currentPalette = palette
+    let dark = TiebaChromeTheme.current.dark
+    var headerPalette = palette
+    // 页头关注按钮以 primary 作实心填充 + onTint 前景；暗色主题强调色偏亮
+    // （如 #60A5FA），白字对比不足，因此在暗色下把页头填充色压到白字 ≥4.5:1。
+    headerPalette.base.primary = Self.accessibleHeaderPrimary(
+      palette.base.primary,
+      dark: dark
+    )
+    currentHeaderPalette = headerPalette
     for board in boardLists.values {
       board.content.palette = palette
       board.stateView.backgroundColor = TiebaListAppearance.pageBackground
-      board.stateView.isDark = TiebaChromeTheme.current.dark
+      board.stateView.isDark = dark
     }
-    pagingHeader?.applyPalette(palette)
+    pagingHeader?.applyPalette(headerPalette)
     // 板块栏选中态用全对比 label（palette.onChip 是次级 metadata，选中/未选中
     // 仅差透明度，在浅色玻璃兜底下几乎分不出来）。
     boardsBar.applyColors(chip: palette.base.chip, onChip: .label)
-    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.isDark = dark
+    applyFabConfiguration()
     // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
     // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
     if pagingBuilt {
       pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
       pagingView.backgroundColor = TiebaListAppearance.pageBackground
     }
-    stateHeader?.applyPalette(palette)
+    stateHeader?.applyPalette(headerPalette)
+  }
+
+  /// 暗色下把作为填充色的主题主色压深，直到白字对比度 ≥4.5:1（保持色相）。
+  private static func accessibleHeaderPrimary(_ color: UIColor, dark: Bool) -> UIColor {
+    guard dark else { return color }
+    let traits = UITraitCollection(userInterfaceStyle: .dark)
+    let resolved = color.resolvedColor(with: traits)
+    if TiebaChromeTheme.contrastRatio(.white, resolved) >= 4.6 { return resolved }
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 1
+    guard resolved.getRed(&r, green: &g, blue: &b, alpha: &a) else { return resolved }
+    for step in 1...20 {
+      let factor = 1 - CGFloat(step) / 20
+      let candidate = UIColor(
+        red: r * factor,
+        green: g * factor,
+        blue: b * factor,
+        alpha: a
+      )
+      if TiebaChromeTheme.contrastRatio(.white, candidate) >= 4.6 {
+        return candidate
+      }
+    }
+    return .black
   }
 
   /// 页面级偏好（原生只读，见 docs/native-migration-plan.md「过渡期共享偏好」）。

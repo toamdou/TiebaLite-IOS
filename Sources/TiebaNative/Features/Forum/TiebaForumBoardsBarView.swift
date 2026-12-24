@@ -285,7 +285,7 @@ final class TiebaForumBoardsBarView: UIView {
           : UIColor.black.withAlphaComponent(0.055)
       ).cgColor
       activeLens.backgroundColor = isDark
-        ? UIColor(red: 0.21, green: 0.21, blue: 0.24, alpha: 1)
+        ? UIColor(red: 0.225, green: 0.225, blue: 0.255, alpha: 1)
         : .white
       activeLens.layer.borderWidth = 1 / scale
       activeLens.layer.borderColor = (
@@ -295,6 +295,8 @@ final class TiebaForumBoardsBarView: UIView {
       ).cgColor
       activeLensGlass?.isHidden = true
     }
+    // 未选中态带 alpha 的 label 需随 trait 重解析，避免深浅切换后残留旧对比度。
+    refreshButtonAppearance()
     updateShadow()
   }
 

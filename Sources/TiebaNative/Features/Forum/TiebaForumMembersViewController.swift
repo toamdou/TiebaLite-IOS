@@ -531,14 +531,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   }
 
   private static func groupTitle(_ type: String) -> String {
-    switch type {
-    case "manager": return "吧务成员"
-    case "god": return "本吧大神"
-    case "active": return "活跃成员"
-    case "member": return "普通成员"
-    case "friend": return "互关好友"
-    default: return type.isEmpty ? "成员" : type
-    }
+    TiebaForumAPI.memberGroupTitle(type)
   }
 
   private func message(for error: Error) -> String {
@@ -740,7 +733,8 @@ final class MemberCardCell: UICollectionViewCell {
     card.layer.cornerCurve = .continuous
     // 卡片底 = 旧 colors.groupFill（自适应浅/深；.secondarySystemBackground
     // 在浅色下与页面背景同色，卡片会消失）。
-    card.backgroundColor = TiebaSimpleRowPalette.default.groupFill
+    // 自适应卡底：浅色 #F2F2F7 / 深色 #1C1C1E，在纯白/纯黑页面底上都清晰分层。
+    card.backgroundColor = TiebaSimpleRowPalette.default.surfaceSecondary
     contentView.addSubview(card)
 
     badge.font = TiebaSimpleText.font(size: 12, weight: .bold)
@@ -752,9 +746,11 @@ final class MemberCardCell: UICollectionViewCell {
     titleLabel.font = TiebaSimpleText.uiFont(style: .subheadline)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
+    titleLabel.numberOfLines = 0
     subtitleLabel.font = TiebaSimpleText.uiFont(style: .caption1)
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = TiebaAccessibleColors.metadata
+    subtitleLabel.numberOfLines = 0
 
     starView.image = UIImage(
       systemName: "star.fill",
@@ -774,7 +770,7 @@ final class MemberCardCell: UICollectionViewCell {
     topRow.spacing = 10
 
     progress.progressTintColor = .tintColor
-    progress.trackTintColor = TiebaSimpleRowPalette.default.surfaceSecondary
+    progress.trackTintColor = .separator
     progress.translatesAutoresizingMaskIntoConstraints = false
 
     let stack = UIStackView(arrangedSubviews: [topRow, progress])
@@ -826,6 +822,14 @@ final class MemberCardCell: UICollectionViewCell {
     let showsProgress = info.levelupScore > 0
     progress.isHidden = !showsProgress
     progress.setProgress(Float(info.progress), animated: false)
+    isAccessibilityElement = true
+    accessibilityLabel = "我在\(forumName)吧"
+    var valueParts: [String] = ["Lv.\(info.userLevel)"]
+    if !info.levelName.isEmpty { valueParts.append(info.levelName) }
+    if info.levelupScore > 0 {
+      valueParts.append("\(info.curScore)/\(info.levelupScore)")
+    }
+    accessibilityValue = valueParts.joined(separator: "，")
   }
 }
 
@@ -845,12 +849,14 @@ final class MemberGridCell: UICollectionViewCell {
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
     nameLabel.textAlignment = .center
-    nameLabel.numberOfLines = 1
+    nameLabel.numberOfLines = 2
+    nameLabel.lineBreakMode = .byTruncatingTail
     levelNameLabel.font = TiebaSimpleText.uiFont(style: .caption2)
     levelNameLabel.adjustsFontForContentSizeCategory = true
     levelNameLabel.textColor = TiebaAccessibleColors.metadata
     levelNameLabel.textAlignment = .center
-    levelNameLabel.numberOfLines = 1
+    levelNameLabel.numberOfLines = 2
+    levelNameLabel.lineBreakMode = .byTruncatingTail
     levelBadge.font = TiebaSimpleText.font(size: 10, weight: .bold)
     levelBadge.adjustsFontForContentSizeCategory = true
     levelBadge.layer.cornerRadius = TiebaDesignSystem.Radius.micro
@@ -930,7 +936,7 @@ final class RankRowCell: UICollectionViewCell {
     card.translatesAutoresizingMaskIntoConstraints = false
     card.layer.cornerRadius = TiebaDesignSystem.Radius.card
     card.layer.cornerCurve = .continuous
-    card.backgroundColor = TiebaSimpleRowPalette.default.base.card
+    card.backgroundColor = TiebaSimpleRowPalette.default.surfaceSecondary
     contentView.addSubview(card)
 
     rankLabel.font = TiebaSimpleText.font(size: 17, weight: .heavy)
@@ -941,10 +947,13 @@ final class RankRowCell: UICollectionViewCell {
     nameLabel.font = TiebaSimpleText.uiFont(style: .subheadline)
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
+    nameLabel.numberOfLines = 2
     nameLabel.lineBreakMode = .byTruncatingTail
     subtitleLabel.font = TiebaSimpleText.uiFont(style: .caption1)
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = TiebaAccessibleColors.metadata
+    subtitleLabel.numberOfLines = 2
+    subtitleLabel.lineBreakMode = .byTruncatingTail
 
     crownView.image = UIImage(
       systemName: "crown.fill",
@@ -1033,6 +1042,10 @@ final class RankRowCell: UICollectionViewCell {
     }
     isAccessibilityElement = true
     accessibilityLabel = "第\(rank)名 \(displayName)"
+    var valueParts: [String] = []
+    if let subtitle = subtitleLabel.text, !subtitle.isEmpty { valueParts.append(subtitle) }
+    if hasLevel { valueParts.append("Lv.\(user.level)") }
+    accessibilityValue = valueParts.isEmpty ? nil : valueParts.joined(separator: "，")
   }
 }
 
@@ -1051,10 +1064,14 @@ final class MemberGroupHeaderView: UICollectionReusableView {
     titleLabel.font = TiebaSimpleText.font(size: 15, weight: .bold)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
+    titleLabel.numberOfLines = 0
+    titleLabel.lineBreakMode = .byWordWrapping
     countChip.font = TiebaSimpleText.font(size: 11, weight: .bold)
     countChip.adjustsFontForContentSizeCategory = true
     countChip.textColor = TiebaAccessibleColors.metadata
     countChip.backgroundColor = TiebaSimpleRowPalette.default.surfaceSecondary
+    countChip.setContentCompressionResistancePriority(.required, for: .horizontal)
+    countChip.setContentHuggingPriority(.required, for: .horizontal)
     countChip.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     countChip.layer.masksToBounds = true
 
@@ -1084,6 +1101,10 @@ final class MemberGroupHeaderView: UICollectionReusableView {
     titleLabel.text = title
     countChip.text = count > 0 ? "\(count)人" : ""
     countChip.isHidden = count <= 0
+    isAccessibilityElement = true
+    accessibilityLabel = title
+    accessibilityValue = count > 0 ? "\(count)人" : nil
+    accessibilityTraits = .header
   }
 }
 
