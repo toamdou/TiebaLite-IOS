@@ -291,17 +291,14 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     checkIcon.isHidden = !forum.isSign
     chip.isHidden = accessibilityLayout || (forum.levelId <= 0 && forum.isSign == false)
     chip.backgroundColor = UIColor.tertiarySystemFill.withAlphaComponent(0.72)
-    if UIAccessibility.isVoiceOverRunning {
-      var spoken: [String] = ["\(forum.displayName)吧"]
-      if let memberText { spoken.append("\(memberText)关注") }
-      if forum.levelId > 0 { spoken.append("等级\(forum.levelId)") }
-      if forum.isSign { spoken.append("已签到") }
-      accessibilityLabel = spoken.joined(separator: "，")
-      accessibilityHint = "打开贴吧"
-    } else {
-      accessibilityLabel = nil
-      accessibilityHint = nil
-    }
+    // 始终写入无障碍文案（不按当前 VoiceOver 开关分支）：使用中开启读屏后，
+    // 已在屏上的复用行无需等下一次 configure 才能被正确朗读。
+    var spoken: [String] = ["\(forum.displayName)吧"]
+    if let memberText { spoken.append("\(memberText)关注") }
+    if forum.levelId > 0 { spoken.append("等级\(forum.levelId)") }
+    if forum.isSign { spoken.append("已签到") }
+    accessibilityLabel = spoken.joined(separator: "，")
+    accessibilityHint = "打开贴吧"
   }
 
   override var isHighlighted: Bool {
