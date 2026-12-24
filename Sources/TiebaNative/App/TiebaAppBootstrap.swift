@@ -264,7 +264,6 @@ public final class TiebaAppBootstrap {
       // 内存告警只清 Nuke 内存层（已解码位图 + GIF 探测字典），不动 400MB 磁盘原图
       // 缓存；手动「清理缓存」仍走 clearCaches()。见 TiebaNuke.clearMemoryCache 说明。
       TiebaNuke.clearMemoryCache()
-      TiebaFeedRowTextCanvas.invalidateCache()
       // 页缓存 L1（内存里的 JSON 响应）与字体度量缓存同样在告警时回收：
       // 前者整表 64 项、后者大字号行高表，都是纯可重建数据。
       TiebaPageCache.shared.clearMemoryCache()
@@ -273,14 +272,15 @@ public final class TiebaAppBootstrap {
       // 三处无界私有缓存在告警时也要松手：拉黑词表、SF Symbol 颜色图、骨架屏
       // 占位位图，都是纯可重建数据（此前只有各自的零散入口能清）。
       TiebaBlockStore.clearMemoryCache()
-      TiebaSymbols.clearMemoryCache()
-      TiebaSkeletonBoneView.clearMemoryCache()
       TiebaFormCellCaches.clearCaches()
       // GIF 帧缓存也要放：一屏十几张动图时，帧位图（查看器单帧 603KB × 8 帧窗）是那一刻
       // 最大的一块可回收内存。在屏的播放器只清帧（下一拍按需在后台重解，观感是"跳一帧"），
       // 离屏的直接整份回收（连 CGImageSource 里那 MB 级压缩字节一起还掉）——
       // 见 TiebaGIFPlayer.purgeFrameCachesForMemoryWarning。
       Task { @MainActor in
+        TiebaFeedRowTextCanvas.invalidateCache()
+        TiebaSymbols.clearMemoryCache()
+        TiebaSkeletonBoneView.clearMemoryCache()
         TiebaGIFPlayer.purgeFrameCachesForMemoryWarning()
       }
     }

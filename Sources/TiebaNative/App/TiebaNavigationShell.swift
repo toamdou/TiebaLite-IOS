@@ -277,7 +277,7 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
   private func tabIdentifier(of viewController: UIViewController) -> String? {
     if #available(iOS 18.0, *) {
       return flatten(tabs).first {
-        ($0.viewController as? UIViewController) === viewController
+        $0.viewController === viewController
       }?.identifier
     }
     return viewControllers?.first { $0 === viewController }?

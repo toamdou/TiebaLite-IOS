@@ -285,11 +285,12 @@ enum TiebaUIAutopilot {
   }
 
   private static func hasOverflow(_ scrollView: UIScrollView, axis: Axis) -> Bool {
+    let inset = scrollView.adjustedContentInset
     switch axis {
     case .horizontal:
-      return scrollView.contentSize.width > scrollView.bounds.width + 8
+      return scrollView.contentSize.width + inset.left + inset.right > scrollView.bounds.width + 8
     case .vertical:
-      return scrollView.contentSize.height > scrollView.bounds.height + 8
+      return scrollView.contentSize.height + inset.top + inset.bottom > scrollView.bounds.height + 8
     }
   }
 }
