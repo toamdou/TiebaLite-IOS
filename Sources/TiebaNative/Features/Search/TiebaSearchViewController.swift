@@ -363,6 +363,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   /// 结果区当前在显示什么（nil = 列表）：退出编辑态时按它还原（见 updateChrome）。
   var currentState: TiebaState?
+  /// 上一次已播报的状态文案：退出编辑态还原同一状态时不重复打断读屏。
+  var lastStateAnnouncement = ""
 
   var isUserRefresh = false
 

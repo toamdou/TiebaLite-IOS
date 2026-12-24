@@ -115,6 +115,7 @@ extension TiebaSearchViewController {
       let items = await TiebaSearchHistory.removeAsync(keyword: text, forumId: nil, limit: 20)
       guard let self, !Task.isCancelled, seq == self.historySeq else { return }
       self.applyHistory(items)
+      UIAccessibility.post(notification: .announcement, argument: "已删除搜索记录")
     }
   }
 
@@ -129,7 +130,9 @@ extension TiebaSearchViewController {
       let items = await TiebaSearchHistory.loadAsync(forumId: nil, limit: 20)
       guard let self, !Task.isCancelled, seq == self.historySeq else { return }
       self.applyHistory(items)
-      if !items.isEmpty {
+      if items.isEmpty {
+        UIAccessibility.post(notification: .announcement, argument: "搜索历史已清空")
+      } else {
         TiebaStatusPill.shared.show(
           message: "清空搜索历史失败，请重试", style: .error, in: self.view
         )

@@ -18,6 +18,9 @@ extension TiebaSearchViewController {
     }
     searchController.searchBar.delegate = self
     searchController.searchBar.placeholder = "搜吧、搜贴、搜人"
+    searchController.searchBar.searchTextField.accessibilityLabel = "搜索贴子、贴吧和用户"
+    searchController.searchBar.searchTextField.accessibilityHint =
+      "输入关键词后搜索，可切换贴子、贴吧、用户分类"
     searchController.searchBar.returnKeyType = .search
     searchController.searchBar.autocorrectionType = .no
     searchController.searchBar.autocapitalizationType = .none
@@ -64,6 +67,7 @@ extension TiebaSearchViewController {
         guard let self, order != option.value else { return }
         order = option.value
         rebuildSortMenu()
+        UIAccessibility.post(notification: .announcement, argument: "已\(option.title)排序")
         if !keyword.isEmpty {
           // 改排序 = 同词重搜：保留旧结果 + 轻量加载指示，同时取消旧搜索/预取任务。
           cancelActiveSearch()
@@ -72,7 +76,9 @@ extension TiebaSearchViewController {
       }
     }
     sortItem.menu = UIMenu(title: "排序", children: actions)
-    sortItem.accessibilityLabel = options.first { $0.value == order }?.title ?? "排序"
+    sortItem.accessibilityLabel = "搜索结果排序"
+    sortItem.accessibilityValue = options.first { $0.value == order }?.title
+    sortItem.accessibilityHint = "更改搜索结果排序方式"
   }
 
   /// 右上角排序按钮的显示条件（原生 UIMenu 收入导航栏；不占内容区高度）。
@@ -135,10 +141,28 @@ extension TiebaSearchViewController {
     let editing = searchBar.isFirstResponder
     stateView.isHidden = editing
     list.isHidden = true
+    guard !editing else { return }
+    let announcement: String
+    switch state {
+    case .loading:
+      announcement = "正在搜索"
+    case .empty(_, let text, let secondary, _):
+      announcement = [text, secondary].compactMap { $0 }.joined(separator: "，")
+    case .error(let message, _, _):
+      announcement = "搜索失败，\(message)"
+    case .login(let text, let secondary):
+      announcement = "\(text)，\(secondary)"
+    case .custom(_, let text, let secondary, _):
+      announcement = [text, secondary].compactMap { $0 }.joined(separator: "，")
+    }
+    guard !announcement.isEmpty, announcement != lastStateAnnouncement else { return }
+    lastStateAnnouncement = announcement
+    UIAccessibility.post(notification: .announcement, argument: announcement)
   }
 
   func showList() {
     currentState = nil
+    lastStateAnnouncement = ""
     stateView.isHidden = true
     list.isHidden = false
   }
@@ -150,6 +174,7 @@ extension TiebaSearchViewController {
     inlineLoadingVisible = true
     inlineLoadingIndicator.isHidden = false
     inlineLoadingIndicator.startAnimating()
+    UIAccessibility.post(notification: .announcement, argument: "正在刷新搜索结果")
     syncListTopInset()
   }
 
