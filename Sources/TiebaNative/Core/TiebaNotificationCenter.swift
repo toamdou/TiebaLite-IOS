@@ -115,12 +115,17 @@ public final class TiebaNotificationCenter: NSObject, UNUserNotificationCenterDe
     }
   }
 
+  /// 仅在主线程调用（route 的 main.async 与通知中心主队列 observer）。
+  /// 窗口/场景查询是 MainActor 隔离的 UIKit 状态，这里显式声明主 actor 假设，
+  /// 不把整个类拉成 MainActor（delegate 回调仍在私有队列进 handle）。
   private var hasKeyWindow: Bool {
-    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
-    where scene.windows.contains(where: { $0.isKeyWindow }) {
-      return true
+    MainActor.assumeIsolated {
+      for case let scene as UIWindowScene in UIApplication.shared.connectedScenes
+      where scene.windows.contains(where: { $0.isKeyWindow }) {
+        return true
+      }
+      return false
     }
-    return false
   }
 
   private func observeWindowReady() {
