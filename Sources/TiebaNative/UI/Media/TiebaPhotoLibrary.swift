@@ -80,16 +80,42 @@ enum TiebaPhotoLibrary {
     "tieba-audio-",
     "tieba_share_",
   ]
+  /// 写入 Caches 的临时头像副本前缀（TiebaPhotoPicker.outputURL，选完后可能停在
+  /// 编辑页重试上传，故不随即便删；过期/冷启动时按与 tmp 同一套清扫兜底，避免
+  /// 用户照片长期残留在缓存目录）。
+  private static let cacheTemporaryFilePrefixes = ["portrait_"]
   private static let sweepOnce = TiebaMutex(false)
 
-  /// 清理 tmp 目录下过期的临时媒体文件。任意线程可调（纯目录 IO，别放主线程调）。
+  /// 清理 tmp 与缓存目录下过期的临时媒体文件。任意线程可调（纯目录 IO，别放主线程调）。
   /// - Parameters:
   ///   - maxAge: 只删除修改时间早于 `now - maxAge` 秒的文件；默认 1 小时，避免误删
   ///     正在展示的系统分享面板所引用的临时文件。冷启动可传 `0` 清掉上一进程残留。
   ///   - now: 便于测试注入当前时间。
   static func sweepStaleTemporaryFiles(olderThan maxAge: TimeInterval = 3600, now: Date = Date()) {
     let fileManager = FileManager.default
-    let directory = fileManager.temporaryDirectory
+    sweep(
+      directory: fileManager.temporaryDirectory,
+      prefixes: temporaryFilePrefixes,
+      olderThan: maxAge,
+      now: now,
+      fileManager: fileManager
+    )
+    sweep(
+      directory: TiebaFileSystem.cacheDirectory,
+      prefixes: cacheTemporaryFilePrefixes,
+      olderThan: maxAge,
+      now: now,
+      fileManager: fileManager
+    )
+  }
+
+  private static func sweep(
+    directory: URL,
+    prefixes: [String],
+    olderThan maxAge: TimeInterval,
+    now: Date,
+    fileManager: FileManager
+  ) {
     guard let urls = try? fileManager.contentsOfDirectory(
       at: directory,
       includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
@@ -97,7 +123,7 @@ enum TiebaPhotoLibrary {
     ) else { return }
     for url in urls {
       let name = url.lastPathComponent
-      guard temporaryFilePrefixes.contains(where: { name.hasPrefix($0) }) else { continue }
+      guard prefixes.contains(where: { name.hasPrefix($0) }) else { continue }
       guard let values = try? url.resourceValues(
         forKeys: [.contentModificationDateKey, .isRegularFileKey]
       ), values.isRegularFile != false,
