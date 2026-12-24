@@ -120,7 +120,9 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
     )
     urlRequest.timeoutInterval = max(1, min(adjusted, cap))
     // 预取/低优任务在受限、昂贵或离线网络下直接失败，别让系统排队挂着浪费资源。
-    if request.priority <= .low, !TiebaNuke.allowsOpportunisticNetworkWork {
+    // allowsPrefetchNetworkWork(for:) 对显式标记的查看器预取放行昂贵链路（±1 已由
+    // 调用方限流）；其它预取仍默认拒绝蜂窝/热点。
+    if request.priority <= .low, !TiebaNuke.allowsPrefetchNetworkWork(for: request) {
       throw URLError(.dataNotAllowed)
     }
     switch request.priority {
@@ -424,6 +426,22 @@ public enum TiebaNuke {
     "com.tiebalite.progressive-decoding"
   )
 
+  /// 请求 userInfo 标记：调用方已自行决定允许在昂贵链路（蜂窝/热点）上做预取
+  /// （目前只有查看器相邻页预取：昂贵链路只保 ±1）。仅解除 delegate 的昂贵网络
+  /// 拦截，仍受前后台、在线、低数据模式与取消约束；不参与缓存/任务键。
+  private static let allowExpensivePrefetchKey = ImageRequest.UserInfoKey(
+    "com.tiebalite.allow-expensive-prefetch"
+  )
+
+  /// 给预取请求打上「调用方允许昂贵网络」标记（副本不影响缓存键）。
+  static func allowingExpensiveNetworkPrefetch(_ request: ImageRequest) -> ImageRequest {
+    var copy = request
+    var info = request.userInfo
+    info[allowExpensivePrefetchKey] = true
+    copy.userInfo = info
+    return copy
+  }
+
   static func progressiveRequest(_ request: ImageRequest) -> ImageRequest {
     var copy = request
     var info = request.userInfo
@@ -472,9 +490,19 @@ public enum TiebaNuke {
   /// 预取 / GIF 探测 / 后台重试的统一点子闸门：前台 + 已联网 + 非昂贵（蜂窝/热点）
   /// + 非低数据模式。可见展示请求不走这条闸门。
   static var allowsOpportunisticNetworkWork: Bool {
+    allowsPrefetchNetworkWork(allowExpensive: false)
+  }
+
+  private static func allowsPrefetchNetworkWork(allowExpensive: Bool) -> Bool {
     guard isAppActive else { return false }
     let network = TiebaNetworkMonitor.shared.snapshot()
-    return network.isConnected && !network.isConstrained && !network.isExpensive
+    return network.isConnected && !network.isConstrained && (allowExpensive || !network.isExpensive)
+  }
+
+  /// delegate 按请求判断预取闸门：带昂贵网络标记的请求由调用方保证限流/前台状态。
+  static func allowsPrefetchNetworkWork(for request: ImageRequest) -> Bool {
+    let allowExpensive = (request.userInfo[allowExpensivePrefetchKey] as? Bool) == true
+    return allowsPrefetchNetworkWork(allowExpensive: allowExpensive)
   }
 
   /// 内存缓存上限由磁盘上限推出（唯一一份公式：管线初始化 / 启动 / 设置页滑块共用）。
@@ -1280,6 +1308,9 @@ public enum TiebaNuke {
   ///
   /// 线程：nonisolated，ImageCache 与 TiebaMutex 自身线程安全，任意线程可调。
   public static func clearMemoryCache() {
+    // 退避中的预取重试/全局首图预取会在清空后立刻重新拉图并回填内存，一并取消。
+    TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
+    firstImageDataPrefetcher.stopPrefetching()
     pipeline.cache.removeAll(caches: [.memory])
     // 处理器/选项缓存：纯派生对象，清掉后下次按需重建（图像显示结果与缓存键不变）。
     processorCache.withLock { $0.removeAll(keepingCapacity: false) }
@@ -1300,6 +1331,9 @@ public enum TiebaNuke {
   /// （内存告警时不清会被 watchdog 强杀）。
   /// ⚠️ 内存告警路径**不要**用它（会连磁盘原图缓存一起清），改用 `clearMemoryCache()`。
   public static func clearCaches() {
+    // 手动/自动清缓存：同时取消退避重试与全局首图预取，避免清完又被写回。
+    TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
+    firstImageDataPrefetcher.stopPrefetching()
     pipeline.cache.removeAll(caches: [.all])
   }
 
