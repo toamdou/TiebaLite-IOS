@@ -72,6 +72,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private var isLoading = false
   private var blocked = false
   private var statusHideWorkItem: DispatchWorkItem?
+  private var loadTask: Task<Void, Never>?
 
   init(forumId: Int64, forumName: String, uid: String, portrait: String) {
     self.forumId = forumId
@@ -113,6 +114,19 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     updateBlockButton()
     applyTheme()
     load()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    else { return }
+    loadTask?.cancel()
+    loadTask = nil
+  }
+
+  isolated deinit {
+    loadTask?.cancel()
+    statusHideWorkItem?.cancel()
   }
 
   func screenThemeDidChange() {
@@ -338,19 +352,27 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     stateView.applyListState(.loading)
     stateView.isHidden = false
     contentStack.isHidden = true
-    Task { @MainActor in
-      defer { isLoading = false }
+    let targetForumId = forumId
+    let targetPortrait = portrait
+    loadTask?.cancel()
+    loadTask = Task { @MainActor [weak self] in
+      defer {
+        self?.isLoading = false
+        self?.loadTask = nil
+      }
       do {
         let card = try await TiebaUserCardAPI.userForumInfo(
-          forumId: forumId,
-          portrait: portrait
+          forumId: targetForumId,
+          portrait: targetPortrait
         )
+        guard let self, !Task.isCancelled else { return }
         self.card = card
-        render(card)
-        stateView.isHidden = true
-        contentStack.isHidden = false
+        self.render(card)
+        self.stateView.isHidden = true
+        self.contentStack.isHidden = false
       } catch {
-        showFailure(message: error.localizedDescription)
+        guard let self, !Task.isCancelled else { return }
+        self.showFailure(message: error.localizedDescription)
       }
     }
   }
@@ -492,27 +514,29 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     }
     let uid = effectiveUid
     let target = !blocked
+    let targetName = displayName
     blockButton.isEnabled = false
-    Task { @MainActor in
-      defer { blockButton.isEnabled = true }
+    Task { @MainActor [weak self] in
+      defer { self?.blockButton.isEnabled = true }
       do {
         try await TiebaProfileAPI.setBlack(uid: uid, black: target)
         if target {
           let record = TiebaBlockedUser(
             id: "\(Int(Date().timeIntervalSince1970 * 1000))",
             uid: uid,
-            username: displayName
+            username: targetName
           )
           try TiebaBlockStore.add(user: record)
         } else {
           try TiebaBlockStore.removeUser(uid: uid)
         }
-        blocked = target
-        updateBlockButton()
+        guard let self else { return }
+        self.blocked = target
+        self.updateBlockButton()
         TiebaSceneHaptics.fire(target ? "toggle" : "press")
-        showStatus(target ? "已拉黑" : "已取消拉黑")
+        self.showStatus(target ? "已拉黑" : "已取消拉黑")
       } catch {
-        showStatus("操作失败：\(error.localizedDescription)")
+        self?.showStatus("操作失败：\(error.localizedDescription)")
       }
     }
   }

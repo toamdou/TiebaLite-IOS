@@ -16,6 +16,8 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
   private var isLoading = false
   private var isLoadingMore = false
   private var loadSeq = 0
+  /// 当前加载任务：离屏/关闭/释放时取消，任务在 await 期间不强持有页面。
+  private var loadTask: Task<Void, Never>?
   private var traitRegistration: UITraitChangeRegistration?
   /// 切段撞上在途请求时把重置挂起（早退分支只作废在途结果，不能把这次切段丢掉）。
   private var pendingReset = false
@@ -76,6 +78,18 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     reload(reset: true)
   }
 
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    else { return }
+    loadTask?.cancel()
+    loadTask = nil
+  }
+
+  isolated deinit {
+    loadTask?.cancel()
+  }
+
   /// 应用主题变化（导航壳回调 / sheet 自己的 trait 兜底）：刷新底色、色板与在屏行色。
   func screenThemeDidChange() {
     applyTheme()
@@ -125,44 +139,51 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     if reset { loadSeq += 1 }
     let seq = loadSeq
     let target = reset ? 1 : page + 1
+    let targetUid = uid
+    let targetFans = fans
     if reset, users.isEmpty { showState(.loading) }
-    Task { @MainActor in
+    loadTask?.cancel()
+    loadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        list.endRefreshing()
-        // 刚才被作废的那次切段在这里补做（不补的话页面会一直停在空列表上）。
-        if pendingReset {
-          pendingReset = false
-          reload(reset: true)
+        if let self {
+          self.isLoading = false
+          self.loadTask = nil
+          self.list.endRefreshing()
+          // 刚才被作废的那次切段在这里补做（不补的话页面会一直停在空列表上）。
+          let shouldReload = !Task.isCancelled && self.pendingReset
+          self.pendingReset = false
+          if shouldReload { self.reload(reset: true) }
         }
       }
       do {
-        let result = try await TiebaProfileAPI.socialList(uid: uid, fans: fans, page: target)
-        guard seq == loadSeq else { return }
+        let result = try await TiebaProfileAPI.socialList(
+          uid: targetUid, fans: targetFans, page: target
+        )
+        guard let self, !Task.isCancelled, seq == self.loadSeq else { return }
         if reset {
-          users = result.items
-          page = 1
+          self.users = result.items
+          self.page = 1
         } else {
-          users.append(contentsOf: result.items)
-          page = target
+          self.users.append(contentsOf: result.items)
+          self.page = target
         }
-        hasMore = result.hasMore
+        self.hasMore = result.hasMore
         // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
-        list.revealWhenReady { [weak self] in
+        self.list.revealWhenReady { [weak self] in
           self?.stateView.isHidden = true
           self?.list.isHidden = false
         }
         // 分页同页键重推；刷新/切段才换页键。
-        publish(fresh: reset)
+        self.publish(fresh: reset)
       } catch {
-        guard seq == loadSeq else { return }
-        if users.isEmpty {
-          list.footerState = .none
-          showState(.error(error.localizedDescription))
+        guard let self, !Task.isCancelled, seq == self.loadSeq else { return }
+        if self.users.isEmpty {
+          self.list.footerState = .none
+          self.showState(.error(error.localizedDescription))
         } else {
           // 失败也要复位页脚：加载更多的入口把页脚设成了 .loading，没人复位就会
           // 永远停在转圈上；翻页失败改留一颗可点的「重试」（footerTap → loadMore）。
-          list.footerState = reset ? (hasMore ? .more : .none) : .retry
+          self.list.footerState = reset ? (self.hasMore ? .more : .none) : .retry
         }
       }
     }
