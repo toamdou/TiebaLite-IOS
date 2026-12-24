@@ -18,14 +18,35 @@ final class TiebaSearchHistoryView: UIView {
   var onToggleExpand: (() -> Void)?
 
   private let scroll = UIScrollView()
+
+  /// 顶部内白（搜索页系统 scope 分段悬浮遮住内容时，由页面量出后下发）。
+  var contentInsetTop: CGFloat = 0 {
+    didSet {
+      guard contentInsetTop != oldValue else { return }
+      let inset = max(contentInsetTop, 0)
+      scroll.contentInset.top = inset
+      scroll.verticalScrollIndicatorInsets.top = inset
+    }
+  }
   private let content = UIStackView()
   private let palette = TiebaSimpleRowPalette.default
   private var expanded = false
+  /// 最近一次下发的数据：Dynamic Type 档变化后据此重建（按钮 attributedTitle /
+  /// 云内药丸尺寸都要按新档重排）。
+  private var lastSuggestions: [String] = []
+  private var lastHistory: [TiebaSearchHistory.Item] = []
+  private var hasConfigured = false
+  private var traitRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     scroll.alwaysBounceVertical = true
     scroll.keyboardDismissMode = .onDrag
+    // 本视图是外层页面里的滚动区（搜索页宿主另有自己的滚动/安全区管理）：
+    // 不自动加安全区 inset、不抢状态栏点按回顶（scrollsToTop 默认 true 会与
+    // 外层列表冲突）。
+    scroll.contentInsetAdjustmentBehavior = .never
+    scroll.scrollsToTop = false
     scroll.translatesAutoresizingMaskIntoConstraints = false
     addSubview(scroll)
     content.axis = .vertical
@@ -44,6 +65,15 @@ final class TiebaSearchHistoryView: UIView {
       content.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
       content.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32),
     ])
+    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TiebaSearchHistoryView, _: UITraitCollection) in
+      guard view.hasConfigured else { return }
+      view.configure(
+        suggestions: view.lastSuggestions,
+        history: view.lastHistory,
+        expanded: view.expanded
+      )
+    }
   }
 
   @available(*, unavailable)
@@ -55,6 +85,9 @@ final class TiebaSearchHistoryView: UIView {
     expanded: Bool
   ) {
     self.expanded = expanded
+    lastSuggestions = suggestions
+    lastHistory = history
+    hasConfigured = true
     for view in content.arrangedSubviews {
       content.removeArrangedSubview(view)
       view.removeFromSuperview()
@@ -105,8 +138,9 @@ final class TiebaSearchHistoryView: UIView {
     let label = UILabel()
     label.text = text
     // 定值 systemFont 不随 Dynamic Type：历史区会变成全屏唯一不缩放的区域（同屏空态
-    // 文案用 preferredFont）。用 UIFontMetrics 按固定基准字号缩放。
-    label.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 18, weight: .bold))
+    // 文案用 preferredFont）。走 TiebaSimpleText（应用界面字号 × Dynamic Type）。
+    label.font = TiebaSimpleText.font(size: 18, weight: .bold)
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = palette.base.text
     return label
   }
@@ -133,7 +167,7 @@ final class TiebaSearchHistoryView: UIView {
   /// 标题与 chevron 同属一个按钮：整块可点切换展开（原 historyTitleRow）。
   private func expandToggle() -> UIButton {
     var container = AttributeContainer()
-    container.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 18, weight: .bold))
+    container.font = TiebaSimpleText.font(size: 18, weight: .bold)
     container.foregroundColor = palette.base.text
     var config = UIButton.Configuration.plain()
     config.contentInsets = .zero
@@ -143,9 +177,11 @@ final class TiebaSearchHistoryView: UIView {
     config.imagePadding = 6
     config.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(pointSize: 14)
     config.baseForegroundColor = palette.base.textTertiary
-    let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+    let button = TiebaSearchHitButton(type: .system)
+    button.configuration = config
+    button.addAction(UIAction { [weak self] _ in
       self?.onToggleExpand?()
-    })
+    }, for: .touchUpInside)
     button.accessibilityLabel = expanded ? "收起搜索历史" : "展开搜索历史"
     return button
   }
@@ -155,7 +191,11 @@ final class TiebaSearchHistoryView: UIView {
     config.title = title
     config.buttonSize = .small
     config.baseForegroundColor = palette.base.textTertiary
-    return UIButton(configuration: config, primaryAction: UIAction { _ in action() })
+    let button = TiebaSearchHitButton(type: .system)
+    button.configuration = config
+    button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    button.accessibilityLabel = title
+    return button
   }
 
   private func clearButton() -> UIButton {
@@ -167,9 +207,13 @@ final class TiebaSearchHistoryView: UIView {
     config.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)
     config.baseForegroundColor = palette.base.textTertiary
     // 触觉由页面在 clearHistory 里发（原 onClearHistory 内 hapticForScene('destructive')）。
-    return UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in
+    let button = TiebaSearchHitButton(type: .system)
+    button.configuration = config
+    button.addAction(UIAction { [weak self] _ in
       self?.onClear?()
-    })
+    }, for: .touchUpInside)
+    button.accessibilityLabel = "清空搜索历史"
+    return button
   }
 
   /// 无历史空态（原 emptyWrap：tray 40 + 文案，居顶 80）。
@@ -181,6 +225,7 @@ final class TiebaSearchHistoryView: UIView {
     let label = UILabel()
     label.text = "搜索贴吧、帖子和用户"
     label.font = .preferredFont(forTextStyle: .subheadline)
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = palette.base.textSecondary
     let column = UIStackView(arrangedSubviews: [icon, label])
     column.axis = .vertical
@@ -222,6 +267,21 @@ final class TiebaSearchHistoryView: UIView {
       }
     }
     return pill
+  }
+}
+
+// MARK: - 命中区外扩按钮
+
+/// 搜索历史区的行内文字/图标按钮：视觉尺寸随配置（18pt 文字约 22pt 高、
+/// 清除垃圾桶约 32pt 高），命中区外扩到至少 44pt 高而不改变视觉/布局。
+/// 水平方向只外扩最多 6pt（按钮间距 8pt，避免相邻命中区互相抢占）。
+private final class TiebaSearchHitButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let minSide: CGFloat = 44
+    let dx = min(max((minSide - bounds.width) / 2, 0), 6)
+    let dy = max((minSide - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 }
 

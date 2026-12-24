@@ -33,18 +33,6 @@
 import Foundation
 import UIKit
 
-public struct TiebaImmediateTextNodeLayoutInfo {
-    public let size: CGSize
-    public let truncated: Bool
-    public let numberOfLines: Int
-    
-    public init(size: CGSize, truncated: Bool, numberOfLines: Int) {
-        self.size = size
-        self.truncated = truncated
-        self.numberOfLines = numberOfLines
-    }
-}
-
 open class TiebaImmediateTextNode: TiebaTextView {
     public var attributedText: NSAttributedString?
     public var textAlignment: NSTextAlignment = .natural

@@ -10,12 +10,25 @@ import os
 /// 取值与旧实现主题色板的 primary/background 一致；未知名回落默认主题。
 enum TiebaThemePalette {
   static let defaultCustomPrimary = "#4477E0"
+  /// `background(themeName:isDark:)` 的默认档取值（applyTheme 据此判断是否需要覆盖列表底）。
+  static let defaultLightBackgroundHex = "#F2F2F7"
+  static let defaultDarkBackgroundHex = "#000000"
 
+  /// 强调色（用作 tint 填充、文字/链接与图标着色）。
+  /// 对比度口径（WCAG 2.x，白底 #FFFFFF / 黑底 #000000，见 TiebaChromeTheme.contrastRatio）：
+  ///   · 亮色端（白底 ≥ 4.5:1）：
+  ///       blue  #0066D6 → 5.42:1（原 #007AFF 仅 4.02:1，作链接/小字不达标）
+  ///       pink  #C93F63 → 4.80:1（原 #FF9A9E 仅 2.03:1；保留玫红身份，白字 4.80:1）
+  ///       tieba #1976D2 → 4.60:1（原 #208AEF 仅 3.53:1；仍为贴吧蓝）
+  ///       red   #C51100 → 6.08:1；purple #512DA8 → 9.17:1；default #2563EB → 5.17:1
+  ///   · 暗色端（黑底 ≥ 4.5:1）：#64A5FF 8.37、#FFB3B7 12.38、#FF6B62 7.53、
+  ///       #B39DDB 8.76、#9AA3B2 8.26、#5B9BFF 7.58、#60A5FA 8.26、#E5E5EA 17.4。
+  /// 填充上的白字/深字由 `TiebaChromeTheme.onTint(for:)` 按相对亮度选择，不再硬编码白字。
   static func accent(themeName: String, customPrimary: String?, isDark: Bool) -> String {
     switch themeName {
-    case "blue": return isDark ? "#64A5FF" : "#007AFF"
+    case "blue": return isDark ? "#64A5FF" : "#0066D6"
     case "black": return isDark ? "#E5E5EA" : "#000000"
-    case "pink": return isDark ? "#FFB3B7" : "#FF9A9E"
+    case "pink": return isDark ? "#FFB3B7" : "#C93F63"
     case "red": return isDark ? "#FF6B62" : "#C51100"
     case "purple": return isDark ? "#B39DDB" : "#512DA8"
     case "blue_dark": return "#64A5FF"
@@ -25,7 +38,8 @@ enum TiebaThemePalette {
     case "tieba":
       // 品牌蓝 #208AEF（仓内已知值）：此前落 default 分支，与「默认」主题逐值相同，
       // 选「贴吧蓝」唯一效果是设置行图标变单色。深端按 custom 同一套提亮规则。
-      return isDark ? darkAdapted("#208AEF") : "#208AEF"
+      // 亮端压到 #1976D2（白底 4.60:1）保住作文字/链接时的可读性。
+      return isDark ? darkAdapted("#208AEF") : "#1976D2"
     case "custom":
       let primary = hex(customPrimary) ?? defaultCustomPrimary
       return isDark ? darkAdapted(primary) : primary
@@ -39,7 +53,7 @@ enum TiebaThemePalette {
     case "blue_dark": return "#17212B"
     case "grey_dark": return "#202020"
     case "amoled_dark", "dark": return "#000000"
-    default: return isDark ? "#000000" : "#F2F2F7"
+    default: return isDark ? defaultDarkBackgroundHex : defaultLightBackgroundHex
     }
   }
 
@@ -132,17 +146,32 @@ enum TiebaSettingsForm {
     // 系统语义色（卡片）变了、页面底色留在白色（用户 2026-09-16 报）。
     // 手动模式也成立：窗口级 override 会把这个 trait 解析成应用主题那一档。
     // ⚠️ provider 里不能再读偏好（UIColor 的解析发生在渲染/布局期，读 KV 是热路径活）。
-    let lightBackground = TiebaThemePalette
-      .background(themeName: TiebaThemePalette.themeName(dark: false), isDark: false)
-      .flatMap { TiebaFormColor.hex($0) } ?? .white
-    let darkBackground = TiebaThemePalette
-      .background(themeName: TiebaThemePalette.themeName(dark: true), isDark: true)
-      .flatMap { TiebaFormColor.hex($0) } ?? .black
+    let lightBackgroundHex = TiebaThemePalette.background(
+      themeName: TiebaThemePalette.themeName(dark: false), isDark: false
+    )
+    let darkBackgroundHex = TiebaThemePalette.background(
+      themeName: TiebaThemePalette.themeName(dark: true), isDark: true
+    )
+    let lightBackground = lightBackgroundHex.flatMap { TiebaFormColor.hex($0) } ?? .white
+    let darkBackground = darkBackgroundHex.flatMap { TiebaFormColor.hex($0) } ?? .black
     let background = UIColor { traits in
       traits.userInterfaceStyle == .dark ? darkBackground : lightBackground
     }
+    // 只有主题显式给了非默认底色（暗夜蓝 / 暗夜灰等）才覆盖列表页底色；
+    // 默认档留 nil，扁平/卡片继续分别用 systemBackground / systemGroupedBackground。
+    let lightPageOverride = lightBackgroundHex == TiebaThemePalette.defaultLightBackgroundHex
+      ? nil : lightBackground
+    let darkPageOverride = darkBackgroundHex == TiebaThemePalette.defaultDarkBackgroundHex
+      ? nil : darkBackground
     TiebaAppHooks.applyTheme(
-      TiebaChromeTheme(tint: accent, navTint: navTint, background: background, dark: dark)
+      TiebaChromeTheme(
+        tint: accent,
+        navTint: navTint,
+        background: background,
+        dark: dark,
+        lightPageBackgroundOverride: lightPageOverride,
+        darkPageBackgroundOverride: darkPageOverride
+      )
     )
     let lightStatusBar = toolbarPrimary
       ? (dark ? true : !statusBarFontDark)

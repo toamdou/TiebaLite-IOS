@@ -23,7 +23,7 @@ enum TiebaFormEvent {
   case slide(String, Double)
 }
 
-class TiebaFormPageController: UIViewController {
+class TiebaFormPageController: UIViewController, TiebaNativeScreen {
   let form = TiebaSettingsForm.makeForm()
 
   /// 当前深浅（默认按偏好；屏蔽页覆写为导航壳主题）。
@@ -44,12 +44,23 @@ class TiebaFormPageController: UIViewController {
     table.map { TiebaFormOption(value: $0.value, label: $0.label) }
   }
 
-  /// 重刷：主题（主色/深浅）+ 整份 sections。
+  /// 重刷：主题（主色/深浅）+ sections。sections 完全一致时不赋值（不重建表、
+  /// 不丢滚动位置/编辑焦点）；仅值变化由 TiebaFormListView 就地 reconfigure 可见行。
   func reload() {
     let dark = formIsDark
     form.tintHex = formTintHex
     form.isDark = dark
-    form.sections = makeSections(dark: dark)
+    let next = makeSections(dark: dark)
+    if next != form.sections {
+      form.sections = next
+    }
+  }
+
+  /// 应用主题变化（导航壳在主题切换时回调）：同步页面底色 / 表单底色与主色。
+  func screenThemeDidChange() {
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    form.applyThemeAppearance()
+    reload()
   }
 
   // MARK: - 事件
@@ -121,7 +132,7 @@ class TiebaFormPageController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.onRowPress = { [weak self] id in self?.handle(.press(id)) }
     form.onToggle = { [weak self] id, value in self?.handle(.toggle(id, value)) }
     form.onPick = { [weak self] id, value in self?.handle(.pick(id, value)) }

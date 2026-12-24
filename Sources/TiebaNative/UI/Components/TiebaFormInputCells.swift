@@ -379,10 +379,11 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
       config.imagePadding = row.trailingTitle?.isEmpty == false ? 6 : 0
       config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
       if row.trailingStyle == "filledButton" {
-        // 原 UIButton variant="filled"：实心主色 + 白字（主色由调用方给）。
+        // 原 UIButton variant="filled"：实心主色 + 由相对亮度决定的前景色
+        // （浅 tint 上白字对比不足时自动切近黑字）。
         let background = row.trailingColor ?? context.tint
         config.baseBackgroundColor = background
-        config.baseForegroundColor = .white
+        config.baseForegroundColor = TiebaChromeTheme.onTint(for: background)
         config.cornerStyle = .medium
       }
       trailingButton.configuration = config
@@ -481,6 +482,7 @@ final class TiebaFormActionCell: TiebaFormBaseCell {
         config.baseForegroundColor = color
       default:
         config.baseBackgroundColor = color
+        config.baseForegroundColor = TiebaChromeTheme.onTint(for: color)
       }
     }
     button.configuration = config

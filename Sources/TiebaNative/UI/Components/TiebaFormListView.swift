@@ -121,13 +121,13 @@ enum TiebaFormColor {
 // MARK: - 行模型
 
 /// 选择器的一档：value 落库、label 显示。
-struct TiebaFormOption {
+struct TiebaFormOption: Equatable {
   let value: String
   let label: String
 }
 
 /// 行尾 UIMenu 的一项（account 行的「移除账号」；原生画成 UIAction）。
-struct TiebaFormMenuItem {
+struct TiebaFormMenuItem: Equatable {
   var id: String
   var title: String
   var icon: String?
@@ -135,7 +135,7 @@ struct TiebaFormMenuItem {
 }
 
 /// status 行里的一簇「图标 + 数值」（oksign 的成功/失败计数、逐吧 +经验）。
-struct TiebaFormStatusItem {
+struct TiebaFormStatusItem: Equatable {
   var icon: String
   var text: String
   var color: UIColor?
@@ -146,7 +146,7 @@ struct TiebaFormStatusItem {
 /// 一个分组：title / footer / footerSpacer 与 rows 一起下发。
 /// 以前是 [String: Any]，视图布局时还要回读 section["footer"] 取高度——同一份数据
 /// 两个事实源；现在值类型一次到位，视图不再解析字典。
-struct TiebaFormSection {
+struct TiebaFormSection: Equatable {
   var title: String?
   var footer: String?
   /// 无 footer 文案时的空白让位高度（profile 页底栏让位）
@@ -156,7 +156,7 @@ struct TiebaFormSection {
 
 /// 一行。字段声明即构造入口（memberwise init）：默认值与旧实现解析时期逐字一致，
 /// 调用方只写自己要覆盖的字段，键名写错是编译错误（以前拼字典只在运行时静默丢行）。
-struct TiebaFormRow {
+struct TiebaFormRow: Equatable {
   enum Kind: String {
     case link
     case toggle
@@ -309,10 +309,16 @@ extension UIFont {
 final class TiebaFormListView: UIView {
   // MARK: - 数据
 
-  /// 整份替换 → 重解析 + reload。结构性变化（增删行/换分组）才走这里；
-  /// 单纯改值走 setValue(id:value:)。
+  /// 整份替换 → 差异应用：结构（分组/行 id/kind）变化才整表重建；结构不变
+  /// （仅行内容/值变化，例如状态刷新）就就地换 model 并 reconfigure 可见行。
   var sections: [TiebaFormSection] = [] {
-    didSet { rebuild() }
+    didSet {
+      if Self.sameStructure(oldValue, sections) {
+        applyContentOnlyChange()
+      } else {
+        rebuild()
+      }
+    }
   }
 
   /// 主题主色 #RRGGBB；nil = 「默认」主题（控件保持系统默认色）。
@@ -329,8 +335,11 @@ final class TiebaFormListView: UIView {
   /// 应用内深浅（调用方语义输入）。**不再写 overrideUserInterfaceStyle**：深浅
   /// 由窗口级 override（TiebaChrome.setChromeDarkMode）+ 宿主子页的 trait 下发
   /// 到整棵树（含 presented 表单），表单全用系统语义色，trait 一变自己就跟上；
-  /// 属性保留是因为页面仍按旧签名下发它（文件外的调用点，写入无副作用）。
-  var isDark: Bool = false
+  /// 属性保留是因为页面仍按旧签名下发它；didSet 只重刷底色（主题切换时同深浅
+  /// 也可能换主题底色，所以每次下发都刷新一次，开销只是一次颜色赋值）。
+  var isDark: Bool = false {
+    didSet { applyThemeAppearance() }
+  }
 
   // MARK: - 回调（纯闭包：不依赖旧框架的事件分发器，原生 VC 也能直接接）
 
@@ -371,9 +380,14 @@ final class TiebaFormListView: UIView {
     super.init(frame: frame)
     // 行首色块图标把当时的动态色烘进位图并缓存：系统切深浅时 UITableView 只下发 trait、
     // 不重新 cellForRow，位图不重烘就会出现「标题/底色换了、色块停旧档」。
-    styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
-      (view: TiebaFormListView, _) in
+    // Dynamic Type 换档：行/表头表脚字体都按 TiebaSimpleText 现算，整表重排
+    // （走 preservAnchor + 滑杆跟踪保护，不丢滚动位置也不打断拖动）。
+    styleRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (view: TiebaFormListView, _) in
       view.invalidateIconCache()
+      view.refreshTypography()
     }
     setUp()
   }
@@ -393,8 +407,10 @@ final class TiebaFormListView: UIView {
     tableView.estimatedSectionHeaderHeight = 28
     tableView.sectionFooterHeight = UITableView.automaticDimension
     tableView.estimatedSectionFooterHeight = 28
-    // 卡片底 = 系统分组底（= SwiftUI Form 的滚动内容背景），卡片 = 次级分组底。
-    tableView.backgroundColor = .systemGroupedBackground
+    // 卡片底 = 主题分组底（默认 = systemGroupedBackground；自定义主题跟主题底），
+    // 卡片 = 次级分组底。视图自身底色与表底一致：iPad 收窄到 700pt 居中后，
+    // 两侧露出的仍是同一页面底色，看不出接缝。
+    applyThemeAppearance()
     for id in TiebaFormCellRegistry.allReuseIDs {
       tableView.register(TiebaFormCellRegistry.cellClass(for: id), forCellReuseIdentifier: id)
     }
@@ -403,12 +419,47 @@ final class TiebaFormListView: UIView {
     // 安全区自适应（.automatic）：内容自动从导航栏下方开始、可滚到栏下，
     // 与迁移前 SwiftUI Form 挂在旧宿主里的行为一致。
     tableView.contentInsetAdjustmentBehavior = .automatic
+    // iPad 可读宽度：表单内容列最多 700pt 居中（两侧留白与页面同一底色）。
+    // 宽度不足 700 时（iPhone / Split View）widthFill 保持铺满原行为。
+    let widthFill = tableView.widthAnchor.constraint(equalTo: widthAnchor)
+    widthFill.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
-      tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
-      tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      tableView.centerXAnchor.constraint(equalTo: centerXAnchor),
+      tableView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      tableView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
+      tableView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
       tableView.topAnchor.constraint(equalTo: topAnchor),
       tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
+      widthFill,
     ])
+  }
+
+  /// 主题底色刷新（自定义主题底 / 默认分组底）。由 isDark 下发与
+  /// FormPageController.screenThemeDidChange 调用。
+  func applyThemeAppearance() {
+    let background = TiebaChromeTheme.current.groupedBackground
+    backgroundColor = background
+    tableView.backgroundColor = background
+  }
+
+  /// 结构指纹比较：分组标题/脚注与每行 (id, kind) 完全一致才允许走就地更新；
+  /// 任何增删行/换分组都返回 false 走整表 reload。
+  private static func sameStructure(_ lhs: [TiebaFormSection], _ rhs: [TiebaFormSection]) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    for (a, b) in zip(lhs, rhs) {
+      guard a.title == b.title, a.footer == b.footer, a.footerSpacer == b.footerSpacer,
+        a.rows.count == b.rows.count else { return false }
+      for (rowA, rowB) in zip(a.rows, b.rows) {
+        guard rowA.id == rowB.id, rowA.kind == rowB.kind else { return false }
+      }
+    }
+    return true
+  }
+
+  /// 分组结构未变：只替换行模型并重配可见 cell（不丢滚动位置、不重建行/打断输入）。
+  private func applyContentOnlyChange() {
+    model = sections.indices.map { visibleRows(inSection: $0) }
+    reconfigureVisibleRows()
   }
 
   private func rebuild() {
@@ -470,7 +521,53 @@ final class TiebaFormListView: UIView {
       return
     }
     pendingReload = false
+    reloadTablePreservingAnchor()
+  }
+
+  /// 整表 reload 前记住顶部可见行的锚点（行 + 行内偏移），reload 后恢复并夹到
+  /// 合法滚动范围：字号/结构变化后重排时用户仍在原内容位置，不会跳回顶部。
+  private struct ScrollAnchor {
+    var indexPath: IndexPath?
+    var offsetFromRowTop: CGFloat = 0
+    var rawOffset: CGFloat = 0
+  }
+
+  private func captureScrollAnchor() -> ScrollAnchor {
+    let offset = tableView.contentOffset.y
+    guard let visible = tableView.indexPathsForVisibleRows?.sorted(),
+      let first = visible.first,
+      first.section < tableView.numberOfSections,
+      first.row < tableView.numberOfRows(inSection: first.section)
+    else {
+      return ScrollAnchor(indexPath: nil, offsetFromRowTop: 0, rawOffset: offset)
+    }
+    let top = tableView.rectForRow(at: first).minY
+    return ScrollAnchor(indexPath: first, offsetFromRowTop: offset - top, rawOffset: offset)
+  }
+
+  private func restoreScrollAnchor(_ anchor: ScrollAnchor) {
+    let minY = -tableView.adjustedContentInset.top
+    let maxY = max(
+      minY,
+      tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom
+    )
+    var target = anchor.rawOffset
+    if let indexPath = anchor.indexPath,
+      indexPath.section < tableView.numberOfSections,
+      indexPath.row < tableView.numberOfRows(inSection: indexPath.section)
+    {
+      target = tableView.rectForRow(at: indexPath).minY + anchor.offsetFromRowTop
+    }
+    target = min(max(target, minY), maxY)
+    guard abs(tableView.contentOffset.y - target) > 0.5 else { return }
+    tableView.setContentOffset(CGPoint(x: tableView.contentOffset.x, y: target), animated: false)
+  }
+
+  private func reloadTablePreservingAnchor() {
+    let anchor = captureScrollAnchor()
     tableView.reloadData()
+    tableView.layoutIfNeeded()
+    restoreScrollAnchor(anchor)
   }
 
   /// 是否有可见的滑杆行正在被拖动。
@@ -489,7 +586,7 @@ final class TiebaFormListView: UIView {
   private func sliderTrackingChanged(_ tracking: Bool) {
     guard !tracking, pendingReload else { return }
     pendingReload = false
-    tableView.reloadData()
+    reloadTablePreservingAnchor()
   }
 
   /// 受控回推：把某行 id 的 value 就地在模型里改掉，并只 reconfigure 这一行

@@ -5,7 +5,7 @@
 //   入场手感：玻璃胶囊先"弹"出来（scale 0.82→1 + y −10→0 的 Fluid 弹簧），
 //   图标用 SF Symbols 的 .drawOn 现画（iOS 26+）/ 错误态再加 .wiggle（iOS 18+），
 //   随后文案**横向展开**（scaleX 0.72→1 + 淡入）——三段错开约 0.1s，看起来是"图标画完、字跟上"。
-//   收起：0.2s 轻缩（0.94）+ 淡出，比入场快——出场不该再吸引注意力。
+//   收起：0.18s（.snappy）轻缩（0.94）+ 淡出，比入场快——出场不该再吸引注意力。
 //
 // 硬约束（M-A 铁律）：
 //   · 只走合成层：transform / opacity / CAShapeLayer / SF Symbols 动效；
@@ -153,11 +153,25 @@ private final class TiebaStatusPillView: UIView {
     /// 每次 configure 自增：收起动画完成时若已换代，就不再把自己从父视图上撤掉（防"新消息被旧回调吃掉"）。
     private var generation: Int = 0
     private var hasStartedEntrance = false
+    /// 延迟揭示（0.1s 后图标动效 + 文案展开）的取消句柄：新消息/收起/释放都要撤销，
+    /// 避免旧任务在新内容上重新展开一次。
+    private var revealWorkItem: DispatchWorkItem?
+
+    /// 触感表面装配缓存键：layout 频繁触发时只在尺寸/圆角/主题/缩放/降透明真变时重算。
+    private struct GlassSurfaceKey: Equatable {
+        let size: CGSize
+        let cornerRadius: CGFloat
+        let userInterfaceStyle: UIUserInterfaceStyle
+        let displayScale: CGFloat
+        let reduceTransparency: Bool
+    }
+    private var lastGlassSurfaceKey: GlassSurfaceKey?
 
     private let contentInset: CGFloat = 14.0
     private let iconSize: CGFloat = 18.0
     private let iconSpacing: CGFloat = 8.0
     private let minimumHeight: CGFloat = 36.0
+    private var styleRegistration: UITraitChangeRegistration?
 
     // MARK: 初始化
 
@@ -171,10 +185,18 @@ private final class TiebaStatusPillView: UIView {
         setUp()
     }
 
+    isolated deinit {
+        revealWorkItem?.cancel()
+        NotificationCenter.default.removeObserver(self)
+    }
+
     private func setUp() {
         backgroundColor = .clear
         isUserInteractionEnabled = false
         clipsToBounds = false
+        // 整条胶囊作为 VoiceOver 一个可访问单元：文案 = 消息内容。
+        isAccessibilityElement = true
+        accessibilityTraits = .staticText
 
         glassBackground.isUserInteractionEnabled = false
         glassBackground.layer.cornerCurve = .continuous
@@ -183,25 +205,56 @@ private final class TiebaStatusPillView: UIView {
 
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
+        iconView.isAccessibilityElement = false
         addSubview(iconView)
 
         titleLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
             for: .systemFont(ofSize: 13.0, weight: .medium)
         )
+        titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.textAlignment = .left
         titleLabel.isUserInteractionEnabled = false
+        titleLabel.isAccessibilityElement = false
         // 文案锚点提前到「左中」：横向展开（scaleX）时从图标右侧张开，而不是从中心缩。
         // 一次性设好，layoutSubviews 只改 bounds/position（动画期间改 anchorPoint 会打断进行中的 transform）。
         titleLabel.layer.anchorPoint = CGPoint(x: 0, y: 0.5)
         addSubview(titleLabel)
+
+        // 明暗/缩放/降透明变化时重算玻璃表面（缓存键命中则跳过）。
+        styleRegistration = registerForTraitChanges([
+            UITraitUserInterfaceStyle.self,
+            UITraitDisplayScale.self,
+        ]) { (view: TiebaStatusPillView, _: UITraitCollection) in
+            view.configureGlassBackground(force: true)
+        }
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleReduceTransparencyChange),
+            name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleReduceTransparencyChange() {
+        configureGlassBackground(force: true)
     }
 
     /// 按当前 style 与明暗主题更新 iOS 27 白底立体表面（零视图重建）。
-    private func configureGlassBackground() {
+    /// 缓存上次 bounds/圆角/trait/降透明：相同输入直接跳过（layoutSubviews 每趟都会调）。
+    private func configureGlassBackground(force: Bool = false) {
         let radius = max(bounds.height / 2.0, minimumHeight / 2.0)
+        let key = GlassSurfaceKey(
+            size: bounds.size,
+            cornerRadius: radius,
+            userInterfaceStyle: traitCollection.userInterfaceStyle,
+            displayScale: traitCollection.displayScale,
+            reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
+        )
+        guard force || key != lastGlassSurfaceKey else { return }
+        lastGlassSurfaceKey = key
         TiebaGlassContainerView.applyTactileSurface(
             to: glassBackground,
             cornerRadius: radius,
@@ -224,9 +277,12 @@ private final class TiebaStatusPillView: UIView {
     func configure(message: String, style: TiebaStatusPill.Style) {
         generation &+= 1
         hasStartedEntrance = false
+        revealWorkItem?.cancel()
+        revealWorkItem = nil
         let styleChanged = self.style != style
         self.style = style
         titleLabel.text = message
+        accessibilityLabel = message
         iconView.image = TiebaSymbols.image(style.symbolName, pointSize: 13.0, weight: .semibold)
         iconView.tintColor = styleTintColor
         if styleChanged {
@@ -248,14 +304,8 @@ private final class TiebaStatusPillView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let radius = bounds.height / 2.0
         glassBackground.frame = bounds
-        TiebaGlassContainerView.applyTactileSurface(
-            to: glassBackground,
-            cornerRadius: radius,
-            elevation: .floatingBar,
-            traits: traitCollection
-        )
+        configureGlassBackground()
 
         let iconY = (bounds.height - iconSize) / 2.0
         iconView.frame = CGRect(x: contentInset, y: iconY, width: iconSize, height: iconSize)
@@ -272,6 +322,9 @@ private final class TiebaStatusPillView: UIView {
     func playEntrance() {
         guard !hasStartedEntrance else { return }
         hasStartedEntrance = true
+        revealWorkItem?.cancel()
+        revealWorkItem = nil
+        let token = generation
         // 起点（动画前一次性摆好，动画块里只改 transform / opacity）
         alpha = 0
         transform = CGAffineTransform(translationX: 0, y: -10).scaledBy(x: 0.82, y: 0.82)
@@ -289,13 +342,19 @@ private final class TiebaStatusPillView: UIView {
         )
 
         // 图标动效和文案展开比胶囊本体晚一档：0.1s ≈ 弹簧前半程，视觉上"袋子到了、东西才开始动"。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-            self?.revealContent()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.revealWorkItem = nil
+            self.revealContent()
         }
+        revealWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: item)
     }
 
     /// 已显示时更新文案：不重做开场，只把文案重新展开一次 + 重播图标动效。
     func playContentUpdate() {
+        revealWorkItem?.cancel()
+        revealWorkItem = nil
         // 打断可能还在跑的收起动画：停掉 CA 动画后瞬间落位（不触发布局）。
         layer.removeAllAnimations()
         titleLabel.layer.removeAllAnimations()
@@ -305,30 +364,27 @@ private final class TiebaStatusPillView: UIView {
         revealContent()
     }
 
-    /// 文案横向展开 + 图标 SF Symbols 动效。Reduce Motion 时全部瞬间落位。
+    /// 文案横向展开 + 图标 SF Symbols 动效。Reduce Motion 时只走淡入（TiebaMotionSpec 兜底）。
     private func revealContent() {
         guard superview != nil else { return }
-        let reduceMotion = TiebaReduceMotion.isEnabled
-        if reduceMotion {
-            titleLabel.alpha = 1
-            titleLabel.transform = .identity
-            return
-        }
         titleLabel.alpha = 0
         titleLabel.transform = CGAffineTransform(scaleX: 0.72, y: 1.0)
-        UIView.animate(
-            withDuration: TiebaAnimationDuration.stateChange,
-            delay: 0,
-            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
-        ) {
-            self.titleLabel.alpha = 1
-            self.titleLabel.transform = .identity
-        }
+        TiebaMotionSpec.animate(
+            .snappy,
+            motion: { [weak self] in
+                self?.titleLabel.transform = .identity
+            },
+            fade: { [weak self] in
+                self?.titleLabel.alpha = 1
+            }
+        )
         applySymbolEffects()
     }
 
     /// SF Symbols 动效（系统用合成层渲染，不占主线程逐帧）：iOS 26 把图标"画"出来，错误态再抖两下。
+    /// 装饰性动效受滚动闸门 + Reduce Motion 统一治理（不允许时整段不播）。
     private func applySymbolEffects() {
+        guard TiebaMotionWiring.allowsDecorativeMotion else { return }
         if #available(iOS 26.0, *) {
             iconView.addSymbolEffect(.drawOn, options: .nonRepeating, animated: true)
         }
@@ -339,8 +395,10 @@ private final class TiebaStatusPillView: UIView {
         }
     }
 
-    /// 收起：0.2s 轻缩 + 淡出，结束后交给 completion（若期间没有新内容才真的移除）。
+    /// 收起：0.18s（.snappy）轻缩 + 淡出，结束后交给 completion（若期间没有新内容才真的移除）。
     func playDismiss(completion: @escaping () -> Void) {
+        revealWorkItem?.cancel()
+        revealWorkItem = nil
         let startGeneration = generation
         // 清掉可能还在跑的 drawOn/wiggle，别让图标在淡出时继续动。
         iconView.removeAllSymbolEffects()

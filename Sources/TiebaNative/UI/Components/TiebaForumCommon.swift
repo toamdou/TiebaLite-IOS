@@ -28,7 +28,13 @@ final class TiebaForumAvatarView: UIView {
     initialLabel.backgroundColor = .secondarySystemFill
     initialLabel.layer.cornerRadius = radius
     initialLabel.layer.masksToBounds = true
-    initialLabel.font = .systemFont(ofSize: max(size * 0.4, 10), weight: .semibold)
+    // 首字随 Dynamic Type 放大，但上限夹到头像边长的 58%：再大就会在圆里裁字。
+    let baseFont = UIFont.systemFont(ofSize: max(size * 0.4, 10), weight: .semibold)
+    initialLabel.font = UIFontMetrics(forTextStyle: .headline)
+      .scaledFont(for: baseFont, maximumPointSize: max(size * 0.58, 10))
+    initialLabel.adjustsFontForContentSizeCategory = true
+    initialLabel.adjustsFontSizeToFitWidth = true
+    initialLabel.minimumScaleFactor = 0.6
     initialLabel.textColor = .secondaryLabel
     initialLabel.textAlignment = .center
     initialLabel.translatesAutoresizingMaskIntoConstraints = false

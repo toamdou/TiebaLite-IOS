@@ -165,26 +165,9 @@ extension TiebaGlassContainerView {
 
 /// iOS 26/27 的控件观感：**白底玻璃 + 适当阴影**。旧版的 `UIColor.secondarySystemFill`
 /// 实心胶囊在新系统里显得"平、脏"，苹果自家按钮（相册工具条、地图悬浮件）都是浅色玻璃
-/// 叠在内容之上，靠阴影和边缘高光分层。这里把这条观感收敛成两个工具函数，
+/// 叠在内容之上，靠阴影和边缘高光分层。这里把这条观感收敛成工具函数，
 /// 全仓需要"浮起来的按钮/胶囊/背板"都走这里，不要再各写一遍 material + shadow。
 extension TiebaGlassContainerView {
-  /// 白底玻璃面（圆角 + 连续曲率 + 裁剪）。放进带阴影的宿主视图里使用。
-  ///
-  /// 不再自带「乳白 tint」：`UIColor.white.withAlphaComponent(0.72)` 这种硬编码白会把
-  /// UIGlassEffect 自身的折射/反射洗掉（玻璃叠白漆 = 磨砂塑料板）。系统 `.regular`
-  /// 材质本身就有浅色底，需要染色时由调用方显式传 tint。
-  static func makeLightGlassSurface(
-    cornerRadius: CGFloat,
-    tint: UIColor? = nil
-  ) -> UIVisualEffectView {
-    let view = makeEffect(tint: tint, clear: true)
-    view.isUserInteractionEnabled = false
-    view.layer.cornerRadius = cornerRadius
-    view.layer.cornerCurve = .continuous
-    view.layer.masksToBounds = true
-    return view
-  }
-
   /// iOS 27 白底立体层级：以高质感不透明白底 + 0.5pt 极细高光边 + shadowPath 烘焙阴影替代高耗电实时模糊。
   enum TactileElevation {
     /// 列表卡片（柔和抬升，保持高信息密度不喧宾夺主）

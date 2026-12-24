@@ -3,6 +3,7 @@
 // 由 TiebaFormListView.swift 拆出（单文件 >1000 行 → 拆分，逐字搬运，未改一行逻辑）。
 // 拆分纪律见 docs/uikit-migration/35-铁律-自检配方.md §4。
 
+import Foundation
 import UIKit
 
 final class TiebaFormRowCell: UITableViewCell {
@@ -17,6 +18,20 @@ final class TiebaFormRowCell: UITableViewCell {
   /// 放宽为 internal：拆分后 TiebaFormListView（另一文件）在外观档变化时要作废它——
   /// 这是本类型唯一被跨文件引用的成员，故只放宽这一处（35 号文档 §4 的纪律）。
   static var iconCache: [String: UIImage] = [:]
+
+  /// 清空行首色块位图缓存（内存告警 / 外观档变化）。任意线程可调：
+  /// 主线程同步清，后台线程回主 actor 再清（缓存读写都在主线程）。
+  nonisolated static func clearCaches() {
+    if Thread.isMainThread {
+      MainActor.assumeIsolated {
+        TiebaFormRowCell.iconCache.removeAll(keepingCapacity: false)
+      }
+    } else {
+      Task { @MainActor in
+        TiebaFormRowCell.iconCache.removeAll(keepingCapacity: false)
+      }
+    }
+  }
 
   private let toggle = UISwitch()
   /// picker 行的系统菜单按钮：**铺满整行**（点行内任意处都弹菜单，与系统设置一致），
@@ -437,6 +452,19 @@ final class TiebaFormHeroCell: UITableViewCell {
   /// Bundle 相对路径 → 图。滚动期反复读盘/解码的分配省掉（同图在同页多次出现）。
   private static var imageCache: [String: UIImage] = [:]
 
+  /// 清空 hero 图缓存（内存告警用）。任意线程可调：主线程同步清，后台线程回主 actor。
+  nonisolated static func clearCaches() {
+    if Thread.isMainThread {
+      MainActor.assumeIsolated {
+        TiebaFormHeroCell.imageCache.removeAll(keepingCapacity: false)
+      }
+    } else {
+      Task { @MainActor in
+        TiebaFormHeroCell.imageCache.removeAll(keepingCapacity: false)
+      }
+    }
+  }
+
   private let stack = UIStackView()
   private let heroImage = UIImageView()
   private let titleLabel = UILabel()
@@ -507,6 +535,16 @@ final class TiebaFormHeroCell: UITableViewCell {
     // 版本切换不左右跳；只换数字宽度，字族/字号/界面字号缩放链保持原样。
     subtitleLabel.font = TiebaFont.tabular(TiebaSimpleText.uiFont(style: .subheadline))
     subtitleLabel.textColor = .secondaryLabel
+  }
+}
+
+// MARK: - 缓存清理入口
+
+/// 表单 cell 家族位图缓存的统一清理入口（供 AppBootstrap 内存告警钩子调用；任意线程可调）。
+enum TiebaFormCellCaches {
+  nonisolated static func clearCaches() {
+    TiebaFormRowCell.clearCaches()
+    TiebaFormHeroCell.clearCaches()
   }
 }
 

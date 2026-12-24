@@ -1,9 +1,9 @@
 // 首屏批次入场（EntranceRow 的原生唯一实现）。
 //
-// 旧实现冻结的参数：
-//   opacity 0→1 + translateY 12→0，220ms（DURATION.enter），
-//   delay = min(index, ENTRANCE_STAGGER_LIMIT - 1) × 35ms（上限 10 ⇒ min(index, 9)），
-//   EASE_OUT，reduceMotion 时**直接静态显示**。
+// 收敛后的参数（与代码常量逐值一致）：
+//   opacity 0→1 + translateY 8→0，190ms，
+//   delay = min(index, staggerLimit - 1) × 22ms（staggerLimit = 6 ⇒ min(index, 5)），
+//   EASE_OUT cubic-bezier(0.32, 0.72, 0, 1)，reduceMotion 时**直接静态显示**。
 //
 // 迁移期四个行族（feed 行 / 帖行 / 通用行 / 吧 chip）各抄了一份，抄出三处漂移：
 // 位移 12 vs 10pt、级联上限 9 vs 10 vs 1.2s 钳制、Reduce Motion 有的静态有的淡入。
@@ -20,7 +20,7 @@
 import UIKit
 
 enum TiebaEntrance {
-  /// 级联上限（旧实现同值常量）：index ≥ 9 一律按 9 计。
+  /// 级联上限：index ≥ staggerLimit - 1 一律按 5 计（delay 钳制见 delay(forIndex:)）。
   static let staggerLimit = 6
   static let duration: CFTimeInterval = 0.19
   static let stagger: CFTimeInterval = 0.022
@@ -44,7 +44,7 @@ enum TiebaEntrance {
     // 模型恒为终态：Reduce Motion 下什么都不做就是"直接静态显示"。
     layer.opacity = 1
     layer.transform = CATransform3DIdentity
-    guard !UIAccessibility.isReduceMotionEnabled else { return }
+    guard !TiebaReduceMotion.isEnabled else { return }
 
     let group = CAAnimationGroup()
     let opacity = CABasicAnimation(keyPath: "opacity")
