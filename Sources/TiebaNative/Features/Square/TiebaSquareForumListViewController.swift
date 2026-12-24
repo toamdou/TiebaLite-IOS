@@ -81,6 +81,9 @@ final class TiebaSquareForumListViewController: UIViewController {
     }
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }
+    // 可读列：列表与骨架共用 16pt 下限并按 700pt 居中，与 chip 条/宽屏列对齐。
+    list.horizontalInset = 16
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
     // 右滑两个动作：关注 / 取关（系统动作条不按行变化，故两条常驻；
     // 行上的 badge 才是当前态，点错也不会重复关注——点赞接口幂等，失败会回滚）。
     // 侧滑动作标题是系统白字：底色压深到与白字 ≥4.5:1（系统亮绿/亮灰不达标）。
@@ -526,7 +529,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         badge: liked ? "已关注" : "",
         avatarInitial: String(forum.name.prefix(1)),
         showsChevron: true,
-        marginH: 14,
+        marginH: 0,
         marginV: 4,
         paddingH: 14,
         paddingV: 11,

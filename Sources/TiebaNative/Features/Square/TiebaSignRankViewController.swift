@@ -76,6 +76,9 @@ final class TiebaSignRankViewController: UIViewController {
     }
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }
+    // 可读列：列表与骨架共用 16pt 下限并按 700pt 居中，与 chip 条/头部列对齐。
+    list.horizontalInset = 16
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
     stateView.skeletonVariant = .row
     stateView.skeletonCount = 8
     stateView.isHidden = true
@@ -192,8 +195,8 @@ final class TiebaSignRankViewController: UIViewController {
     typeFill.priority = UILayoutPriority(999)
     let typeCapped = typeControl.widthAnchor.constraint(equalToConstant: 420)
     typeCapped.priority = UILayoutPriority(998)
-    // 口径说明：与列表同一 700pt 可读列，横屏左右让位安全区。
-    let noteFill = noteLabel.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)
+    // 口径说明：与列表同一可读列（同一容器宽 − 32、封顶 700），横屏与列表列边对齐。
+    let noteFill = noteLabel.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -32)
     noteFill.priority = UILayoutPriority(999)
     let noteCapped = noteLabel.widthAnchor.constraint(equalToConstant: TiebaLayout.maxContentWidth)
     noteCapped.priority = UILayoutPriority(998)
@@ -599,7 +602,7 @@ final class TiebaSignRankViewController: UIViewController {
         badge: followed ? "我关注" : "",
         avatarInitial: String(forum.name.prefix(1)),
         showsChevron: false,
-        marginH: 14,
+        marginH: 0,
         marginV: 4,
         paddingH: 14,
         paddingV: 11,
