@@ -803,8 +803,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let targetThreadId = threadId
     let targetPostId = post.id
     Task { @MainActor [weak self] in
-      guard let self else { return }
-      defer { self.finishOnce("agree:\(targetPostId)") }
+      defer { self?.finishOnce("agree:\(targetPostId)") }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: targetThreadId,
@@ -812,9 +811,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           agree: next,
           objType: objType
         )
+        guard !Task.isCancelled, let self else { return }
         TiebaSceneHaptics.fire("action-success")
         self.pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
       } catch {
+        guard !Task.isCancelled, let self else { return }
         if let current = self.currentPost(id: targetPostId), current.isAgree == next {
           self.patchPost(targetPostId) {
             $0.isAgree = next == false
