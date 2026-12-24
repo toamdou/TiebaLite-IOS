@@ -112,8 +112,19 @@ final class TiebaSignRankViewController: UIViewController {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyBottomInset()
+    applyChipBarInsets()
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     driver.updateWidth(width)
+  }
+
+  /// 目录 chip 条左右内缩对齐列表可读列（宽屏/横屏居中收窄，窄屏至少 16pt）。
+  private func applyChipBarInsets() {
+    let inset = TiebaLayout.columnInset(for: chipsScroll.bounds.width, minimum: 16)
+    if abs(chipsScroll.contentInset.left - inset) > 0.5
+      || abs(chipsScroll.contentInset.right - inset) > 0.5
+    {
+      chipsScroll.contentInset = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+    }
   }
 
   /// 底部内容内白 = 安全区（含底栏）+ 24，避免最后一行榜单被底栏盖住。
@@ -157,10 +168,22 @@ final class TiebaSignRankViewController: UIViewController {
     let heightConstraint = chipsScroll.heightAnchor.constraint(
       equalToConstant: Self.chipBarHeight())
     chipsHeightConstraint = heightConstraint
+    let safe = view.safeAreaLayoutGuide
+    // 周期分段：iPhone 铺满安全区，iPad 封顶 420pt 居中（不再拉成整屏长条）。
+    let typeFill = typeControl.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)
+    typeFill.priority = UILayoutPriority(999)
+    let typeCapped = typeControl.widthAnchor.constraint(equalToConstant: 420)
+    typeCapped.priority = UILayoutPriority(998)
+    // 口径说明：与列表同一 700pt 可读列，横屏左右让位安全区。
+    let noteFill = noteLabel.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)
+    noteFill.priority = UILayoutPriority(999)
+    let noteCapped = noteLabel.widthAnchor.constraint(equalToConstant: TiebaLayout.maxContentWidth)
+    noteCapped.priority = UILayoutPriority(998)
     NSLayoutConstraint.activate([
       chipsScroll.topAnchor.constraint(equalTo: view.topAnchor),
-      chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      // 横屏/刘海屏左右贴安全区，避免 chip 滚到刘海/圆角下。
+      chipsScroll.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+      chipsScroll.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
       heightConstraint,
       chipsStack.topAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.topAnchor),
       chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.bottomAnchor),
@@ -168,11 +191,15 @@ final class TiebaSignRankViewController: UIViewController {
       chipsStack.trailingAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.trailingAnchor),
       chipsStack.heightAnchor.constraint(equalTo: chipsScroll.frameLayoutGuide.heightAnchor),
       typeControl.topAnchor.constraint(equalTo: chipsScroll.bottomAnchor, constant: 8),
-      typeControl.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      typeControl.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+      typeControl.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      typeControl.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+      typeFill,
+      typeCapped,
       noteLabel.topAnchor.constraint(equalTo: typeControl.bottomAnchor, constant: 8),
-      noteLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      noteLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+      noteLabel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      noteLabel.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      noteFill,
+      noteCapped,
     ])
     for (index, catalog) in Self.catalogs.enumerated() {
       var config = UIButton.Configuration.gray()

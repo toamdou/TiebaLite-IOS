@@ -39,7 +39,8 @@ final class TiebaSquareViewController: UIViewController {
     segmented.selectedSegmentIndex = 0
     segmented.accessibilityLabel = "广场分区"
     segmented.setContentCompressionResistancePriority(.required, for: .horizontal)
-    segmented.setContentHuggingPriority(.required, for: .horizontal)
+    // 宽度由下方宽度约束定（iPhone 铺满、iPad 封顶居中），不再用 required hugging 把宽度钉在 intrinsic。
+    segmented.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
     if #available(iOS 26.0, *) {
       // iOS 26 默认胶囊分段自绘背景，显式置空让系统走 Liquid Glass 版本。
@@ -50,15 +51,23 @@ final class TiebaSquareViewController: UIViewController {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    let safe = view.safeAreaLayoutGuide
     let topConstraint = segmented.topAnchor.constraint(
-      equalTo: view.safeAreaLayoutGuide.topAnchor,
+      equalTo: safe.topAnchor,
       constant: TiebaExploreSurface.pageTopInset
     )
     segmentedTopConstraint = topConstraint
+    // iPad 可读宽度：分段封顶 360pt 居中，横屏/刘海屏左右让位安全区。
+    let widthFill = segmented.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)
+    widthFill.priority = UILayoutPriority(999)
+    let widthCapped = segmented.widthAnchor.constraint(equalToConstant: 360)
+    widthCapped.priority = UILayoutPriority(998)
     NSLayoutConstraint.activate([
       topConstraint,
-      segmented.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      segmented.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+      segmented.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      segmented.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
+      widthFill,
+      widthCapped,
       container.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 10),
       container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),

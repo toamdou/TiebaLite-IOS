@@ -130,8 +130,19 @@ final class TiebaSquareForumListViewController: UIViewController {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyBottomInset()
+    applyChipBarInsets()
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     driver.updateWidth(width)
+  }
+
+  /// 分类 chip 条左右内缩对齐列表可读列（宽屏/横屏居中收窄，窄屏至少 16pt）。
+  private func applyChipBarInsets() {
+    let inset = TiebaLayout.columnInset(for: chipsScroll.bounds.width, minimum: 16)
+    if abs(chipsScroll.contentInset.left - inset) > 0.5
+      || abs(chipsScroll.contentInset.right - inset) > 0.5
+    {
+      chipsScroll.contentInset = UIEdgeInsets(top: 0, left: inset, bottom: 0, right: inset)
+    }
   }
 
   /// 底部内容内白 = 安全区（含底栏）+ 24，避免最后一张吧卡被底栏盖住。
@@ -159,8 +170,9 @@ final class TiebaSquareForumListViewController: UIViewController {
     chipsHeightConstraint = heightConstraint
     NSLayoutConstraint.activate([
       chipsScroll.topAnchor.constraint(equalTo: view.topAnchor),
-      chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      // 横屏/刘海屏左右贴安全区，避免 chip 滚到刘海/圆角下。
+      chipsScroll.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      chipsScroll.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       heightConstraint,
       chipsStack.topAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.topAnchor),
       chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.bottomAnchor),
