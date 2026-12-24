@@ -290,7 +290,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
   }
 
   @objc private func handleSegmentChange() {
-    TiebaSceneHaptics.fire("toggle")
+    TiebaSceneHaptics.fire("segment")
     fans = segmented.selectedSegmentIndex == 0
     list.scrollToTop(animated: false)
     users = []

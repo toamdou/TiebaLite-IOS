@@ -246,7 +246,7 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
 
   private func handlePick(_ id: String, _ value: String) {
     if id == "tab", let next = Tab(rawValue: value) {
-      TiebaSceneHaptics.fire("toggle")
+      TiebaSceneHaptics.fire("segment")
       activeTab = next
       input = ""
       isRegex = false

@@ -130,7 +130,7 @@ extension TiebaUserProfileViewController {
 
   func switchTab(_ value: String) {
     guard value != activeTab else { return }
-    TiebaSceneHaptics.fire("toggle")
+    TiebaSceneHaptics.fire("segment")
     activeTab = value
     isLoadingMore = false
     list.scrollToTop(animated: false)

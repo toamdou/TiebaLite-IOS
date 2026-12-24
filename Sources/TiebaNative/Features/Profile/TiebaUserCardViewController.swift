@@ -525,7 +525,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     let uid = effectiveUid
     guard !uid.isEmpty else { return }
     TiebaClipboard.setString(uid)
-    TiebaSceneHaptics.fire("toggle")
+    TiebaSceneHaptics.fire("action-success")
     showStatus("已复制贴吧号 \(uid)")
   }
 
@@ -561,7 +561,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         guard let self else { return }
         self.blocked = target
         self.updateBlockButton()
-        TiebaSceneHaptics.fire(target ? "toggle" : "press")
+        TiebaSceneHaptics.fire(target ? "action-success" : "toggle")
         self.showStatus(target ? "已拉黑" : "已取消拉黑")
       } catch {
         self?.showStatus("操作失败：\(TiebaErrorCopy.message(for: error))")

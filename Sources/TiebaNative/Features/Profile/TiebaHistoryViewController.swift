@@ -743,7 +743,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   @objc private func handleSegmentChange() {
-    TiebaSceneHaptics.fire("toggle")
+    TiebaSceneHaptics.fire("segment")
     activeTab = segmented.selectedSegmentIndex == 1 ? "forum" : "thread"
     list.scrollToTop(animated: false)
     entries = []
