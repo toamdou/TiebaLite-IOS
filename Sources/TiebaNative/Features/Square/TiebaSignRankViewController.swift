@@ -676,6 +676,7 @@ extension TiebaSignRankViewController: TiebaSquareReloadable, TiebaSquareThemeab
     stateView.isDark = TiebaChromeTheme.current.dark
     applyChipSelection()
     noteLabel.textColor = TiebaAccessibleColors.metadata
+    list.refreshVisibleRowsSurface()
     if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty, reveal: true) }
   }
 }

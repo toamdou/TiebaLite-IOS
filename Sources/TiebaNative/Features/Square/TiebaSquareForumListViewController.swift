@@ -678,6 +678,9 @@ extension TiebaSquareForumListViewController: TiebaSquareReloadable, TiebaSquare
   func squareThemeDidChange() {
     stateView.isDark = TiebaChromeTheme.current.dark
     applyChipSelection()
+    // 扁平档容器不透明底色按初始化时的页面底色烘焙：主题切换（含纯黑 AMOLED）
+    // 需重刷容器与在屏行表面。
+    list.refreshVisibleRowsSurface()
     // 已发布的行字色/底色在字典里是发布时刻的色板：重推一遍。
     if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty, reveal: true) }
   }
