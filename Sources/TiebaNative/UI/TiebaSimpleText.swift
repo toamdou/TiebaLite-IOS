@@ -46,6 +46,9 @@ nonisolated enum TiebaSimpleText {
   private static let fontCacheLock = NSLock()
   nonisolated(unsafe) private static var fontCache: [FontKey: UIFont] = [:]
   nonisolated(unsafe) private static var fontCacheGeneration: UInt64 = .max
+  /// 条目上限：滑杆实时示例等调用方会按连续字号调用 `scaledFont`，未落库前
+  /// 世代不变，不能只靠世代失效兜底；超过上限整表丢弃（纯派生对象，按需重建）。
+  private static let fontCacheMaxEntries = 512
 
   private struct FontKey: Hashable {
     let size: CGFloat
@@ -125,6 +128,9 @@ nonisolated enum TiebaSimpleText {
       if let cached = fontCache[key] { return cached }
       let font = UIFontMetrics(forTextStyle: style)
         .scaledFont(for: UIFont.systemFont(ofSize: scaledSize, weight: weight))
+      if fontCache.count >= fontCacheMaxEntries {
+        fontCache.removeAll(keepingCapacity: true)
+      }
       fontCache[key] = font
       return font
     }
