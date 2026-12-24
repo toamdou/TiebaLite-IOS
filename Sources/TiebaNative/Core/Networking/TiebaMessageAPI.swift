@@ -4,9 +4,6 @@
 import Foundation
 import UIKit
 import UserNotifications
-import os
-
-private let messageLog = Logger(subsystem: "com.tiebalite.app", category: "message")
 
 struct TiebaNotificationCounts {
   var reply = 0
@@ -123,30 +120,8 @@ enum TiebaMessageAPI {
   static func markSeen(counts: TiebaNotificationCounts) {
     let uid = TiebaBackgroundSnapshot.shared.uid
     guard !uid.isEmpty else { return }
-    // JSON 序列化与 KV 写一起挪后台（调用线程是主线程，不再在这里编码基线）。
-    let key = "tiebalite_last_notif_counts_\(uid)"
-    let reply = counts.reply
-    let at = counts.at
-    let agree = counts.agree
-    let total = counts.total
-    Task.detached(priority: .utility) {
-      let payload: [String: Any] = [
-        "reply": reply,
-        "at": at,
-        "agree": agree,
-        "total": total,
-      ]
-      guard let data = try? JSONSerialization.data(withJSONObject: payload),
-        let text = String(data: data, encoding: .utf8)
-      else { return }
-      do {
-        try TiebaKvStore.shared.set(key: key, value: text)
-      } catch {
-        messageLog.error("notification baseline write failed: \(error.localizedDescription, privacy: .public)")
-      }
-    }
-    // 后台轮询的基线也要同写（与前台共用同一份计数快照），否则后台
-    // 任务会用旧基线把刚看过的增量再提醒一次。
+    // 后台轮询与前台共用这一份 UserDefaults 计数基线：上次已读计数被覆盖后，
+    // 系统后台任务不会再为已看过的增量重复提醒，前台角标也据此重算。
     TiebaBackgroundSync.shared.setNotificationCounts(
       uid: uid,
       reply: counts.reply,

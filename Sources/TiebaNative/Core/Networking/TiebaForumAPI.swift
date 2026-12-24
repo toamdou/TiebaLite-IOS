@@ -25,7 +25,7 @@ enum TiebaForumAPIError: LocalizedError {
   }
 }
 
-struct TiebaForumDetail {
+struct TiebaForumDetail: Sendable {
   var forumId = ""
   var name = ""
   var avatar = ""
@@ -39,8 +39,8 @@ struct TiebaForumDetail {
   var recomReason = ""
 }
 
-struct TiebaForumRules {
-  struct Section {
+struct TiebaForumRules: Sendable {
+  struct Section: Sendable {
     var title = ""
     var segments: [TiebaRuleSegment] = []
   }
@@ -156,27 +156,29 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
-    let response = try Tieba_ForumRuleDetail_ForumRuleDetailResponse(serializedBytes: data)
-    try assertSuccess(response.hasError ? response.error : nil)
-    let info = response.hasData ? response.data : Tieba_ForumRuleDetail_ForumRuleDetailResponseData()
+    return try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumRules? in
+      let response = try Tieba_ForumRuleDetail_ForumRuleDetailResponse(serializedBytes: data)
+      try assertSuccess(response.hasError ? response.error : nil)
+      let info = response.hasData ? response.data : Tieba_ForumRuleDetail_ForumRuleDetailResponseData()
 
-    var rules = TiebaForumRules()
-    rules.title = info.title.tiebaWithoutReplacementCharacters
-    rules.publishTime = info.publishTime
-    rules.preface = info.preface.tiebaWithoutReplacementCharacters
-    if info.hasBazhu {
-      rules.authorName = (info.bazhu.nameShow.isEmpty ? info.bazhu.userName : info.bazhu.nameShow)
-        .tiebaWithoutReplacementCharacters
-      rules.authorPortrait = info.bazhu.portrait
-    }
-    rules.sections = info.rules.compactMap { rule in
-      let title = rule.title.tiebaWithoutReplacementCharacters
-      let segments = rule.content.map { segment(from: $0) }
-      guard !title.isEmpty || !segments.isEmpty else { return nil }
-      return TiebaForumRules.Section(title: title, segments: segments)
-    }
-    guard !rules.title.isEmpty || !rules.preface.isEmpty || !rules.sections.isEmpty else { return nil }
-    return rules
+      var rules = TiebaForumRules()
+      rules.title = info.title.tiebaWithoutReplacementCharacters
+      rules.publishTime = info.publishTime
+      rules.preface = info.preface.tiebaWithoutReplacementCharacters
+      if info.hasBazhu {
+        rules.authorName = (info.bazhu.nameShow.isEmpty ? info.bazhu.userName : info.bazhu.nameShow)
+          .tiebaWithoutReplacementCharacters
+        rules.authorPortrait = info.bazhu.portrait
+      }
+      rules.sections = info.rules.compactMap { rule in
+        let title = rule.title.tiebaWithoutReplacementCharacters
+        let segments = rule.content.map { segment(from: $0) }
+        guard !title.isEmpty || !segments.isEmpty else { return nil }
+        return TiebaForumRules.Section(title: title, segments: segments)
+      }
+      guard !rules.title.isEmpty || !rules.preface.isEmpty || !rules.sections.isEmpty else { return nil }
+      return rules
+    }.value
   }
 
   /// PbContent → 段（type: 1 链接 / 3·20 图片 / 10 换行，其余按文本）。
@@ -229,39 +231,41 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
-    let response = try Tieba_GetBawuInfo_GetBawuInfoResponse(serializedBytes: data)
-    try assertSuccess(response.hasError ? response.error : nil)
-    guard response.hasData, response.data.hasBawuTeamInfo else { return TiebaBawuTeam() }
+    return try await Task.detached(priority: .userInitiated) { () throws -> TiebaBawuTeam in
+      let response = try Tieba_GetBawuInfo_GetBawuInfoResponse(serializedBytes: data)
+      try assertSuccess(response.hasError ? response.error : nil)
+      guard response.hasData, response.data.hasBawuTeamInfo else { return TiebaBawuTeam() }
 
-    let team = response.data.bawuTeamInfo
-    var result = TiebaBawuTeam()
-    result.totalNum = Int(team.totalNum)
-    result.roles = team.bawuTeamList.compactMap { role in
-      let members = role.roleInfo.map { info -> TiebaBawuTeam.Member in
-        var member = TiebaBawuTeam.Member()
-        member.userId = String(info.userID)
-        member.userName = info.userName.tiebaWithoutReplacementCharacters
-        member.nameShow = info.nameShow.tiebaWithoutReplacementCharacters
-        member.portrait = info.portrait
-        member.userLevel = Int(info.userLevel)
-        member.levelName = info.levelName.tiebaWithoutReplacementCharacters
-        member.roleName = (info.roleName.isEmpty ? role.roleName : info.roleName)
-          .tiebaWithoutReplacementCharacters
-        return member
+      let team = response.data.bawuTeamInfo
+      var result = TiebaBawuTeam()
+      result.totalNum = Int(team.totalNum)
+      result.roles = team.bawuTeamList.compactMap { role in
+        let members = role.roleInfo.map { info -> TiebaBawuTeam.Member in
+          var member = TiebaBawuTeam.Member()
+          member.userId = String(info.userID)
+          member.userName = info.userName.tiebaWithoutReplacementCharacters
+          member.nameShow = info.nameShow.tiebaWithoutReplacementCharacters
+          member.portrait = info.portrait
+          member.userLevel = Int(info.userLevel)
+          member.levelName = info.levelName.tiebaWithoutReplacementCharacters
+          member.roleName = (info.roleName.isEmpty ? role.roleName : info.roleName)
+            .tiebaWithoutReplacementCharacters
+          return member
+        }
+        let roleName = role.roleName.tiebaWithoutReplacementCharacters
+        guard !roleName.isEmpty || !members.isEmpty else { return nil }
+        return TiebaBawuTeam.Role(name: roleName, members: members)
       }
-      let roleName = role.roleName.tiebaWithoutReplacementCharacters
-      guard !roleName.isEmpty || !members.isEmpty else { return nil }
-      return TiebaBawuTeam.Role(name: roleName, members: members)
-    }
-    return result
+      return result
+    }.value
   }
 
   // MARK: - 吧成员 / 等级排行
 
   /// 成员段数据：proto 会员信息为主；proto 为空/失败时由调用方落 web 兜底
   ///（getMemberUsers 的 HTML 解析产物没有 uid，点击不跳转）。
-  struct TiebaForumMembers {
-    struct Member {
+  struct TiebaForumMembers: Sendable {
+    struct Member: Sendable {
       var userId = ""
       var userName = ""
       var nameShow = ""
@@ -275,13 +279,13 @@ enum TiebaForumAPI {
       }
     }
 
-    struct Group {
+    struct Group: Sendable {
       var type = ""
       var num = 0
       var members: [Member] = []
     }
 
-    struct MyInfo {
+    struct MyInfo: Sendable {
       var isLike = false
       var userLevel = 0
       var levelName = ""
@@ -298,7 +302,7 @@ enum TiebaForumAPI {
     var myInfo: MyInfo?
   }
 
-  struct TiebaForumRankUser {
+  struct TiebaForumRankUser: Sendable {
     var userName = ""
     var level = 0
     var exp = 0
@@ -323,69 +327,73 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
-    let response = try Tieba_GetMemberInfo_GetMemberInfoResponse(serializedBytes: data)
-    try assertSuccess(response.hasError ? response.error : nil)
-    guard response.hasData else { return TiebaForumMembers() }
+    let decoded = try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumMembers in
+      let response = try Tieba_GetMemberInfo_GetMemberInfoResponse(serializedBytes: data)
+      try assertSuccess(response.hasError ? response.error : nil)
+      guard response.hasData else { return TiebaForumMembers() }
 
-    let info = response.data
-    var result = TiebaForumMembers()
-    var groups: [TiebaForumMembers.Group] = info.memberGroupInfo.compactMap { raw in
-      let members = raw.memberGroupList.map { pub -> TiebaForumMembers.Member in
-        var member = TiebaForumMembers.Member()
-        member.userId = String(pub.userID)
-        member.userName = pub.userName.tiebaWithoutReplacementCharacters
-        member.nameShow = pub.nameShow.tiebaWithoutReplacementCharacters
-        member.portrait = pub.portrait
-        member.userLevel = Int(pub.userLevel)
-        member.levelName = pub.levelName.tiebaWithoutReplacementCharacters
-        return member
-      }
-      guard !members.isEmpty || raw.memberGroupNum > 0 else { return nil }
-      return TiebaForumMembers.Group(
-        type: raw.memberGroupType,
-        num: Int(raw.memberGroupNum),
-        members: members
-      )
-    }
-    // 本吧大神在 memberGroupInfo 里可能只下发预览条目（num 是总数、list 只有 2 条），
-    // 完整名单在 memberGodInfo.forumGodList；合并后避免「24人」分组只画 2 个头像。
-    if info.hasMemberGodInfo, info.memberGodInfo.forumGodList.count > 0 {
-      let god = info.memberGodInfo
-      let godMembers = god.forumGodList.map { user -> TiebaForumMembers.Member in
-        var member = TiebaForumMembers.Member()
-        member.userId = String(user.id)
-        member.userName = user.name.tiebaWithoutReplacementCharacters
-        member.nameShow = user.nameShow.tiebaWithoutReplacementCharacters
-        member.portrait = user.portrait
-        member.userLevel = Int(user.levelID)
-        member.levelName = user.levelName.tiebaWithoutReplacementCharacters
-        return member
-      }
-      let godNum = max(Int(god.forumGodNum), godMembers.count)
-      if let index = groups.firstIndex(where: { $0.type == "god" }) {
-        if godMembers.count >= groups[index].members.count {
-          groups[index].members = godMembers
+      let info = response.data
+      var result = TiebaForumMembers()
+      var groups: [TiebaForumMembers.Group] = info.memberGroupInfo.compactMap { raw in
+        let members = raw.memberGroupList.map { pub -> TiebaForumMembers.Member in
+          var member = TiebaForumMembers.Member()
+          member.userId = String(pub.userID)
+          member.userName = pub.userName.tiebaWithoutReplacementCharacters
+          member.nameShow = pub.nameShow.tiebaWithoutReplacementCharacters
+          member.portrait = pub.portrait
+          member.userLevel = Int(pub.userLevel)
+          member.levelName = pub.levelName.tiebaWithoutReplacementCharacters
+          return member
         }
-        groups[index].num = max(groups[index].num, godNum, groups[index].members.count)
-      } else if !godMembers.isEmpty {
-        groups.append(
-          TiebaForumMembers.Group(type: "god", num: godNum, members: godMembers)
+        guard !members.isEmpty || raw.memberGroupNum > 0 else { return nil }
+        return TiebaForumMembers.Group(
+          type: raw.memberGroupType,
+          num: Int(raw.memberGroupNum),
+          members: members
         )
       }
-    }
-    if !groups.isEmpty, let team = await bawuTask.value {
-      mergeBawuTeam(team, into: &groups)
-    }
-    result.groups = groups
-    if info.hasForumMemberInfo {
-      let raw = info.forumMemberInfo
-      result.myInfo = TiebaForumMembers.MyInfo(
-        isLike: raw.isLike == 1,
-        userLevel: Int(raw.userLevel),
-        levelName: raw.levelName.tiebaWithoutReplacementCharacters,
-        curScore: Int(raw.curScore),
-        levelupScore: Int(raw.levelupScore)
-      )
+      // 本吧大神在 memberGroupInfo 里可能只下发预览条目（num 是总数、list 只有 2 条），
+      // 完整名单在 memberGodInfo.forumGodList；合并后避免「24人」分组只画 2 个头像。
+      if info.hasMemberGodInfo, info.memberGodInfo.forumGodList.count > 0 {
+        let god = info.memberGodInfo
+        let godMembers = god.forumGodList.map { user -> TiebaForumMembers.Member in
+          var member = TiebaForumMembers.Member()
+          member.userId = String(user.id)
+          member.userName = user.name.tiebaWithoutReplacementCharacters
+          member.nameShow = user.nameShow.tiebaWithoutReplacementCharacters
+          member.portrait = user.portrait
+          member.userLevel = Int(user.levelID)
+          member.levelName = user.levelName.tiebaWithoutReplacementCharacters
+          return member
+        }
+        let godNum = max(Int(god.forumGodNum), godMembers.count)
+        if let index = groups.firstIndex(where: { $0.type == "god" }) {
+          if godMembers.count >= groups[index].members.count {
+            groups[index].members = godMembers
+          }
+          groups[index].num = max(groups[index].num, godNum, groups[index].members.count)
+        } else if !godMembers.isEmpty {
+          groups.append(
+            TiebaForumMembers.Group(type: "god", num: godNum, members: godMembers)
+          )
+        }
+      }
+      result.groups = groups
+      if info.hasForumMemberInfo {
+        let raw = info.forumMemberInfo
+        result.myInfo = TiebaForumMembers.MyInfo(
+          isLike: raw.isLike == 1,
+          userLevel: Int(raw.userLevel),
+          levelName: raw.levelName.tiebaWithoutReplacementCharacters,
+          curScore: Int(raw.curScore),
+          levelupScore: Int(raw.levelupScore)
+        )
+      }
+      return result
+    }.value
+    var result = decoded
+    if !result.groups.isEmpty, let team = await bawuTask.value {
+      mergeBawuTeam(team, into: &result.groups)
     }
     return result
   }
@@ -486,7 +494,9 @@ enum TiebaForumAPI {
       path: "/bawu2/platform/listMemberInfo",
       query: ["word": forumName, "pn": "1", "ie": "utf-8"]
     )
-    return parseMemberUsersHtml(html)
+    return await Task.detached(priority: .userInitiated) {
+      parseMemberUsersHtml(html)
+    }.value
   }
 
   /// 等级排行（/f/like/furank，HTML 解析；空页 = 到底）。
@@ -495,7 +505,9 @@ enum TiebaForumAPI {
       path: "/f/like/furank",
       query: ["kw": forumName, "pn": String(pn), "ie": "utf-8"]
     )
-    return parseRankUsersHtml(html)
+    return await Task.detached(priority: .userInitiated) {
+      parseRankUsersHtml(html)
+    }.value
   }
 
   private static func parseMemberUsersHtml(_ html: String) -> [TiebaForumMembers.Member] {
@@ -850,6 +862,11 @@ enum TiebaForumAPI {
     }
     let generated = "wappc_\(Int(Date().timeIntervalSince1970 * 1000))_\(String(UInt32.random(in: 0...UInt32.max), radix: 16))"
     cachedCuid = generated
+    // 新生成的 cuid 异步落盘：首个请求可能就在主线程，不能同步写 SQLite；
+    // 不落盘则每次冷启动换一个设备指纹。
+    Task.detached(priority: .utility) {
+      try? TiebaKvStore.shared.set(key: "@tiebalite:cuid", value: generated)
+    }
     return generated
   }
 

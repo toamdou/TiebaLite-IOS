@@ -265,8 +265,12 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     }
   }
 
+  /// 拉起头像补齐；低电量模式/后台一律跳过，避免为一屏空头像触发搜索风暴。
   private static func isApplicationActive() async -> Bool {
-    await MainActor.run { UIApplication.shared.applicationState == .active }
+    await MainActor.run {
+      UIApplication.shared.applicationState == .active
+        && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
   }
 
   /// 前台且不在滚动/惯性中才允许发起补齐；滚动时短暂等待结束（最多约 3s）。

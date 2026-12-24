@@ -17,6 +17,7 @@
 // 并发：UI 事件驱动，调度状态固定在主 actor；真正发请求的 Task 内部 await 网络。
 
 import Foundation
+import UIKit
 
 @MainActor
 enum TiebaThreadWarmup {
@@ -25,6 +26,7 @@ enum TiebaThreadWarmup {
   private static var pending: [String] = []
   private static var pendingAccount = ""
   private static var debounce: Task<Void, Never>?
+  private static var backgroundObserver: NSObjectProtocol?
 
   private static let debounceNanoseconds: UInt64 = 320_000_000
   private static let maxPerRound = 2
@@ -47,6 +49,7 @@ enum TiebaThreadWarmup {
       return !warmed.contains(key) && !inFlight.contains(key)
     }
     guard !wanted.isEmpty else { return }
+    installBackgroundObserverIfNeeded()
     pending = Array(wanted.prefix(maxPerRound))
     pendingAccount = account
     debounce?.cancel()
@@ -95,9 +98,31 @@ enum TiebaThreadWarmup {
     }
   }
 
-  /// 只在网络良好且非按流量计费/低数据模式时预热：弱网/蜂窝/热点下预热会和
-  /// 用户正在看的页面抢带宽，直接跳过（不记 warmed，网络变好后可重试）。
+  /// 进后台立即撤掉尚未发出的预热与在途子任务：预热是纯投机请求，后台跑只会耗电。
+  private static func installBackgroundObserverIfNeeded() {
+    guard backgroundObserver == nil else { return }
+    backgroundObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      Task { @MainActor in
+        TiebaThreadWarmup.cancelScheduledWork()
+      }
+    }
+  }
+
+  private static func cancelScheduledWork() {
+    debounce?.cancel()
+    debounce = nil
+    pending = []
+    pendingAccount = ""
+  }
+
+  /// 只在应用前台、网络良好且非按流量计费/低数据模式时预热：后台/弱网/蜂窝/热点下
+  /// 预热会和用户正在看的页面抢带宽或白耗电，直接跳过（不记 warmed，网络变好后可重试）。
   private static func shouldWarmupOnCurrentNetwork() -> Bool {
+    guard UIApplication.shared.applicationState == .active else { return false }
     let snapshot = TiebaNetworkMonitor.shared.snapshot()
     return snapshot.isConnected && !snapshot.isExpensive && !snapshot.isConstrained
   }
