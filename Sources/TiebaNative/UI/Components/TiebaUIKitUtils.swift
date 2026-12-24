@@ -32,6 +32,7 @@ public extension CGSize {
 ///
 /// 重设 frame 的代价不只是赋值本身：它会触发 `setNeedsLayout`，在 `layoutSubviews`
 /// 里做这件事就是**布局循环**（本次扫描在 3 个 cell 与 1 个列表宿主上发现同一写法）。
+@MainActor
 func tiebaViewIsAlreadyAtFrame(_ view: UIView, _ frame: CGRect) -> Bool {
     guard CATransform3DIsIdentity(view.layer.transform) else {
         return view.frame.equalTo(frame)
