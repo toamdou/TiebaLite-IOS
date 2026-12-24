@@ -11,7 +11,6 @@ extension TiebaPostRowPlan {
     let isAX = state.isAX
     let isReply = state.isReply
     let isContext = state.isContext
-    let isCardAppearance = state.isCardAppearance
     let cardW = state.cardW
     let heroInset = state.heroInset
     let heroPadding = state.heroPadding
@@ -116,7 +115,7 @@ extension TiebaPostRowPlan {
       bottom += 4
     }
     rowHeight = if isReply {
-      cardFrame.maxY + (isCardAppearance ? TiebaPostRowLayout.cardMarginV : 0)
+      cardFrame.maxY
     } else if isContext {
       cardFrame.maxY
     } else {

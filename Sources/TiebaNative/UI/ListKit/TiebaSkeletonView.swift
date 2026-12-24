@@ -485,7 +485,7 @@ final class TiebaSkeletonCellView: UIView {
   // MARK: post（PostCard 同形）
 
   private func buildPost() {
-    // 帖子页的楼层行在 TiebaPostRowPlan 里是**固定扁平**（`isCardAppearance = false`）：
+    // 帖子页的楼层行在 TiebaPostRowPlan 里是**固定扁平**：
     // 通栏、无卡面、无描边、无圆角，内容左内白 16、上 14、下 20，且回复行**没有**
     // 底部操作条（点赞/更多在作者行内）。
     //

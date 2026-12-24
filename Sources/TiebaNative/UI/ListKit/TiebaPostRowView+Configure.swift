@@ -36,8 +36,6 @@ extension TiebaPostRowView {
     if appliedModel === model { return }
     let previousIsAgree = observedIsAgree
     let previousLikeText = observedLikeText
-    let previousIsDisagree = observedIsDisagree
-    let previousDisagreeText = observedDisagreeText
     appliedModel = model
     let oldRole = self.model?.plan.role
     let rowChanged = self.model?.pageKey != model.pageKey || self.model?.index != model.index

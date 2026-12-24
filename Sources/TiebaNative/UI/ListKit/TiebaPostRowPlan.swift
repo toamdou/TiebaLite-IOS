@@ -111,7 +111,7 @@ struct TiebaPostRowPlan {
   var contextExpandFrame: CGRect?
   /// 父楼正文是否被行数上限截断（视图据此决定是否提供展开入口）。
   var contextTextTruncated = false
-  /// 楼层发丝线（reply 行底 1px；扁平档通栏 0…行宽，卡片档内缩到卡面）；hero/context 为 nil。
+  /// 楼层发丝线（reply 行底 1px；扁平档**通栏** 0…行宽）；hero/context 为 nil。
   var hairlineFrame: CGRect?
   var toolbarFrame: CGRect?
   var toolbarTextFrame: CGRect?
@@ -161,40 +161,37 @@ struct TiebaPostRowPlan {
   mutating func layoutCardFrame(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let role = state.role
     let isReply = state.isReply
-    let isCardAppearance = state.isCardAppearance
     let contentX = state.contentX
     let cardW = state.cardW
     let cardTop = state.cardTop
     let heroInset = state.heroInset
-    let replyInset = state.replyInset
     let y = state.y
     let cardBottomPadding: CGFloat
     switch role {
     case .hero: cardBottomPadding = 18
     case .context: cardBottomPadding = TiebaPostRowLayout.replyBottomPadding
     case .reply:
-      cardBottomPadding = isCardAppearance
-        ? TiebaPostRowLayout.cardPadding
-        : (inputs.compactReply ? TiebaPostRowLayout.subReplyBottomPadding : TiebaPostRowLayout.replyBottomPadding)
+      cardBottomPadding = inputs.compactReply
+        ? TiebaPostRowLayout.subReplyBottomPadding
+        : TiebaPostRowLayout.replyBottomPadding
     }
     let cardBottom = y + cardBottomPadding
     cardFrame = CGRect(
-      x: role == .hero ? heroInset : (isReply && isCardAppearance ? TiebaPostRowLayout.cardMarginH : 0),
+      x: role == .hero ? heroInset : 0,
       y: cardTop,
       width: cardW,
       height: max(cardBottom - cardTop, 0)
     )
 
-    // 楼层发丝线（ROUND2 U2）：扁平档**通栏**（0 … 行宽），卡片档内缩到卡面左右
-    //（x = cardFrame.minX = cardMarginH，宽 = 卡宽）。旧版从 contentX 起画，右侧又留 16pt，
+    // 楼层发丝线（ROUND2 U2）：扁平档**通栏**（0 … 行宽）。旧版从 contentX 起画，右侧又留 16pt，
     // 楼层边界像一条正文下划线；通栏后才是「楼层之间」的分隔。父楼（context）用色阶带
     // 分层、不画；hero 也不画。
     if isReply {
       let line = inputs.hairline
       // 楼中楼页的子回复（compactReply）保持「缩进发丝线」：从 56pt 内容列起、
       // 右侧留 16pt，读完像同一段对话的续行边界；帖子页楼层则按 ROUND2 U2
-      // 走通栏（扁平档）/ 卡面内缩（卡片档），是真正的「楼层之间」。
-      let inset = !isCardAppearance && inputs.compactReply
+      // 走通栏，是真正的「楼层之间」。
+      let inset = inputs.compactReply
       hairlineFrame = CGRect(
         x: inset ? contentX : cardFrame.minX,
         y: max(cardFrame.maxY - line, cardFrame.minY),

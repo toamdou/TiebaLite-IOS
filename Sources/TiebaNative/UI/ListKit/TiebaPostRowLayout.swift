@@ -29,7 +29,7 @@ enum TiebaPostRowLayout {
   static let subReplyTopPadding: CGFloat = subReplySpacing / 2
   static let subReplyBottomPadding: CGFloat = subReplySpacing / 2
   static let avatarGap: CGFloat = 10
-  /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的 `isCardAppearance = false`）。
+  /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的固定扁平排版）。
   /// 楼层行没有卡面，这三项就是它**唯一**的边距来源：骨架屏、已知主贴占位卡
   /// 都必须读这里，否则首包落地会横移/换形状。
   static let replyInset: CGFloat = 16

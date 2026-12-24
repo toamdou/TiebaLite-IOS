@@ -14,7 +14,6 @@ extension TiebaPostRowPlan {
     var isReply: Bool
     var isContext: Bool
     var isAX: Bool
-    var isCardAppearance: Bool
     var avatarSide: CGFloat
     var avatarX: CGFloat
     var replyInset: CGFloat
@@ -56,12 +55,10 @@ extension TiebaPostRowPlan {
         ? TiebaPostRowLayout.subReplyAvatarSide
         : TiebaPostRowLayout.avatarSide
     }
-    // 卡片档下回复也是一张独立白卡；扁平档保留通栏行 + 更大底部留白。
     // 帖子页内部固定扁平：动态页可以用卡片，但楼层/楼中楼不再卡片化。
-    let isCardAppearance = false
     // 扁平档的边距常量下沉到 TiebaPostRowLayout：骨架屏与已知主贴占位卡要读同一份，
     // 各写各的就会在首包落地时横移（用户实证"卡片突然变扁平"）。
-    let replyInset: CGFloat = isCardAppearance ? TiebaPostRowLayout.cardMarginH : TiebaPostRowLayout.replyInset
+    let replyInset: CGFloat = TiebaPostRowLayout.replyInset
     // 帖子页内部固定扁平：主贴不再做悬浮卡面，正文和媒体统一从 16pt 页边距起排。
     let heroInset: CGFloat = 0
     let heroPadding: CGFloat = 16
@@ -81,22 +78,15 @@ extension TiebaPostRowPlan {
       contentW = max(width - replyInset - contentX, 0)
     case .reply:
       // 回复：头像列固定在左，作者/正文/媒体共用 body 列。
-      if isCardAppearance {
-        let pad = TiebaPostRowLayout.cardPadding
-        cardW = max(width - TiebaPostRowLayout.cardMarginH * 2, 0)
-        contentX = TiebaPostRowLayout.cardMarginH + pad + avatarSide + TiebaPostRowLayout.avatarGap
-        contentW = max(cardW - pad * 2 - avatarSide - TiebaPostRowLayout.avatarGap, 0)
-      } else {
-        cardW = width
-        // 子回复紧凑档：16 + 30 + 10 = 56pt 内容列（父楼/帖子页回复是 16 + 36 + 12 = 64pt）。
-        contentX = replyInset + avatarSide + (
-          inputs.compactReply ? TiebaPostRowLayout.avatarGap : 12
-        )
-        contentW = max(width - replyInset - contentX, 0)
-      }
+      cardW = width
+      // 子回复紧凑档：16 + 30 + 10 = 56pt 内容列（父楼/帖子页回复是 16 + 36 + 12 = 64pt）。
+      contentX = replyInset + avatarSide + (
+        inputs.compactReply ? TiebaPostRowLayout.avatarGap : 12
+      )
+      contentW = max(width - replyInset - contentX, 0)
     }
     let avatarX: CGFloat = if isReply || isContext {
-      isCardAppearance ? TiebaPostRowLayout.cardMarginH + TiebaPostRowLayout.cardPadding : replyInset
+      replyInset
     } else {
       contentX
     }
@@ -126,20 +116,19 @@ extension TiebaPostRowPlan {
       cardTop = 0
       topPadding = TiebaPostRowLayout.replyTopPadding
     case .reply:
-      cardTop = isCardAppearance ? TiebaPostRowLayout.cardMarginV : 0
+      cardTop = 0
       // 楼中楼页子回复收紧到 4pt（上下各 4 = 行间净距 8pt，见 subReplySpacing）：
       // 与父楼的 12pt 上留白形成层级，子回复更像同一段对话的续行。
-      topPadding = isCardAppearance
-        ? TiebaPostRowLayout.cardPadding
-        : (inputs.compactReply ? TiebaPostRowLayout.subReplyTopPadding : TiebaPostRowLayout.replyTopPadding)
+      topPadding = inputs.compactReply
+        ? TiebaPostRowLayout.subReplyTopPadding
+        : TiebaPostRowLayout.replyTopPadding
     }
-    var y = cardTop + topPadding
+    let y = cardTop + topPadding
     return LayoutContext(
       role: role,
       isReply: isReply,
       isContext: isContext,
       isAX: isAX,
-      isCardAppearance: isCardAppearance,
       avatarSide: avatarSide,
       avatarX: avatarX,
       replyInset: replyInset,
