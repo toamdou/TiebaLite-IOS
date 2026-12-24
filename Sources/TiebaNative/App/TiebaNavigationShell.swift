@@ -412,19 +412,20 @@ private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimat
   }
 
   func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-    0.22
+    TiebaMotionSpec.fluidSpring.settlingDuration
   }
 
   func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
     guard
       let fromView = transitionContext.view(forKey: .from),
-      let toView = transitionContext.view(forKey: .to)
+      let toView = transitionContext.view(forKey: .to),
+      let toViewController = transitionContext.viewController(forKey: .to)
     else {
       transitionContext.completeTransition(false)
       return
     }
     let container = transitionContext.containerView
-    let finalFrame = transitionContext.finalFrame(for: transitionContext.viewController(forKey: .to)!)
+    let finalFrame = transitionContext.finalFrame(for: toViewController)
     toView.frame = finalFrame.isEmpty ? container.bounds : finalFrame
     let travel: CGFloat = 10
     toView.alpha = 0
@@ -433,7 +434,7 @@ private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimat
 
     let animator = UIViewPropertyAnimator(
       duration: transitionDuration(using: transitionContext),
-      timingParameters: TiebaMotionSpec.snappySpring.timingParameters
+      timingParameters: TiebaMotionSpec.fluidSpring.timingParameters
     )
     animator.addAnimations {
       toView.alpha = 1
