@@ -567,7 +567,7 @@ extension TiebaSearchViewController {
     let hasUserFilter = !filter.users.isEmpty
     return hits.compactMap { raw in
       var hit = raw
-      if hit.item.title.contains("<") {
+      if hit.item.title.contains("<") || hit.item.title.contains("&") {
         hit.item.title = TiebaSearchAPI.htmlToText(hit.item.title)
       }
       let item = hit.item
@@ -711,12 +711,8 @@ extension TiebaSearchViewController {
   }
 
   private static func httpsImageURL(_ value: String) -> String {
-    if value.hasPrefix("http://") {
-      return "https://" + value.dropFirst("http://".count)
-    }
-    if value.hasPrefix("//") {
-      return "https://" + value.dropFirst(2)
-    }
-    return value
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    return TiebaViewModelMapper.toHttpsImgUrl(trimmed)
   }
 }
