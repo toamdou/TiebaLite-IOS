@@ -239,8 +239,11 @@ extension TiebaForumViewController {
         sortType = 1
       }
     }
-    updateHeader()
-    refreshMoreMenu()
+    // 翻页页不携带 card/classifies：页头规格与更多菜单未变，跳过整趟页头刷新/量高/
+    // 重建 UIMenu（否则每次触底翻页都会 setNeedsLayout + 重测页头）。
+    if page == 1 || result.card != nil || !result.classifies.isEmpty {
+      updateHeader()
+    }
     if tab == currentTab {
       if makeTypedInputs().isEmpty {
         publish(fresh: page == 1)
@@ -400,7 +403,6 @@ extension TiebaForumViewController {
     boardRevision[tab] = (boardRevision[tab] ?? 0) + 1
     rowInputsVersion += 1
     updateHeader()
-    refreshMoreMenu()
     guard tab == currentTab else {
       applyBoardState(for: tab)
       return

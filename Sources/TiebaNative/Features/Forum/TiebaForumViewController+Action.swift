@@ -371,13 +371,16 @@ extension TiebaForumViewController {
   }
 
   func applyLike(id: String, liked: Bool) {
+    var changed = false
     for tab in buckets.indices {
       for index in buckets[tab].indices where buckets[tab][index].id == id {
         buckets[tab][index].hasAgree = liked
-        rowInputsVersion += 1
         buckets[tab][index].zanNum = max(0, buckets[tab][index].zanNum + (liked ? 1 : -1))
+        changed = true
       }
     }
+    guard changed else { return }
+    rowInputsVersion += 1
     publish(fresh: false)
   }
 
@@ -454,7 +457,6 @@ extension TiebaForumViewController {
         }
         guard let self else { return }
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
-        self.refreshMoreMenu()
       } catch {
         guard !Task.isCancelled, let self else { return }
         // 回滚乐观翻转：按钮/菜单一起回到原态，再报错。
@@ -689,35 +691,17 @@ extension TiebaForumViewController {
     let forumId = card?.forumId ?? routeForumId
     let avatar = card?.avatar ?? ""
     let name = forumName
-    let values: [[String: Any]] = [
-      ["v": "forum"], ["v": ""], ["v": forumId], ["v": name],
-      ["v": avatar], ["v": "\(name)吧"], ["v": ""], ["v": ""],
-      ["v": Int(Date().timeIntervalSince1970 * 1000)],
-    ]
+    let timestamp = Date().timeIntervalSince1970 * 1000
     Task.detached(priority: .utility) {
-      let database = TiebaSQLite.mainDatabase
-      _ = try? TiebaSQLite.shared.run(
-        database: database,
-        sql: "DELETE FROM visit_history WHERE type = ? AND forum_name = ?",
-        params: [["v": "forum"], ["v": name]]
-      )
-      _ = try? TiebaSQLite.shared.run(
-        database: database,
-        sql: """
-          INSERT INTO visit_history (
-            type, thread_id, forum_id, forum_name, avatar, title, author_name, author_portrait, timestamp
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-          """,
-        params: values
-      )
-      _ = try? TiebaSQLite.shared.run(
-        database: database,
-        sql: """
-          DELETE FROM visit_history WHERE id NOT IN (
-            SELECT id FROM visit_history ORDER BY timestamp DESC, id DESC LIMIT ?
-          )
-          """,
-        params: [["v": 200]]
+      // 与帖子页同一份单事务写入：去重删除 → 插入 → 按类截断一次完成，
+      // 不再在协作线程上连做三次独立写事务。
+      _ = try? await TiebaVisitHistoryStore.recordVisit(
+        type: "forum",
+        forumId: forumId,
+        forumName: name,
+        avatar: avatar,
+        title: "\(name)吧",
+        timestamp: timestamp
       )
     }
   }

@@ -372,8 +372,7 @@ extension TiebaForumViewController {
   /// 子列表贡献；两者交接处连续，供方向门与「是否在顶部」共用。
   func combinedScrollOffsetY() -> CGFloat {
     guard pagingBuilt else { return 0 }
-    let main = pagingView.mainTableView
-    let mainRel = max(0, main.contentOffset.y + main.adjustedContentInset.top)
+    let mainRel = max(0, pagingView.mainTableView.contentOffset.y + pagingView.mainTableView.adjustedContentInset.top)
     var childRel: CGFloat = 0
     if boards.indices.contains(currentTab), let child = boardLists[currentTab]?.scrollView() {
       childRel = max(0, child.contentOffset.y + child.adjustedContentInset.top)
