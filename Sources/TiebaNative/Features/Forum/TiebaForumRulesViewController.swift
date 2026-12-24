@@ -803,10 +803,17 @@ private final class TiebaRuleImageCell: UITableViewCell {
       let ratio = ruleImageView.heightAnchor.constraint(
         equalTo: ruleImageView.widthAnchor, multiplier: height / width
       )
-      // 上限优先：自然高超过上限时本约束让位，否则与 init 里的硬上限冲突。
-      ratio.priority = .defaultHigh
+      ratio.priority = UILayoutPriority(999)
       ratio.isActive = true
       aspectConstraint = ratio
+      // 长图上限：自然高超过 singleImageMaxHeight 时让 ratio (999) 让位，
+      // 由等高上限 (998) 钉在最大高度（否则 750 ratio 直接被丢弃后高度无解）。
+      let cap = ruleImageView.heightAnchor.constraint(
+        equalToConstant: TiebaPostRowLayout.singleImageMaxHeight
+      )
+      cap.priority = UILayoutPriority(998)
+      cap.isActive = true
+      fallbackHeight = cap
     } else {
       let fixed = ruleImageView.heightAnchor.constraint(equalToConstant: 180)
       fixed.isActive = true

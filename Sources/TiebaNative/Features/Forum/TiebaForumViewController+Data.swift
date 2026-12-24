@@ -621,7 +621,7 @@ extension TiebaForumViewController {
     if let card {
       var cardSpec: [String: Any] = [
         "name": card.name.isEmpty ? forumName : card.name,
-        "avatar": card.avatar,
+        "avatar": TiebaSimpleRowParser.avatarURL(card.avatar)?.absoluteString ?? card.avatar,
         "memberCount": card.memberCount,
         "threadCount": card.threadCount,
         "isLike": card.isLike,

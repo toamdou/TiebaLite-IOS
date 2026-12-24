@@ -182,6 +182,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
       "hideMedia", "showIpLocation", "imageGridLayout",
+      "imageLoadType", "dataSaverMode", "blockVideo", "videoAutoplay", "imageDarkenWhenNight",
       "showBothUsername", "timestampStyle",
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
     ]) { [weak self] in
