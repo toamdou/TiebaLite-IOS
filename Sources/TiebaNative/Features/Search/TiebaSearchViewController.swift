@@ -66,12 +66,15 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 深链带进来的初始关键词（只消费一次，见 viewDidAppear）。
   private var initialKeyword: String
   var inlineLoadingIndicator = UIActivityIndicatorView(style: .medium)
+  /// 顶部轻量加载条是否正在展示（展示时给列表多留一条 28pt 呼吸带，避免转圈压住首行）。
+  var inlineLoadingVisible = false
   /// iOS 26+ 系统搜索栏的「贴/吧/人」分段条悬浮在安全区之外（容器高 0），
   /// 会盖住内容区首行。这里量出它的实际底部超出安全区的高度，给列表/历史加
   /// 顶部内白（内容可继续从玻璃下方滚过，但静止时首行完整露出）。
   private var scopeBarOverlap: CGFloat = 0
   private var inlineTopConstraint: NSLayoutConstraint?
   private var stateTopConstraint: NSLayoutConstraint?
+  private var contentSizeRegistration: UITraitChangeRegistration?
   /// 当前搜索请求：新搜索/切 tab/改排序/离屏/deinit 时取消，旧关键词网络工作立即停止。
   var searchTask: Task<Void, Never>?
   /// 下一页预取任务：同上取消。
@@ -115,6 +118,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    list.palette = TiebaChromePalette.listPalette()
     setupSearchBar()
     setupSortButton()
     historyView.onSelect = { [weak self] text in self?.commit(text) }
@@ -163,16 +168,31 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     inlineLoadingIndicator.isUserInteractionEnabled = false
     inlineLoadingIndicator.color = TiebaChromeTheme.current.tint
     inlineLoadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+    inlineLoadingIndicator.isHidden = true
     view.addSubview(inlineLoadingIndicator)
     let inlineTop = inlineLoadingIndicator.topAnchor.constraint(
-      equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
+      equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 4)
     inlineTopConstraint = inlineTop
     NSLayoutConstraint.activate([
       inlineLoadingIndicator.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       inlineTop,
     ])
+    // Dynamic Type：分段栏几何/结果行高都要按新字号档重算。
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaSearchViewController, _: UITraitCollection) in
+      controller.handleContentSizeChange()
+    }
     refreshHistory()
     updateChrome()
+  }
+
+  private func handleContentSizeChange() {
+    guard isViewLoaded else { return }
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    scheduleScopeBarOverlapUpdate()
+    guard hasSearched, currentState == nil, !list.isHidden else { return }
+    publish(fresh: true)
   }
 
   isolated deinit {
@@ -251,33 +271,48 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     guard let window = view.window else { return 0 }
     let safeTop = view.safeAreaInsets.top
     let contentBottom = view.bounds.maxY
-    var maxOverlap: CGFloat = 0
+    let navBar = navigationController?.navigationBar
+    var preferredOverlap: CGFloat = 0
+    var fallbackOverlap: CGFloat = 0
     func walk(_ candidate: UIView) {
+      // 隐藏分支整棵跳过：底层 tab / 已弹出页的同款分段不能算进来。
+      guard !candidate.isHidden, candidate.alpha > 0.01 else { return }
       if let segmented = candidate as? UISegmentedControl,
-        !segmented.isHidden, segmented.alpha > 0.01, segmented.window != nil,
-        !segmented.isDescendant(of: view)
+        segmented.window != nil, !segmented.isDescendant(of: view)
       {
         let frame = segmented.convert(segmented.bounds, to: view)
         if frame.width > 1, frame.height > 1, frame.minY >= safeTop - 1,
-          frame.minY < contentBottom
+          frame.minY < contentBottom, frame.maxX > view.bounds.minX,
+          frame.minX < view.bounds.maxX
         {
-          maxOverlap = max(maxOverlap, frame.maxY - safeTop)
+          let overlap = frame.maxY - safeTop
+          let ownedBySearch = segmented.isDescendant(of: searchBar)
+            || (navBar.map { segmented.isDescendant(of: $0) } ?? false)
+          if ownedBySearch {
+            preferredOverlap = max(preferredOverlap, overlap)
+          } else {
+            fallbackOverlap = max(fallbackOverlap, overlap)
+          }
         }
       }
       for sub in candidate.subviews { walk(sub) }
     }
     walk(window)
-    return min(max(maxOverlap, 0), 120)
+    return min(max(preferredOverlap > 0 ? preferredOverlap : fallbackOverlap, 0), 120)
+  }
+
+  func syncListTopInset() {
+    let base = scopeBarOverlap > 0 ? scopeBarOverlap + 8 : 0
+    list.contentInsetTop = base + (inlineLoadingVisible ? 28 : 0)
   }
 
   private func updateScopeBarOverlapIfNeeded() {
     let overlap = measuredScopeBarOverlap()
     guard abs(overlap - scopeBarOverlap) > 0.5 else { return }
     scopeBarOverlap = overlap
-    let extra = overlap > 0 ? overlap + 8 : 0
-    list.contentInsetTop = extra
+    syncListTopInset()
     historyView.contentInsetTop = overlap > 0 ? overlap + 4 : 0
-    inlineTopConstraint?.constant = extra > 0 ? extra : 8
+    inlineTopConstraint?.constant = overlap > 0 ? overlap + 2 : 4
     stateTopConstraint?.constant = overlap
   }
 

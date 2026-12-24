@@ -331,9 +331,13 @@ extension TiebaSearchViewController {
     isLoading = true
     if reset {
       if hadResults {
-        // 刷新/改排序且屏上已有结果：保留旧内容，只亮顶部轻量加载指示。
-        hideInlineLoading()
-        showInlineLoading()
+        // 刷新/改排序且屏上已有结果：保留旧内容，只亮顶部轻量加载指示；
+        // 用户下拉刷新已有列表自带的 refreshControl 转圈，不叠第二颗。
+        if isUserRefresh {
+          hideInlineLoading()
+        } else {
+          showInlineLoading()
+        }
       } else {
         // 首次加载/换词/未搜 tab：只清当前桶并显示骨架。
         switch target {
@@ -608,7 +612,7 @@ extension TiebaSearchViewController {
       )
       return threadHits.map { hit in
         .feed(TiebaTypedFeedRowInput(
-          item: hit.item,
+          item: normalizedMediaURLs(in: hit.item),
           options: options,
           expanded: expandedIds.contains(hit.id),
           timeType: "create",
@@ -639,5 +643,31 @@ extension TiebaSearchViewController {
       }
       return rows
     }
+  }
+
+  /// 搜索接口的图片字段可能下发 `//…` 或 `http://…`；`URL(string:)` 对无 scheme
+  /// 地址会返回无法请求的相对 URL，Nuke 取图失败后只剩一整块占位底（灰块）。
+  /// 与信息流解析同口径统一升成 https（不改宽高比例，不裁剪原图）。
+  private func normalizedMediaURLs(in item: TiebaTypedFeedItem) -> TiebaTypedFeedItem {
+    guard !item.mediaList.isEmpty else { return item }
+    var item = item
+    item.mediaList = item.mediaList.map { media in
+      var media = media
+      media.src = Self.httpsImageURL(media.src)
+      media.smallSrc = Self.httpsImageURL(media.smallSrc)
+      media.originSrc = Self.httpsImageURL(media.originSrc)
+      return media
+    }
+    return item
+  }
+
+  private static func httpsImageURL(_ value: String) -> String {
+    if value.hasPrefix("http://") {
+      return "https://" + value.dropFirst("http://".count)
+    }
+    if value.hasPrefix("//") {
+      return "https://" + value.dropFirst(2)
+    }
+    return value
   }
 }

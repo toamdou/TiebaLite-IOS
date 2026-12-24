@@ -90,6 +90,9 @@ extension TiebaSearchViewController {
   /// 主题变化：背景、空态、行色（行字典里的主题色是发布时注入的）一起重刷。
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    searchBar.tintColor = TiebaChromeTheme.current.tint
+    list.palette = TiebaChromePalette.listPalette()
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
     inlineLoadingIndicator.color = TiebaChromeTheme.current.tint
@@ -140,12 +143,19 @@ extension TiebaSearchViewController {
   }
 
   /// 顶部轻量加载指示：刷新/改排序且旧结果仍可见时用，不遮内容也不切骨架。
+  /// 展示时列表顶部多让出 28pt，转圈独占一条呼吸带，不压住首行文字。
   func showInlineLoading() {
+    guard !inlineLoadingVisible else { return }
+    inlineLoadingVisible = true
     inlineLoadingIndicator.isHidden = false
     inlineLoadingIndicator.startAnimating()
+    syncListTopInset()
   }
 
   func hideInlineLoading() {
+    guard inlineLoadingVisible else { return }
+    inlineLoadingVisible = false
     inlineLoadingIndicator.stopAnimating()
+    syncListTopInset()
   }
 }
