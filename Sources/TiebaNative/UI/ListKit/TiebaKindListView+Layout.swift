@@ -309,7 +309,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
       // "看完帖子返回上一级"这一拍 —— 用户报的偶发闪退与它同形。改为一律记 os_log 错误：
       // 开发期照样看得见（日志 + 0 高留白），但不再把用户的浏览打断；同分支上面的
       // notifyPageDataMissing() 会让宿主重推一次自愈。
-      Self.log.error("frameHeight 无源：index=\(index, privacy: .public) kind=\(String(describing: self.kind(at: index, pageKey: self.pageKey)), privacy: .public) pageKey=\(self.pageKey, privacy: .public)")
+      Self.log.error("frameHeight 无源：index=\(index, privacy: .public) kind=\(String(describing: self.kind(at: index, pageKey: self.pageKey)), privacy: .public) pageKey=\(self.pageKey, privacy: .private)")
     }
     // ItemSeparatorComponent 等价：行间距加在非末行（末行后不留空带）。
     if index < itemCount - 1 {
