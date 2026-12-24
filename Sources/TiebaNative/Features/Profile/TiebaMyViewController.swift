@@ -64,9 +64,20 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     applyThemeChrome()
+    applyBottomInset()
     TiebaUserAPI.refreshLoginSnapshot()
     reload(force: false)
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyBottomInset()
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    applyBottomInset()
   }
 
   /// tab 重选（与探索/热榜的约定一致）：不在顶部先平滑回顶；已在顶部再强制刷新资料。
@@ -105,6 +116,30 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     refreshControl.tintColor = theme.tint
   }
 
+  /// 底部留白：iOS 26 悬浮底栏（Liquid Glass）会压在通栏表格上，自动安全区未必覆盖
+  /// 悬浮栏的全部高度。按底栏 frame 与页面底边的实际重叠补足内容内白（只补安全区
+  /// 未覆盖的差额，避免 automatic 调整重复叠加），再加 24pt 呼吸留白，保证「设置 /
+  /// 通用设置 / 关于」等末行能滚到栏上方；滚动条内白同步。
+  private func applyBottomInset() {
+    guard isViewLoaded else { return }
+    let safeBottom = view.safeAreaInsets.bottom
+    var tabOverlap: CGFloat = 0
+    if let tabBar = tabBarController?.tabBar, tabBar.window != nil, !tabBar.isHidden {
+      let frame = tabBar.convert(tabBar.bounds, to: view)
+      if frame.height > 0 {
+        tabOverlap = max(0, view.bounds.maxY - frame.minY)
+      }
+    }
+    let breathing: CGFloat = 24
+    let extra = max(0, max(safeBottom, tabOverlap) - safeBottom) + breathing
+    if abs(tableView.contentInset.bottom - extra) > 0.5 {
+      tableView.contentInset.bottom = extra
+    }
+    if abs(tableView.verticalScrollIndicatorInsets.bottom - extra) > 0.5 {
+      tableView.verticalScrollIndicatorInsets.bottom = extra
+    }
+  }
+
   // MARK: - 列表
 
   private func setupTableView() {
@@ -114,6 +149,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     tableView.delegate = self
     tableView.rowHeight = UITableView.automaticDimension
     tableView.estimatedRowHeight = 52
+    tableView.alwaysBounceVertical = true
     tableView.sectionHeaderHeight = UITableView.automaticDimension
     tableView.estimatedSectionHeaderHeight = 28
     tableView.register(TiebaFormRowCell.self, forCellReuseIdentifier: TiebaFormRowCell.reuseID)
