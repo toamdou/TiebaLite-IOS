@@ -162,7 +162,7 @@ extension TiebaFeedRowModel {
     // ── 媒体 ──
     let media: [TiebaFeedRowMedia] = options.hideMedia ? [] : item.mediaList.map { $0.toRowMedia() }
     let poster: URL? = (!options.hideMedia && item.isVideo && !item.videoPoster.isEmpty)
-      ? URL(string: item.videoPoster)
+      ? TiebaImageURL.normalized(item.videoPoster)
       : nil
     let mediaIsGrid = media.count >= 2 && options.imageGridLayout
     let mediaIsStrip = media.count >= 2 && !mediaIsGrid

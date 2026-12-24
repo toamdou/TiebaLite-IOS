@@ -484,7 +484,7 @@ final class TiebaEmoticonCache: @unchecked Sendable {
 
   /// 与 load 的管线请求同键（secureURL + 无处理器），image(src:) 才能命中缓存。
   private static func request(for src: String) -> ImageRequest? {
-    guard !src.isEmpty, let url = URL(string: src) else { return nil }
+    guard let url = TiebaImageURL.normalized(src) else { return nil }
     return ImageRequest(url: TiebaNuke.secureURL(url))
   }
 }

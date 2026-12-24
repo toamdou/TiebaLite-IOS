@@ -251,7 +251,7 @@ final class TiebaInlineVideoView: UIView {
 
   private func startPlayback() {
     guard !isPlaying, let video else { return }
-    guard let url = URL(string: video.src), !video.src.isEmpty else { return }
+    guard let url = TiebaImageURL.normalized(video.src) else { return }
     isPlaying = true
     isAccessibilityElement = false
     // 首帧策略（上游 MediaPlayer：缩略图一直盖到首帧就绪）：海报先**不**藏，改压到播放器视图之上，

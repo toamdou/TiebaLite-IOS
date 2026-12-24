@@ -338,7 +338,7 @@ final class TiebaAudioPillView: UIView {
 
   /// 抬手落点：没播过也能定位（先建播放器再 seek）。
   private func commitScrub() {
-    guard !src.isEmpty, let url = URL(string: src) else { return }
+    guard let url = TiebaImageURL.normalized(src) else { return }
     ensurePlayer(url: url)
     guard let player else { return }
     let total = player.currentItem?.duration.isNumeric == true
@@ -395,7 +395,7 @@ final class TiebaAudioPillView: UIView {
   }
 
   private func play() {
-    guard !src.isEmpty, let url = URL(string: src) else { return }
+    guard let url = TiebaImageURL.normalized(src) else { return }
     ensurePlayer(url: url)
     TiebaAudioSession.activate()
     player?.playImmediately(atRate: Float(rate))
@@ -469,7 +469,7 @@ final class TiebaAudioPillView: UIView {
   }
 
   private func download() {
-    guard downloadTask == nil, !src.isEmpty, let rawURL = URL(string: src) else { return }
+    guard downloadTask == nil, let rawURL = TiebaImageURL.normalized(src) else { return }
     TiebaPhotoLibrary.sweepStaleTemporaryFilesIfNeeded()
     let source = TiebaNuke.secureURL(rawURL)
     let destination = FileManager.default.temporaryDirectory
