@@ -10,7 +10,7 @@ import Foundation
 enum TiebaHiddenFeature {
   /// 是否已解锁（关于页版本号连点 5 次）。
   static let unlockedPreferenceKey = "hiddenFeatureUnlocked"
-  /// 是否启用旧版 userpost 客户端版本（`_client_version = "8"`）拉取用户历史动态。
+  /// 是否启用旧版 userpost 客户端版本（`_client_version = "8.0.0"`）拉取用户历史动态。
   static let legacyUserPostPreferenceKey = "legacyUserPostEnabled"
 
   /// 解锁状态，默认关闭。
@@ -30,7 +30,7 @@ enum TiebaHiddenFeature {
     TiebaPreferences.set(legacyUserPostPreferenceKey, bool: enabled)
   }
 
-  /// 是否启用旧版 userpost 客户端版本（`_client_version = "8"`），默认关闭。
+  /// 是否启用旧版 userpost 客户端版本（`_client_version = "8.0.0"`），默认关闭。
   /// 持久化在偏好层，跨启动保留；可由任意线程读取（网络层组装请求时直接调用）。
   static var legacyUserPostEnabled: Bool {
     get { TiebaPreferences.bool(legacyUserPostPreferenceKey, default: false) }

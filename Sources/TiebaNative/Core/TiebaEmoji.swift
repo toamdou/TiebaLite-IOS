@@ -53,4 +53,24 @@ public extension String {
         }
         return string
     }
+
+    /// 丢弃数据层损坏留下的 Unicode 替换符（U+FFFD）。
+    ///
+    /// Swift String 不可能持有未配对代理项；界面里成串的 U+FFFD（菱形问号）只可能是解码
+    /// 阶段已写入的 U+FFFD（例如昵称/楼中楼正文按错编码解出）。留着只会渲染成一串
+    /// 菱形，清洗后再交给排版/测量（两端同源，宽度与绘制一致）。
+    var tiebaWithoutReplacementCharacters: String {
+        guard contains("\u{FFFD}") else { return self }
+        var text = self
+        // 「回复 <损坏昵称> : 正文」里的损坏昵称被剥掉后会变成突兀的「回复 :」；
+        // 先把紧跟「回复」的损坏串兜底成「吧友」，再清理其余替换符。
+        if let regex = try? NSRegularExpression(pattern: "(回复\\s*)\u{FFFD}+") {
+            text = regex.stringByReplacingMatches(
+                in: text,
+                range: NSRange(text.startIndex..., in: text),
+                withTemplate: "$1吧友"
+            )
+        }
+        return text.replacingOccurrences(of: "\u{FFFD}", with: "")
+    }
 }
