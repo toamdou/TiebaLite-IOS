@@ -427,6 +427,8 @@ final class TiebaFormListView: UIView {
     // 安全区自适应（.automatic）：内容自动从导航栏下方开始、可滚到栏下，
     // 与迁移前 SwiftUI Form 挂在旧宿主里的行为一致。
     tableView.contentInsetAdjustmentBehavior = .automatic
+    // 输入行（编辑资料/签到昵称等）编辑中拖动表单即收键盘，不挡下方内容。
+    tableView.keyboardDismissMode = .onDrag
     // iPad 可读宽度：表单内容列最多 700pt 居中（两侧留白与页面同一底色）。
     // 宽度不足 700 时（iPhone / Split View）widthFill 保持铺满原行为。
     let widthFill = tableView.widthAnchor.constraint(equalTo: widthAnchor)
