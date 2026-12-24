@@ -315,6 +315,11 @@ public final class TiebaSimpleRowView: UIView {
     avatarInitialLabel.numberOfLines = 1
     avatarInitialLabel.isHidden = true
     avatarInitialLabel.clipsToBounds = true
+    // 首字随 Dynamic Type / 应用字号缩放；上限钳在圆内（configureAvatar 设字体），
+    // 再配缩字兜底，避免超大字号档把一两个字母撑出圆形头像。
+    avatarInitialLabel.adjustsFontForContentSizeCategory = true
+    avatarInitialLabel.adjustsFontSizeToFitWidth = true
+    avatarInitialLabel.minimumScaleFactor = 0.6
     addSubview(avatarInitialLabel)
     avatarView.clipsToBounds = true
     avatarView.contentMode = .scaleAspectFill
@@ -412,7 +417,10 @@ public final class TiebaSimpleRowView: UIView {
     iconView.tintColor = model.iconColor ?? palette.base.primary
     typeIconView.tintColor = model.typeIconColor ?? palette.base.primary
     chevronView.tintColor = model.chevronColor ?? palette.base.textTertiary
-    avatarView.backgroundColor = palette.base.avatarFallback
+    // 底色挂在首字层（在下），头像图在上透明覆盖；此前挂在 avatarView 会在
+    // 无图/加载中把首字整块盖住，首字永远不可见。
+    avatarInitialLabel.backgroundColor = palette.base.avatarFallback
+    avatarView.backgroundColor = .clear
     avatarInitialLabel.textColor = palette.textOnPrimary
     titleLabel.textColor = palette.base.text
     subtitleLabel.textColor = model.variant == .message
@@ -489,6 +497,12 @@ public final class TiebaSimpleRowView: UIView {
   }
 
   private func configureAvatar(_ model: TiebaSimpleRowModel) {
+    let initial = model.avatarInitial
+    avatarInitialLabel.isHidden = initial.isEmpty
+    if !initial.isEmpty {
+      avatarInitialLabel.text = String(initial.prefix(2)).uppercased()
+      avatarInitialLabel.font = Self.avatarInitialFont(avatarSize: model.avatarSize)
+    }
     if let url = model.avatarURL {
       let pixel = model.avatarSize * max(traitCollection.displayScale, 1)
       loadImage(
@@ -496,16 +510,22 @@ public final class TiebaSimpleRowView: UIView {
         options: TiebaNuke.options(maxPixel: pixel, mode: .fill),
         into: avatarView
       )
-    } else if !model.avatarInitial.isEmpty {
-      avatarInitialLabel.isHidden = false
-      avatarInitialLabel.text = String(model.avatarInitial.prefix(2)).uppercased()
-      avatarInitialLabel.font = .systemFont(
-        ofSize: max(round(model.avatarSize * 0.38), 1),
-        weight: .semibold
-      )
-      avatarInitialLabel.textColor = palette.textOnPrimary
     }
     avatarView.isHidden = false
+  }
+
+  /// 头像首字字体：随 Dynamic Type 与应用界面字号缩放，最大不超过圆直径的 62%
+  /// （与信息流行头像同一口径），防止无障碍大字号下溢出圆形裁切。
+  private static func avatarInitialFont(avatarSize: CGFloat) -> UIFont {
+    let baseSize = max(
+      round(avatarSize * 0.38) * max(TiebaTypography.uiScale(), 0.1),
+      1
+    )
+    let maximumPointSize = max(avatarSize * 0.62, baseSize)
+    return UIFontMetrics(forTextStyle: .body).scaledFont(
+      for: UIFont.systemFont(ofSize: baseSize, weight: .semibold),
+      maximumPointSize: maximumPointSize
+    )
   }
 
   /// 贴文本（attributed 串只有 font/paragraph，颜色在这里按色板补）。
