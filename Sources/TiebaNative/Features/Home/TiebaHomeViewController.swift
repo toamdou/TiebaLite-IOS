@@ -136,6 +136,9 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var accountAvatarTask: Task<Void, Never>?
   /// 排序偏好异步读盘完成前用户是否已手动切换过。
   var sortModeTouched = false
+  /// 排序偏好写盘串行链：连续切换排序时后一版必须等前一版落盘，避免后台任务
+  /// 乱序执行把旧排序值盖回最新值。
+  var sortSaveTask: Task<Void, Never>?
   /// C4（报告 37）：栏的"额外高度" = **分数 × 内容高度**，不是 isHidden 两态开关。
   /// 载体 = 本仓既有的 TiebaApparentHeight（视觉高度/布局高度解耦，与 TiebaFeedRowView 的
   /// 折叠同一条约定）：布局高度恒等于最近访问区的内容高度，视觉高度由 0..1 的分数派生；

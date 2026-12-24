@@ -492,6 +492,20 @@ enum TiebaVisitHistoryStore {
     return loaded
   }
 
+  /// 全量快照的后台加载版：L1 未命中时把 KV 点查 + JSON 解码挪出主线程，
+  /// 冷启动首次打开收藏页不再在主线程等库/解析整张快照。
+  static func favoriteImagesMapAsync() async -> [String: [String]] {
+    if let cached = favoriteImagesLock.withLock({ favoriteImagesCache }) { return cached }
+    let loaded = await Task.detached(priority: .utility) {
+      loadFavoriteImagesFromKV()
+    }.value
+    return favoriteImagesLock.withLock {
+      if let cached = favoriteImagesCache { return cached }
+      favoriteImagesCache = loaded
+      return loaded
+    }
+  }
+
   /// 收藏时保存主贴图片快照（最多 6 张；总条目封顶 200）。
   static func saveFavoriteImages(tid: String, images: [String]) {
     guard !tid.isEmpty, !images.isEmpty else { return }
@@ -516,9 +530,9 @@ enum TiebaVisitHistoryStore {
       favoriteImagesLock.lock()
       defer { favoriteImagesLock.unlock() }
       var map = favoriteImagesCache ?? loadFavoriteImagesFromKV()
-      guard map.removeValue(forKey: tid) != nil else { return nil }
+      let removed = map.removeValue(forKey: tid) != nil
       favoriteImagesCache = map
-      return map
+      return removed ? map : nil
     }()
     guard let snapshot else { return }
     persistFavoriteImages(snapshot)

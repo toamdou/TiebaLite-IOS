@@ -6,8 +6,10 @@ extension TiebaHomeViewController {
   func saveSortMode() {
     let key = Self.sortKey
     let value = sortMode.rawValue
-    // 排序偏好写盘不阻塞点击反馈。
-    Task.detached(priority: .utility) {
+    let previous = sortSaveTask
+    // 排序偏好写盘不阻塞点击反馈；链式等待保证最后一版按点击顺序落盘。
+    sortSaveTask = Task.detached(priority: .utility) {
+      if let previous { await previous.value }
       try? TiebaKvStore.shared.set(key: key, value: value)
     }
   }
