@@ -54,9 +54,7 @@ extension TiebaGIFPlayer {
         return state
     }
 
-    private static func removeOffscreenState(for player: TiebaGIFPlayer) {
-        let key = ObjectIdentifier(player)
-        guard let state = offscreenStates[key], state.player === player else { return }
+    private static func discardOffscreenState(_ state: TiebaGIFOffscreenState) {
         state.taskGeneration &+= 1
         state.resumeTask?.cancel()
         state.resumeTask = nil
@@ -64,7 +62,21 @@ extension TiebaGIFPlayer {
         state.offscreenChecks = 0
         state.checkCountdown = 0
         state.lastVisible = false
+    }
+
+    private static func removeOffscreenState(for player: TiebaGIFPlayer) {
+        let key = ObjectIdentifier(player)
+        guard let state = offscreenStates[key], state.player === player else { return }
+        discardOffscreenState(state)
         offscreenStates.removeValue(forKey: key)
+    }
+
+    /// deinit 专用：实例进入 deinit 时 weak 引用已置 nil，`state.player === player` 恒不成立；
+    /// ObjectIdentifier 在实例存活期间唯一，按键直接摘除即可。
+    static func removeOffscreenStateOnDeinit(for player: TiebaGIFPlayer) {
+        let key = ObjectIdentifier(player)
+        guard let state = offscreenStates.removeValue(forKey: key) else { return }
+        discardOffscreenState(state)
     }
 
     // MARK: 生命周期

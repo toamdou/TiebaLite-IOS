@@ -177,6 +177,7 @@ final class TiebaGIFPlayer {
         // [移植] Swift 6：link 是 MainActor 隔离的非 Sendable 句柄，nonisolated deinit 读不到，
         // 用 isolated deinit（SE-0371，本仓工具链支持）让 deinit 跑在主 actor 上。
         self.link?.invalidate()
+        Self.removeOffscreenStateOnDeinit(for: self)
         // 08-08：播放器没了但没走 recycle()（视图被直接丢弃）时，共享池的引用计数也必须还回去，
         // 否则那份帧位图永远留在池里。
         self.releaseShare()
