@@ -61,11 +61,15 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   private var reloadTask: Task<Void, Never>?
   private var statisticsTask: Task<Void, Never>?
   private var levelTask: Task<Void, Never>?
+  /// 账号切换：isLike / 等级 / 吧务统计均是账号相关，切号/登出后清空重拉。
+  private var observedSessionUid = ""
+  private var reloadSeq = 0
 
   isolated deinit {
     reloadTask?.cancel()
     statisticsTask?.cancel()
     levelTask?.cancel()
+    NotificationCenter.default.removeObserver(self)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -124,6 +128,39 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     ]) { (controller: TiebaForumDetailViewController, _: UITraitCollection) in
       controller.handleContentSizeChange()
     }
+    observedSessionUid = TiebaSession.activeUid
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleSessionDidChange(_:)),
+      name: TiebaSession.didChangeNotification,
+      object: nil
+    )
+    reload()
+  }
+
+  @objc private func handleSessionDidChange(_ notification: Notification) {
+    guard isViewLoaded else { return }
+    let uid = TiebaSession.activeUid
+    guard uid != observedSessionUid else { return }
+    observedSessionUid = uid
+    reloadSeq &+= 1
+    reloadTask?.cancel()
+    reloadTask = nil
+    statisticsTask?.cancel()
+    statisticsTask = nil
+    levelTask?.cancel()
+    levelTask = nil
+    isLoading = false
+    isUserRefresh = false
+    refreshControl.endRefreshing()
+    statisticsRequested = false
+    levelRequested = false
+    statistics = nil
+    levelInfo = nil
+    detail = nil
+    sections = []
+    table.reloadData()
+    showLoading()
     reload()
   }
 
@@ -174,10 +211,12 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     if detail == nil { showLoading() }
     let knownId = forumId
     let name = self.name
+    reloadSeq &+= 1
+    let seq = reloadSeq
     reloadTask?.cancel()
     reloadTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
+        if let self, seq == self.reloadSeq {
           self.isLoading = false
           self.isUserRefresh = false
           self.refreshControl.endRefreshing()

@@ -142,6 +142,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 上次发布时消费的屏蔽表版本：从设置/用户主页改完屏蔽词/拉黑返回本页时，
   /// 必须按新版本重推列表，否则旧行仍在屏上而 cachedInputs 已按新表过滤（点击错位）。
   var observedBlockVersion = -1
+  /// 上次发布时消费的外观档/字号世代：偏好广播漏收时返回本页仍能识别并重推。
+  var observedAppearanceGeneration: UInt64 = .max
+  var observedTypographyGeneration: UInt64 = .max
   /// 账号切换代际：关注/签到等界面写操作的异步回包按代际丢弃，不能写回新账号状态。
   var sessionEpoch = 0
 
@@ -189,20 +192,29 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout",
+      "hideMedia", "showIpLocation", "showLevelBadge", "showLevelTitle",
+      "showBothUsername", "hideBlockedContent", "imageGridLayout",
       "imageLoadType", "dataSaverMode", "blockVideo", "videoAutoplay", "imageDarkenWhenNight",
-      "showBothUsername", "timestampStyle",
+      "timestampStyle", "cardContentFlush", "forumFabFunction", "entranceAnimation",
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+      TiebaTypography.followsBodyKey, TiebaTypography.titleSizeKey,
+      TiebaTypography.legacyScaleKey, TiebaListAppearance.key,
     ]) { [weak self] in
       guard let self else { return }
       // 页头（含空态页头）随界面字号重排；列表行只在分页就绪后才发布。
       // 行版本缓存键改成数据版本（见 rowVersionString），偏好变化必须 bump 版本。
       self.rowInputsVersion += 1
+      self.observedBlockVersion = TiebaBlockStore.changeVersion
+      self.observedAppearanceGeneration = TiebaListAppearance.generation
+      self.observedTypographyGeneration = TiebaTypography.generation
       self.headerHeightNeedsUpdate = true
+      self.applyPreferences()
+      self.applyPalette()
       self.updateHeader()
       self.updateBoardsBarMetrics()
       guard self.pagingBuilt else { return }
       self.publish(fresh: true)
+      self.applyBoardState(for: self.currentTab)
     }
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     stateView.isHidden = true
@@ -265,6 +277,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 取消旧账号在途请求并重拉当前板块，否则会一直显示旧账号状态或串号。
     observedSessionUid = TiebaSession.activeUid
     observedBlockVersion = TiebaBlockStore.changeVersion
+    observedAppearanceGeneration = TiebaListAppearance.generation
+    observedTypographyGeneration = TiebaTypography.generation
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleSessionDidChange(_:)),
@@ -308,12 +322,24 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    // 屏蔽词/拉黑用户可能在本页离开期间被修改（设置页、用户主页）：版本变化时
-    // 重推当前板块并刷新空态，保证屏上行与 cachedInputs 的索引/点击目标一致。
+    // 屏蔽词/拉黑用户、外观档或字号可能在本页离开期间被修改（设置页、用户主页）：
+    // 版本变化时重推当前板块并刷新空态，保证屏上行与 cachedInputs 的索引/点击目标一致。
     let blockVersion = TiebaBlockStore.changeVersion
-    if observedBlockVersion != -1, blockVersion != observedBlockVersion {
-      observedBlockVersion = blockVersion
+    let appearanceGeneration = TiebaListAppearance.generation
+    let typographyGeneration = TiebaTypography.generation
+    let needsRepublish =
+      (observedBlockVersion != -1 && blockVersion != observedBlockVersion)
+      || (observedAppearanceGeneration != .max && appearanceGeneration != observedAppearanceGeneration)
+      || (observedTypographyGeneration != .max && typographyGeneration != observedTypographyGeneration)
+    let appearanceChanged = appearanceGeneration != observedAppearanceGeneration
+    observedBlockVersion = blockVersion
+    observedAppearanceGeneration = appearanceGeneration
+    observedTypographyGeneration = typographyGeneration
+    if needsRepublish {
       rowInputsVersion += 1
+      if appearanceChanged { applyPalette() }
+      headerHeightNeedsUpdate = true
+      updateHeader()
       if pagingBuilt {
         publish(fresh: true)
         applyBoardState(for: currentTab)

@@ -362,7 +362,7 @@ enum TiebaForumBoardAPI {
       cmd: "301001&format=protobuf",
       extraHeaders: ["forum_name": encodedKw],
       clientVersion: TiebaForumAPI.forumListClientVersion,
-      coalescingKey: "forumboards|\(encodedKw)"
+      coalescingKey: "forumboards|\(TiebaPageCache.currentAccountKey())|\(encodedKw)"
     ) { common in
       var request = Tieba_FrsPage_FrsPageRequestData()
       request.common = common
@@ -474,7 +474,7 @@ enum TiebaForumBoardAPI {
       cmd: "309622&format=protobuf",
       extraHeaders: ["forum_name": encodedKw],
       clientVersion: TiebaForumAPI.forumListClientVersion,
-      coalescingKey: "forumtab|\(encodedKw)|\(tabID)|\(sortType)|\(page)"
+      coalescingKey: "forumtab|\(TiebaPageCache.currentAccountKey())|\(encodedKw)|\(tabID)|\(sortType)|\(page)"
     ) { common in
       var request = Tieba_GeneralTabList_GeneralTabListRequestData()
       request.common = common

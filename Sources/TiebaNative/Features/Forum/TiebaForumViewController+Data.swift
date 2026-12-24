@@ -577,7 +577,7 @@ extension TiebaForumViewController {
   /// 读取 5 个偏好键构造 Options；所有影响行 Options 的入口（偏好观察、trait 变化、
   /// 数据/展开/点赞/屏蔽重置）都会 bump rowInputsVersion。
   func rowVersionString(for tab: Int) -> String {
-    "\(tab)|\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(TiebaTypography.generation)"
+    "\(tab)|\(rowInputsVersion)|\(TiebaBlockStore.changeVersion)|\(TiebaTypography.generation)|\(TiebaListAppearance.generation)"
   }
 
   func rowVersionString() -> String {

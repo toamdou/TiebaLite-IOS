@@ -70,10 +70,15 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   private var loadingRank = false
   private var membersTask: Task<Void, Never>?
   private var rankTask: Task<Void, Never>?
+  /// 账号切换：我的会员卡（isLike/等级）等账号相关状态必须清空重拉。
+  private var observedSessionUid = ""
+  private var membersSeq = 0
+  private var rankSeq = 0
 
   isolated deinit {
     membersTask?.cancel()
     rankTask?.cancel()
+    NotificationCenter.default.removeObserver(self)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -154,7 +159,44 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     }
 
     makeDataSource()
+    observedSessionUid = TiebaSession.activeUid
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleSessionDidChange(_:)),
+      name: TiebaSession.didChangeNotification,
+      object: nil
+    )
     loadMembers()
+  }
+
+  @objc private func handleSessionDidChange(_ notification: Notification) {
+    guard isViewLoaded else { return }
+    let uid = TiebaSession.activeUid
+    guard uid != observedSessionUid else { return }
+    observedSessionUid = uid
+    membersSeq &+= 1
+    rankSeq &+= 1
+    membersTask?.cancel()
+    membersTask = nil
+    rankTask?.cancel()
+    rankTask = nil
+    loadingMembers = false
+    loadingRank = false
+    refreshControl.endRefreshing()
+    groups = []
+    myInfo = nil
+    rankItems = []
+    rankPage = 1
+    rankHasMore = false
+    rankLoadedOnce = false
+    membersState = .loading
+    rankState = .loading
+    render()
+    loadMembers()
+    if segmented.selectedSegmentIndex == Segment.rank.rawValue {
+      rankLoadedOnce = true
+      loadRank(page: 1, refresh: true)
+    }
   }
 
   private func applyTheme() {
@@ -249,10 +291,12 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     render()
     let knownId = forumId
     let forumName = self.forumName
+    membersSeq &+= 1
+    let seq = membersSeq
     membersTask?.cancel()
     membersTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
+        if let self, seq == self.membersSeq {
           self.loadingMembers = false
           self.membersTask = nil
         }
@@ -366,10 +410,12 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     if rankItems.isEmpty { rankState = .loading }
     render()
     let forumName = self.forumName
+    rankSeq &+= 1
+    let seq = rankSeq
     rankTask?.cancel()
     rankTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
+        if let self, seq == self.rankSeq {
           self.loadingRank = false
           self.rankTask = nil
         }
