@@ -276,6 +276,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
           fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
         self.lastRowSignature = self.rowSignature()
         if self.threads.isEmpty {
+          self.list.footerState = .none
           self.showEmpty()
         } else {
           self.list.footerState = self.hasMore ? .more : .none
@@ -288,7 +289,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         if self.threads.isEmpty {
           self.showError(message)
         } else {
-          // 保留旧内容，只弹错误药丸（离线/失败可下拉重试）。
+          // 保留旧内容：先复位被取消的翻页页脚，再弹错误药丸（离线/失败可下拉重试）。
+          self.list.footerState = self.hasMore ? .more : .none
           TiebaStatusPill.shared.show(
             message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
             style: .error
