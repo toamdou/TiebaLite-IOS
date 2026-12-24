@@ -110,8 +110,10 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
     var rows: [TiebaFormRow]
     if activeTab == .keyword {
       rows = words.map { word in
-        var subtitle = word.isRegex == true ? "正则" : ""
-        if word.isWhitelist { subtitle += "白名单" }
+        var tags: [String] = []
+        if word.isRegex == true { tags.append("正则") }
+        if word.isWhitelist { tags.append("白名单") }
+        let subtitle = tags.joined(separator: " · ")
         return TiebaFormRow(
           id: "word:\(word.id)",
           kind: .menu,

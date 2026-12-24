@@ -433,7 +433,9 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     let hasLevel = card.levelId > 0 || !card.levelName.isEmpty || card.currentScore > 0
     levelCard.isHidden = !hasLevel
     if hasLevel {
-      levelValueLabel.text = "Lv.\(card.levelId)"
+      let hasLevelId = card.levelId > 0
+      levelValueLabel.text = hasLevelId ? "Lv.\(card.levelId)" : ""
+      levelValueLabel.isHidden = !hasLevelId
       levelTitleLabel.text = card.levelName.isEmpty ? "吧等级" : card.levelName
       if card.levelUpScore > 0 {
         let progress = min(max(CGFloat(card.currentScore) / CGFloat(card.levelUpScore), 0), 1)
@@ -450,16 +452,15 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         scoreLabel.text = "本吧经验 \(card.currentScore)"
       }
     }
-    // 统计三列：全 0 时隐藏。
+    // 统计三列：全 0 时隐藏（dayPostCount 当前没有对应列，别让它单独把空统计撑出来）。
     let hasStats = card.threadCount > 0 || card.signDays > 0 || card.followDays > 0
-      || card.dayPostCount > 0
     statRow.isHidden = !hasStats
     if hasStats {
       statRow.setColumns(
         values: [
-          String(card.threadCount),
-          card.signDays > 0 ? String(card.signDays) : "-",
-          card.followDays > 0 ? String(card.followDays) : "-",
+          TiebaForumFormat.count(max(card.threadCount, 0)),
+          card.signDays > 0 ? TiebaForumFormat.count(card.signDays) : "-",
+          card.followDays > 0 ? TiebaForumFormat.count(card.followDays) : "-",
         ],
         labels: ["发帖", "签到", "关注天"],
         valueColor: .label,

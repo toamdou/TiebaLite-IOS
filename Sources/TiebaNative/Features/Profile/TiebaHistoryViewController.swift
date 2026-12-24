@@ -325,8 +325,12 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private func grouped(_ items: [TiebaHistoryEntry]) -> [(title: String, items: [TiebaHistoryEntry])] {
     let calendar = Calendar.current
-    let todayStart = calendar.startOfDay(for: Date()).timeIntervalSince1970 * 1000
-    let yesterdayStart = todayStart - 86_400_000
+    let now = Date()
+    let todayStart = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
+    // 用日历减一天而不是固定 86_400_000：夏令时切换日昨天不是 24 小时前，
+    // 固定差值会把昨天 0 点后的记录误分到「更早」（或把前天末尾算进「昨天」）。
+    let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+    let yesterdayStart = calendar.startOfDay(for: yesterdayDate).timeIntervalSince1970 * 1000
     var today: [TiebaHistoryEntry] = []
     var yesterday: [TiebaHistoryEntry] = []
     var earlier: [TiebaHistoryEntry] = []
