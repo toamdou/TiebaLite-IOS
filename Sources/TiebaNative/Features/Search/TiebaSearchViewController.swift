@@ -263,7 +263,14 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     } else {
       pendingWidth = width
     }
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    let bottom = view.safeAreaInsets.bottom + 16
+    list.contentInsetBottom = bottom
+    let indicatorInsets = UIEdgeInsets(
+      top: list.contentInsetTop, left: 0, bottom: bottom, right: 0
+    )
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     updateScopeBarOverlapIfNeeded()
   }
 
@@ -305,7 +312,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   func syncListTopInset() {
     let base = scopeBarOverlap > 0 ? scopeBarOverlap + 8 : 0
-    list.contentInsetTop = base + (inlineLoadingVisible ? 28 : 0)
+    let top = base + (inlineLoadingVisible ? 28 : 0)
+    list.contentInsetTop = top
+    var indicatorInsets = list.collectionView.verticalScrollIndicatorInsets
+    guard abs(indicatorInsets.top - top) > 0.5 else { return }
+    indicatorInsets.top = top
+    list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
   }
 
   private func updateScopeBarOverlapIfNeeded() {
