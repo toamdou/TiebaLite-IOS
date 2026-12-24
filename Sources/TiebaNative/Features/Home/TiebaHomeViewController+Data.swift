@@ -7,7 +7,7 @@ extension TiebaHomeViewController {
 
   /// 最近访问异步加载（U3-1）：SQL 读走 TiebaSQLite 的串行 IO 队列，主线程只做
   /// 装箱与 header 刷新。首帧可为空，读完后 `refreshHistoryHeader()` 补上 —— 与旧
-  /// 行为（ появляется 即已就绪）的差异只在一帧内，且不阻塞首屏。
+  /// 行为（出现即已就绪）的差异只在一帧内，且不阻塞首屏。
   func loadRecentForums() {
     // 旧实现只在已登录分支渲染最近访问：未登录态不出药丸行（偏好显式开启也不出）。
     guard isLoggedIn,

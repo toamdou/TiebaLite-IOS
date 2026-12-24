@@ -89,7 +89,7 @@ enum TiebaVisitHistoryStore {
       }
     } catch {
       guard isSchemaMismatch(error) else { throw error }
-      log.error("visit_history unreadable, showing empty: \(error.localizedDescription, privacy: .public)")
+      log.error("visit_history unreadable, showing empty: \(error.localizedDescription, privacy: .private)")
       return []
     }
     let hasOverflow: Bool
@@ -360,7 +360,7 @@ enum TiebaVisitHistoryStore {
       }
       try? TiebaSQLite.shared.deleteDatabase(named: legacyDatabase)
     } catch {
-      log.error("legacy visit history merge failed: \(error.localizedDescription, privacy: .public)")
+      log.error("legacy visit history merge failed: \(error.localizedDescription, privacy: .private)")
     }
   }
 
@@ -438,7 +438,7 @@ enum TiebaVisitHistoryStore {
         }
       }
     } catch {
-      log.error("visit_history eviction failed: \(error.localizedDescription, privacy: .public)")
+      log.error("visit_history eviction failed: \(error.localizedDescription, privacy: .private)")
     }
   }
 
@@ -567,7 +567,7 @@ enum TiebaVisitHistoryStore {
       do {
         try TiebaKvStore.shared.set(key: favoriteImagesKey, value: text)
       } catch {
-        log.error("favorite images snapshot write failed: \(error.localizedDescription, privacy: .public)")
+        log.error("favorite images snapshot write failed: \(error.localizedDescription, privacy: .private)")
       }
     }
     favoriteImagesLock.withLock {

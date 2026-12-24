@@ -146,7 +146,7 @@ final class TiebaOKSignViewController: UIViewController {
     statusRow.trailingText = loggedIn
       ? (snapshot.isEmpty ? "下拉刷新关注吧列表" : nil)
       : "登录后可用"
-    var heroRows: [TiebaFormRow] = [
+    let heroRows: [TiebaFormRow] = [
       statusRow,
       TiebaFormRow(
         id: "manualSign",
