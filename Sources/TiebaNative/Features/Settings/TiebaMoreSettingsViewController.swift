@@ -184,14 +184,22 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     case "notificationPollMinutes":
       guard let minutes = Double(value), Self.pollOptions.contains(where: { $0.value == value }) else { return }
       guard write("notificationPollMinutes", number: minutes) else { return }
-      do {
-        // 后台检查间隔重新登记（旧实现 poller 的内存态不随之更新，原生登记先生效）。
-        try TiebaBackgroundSync.shared.registerNotificationPoll(minutes: minutes)
-        TiebaSceneHaptics.fire("toggle")
-      } catch {
-        // 偏好已落盘，只有 BGTask 登记失败：不静默（前台轮询注册时会按偏好重试）。
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "后台调度登记失败，稍后会自动重试", style: .error)
+      TiebaSceneHaptics.fire("toggle")
+      // 与启动/回前台注册共用权限闸门：未授权时不为后台检查排程，避免无效唤醒。
+      Task { @MainActor in
+        let status = await TiebaNotificationCenter.shared.permissionStatus()
+        guard TiebaForegroundNotifier.allowsDelivery(status) else {
+          TiebaBackgroundSync.shared.cancelNotificationSync()
+          return
+        }
+        do {
+          // 读最新偏好：连续切换时晚到的任务不会把旧间隔写回排期。
+          try TiebaBackgroundSync.shared.registerNotificationPoll(
+            minutes: TiebaForegroundNotifier.preferredBackgroundMinutes)
+        } catch {
+          TiebaSceneHaptics.fire("action-fail")
+          TiebaStatusPill.shared.show(message: "后台调度登记失败，稍后会自动重试", style: .error)
+        }
       }
     case "cacheAutoCleanDays":
       guard Self.autoCleanOptions.contains(where: { $0.value == value }),
@@ -307,6 +315,29 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         }.value
         guard self != nil else { return }
         TiebaBlockStore.clearMemoryCache()
+        // 恢复默认后同步收掉后台派生状态：自动签到排期与签名偏好重置一致，
+        // UserDefaults 轻量镜像（tab 顺序/更新节流/间隔）也回到默认。
+        TiebaBackgroundSync.shared.cancelAutoSign()
+        TiebaBackgroundSync.shared.cancelSignReminder()
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "tiebalite.native.tab_order")
+        defaults.removeObject(forKey: "tiebalite.native.auto_sign_time")
+        defaults.removeObject(forKey: "tiebalite.native.notification_interval_minutes")
+        defaults.removeObject(forKey: "tiebalite.native.last_auto_update_check_at")
+        // 通知检查间隔回到默认 30 分钟；未授权时不排程。
+        Task { @MainActor in
+          let status = await TiebaNotificationCenter.shared.permissionStatus()
+          guard TiebaForegroundNotifier.allowsDelivery(status) else {
+            TiebaBackgroundSync.shared.cancelNotificationSync()
+            return
+          }
+          do {
+            try TiebaBackgroundSync.shared.registerNotificationPoll(minutes: 30)
+          } catch {
+            TiebaStatusPill.shared.show(
+              message: "后台调度登记失败，稍后会自动重试", style: .error)
+          }
+        }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "设置已重置", style: .success)
       } catch {
@@ -337,6 +368,10 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
           // 删了标记会让旧 MMKV 在下次启动被重新灌回来、或重跑孤儿登录态清理。
           try kv.clear(prefix: nil, preserveKeys: preserveKeys)
           TiebaPreferenceSnapshot.invalidateCache()
+          // 旧实现遗留的独立 KV 库同样存有用户数据，随全清一并删除。
+          if TiebaSQLite.shared.databaseExists(named: Self.legacyKvDatabase) {
+            try TiebaSQLite.shared.deleteDatabase(named: Self.legacyKvDatabase)
+          }
         }.value
         _ = try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
           if let detail = TiebaSQLiteCore.executeScript(
@@ -353,6 +388,13 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaBackgroundSnapshot.shared.clear()
         TiebaFollowedForums.invalidate()
         TiebaBackgroundSync.shared.cancelAll()
+        // cancelAll 只撤 BGTask 与两个排期键；按账号的未读基线/签到记录、退避档
+        // 与轻量镜像同样只在 UserDefaults，不清会残留旧账号数据（同账号再登录沿用旧基线）。
+        let defaults = UserDefaults.standard
+        for key in defaults.dictionaryRepresentation().keys
+        where key.hasPrefix("tiebalite.native.") {
+          defaults.removeObject(forKey: key)
+        }
         TiebaNuke.clearCaches()
         TiebaGIFPlayer.purgeFrameCachesForMemoryWarning()
         TiebaForumAvatarCache.clearAll()
