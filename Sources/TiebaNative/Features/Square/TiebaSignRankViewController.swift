@@ -470,7 +470,8 @@ final class TiebaSignRankViewController: UIViewController {
     }
     likedTask?.cancel()
     likedTask = Task { @MainActor [weak self] in
-      let forums = (try? await TiebaFollowedForums.fetchAll()) ?? []
+      // 拉取失败保留现有高亮（首次失败时为空），不把网络错误伪装成「没有关注」。
+      guard let forums = try? await TiebaFollowedForums.fetchAll() else { return }
       guard !Task.isCancelled, let self, TiebaBackgroundSnapshot.shared.uid == uid else { return }
       self.applyLikedForums(forums)
     }
@@ -568,7 +569,11 @@ final class TiebaSignRankViewController: UIViewController {
     stateView.state = state
     stateView.isHidden = false
     stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.onButtonPress = { [weak self] _ in self?.reload() }
+    stateView.onButtonPress = { [weak self] _ in
+      guard let self else { return }
+      // 首次高亮拉取失败后重试时补拉关注吧，避免「我关注」徽标一直缺失。
+      self.reload(resetHighlight: self.likedForums.isEmpty)
+    }
     list.isHidden = true
   }
 
