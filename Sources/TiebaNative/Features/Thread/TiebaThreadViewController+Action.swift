@@ -84,6 +84,7 @@ extension TiebaThreadViewController {
     TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
     let targetThreadId = threadId
     let knownFirstPostId = firstFloorPostId
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("collect") }
       var targetFirstPostId = knownFirstPostId
@@ -93,13 +94,14 @@ extension TiebaThreadViewController {
           known: ""
         ) ?? ""
       }
+      guard let self, self.sessionEpoch == epoch else { return }
       do {
         try await TiebaThreadActionAPI.setStore(
           threadId: targetThreadId,
           firstPostId: targetFirstPostId,
           store: next
         )
-        guard let self else { return }
+        guard self.sessionEpoch == epoch else { return }
         if next {
           self.saveFavoriteImages(threadId: targetThreadId)
         } else {
@@ -107,7 +109,7 @@ extension TiebaThreadViewController {
         }
         TiebaSceneHaptics.fire("action-success")
       } catch {
-        guard let self else { return }
+        guard self.sessionEpoch == epoch else { return }
         self.applyCollectedState(wasCollected)
         TiebaSceneHaptics.fire("action-fail")
         let detail = TiebaErrorCopy.message(for: error)
@@ -151,6 +153,7 @@ extension TiebaThreadViewController {
     republishRow(postId: post.id)
     let targetThreadId = threadId
     let targetPostId = post.id
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("agree:\(targetPostId)") }
       do {
@@ -160,10 +163,11 @@ extension TiebaThreadViewController {
           agree: next,
           objType: 1
         )
+        guard let self, self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
-        guard let self else { return }
+        guard let self, self.sessionEpoch == epoch else { return }
         self.patchPost(targetPostId) {
           $0.isAgree = !next
           $0.agreeNum = max(0, $0.agreeNum + (next ? -1 : 1))
@@ -186,6 +190,7 @@ extension TiebaThreadViewController {
     let targetThreadId = threadId
     let knownFirstPostId = firstFloorPostId
     let mainPostId = post.id
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("threadAgree") }
       let resolvedPostId: String?
@@ -197,7 +202,7 @@ extension TiebaThreadViewController {
       } else {
         resolvedPostId = knownFirstPostId
       }
-      guard let self else { return }
+      guard let self, self.sessionEpoch == epoch else { return }
       guard let targetPostId = resolvedPostId else {
         self.applyAgreeState(!next, toMainPostId: mainPostId)
         TiebaSceneHaptics.fire("action-fail")
@@ -211,9 +216,11 @@ extension TiebaThreadViewController {
           agree: next,
           objType: 3
         )
+        guard self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
+        guard self.sessionEpoch == epoch else { return }
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
@@ -257,6 +264,7 @@ extension TiebaThreadViewController {
     )
     if rowIdentities.indices.contains(index) { rowIdentities[index] = identity }
     let key = pageKey
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       let model = await Task.detached(priority: .userInitiated) {
         // 显式保留 heroThreadId / sourceTitle / 工具栏：点赞后返回仍要命中原来的
@@ -278,7 +286,8 @@ extension TiebaThreadViewController {
           heroThreadId: current.heroThreadId
         )
       }.value
-      guard !Task.isCancelled, let self, self.pageKey == key,
+      guard !Task.isCancelled, let self, self.sessionEpoch == epoch,
+            self.pageKey == key,
             self.rowPosts.indices.contains(index),
             self.rowPosts[index].id == postId,
             self.rowIdentities.indices.contains(index),
@@ -303,6 +312,7 @@ extension TiebaThreadViewController {
     syncFloatingBar()
     let targetThreadId = threadId
     let knownFirstPostId = firstFloorPostId
+    let epoch = sessionEpoch
     // 行内容不读 thread.hasAgree/zanNum（浮条是唯一显示面，已在上面 configure），
     // 此前这里的 publish 会触发整页重发布：可见行逐行重贴 attributedText（每个
     // UITextView 一次全文排版，主线程 10-30ms 一卡）——两处 publish 全删。
@@ -317,7 +327,7 @@ extension TiebaThreadViewController {
       } else {
         resolvedPostId = knownFirstPostId
       }
-      guard let self else { return }
+      guard let self, self.sessionEpoch == epoch else { return }
       guard let targetPostId = resolvedPostId else {
         self.rollbackThreadAgree(next: next)
         TiebaSceneHaptics.fire("action-fail")
@@ -331,9 +341,11 @@ extension TiebaThreadViewController {
           agree: next,
           objType: 3
         )
+        guard self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
+        guard self.sessionEpoch == epoch else { return }
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
@@ -527,6 +539,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       post.poll = updated
     }
     republishRow(postId: postId)
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("poll:\(postId)") }
       do {
@@ -534,10 +547,11 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           threadId: targetThreadId,
           optionIndexes: nextPolled
         )
+        guard let self, self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "投票成功", style: .success)
       } catch {
-        guard let self else { return }
+        guard let self, self.sessionEpoch == epoch else { return }
         self.patchPost(postId) { $0.poll = poll }
         self.republishRow(postId: postId)
         TiebaSceneHaptics.fire("action-fail")
@@ -579,6 +593,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
       if let id = thread?.id, !id.isEmpty { return id }
       return threadId
     }()
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("disagree:\(postId)") }
       do {
@@ -588,10 +603,11 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
           disagree: next,
           objType: objType
         )
+        guard let self, self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "已点踩" : "已取消点踩", style: .success)
       } catch {
-        guard let self else { return }
+        guard let self, self.sessionEpoch == epoch else { return }
         self.patchPost(postId) { post in
           post.isDisagree = snapshot.isDisagree
           post.disagreeNum = snapshot.disagreeNum

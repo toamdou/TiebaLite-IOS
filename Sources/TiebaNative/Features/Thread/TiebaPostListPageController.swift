@@ -77,6 +77,11 @@ class TiebaPostListPageController: UIViewController {
   private let topScrimFadeHeight: CGFloat = 14
 
   private var observedSessionUid: String?
+  /// 偏好实时观察（RAII：持有即订阅、释放即注销）。设置页改字号/外观/隐藏媒体/
+  /// 显示等级/时间格式/隐藏屏蔽内容等任何烘进行模型的偏好时，在屏或栈内页面立即重推。
+  private var preferenceObservation: TiebaPreferenceObservation?
+  /// 账号切换代际：点赞/点踩/投票/收藏等写操作回包按代际丢弃，不能写回新账号状态。
+  var sessionEpoch = 0
 
   isolated deinit {
     reloadTask?.cancel()
@@ -96,6 +101,9 @@ class TiebaPostListPageController: UIViewController {
       name: TiebaSession.didChangeNotification,
       object: nil
     )
+    preferenceObservation = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
+      self?.handlePreferenceDidChange()
+    }
     // iOS Settings 里改字号的实时回归：只重排当前行模型/量高，不重建数据源。
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
@@ -153,31 +161,23 @@ class TiebaPostListPageController: UIViewController {
   /// 替换式加载（reload / jump）自增的代际号；在途 loadMore 回来时代际不符即丢。
   /// 否则「只看楼主 / 倒序」替换 posts 后，旧排序页仍以 replacing:false 追加并覆盖 currentPage。
   var loadGeneration = 0
-  /// 上一次推页时的**外观档世代**（TiebaListAppearance）。.max = 还没推过。
-  ///
-  /// 为什么需要它：帖子行族的度量缓存（TiebaPostRowMetrics）只按 pageKey 键控 ——
-  /// 它**看不见内容身份**，也就看不见外观档。卡片↔扁平切档会改每一行的边距/圆角，
-  /// 旧几何在缓存里照样"命中"，从设置页切档回来就会停在旧几何上（静默错位：
-  /// 卡还缩着 10pt、发际线没有、行高多 8pt）。判据只能自己记一份。
-  private var publishedAppearanceGeneration: UInt64 = .max
+  /// 上一次推页时消费的偏好快照（外观档/字号/隐藏媒体/显示 IP、等级、用户名、时间、
+  /// 隐藏屏蔽内容/多图网格/图片清晰度/吧名/浮动栏等）。nil = 还没推过。
+  /// 这些值全部烘进行模型或页面 chrome；变化后必须丢弃上一轮模型复用并整页重推，
+  /// 否则会停在旧几何/旧文案上（设置页返回或偏好广播两条路径共用这一判据）。
+  private var publishedPreferenceSignature: String?
 
-  /// 上一次推页时的**正文字号世代**（TiebaTypography.textGeneration）。.max = 还没推过。
-  /// 正文滑杆变化会改帖子卡片/正文/回复的行盒，必须整页丢复用重测。
-  private var publishedTextGeneration: UInt64 = .max
-  /// 上一次推页时的**帖子标题字号世代**（TiebaTypography.titleGeneration）。
-  /// 标题滑杆只改主贴标题，但当前帖子页按整页重测；关键是不能把 bodyScale
-  /// 一并改掉，也不能因界面字号变化误重推。
-  private var publishedTitleGeneration: UInt64 = .max
-
-  /// 上一次推页时的「多图网格」开关（`imageGridLayout`）。nil = 还没推过。
-  /// 网格会改多图块的几何（横滑带 ↔ 六宫格，行高完全不同），而模型复用判据只比
-  /// 内容指纹与宽度，看不见它 —— 不自己记一份，从设置页开了开关回来整页还是横排。
-  private var publishedImageGrid: Bool?
-
-  /// 上一次推页时的媒体偏好快照（清晰度/无图/视频自动播放等）。这些同样烘进
-  /// 行模型（图片源选择、视频/占位是否建、播放器自动播放），设置页改完返回本页
-  /// 必须丢弃旧模型重推，否则图片档位/无图/屏蔽视频仍停在旧值。
-  private var publishedMediaPreferences: String?
+  /// 所有会影响帖子/楼中楼行模型或页面 chrome 的偏好键。
+  static let preferenceKeys: [String] = [
+    "hideMedia", "showIpLocation", "showLevelBadge", "showLevelTitle",
+    "showBothUsername", "hideBlockedContent", "imageGridLayout",
+    "imageLoadType", "dataSaverMode", "blockVideo", "videoAutoplay",
+    "imageDarkenWhenNight", "timestampStyle", "cardContentFlush",
+    "threadShowForumName", "showShortcutInThread", "entranceAnimation",
+    TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+    TiebaTypography.followsBodyKey, TiebaTypography.titleSizeKey,
+    TiebaTypography.legacyScaleKey, TiebaListAppearance.key,
+  ]
 
   // MARK: - 子类差异（覆写）
 
@@ -200,61 +200,71 @@ class TiebaPostListPageController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    let textGeneration = TiebaTypography.textGeneration
-    let titleGeneration = TiebaTypography.titleGeneration
-    let typographyChanged =
-      publishedTextGeneration != textGeneration
-      || publishedTitleGeneration != titleGeneration
-    let firstTypographyAppearance =
-      publishedTextGeneration == .max || publishedTitleGeneration == .max
-    publishedTextGeneration = textGeneration
-    publishedTitleGeneration = titleGeneration
+    // 首次出现只登记偏好签名；返回本页时若外观/正文字号/标题字号/多图网格/媒体偏好
+    // 或屏蔽表任一变化，抛弃上一轮模型复用并按新测量链整页重推。
+    if syncPreferenceState() {
+      discardReuseMemoForAppearance()
+      if !pageKey.isEmpty { publish(fresh: true) }
+    }
+    // 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
+    refreshPagePreferences()
+    applyPalette()
+    applyInsets()
+    // inset 已按新偏好缩了，浮动栏/胶囊的显隐也必须跟着——它此前只在 showState/showList
+    // 两个数据落地路径里同步过，从设置页返回时胶囊会压住末行（反向则留一条死带）。
+    applyChromeVisibility()
+  }
 
-    let appearanceGeneration = TiebaListAppearance.generation
-    let appearanceChanged = publishedAppearanceGeneration != appearanceGeneration
-    let firstAppearance = publishedAppearanceGeneration == .max
-    publishedAppearanceGeneration = appearanceGeneration
-
-    // 首次出现只登记世代；返回本页时若外观/正文字号/标题字号/多图网格/媒体偏好任一
-    // 生效值变化，抛弃上一轮模型复用并按新测量链整页重推。
-    let imageGrid = TiebaPreferenceSnapshot.bool("imageGridLayout", default: false)
-    let gridChanged = publishedImageGrid != nil && publishedImageGrid != imageGrid
-    publishedImageGrid = imageGrid
-    let mediaPrefs = [
+  /// 当前影响行模型/页面 chrome 的偏好快照（任意变化都等于「这一页要重推」）。
+  private func preferenceSignature() -> String {
+    [
+      String(TiebaListAppearance.generation),
+      String(TiebaTypography.generation),
+      String(TiebaTypography.textGeneration),
+      String(TiebaTypography.titleGeneration),
       TiebaPreferenceSnapshot.string("imageLoadType") ?? "smart_origin",
       TiebaPreferenceSnapshot.string("dataSaverMode") ?? "high",
       TiebaPreferenceSnapshot.bool("hideMedia", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("blockVideo", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("videoAutoplay", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("imageDarkenWhenNight", default: false) ? "1" : "0",
-      // 以下偏好烘进行模型/富文本：从设置页返回时若改过必须丢复用重推，否则行内数字/文案停在旧档。
       TiebaPreferenceSnapshot.bool("showIpLocation", default: true) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("showLevelBadge", default: true) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("showLevelTitle", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("showBothUsername", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.string("timestampStyle") ?? "relative",
       TiebaPreferenceSnapshot.bool("hideBlockedContent", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("imageGridLayout", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("cardContentFlush", default: true) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("threadShowForumName", default: true) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("showShortcutInThread", default: true) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("entranceAnimation", default: true) ? "1" : "0",
       String(TiebaBlockStore.changeVersion),
     ].joined(separator: "|")
-    let mediaChanged =
-      publishedMediaPreferences != nil && publishedMediaPreferences != mediaPrefs
-    publishedMediaPreferences = mediaPrefs
-    if (firstAppearance == false && appearanceChanged)
-      || (firstTypographyAppearance == false && typographyChanged)
-      || gridChanged
-      || mediaChanged
-    {
-      discardReuseMemoForAppearance()
-      if !pageKey.isEmpty { publish(fresh: true) }
-    }
-    // 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
+  }
+
+  private func syncPreferenceState() -> Bool {
+    let next = preferenceSignature()
+    let changed = publishedPreferenceSignature != nil && publishedPreferenceSignature != next
+    publishedPreferenceSignature = next
+    return changed
+  }
+
+  private func refreshPagePreferences() {
+    list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
     refreshPreferences()
+  }
+
+  /// 偏好广播（设置页写盘即时触发）：与 viewWillAppear 同一判据，在屏/栈内页面不等返回。
+  private func handlePreferenceDidChange() {
+    guard isViewLoaded, syncPreferenceState() else { return }
+    discardReuseMemoForAppearance()
+    refreshPagePreferences()
     applyPalette()
     applyInsets()
-    // inset 已按新偏好缩了，浮动栏/胶囊的显隐也必须跟着——它此前只在 showState/showList
-    // 两个数据落地路径里同步过，从设置页返回时胶囊会压住末行（反向则留一条死带）。
     applyChromeVisibility()
+    if !pageKey.isEmpty { publish(fresh: true) }
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
   }
 
   override func viewDidAppear(_ animated: Bool) {
@@ -474,11 +484,16 @@ class TiebaPostListPageController: UIViewController {
 
   /// 订阅去重后真正发生账号变化时的清理与重拉钩子（子类可覆写补自己的状态）。
   func sessionDidChange() {
+    sessionEpoch &+= 1
     inFlight.removeAll()
     cancelLoadTasks()
     loadGeneration += 1
     isLoading = false
     isUserRefresh = false
+    mediaVisibleKeys.removeAll()
+    TiebaThreadMediaCoordinator.shared.setVisibleKeys([])
+    // 旧账号的在途测量/发布一律作废，避免晚到结果覆写新账号列表。
+    driver.discardPendingPublish()
     // 切号作废旧代际的加载态药丸（旧任务 defer 因代际不符不会再收它）。
     pill.hide()
     reload()

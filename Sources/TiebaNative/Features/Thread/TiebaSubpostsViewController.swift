@@ -549,8 +549,20 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
 
   override func sessionDidChange() {
-    // 子回复模型带 canDelete/账号态与当前色板：换号后丢复用，由 reload 重建。
+    // 子回复/父楼模型带 canDelete/账号态与当前色板：换号后清空内容并丢复用，
+    // 由 reload 按新账号重新拉取（旧账号响应按代际丢弃）。
     discardReuseMemoForAppearance()
+    parentContextExpanded = false
+    floorPost = nil
+    subPosts = []
+    rowPosts = []
+    rowIdentities = []
+    rowIndexById = [:]
+    currentPage = 1
+    hasMore = false
+    parentRowIdentity = nil
+    parentHeaderView.configure(model: nil, totalCount: 0, showsEmpty: false)
+    list.invalidateHeaderHeightPreservingAnchor()
     super.sessionDidChange()
   }
 
@@ -830,11 +842,13 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       rowIdentities[visibleIndex] = identity
     }
     let key = pageKey
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       let model = await Task.detached(priority: .userInitiated) {
         TiebaPostRowModel(replacing: current, post: updated)
       }.value
-      guard !Task.isCancelled, let self, self.pageKey == key,
+      guard !Task.isCancelled, let self, self.sessionEpoch == epoch,
+            self.pageKey == key,
             self.rowPosts.indices.contains(visibleIndex),
             self.rowPosts[visibleIndex].id == postId,
             self.rowIdentities.indices.contains(visibleIndex),
@@ -852,11 +866,13 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     )
     parentRowIdentity = identity
     let key = pageKey
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       let model = await Task.detached(priority: .userInitiated) {
         TiebaPostRowModel(replacing: current, post: updated)
       }.value
-      guard !Task.isCancelled, let self, self.pageKey == key,
+      guard !Task.isCancelled, let self, self.sessionEpoch == epoch,
+            self.pageKey == key,
             self.floorPost?.id == updated.id,
             self.parentRowIdentity == identity else { return }
       self.applyParentContext(model: model)
@@ -891,6 +907,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     refreshRow(postId: post.id)
     let targetThreadId = threadId
     let targetPostId = post.id
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("agree:\(targetPostId)") }
       do {
@@ -900,11 +917,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           agree: next,
           objType: objType
         )
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         self.pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
       } catch {
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         if let current = self.currentPost(id: targetPostId), current.isAgree == next {
           self.patchPost(targetPostId) {
             $0.isAgree = next == false

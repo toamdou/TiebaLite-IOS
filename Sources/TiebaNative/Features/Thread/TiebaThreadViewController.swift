@@ -202,13 +202,23 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   }
 
   override func sessionDidChange() {
-    // 收藏态是本页本地乐观值（帖子首包不返回 store 态）：换号/登出后不能沿用
-    // 旧账号的星标，等新账号内容落地后再由用户重新操作。
+    // 收藏态/赞踩/屏蔽等账号相关展示不能跨号沿用：清空当前内容与在途首屏发布，
+    // 由 base 重新按新账号拉取（旧账号响应按代际丢弃）。
     cancelFirstScreenStaging()
     // 行模型烘进了账号相关字段（canDelete）/当前色板：换号后必须丢复用重测。
     discardReuseMemoForAppearance()
     pendingAnchorRecoveryNotice = false
     isCollected = false
+    thread = nil
+    mainPost = nil
+    posts = []
+    rowPosts = []
+    rowIdentities = []
+    rowIndexById = [:]
+    currentPage = 1
+    totalPages = 0
+    hasMore = false
+    pendingScrollRepliesToTop = false
     syncFloatingBar()
     super.sessionDidChange()
   }
