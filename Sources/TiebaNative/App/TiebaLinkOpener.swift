@@ -110,9 +110,11 @@ enum TiebaLinkOpener {
       target.scheme?.lowercased() == "https",
       let rawHost = target.host?.lowercased(), !rawHost.isEmpty
     else { return nil }
-    // 末尾的点是 FQDN 写法（localhost. = localhost），先归一化再判定。
-    let host = rawHost.hasSuffix(".") ? String(rawHost.dropLast()) : rawHost
-    guard host != "localhost", !host.hasSuffix(".localhost"),
+    // 末尾的点是 FQDN 写法（localhost. = localhost），全部去掉再判定，
+    // 防止 "localhost.." 之类的多尾点形态绕过环回判定。
+    var host = rawHost
+    while host.hasSuffix(".") { host.removeLast() }
+    guard !host.isEmpty, host != "localhost", !host.hasSuffix(".localhost"),
       !host.hasSuffix(".local"), !isIPLiteral(host)
     else { return nil }
     return target.url?.absoluteString
