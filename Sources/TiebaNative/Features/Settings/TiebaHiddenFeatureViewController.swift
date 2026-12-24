@@ -46,6 +46,7 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
   private func applySwitchAccessibility() {
     for toggle in switches(in: form) {
       toggle.accessibilityLabel = "旧版历史动态接口"
+      toggle.accessibilityValue = toggle.isOn ? "已开启" : "已关闭"
       toggle.accessibilityHint = "开启后使用 8.0.0 旧版协议获取用户历史回复与主题帖，可能取回被隐藏的旧动态"
     }
   }

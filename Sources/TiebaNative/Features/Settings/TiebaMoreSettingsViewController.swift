@@ -146,11 +146,19 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             kind: .button,
             title: "系统应用设置",
             icon: "gear",
-            override: TiebaChromeTheme.current.tint
+            override: Self.accessibleTint(dark: dark)
           )
         ]
       ),
     ]
+  }
+
+  /// 按钮行前景用对比安全版主色（暗色自定义主题的极暗主色提亮后仍可能不足 4.5:1）。
+  private static func accessibleTint(dark: Bool) -> UIColor {
+    let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+    let tint = TiebaChromeTheme.current.tint.resolvedColor(with: traits)
+    let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+    return TiebaChromeTheme.accessibleForeground(from: tint, on: card)
   }
 
   // MARK: - 动作

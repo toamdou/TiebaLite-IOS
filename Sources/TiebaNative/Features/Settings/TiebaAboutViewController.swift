@@ -54,7 +54,7 @@ final class TiebaAboutViewController: UIViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     additionalSafeAreaInsets.bottom = 16
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.translatesAutoresizingMaskIntoConstraints = false
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     let versionTap = UITapGestureRecognizer(target: self, action: #selector(handleVersionTap(_:)))
@@ -105,6 +105,11 @@ final class TiebaAboutViewController: UIViewController {
   }
   #endif
 
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    configureVersionAccessibility()
+  }
+
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     // 这句不是"现读偏好"：更新结果的文本行随服务状态增删（结构性），且服务观察者
@@ -138,18 +143,28 @@ final class TiebaAboutViewController: UIViewController {
   /// trait 现算 —— 导航壳的 themeTint 要等 applyTheme 重下发，广播回调里读可能读到旧值。
   private func refreshAppearance() {
     let dark = TiebaSettingsForm.isDark(in: self)
-    form.tintHex = TiebaSettingsForm.tintHex(dark: dark)
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    form.tintHex = Self.formTintHex(dark: dark)
     form.isDark = dark
   }
 
   /// 旧实现表单染色取色的原生同义实现：「默认」主题不染色（nil）；其余主题下发
   /// 导航壳的 themeTint（= colors.primary）。主题名按当前深浅取 lightTheme/darkTheme
   /// （深浅用导航壳收到的 dark，即旧实现的 isDark，避免被宿主强制 trait 影响判断）。
-  private static func formTintHex() -> String? {
-    let dark = TiebaChromeTheme.current.dark
-    let themeName = TiebaPreferenceSnapshot.string(dark ? "darkTheme" : "lightTheme") ?? "default"
+  /// 下发前按卡片底收成 ≥4.5:1 的可读前景，避免暗色自定义主题下按钮/链接对比不足。
+  private static func formTintHex(dark: Bool? = nil) -> String? {
+    let isDark = dark ?? TiebaChromeTheme.current.dark
+    let themeName =
+      TiebaPreferenceSnapshot.string(isDark ? "darkTheme" : "lightTheme") ?? "default"
     guard themeName != "default" else { return nil }
-    return TiebaFormListView.hexString(from: TiebaChromeTheme.current.tint)
+    guard let raw = TiebaSettingsForm.tintHex(dark: isDark),
+      let base = TiebaFormColor.resolve(raw)
+    else { return TiebaFormListView.hexString(from: TiebaChromeTheme.current.tint) }
+    let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
+    let tint = base.resolvedColor(with: traits)
+    let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+    return TiebaFormListView.hexString(
+      from: TiebaChromeTheme.accessibleForeground(from: tint, on: card))
   }
 
   private func buildSections() -> [TiebaFormSection] {
@@ -182,7 +197,7 @@ final class TiebaAboutViewController: UIViewController {
         id: "updateError",
         kind: .text,
         title: "检查失败：\(service.error ?? "网络异常")",
-        override: TiebaFormColor.resolve("secondaryLabel"),
+        override: TiebaAccessibleColors.metadata,
         textStyle: "footnote"
       ))
     }
@@ -317,6 +332,10 @@ final class TiebaAboutViewController: UIViewController {
     lastUnlockTapTime = now
     unlockTapCount += 1
     guard unlockTapCount >= Self.unlockTapCount else { return }
+    performUnlock()
+  }
+
+  private func performUnlock() {
     resetUnlockTaps()
     guard TiebaHiddenFeature.unlock(), TiebaHiddenFeature.isUnlocked else {
       TiebaSceneHaptics.fire("action-fail")
@@ -327,6 +346,23 @@ final class TiebaAboutViewController: UIViewController {
     // 解锁偏好变更会经 hiddenFeaturePrefToken 观察者触发一次 reloadSections，
     // 这里不再重复重载整表。
     TiebaToast.show("隐藏功能已解锁", success: true)
+  }
+
+  /// VoiceOver 下无法完成「连点版本号 5 次」手势：给版本号文字挂自定义操作作为等价入口。
+  private func configureVersionAccessibility() {
+    guard let label = versionLabel(in: form) else { return }
+    if TiebaHiddenFeature.isUnlocked {
+      if label.accessibilityCustomActions != nil { label.accessibilityCustomActions = nil }
+      return
+    }
+    guard label.accessibilityCustomActions == nil else { return }
+    label.accessibilityCustomActions = [
+      UIAccessibilityCustomAction(name: "解锁隐藏功能") { [weak self] _ in
+        guard let self else { return false }
+        self.performUnlock()
+        return true
+      }
+    ]
   }
 
   private func resetUnlockTaps() {

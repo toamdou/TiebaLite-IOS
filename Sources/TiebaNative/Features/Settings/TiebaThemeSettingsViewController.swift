@@ -262,8 +262,17 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   }
 
   /// 滑杆等系统控件继承 form.tintColor：显式主题下跟主题主色，默认档跟系统 tint。
+  /// 主色同时作前景（选中项/重置钮）与填充：过暗/过浅自定义色收到 ≥4.5:1 的可读档。
   private func applyFormControlTint() {
-    form.tintColor = formTintHex.flatMap { TiebaFormColor.hex($0) } ?? .tintColor
+    guard let raw = formTintHex, let base = TiebaFormColor.resolve(raw) else {
+      form.tintColor = .tintColor
+      return
+    }
+    let dark = formIsDark
+    let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
+    let tint = base.resolvedColor(with: traits)
+    let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+    form.tintColor = TiebaChromeTheme.accessibleForeground(from: tint, on: card)
   }
 
   /// 「阅读字号」分组的行：正文滑杆 + 帖子标题滑杆 + 界面滑杆 + 跟随开关。

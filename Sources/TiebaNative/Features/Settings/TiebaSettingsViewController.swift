@@ -36,6 +36,21 @@ final class TiebaSettingsViewController: TiebaFormPageController {
     isDefaultTheme(dark: dark) ? color : TiebaSettingsForm.tintHex(dark: dark) ?? color
   }
 
+  /// 行首色块统一画白色符号（TiebaFormRowCell）：底色与白字至少 3:1，浅色/暗色主题
+  /// 下过亮的强调色（亮绿/橙/浅色主题主色）按比例压暗，避免白色图标糊在浅底上。
+  private func accessibleIconTileColor(_ raw: String) -> UIColor? {
+    guard let color = TiebaFormColor.resolve(raw) else { return nil }
+    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+    guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return color }
+    var factor: CGFloat = 1
+    while factor > 0.2 {
+      let candidate = UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: a)
+      if TiebaChromeTheme.contrastRatio(.white, candidate) >= 3 { return candidate }
+      factor -= 0.05
+    }
+    return UIColor(red: r * 0.2, green: g * 0.2, blue: b * 0.2, alpha: a)
+  }
+
   private func iconRow(
     _ id: String, _ title: String, _ subtitle: String, _ icon: String, _ color: String, dark: Bool
   ) -> TiebaFormRow {
@@ -45,7 +60,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       title: title,
       subtitle: subtitle,
       icon: icon,
-      iconTint: TiebaFormColor.resolve(rowTint(color, dark: dark))
+      iconTint: accessibleIconTileColor(rowTint(color, dark: dark))
     )
   }
 
@@ -59,7 +74,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
       title: title,
       subtitle: subtitle,
       icon: icon,
-      iconTint: TiebaFormColor.resolve(rowTint(color, dark: dark)),
+      iconTint: accessibleIconTileColor(rowTint(color, dark: dark)),
       value: on ? "1" : "0",
       switchRowTap: false
     )
