@@ -9,7 +9,9 @@ extension TiebaThreadViewController {
     let forumName = thread?.forumName ?? knownSnapshot?.forumName ?? ""
     guard !forumName.isEmpty else { return nil }
     let label = "进入\(forumName)吧"
-    let avatar = thread?.forumAvatar ?? knownSnapshot?.forumAvatarURL?.absoluteString ?? ""
+    let liveAvatar = thread?.forumAvatar ?? ""
+    let snapshotAvatar = knownSnapshot?.forumAvatarURL?.absoluteString ?? ""
+    let avatar = liveAvatar.isEmpty ? snapshotAvatar : liveAvatar
     // 缓存命中即复用（签名 = 吧名|头像|是否显示吧名）：加载更多回复时 apply 会再调
     // syncNativeScreenChrome，若重建 customView，头像会重新异步加载而闪一下。
     let showsForumNameForCache = TiebaPreferenceSnapshot.bool("threadShowForumName", default: true)
@@ -24,7 +26,7 @@ extension TiebaThreadViewController {
       cachedForumBarItems = items
       return items
     }
-    guard !avatar.isEmpty, let url = URL(string: avatar) else {
+    guard let url = TiebaSimpleRowParser.avatarURL(avatar) else {
       // 缺吧头像：退化成通用头像符号（与原 headerRight 的 symbolItem 分支同语义）。
       let item = UIBarButtonItem(
         image: UIImage(systemName: "person.crop.circle"),

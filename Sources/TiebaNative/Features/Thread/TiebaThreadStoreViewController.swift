@@ -340,8 +340,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     let images = TiebaVisitHistoryStore.favoriteImagesMap()
     return source.map { item in
       var next = item
-      next.mediaList = (images[item.threadId] ?? []).map { src in
-        TiebaTypedFeedMedia(src: src, originSrc: src)
+      next.mediaList = (images[item.threadId] ?? []).compactMap { raw in
+        let src = TiebaViewModelMapper.toHttpsImgUrl(
+          raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        guard !src.isEmpty else { return nil }
+        return TiebaTypedFeedMedia(src: src, originSrc: src)
       }
       if let key = TiebaForumAvatarCache.key(forumId: item.forumId, forumName: item.forumName) {
         next.forumAvatar = TiebaForumAvatarCache.shared.cached(key: key)

@@ -151,6 +151,11 @@ class TiebaPostListPageController: UIViewController {
   /// 内容指纹与宽度，看不见它 —— 不自己记一份，从设置页开了开关回来整页还是横排。
   private var publishedImageGrid: Bool?
 
+  /// 上一次推页时的媒体偏好快照（清晰度/无图/视频自动播放等）。这些同样烘进
+  /// 行模型（图片源选择、视频/占位是否建、播放器自动播放），设置页改完返回本页
+  /// 必须丢弃旧模型重推，否则图片档位/无图/屏蔽视频仍停在旧值。
+  private var publishedMediaPreferences: String?
+
   // MARK: - 子类差异（覆写）
 
   var skeletonVariant: TiebaSkeletonVariant { .row }
@@ -187,17 +192,29 @@ class TiebaPostListPageController: UIViewController {
     let firstAppearance = publishedAppearanceGeneration == .max
     publishedAppearanceGeneration = appearanceGeneration
 
-    // 首次出现只登记世代；返回本页时若外观/正文字号/标题字号/多图网格任一生效值
-    // 变化，抛弃上一轮模型复用并按新测量链整页重推。
+    // 首次出现只登记世代；返回本页时若外观/正文字号/标题字号/多图网格/媒体偏好任一
+    // 生效值变化，抛弃上一轮模型复用并按新测量链整页重推。
     let imageGrid = TiebaPreferenceSnapshot.bool("imageGridLayout", default: false)
     let gridChanged = publishedImageGrid != nil && publishedImageGrid != imageGrid
     publishedImageGrid = imageGrid
+    let mediaPrefs = [
+      TiebaPreferenceSnapshot.string("imageLoadType") ?? "smart_origin",
+      TiebaPreferenceSnapshot.string("dataSaverMode") ?? "high",
+      TiebaPreferenceSnapshot.bool("hideMedia", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("blockVideo", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("videoAutoplay", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("imageDarkenWhenNight", default: false) ? "1" : "0",
+    ].joined(separator: "|")
+    let mediaChanged =
+      publishedMediaPreferences != nil && publishedMediaPreferences != mediaPrefs
+    publishedMediaPreferences = mediaPrefs
     if (firstAppearance == false && appearanceChanged)
       || (firstTypographyAppearance == false && typographyChanged)
       || gridChanged
+      || mediaChanged
     {
       discardReuseMemoForAppearance()
-      publish(fresh: true)
+      if !pageKey.isEmpty { publish(fresh: true) }
     }
     // 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
     refreshPreferences()
