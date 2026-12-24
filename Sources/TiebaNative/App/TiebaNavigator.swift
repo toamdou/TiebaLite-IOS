@@ -155,6 +155,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
         screen.tabReselected()
       }
     }
+    // 手点 tab（shouldSelect）：iPad 切到另一 tab 时按目标栈现顶同步侧边栏/底栏。
+    tab.onSelect = { [weak self] idx in
+      self?.syncChromeForTabSwitch(to: idx)
+    }
     tabBar = tab
 
     // 四个 tab 各挂一条自己的导航栈。iOS 18 起用 UITab 描述（tabs 一旦设置，
@@ -510,6 +514,23 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     }
     // 18 写 selectedTab、17 写 selectedIndex；都按**标识**定位，不按屏幕位置。
     tabBar.selectRoute(index)
+    // iPad 每个 tab 一条独立栈：程序化切 tab（深链/通知/启动默认页）不触发导航代理
+    // 的 willShow/didShow，目标 tab 若还停在二级页会带着"侧边栏+底栏已隐藏"的旧
+    // chrome（或反过来：从二级页切到根屏后侧边栏/底栏一直不回来）。按目标栈现顶重算。
+    if tabBar.traitCollection.userInterfaceIdiom == .pad {
+      syncChromeForTabSwitch(to: index)
+    }
+  }
+
+  /// 切换 tab 后按目标 tab 自己的栈顶同步导航栏可见性 + 侧边栏/底栏 chrome。
+  /// 只在 iPad 分栈形态调用（手机单栈已在 selectTab 里先 popToRoot）。
+  private func syncChromeForTabSwitch(to index: Int) {
+    guard let tabBar, tabBar.traitCollection.userInterfaceIdiom == .pad,
+      let nav = tabNavs[index] else { return }
+    if let top = nav.topViewController ?? nav.viewControllers.first {
+      applyBarVisibility(shouldHideBar(in: top), to: nav)
+    }
+    syncTabChrome(for: nav, animated: false)
   }
 
   /// 冷启动应用「启动默认页」偏好。

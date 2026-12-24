@@ -79,6 +79,11 @@ public final class TiebaMainTabBarController: UITabBarController {
   /// 声明成主 actor 闭包后调用方无需 MainActor.assumeIsolated。
   var onReselect: (@MainActor (Int) -> Void)?
 
+  /// 即将切到另一个 tab 时回调（选中的新路由索引）。iPad 每个 tab 一条独立栈，
+  /// 切 tab 不触发 navigationController(_:willShow:)，侧边栏/底栏/导航栏要由
+  /// 导航器按目标栈现顶重算；tab 根屏之间的切换它保持幂等。
+  var onSelect: (@MainActor (Int) -> Void)?
+
   private var theme: TiebaChromeTheme = .default
 
   /// 底栏选中的去重（viewController 版与 UITab 版回调可能各来一发，同一 index 50ms 内只处理一次）。见 Q7-6。
@@ -106,6 +111,19 @@ public final class TiebaMainTabBarController: UITabBarController {
     super.viewWillAppear(animated)
     // 入窗口后 trait 才准（viewDidLoad 时尺寸类别还是默认值），首次形态在这里落定。
     configureSidebar()
+  }
+
+  public override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    guard #available(iOS 18.0, *), traitCollection.userInterfaceIdiom == .pad,
+      traitCollection.horizontalSizeClass == .regular, !didApplyDefaultSidebar
+    else { return }
+    // 只落一次默认收起。之后 sidebar.isHidden 归用户（系统折叠按钮）与
+    // TiebaNavigator 的进二级页收起管——这里再写会把用户的展开顶回去。
+    // iOS 27（iPad mini 竖屏实测）：默认展开会走系统 overlay 形态把主内容整块
+    // 模糊遮挡；等首次布局/转场结束后再收起才不会被系统覆盖回展开。
+    didApplyDefaultSidebar = true
+    sidebar.isHidden = true
   }
 
   func applyTheme(_ theme: TiebaChromeTheme) {
@@ -164,12 +182,8 @@ public final class TiebaMainTabBarController: UITabBarController {
         : (tabBarMinimizeEnabled ? .onScrollDown : .never)
     }
     guard regular else { return }
-    // 只落一次默认展开。之后 sidebar.isHidden 归用户（系统折叠按钮）与
-    // TiebaNavigator 的进二级页收起管——这里再写会把用户的折叠顶回去。
-    if !didApplyDefaultSidebar {
-      didApplyDefaultSidebar = true
-      sidebar.isHidden = false
-    }
+    // 默认收起放在 viewDidAppear 落定（见下）：viewWillAppear 时系统侧边栏
+    // 可能尚未建好，此时写 isHidden 会被随后的首次布局覆盖回展开。
     // 不写 sidebar.preferredPlacement（iOS 27）：它只在"侧边栏与底栏互斥"的平台生效，
     // iPadOS 两种放置都支持、头文件明说对它无效果；而它的声明在 SDK 26.5 里还没有
     // （CI 的 Xcode 26.6），写了只会让 CI 编译不过。
@@ -309,6 +323,7 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     } else {
       // 换 tab：档位对齐旧实现底栏按钮的 'segment'。程序化赋值 selectedTab
       // 不触发本回调，深链切 tab 不会误振。
+      onSelect?(index)
       TiebaSceneHaptics.fire("segment")
     }
   }
