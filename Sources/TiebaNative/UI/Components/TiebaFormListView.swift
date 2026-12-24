@@ -419,6 +419,10 @@ final class TiebaFormListView: UIView {
       tableView.register(TiebaFormCellRegistry.cellClass(for: id), forCellReuseIdentifier: id)
     }
     tableView.register(TiebaFormHeroCell.self, forCellReuseIdentifier: TiebaFormHeroCell.reuseID)
+    tableView.register(
+      UITableViewHeaderFooterView.self,
+      forHeaderFooterViewReuseIdentifier: Self.headerFooterReuseID
+    )
     addSubview(tableView)
     // 安全区自适应（.automatic）：内容自动从导航栏下方开始、可滚到栏下，
     // 与迁移前 SwiftUI Form 挂在旧宿主里的行为一致。
@@ -811,10 +815,13 @@ extension TiebaFormListView: UITableViewDataSource, UITableViewDelegate {
     return view
   }
 
+  /// 表头/脚复用 id（注册后 dequeue 才会真正复用，而不是每次新建）。
+  private static let headerFooterReuseID = "TiebaFormHeaderFooter"
+
   /// 表头/脚视图（系统 grouped 配置的字体与左右边距；固定复用 id，省掉每次新建）。
   private func headerFooter(tableView: UITableView) -> UITableViewHeaderFooterView {
-    tableView.dequeueReusableHeaderFooterView(withIdentifier: "TiebaFormHeaderFooter")
-      ?? UITableViewHeaderFooterView(reuseIdentifier: "TiebaFormHeaderFooter")
+    tableView.dequeueReusableHeaderFooterView(withIdentifier: Self.headerFooterReuseID)
+      ?? UITableViewHeaderFooterView(reuseIdentifier: Self.headerFooterReuseID)
   }
 }
 

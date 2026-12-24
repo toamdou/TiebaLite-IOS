@@ -87,6 +87,12 @@ final class TiebaFormInputCell: TiebaFormBaseCell {
     onTextChange = context.onTextChange
     maxLength = row.maxLength
     isMultiline = row.multiline
+    // 应用内界面字号变化后 reloadData 会复用已建 cell：字体必须在 apply 里按当前
+    // uiFont 重设，只写在 init 里会让输入行永远停在创建时的字号。
+    let bodyFont = TiebaSimpleText.uiFont(style: .body)
+    field.font = bodyFont
+    textView.font = bodyFont
+    placeholderLabel.font = bodyFont
 
     field.isHidden = isMultiline
     textView.isHidden = !isMultiline
@@ -239,6 +245,11 @@ final class TiebaFormSegmentedCell: TiebaFormBaseCell {
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
     onPick = context.onPick
     values = row.options.map(\.value)
+    // 分段控件默认字体只跟系统 Dynamic Type，不跟应用内界面字号：每次 apply 重设。
+    control.setTitleTextAttributes(
+      [.font: TiebaSimpleText.uiFont(style: .footnote, weight: .medium)],
+      for: .normal
+    )
     control.removeAllSegments()
     for (index, option) in row.options.enumerated() {
       control.insertSegment(withTitle: option.label, at: index, animated: false)
@@ -310,7 +321,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     trailingButton.titleLabel?.font = TiebaSimpleText.uiFont(style: .body)
     trailingButton.addTarget(self, action: #selector(trailingPressed), for: .touchUpInside)
     trailingLabel.font = TiebaSimpleText.uiFont(style: .footnote)
-    trailingLabel.textColor = .tertiaryLabel
+    trailingLabel.textColor = .secondaryLabel
     trailingLabel.numberOfLines = 1
 
     rowStack.axis = .horizontal
@@ -356,6 +367,10 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
     avatarSize = CGFloat(row.avatarSize)
     avatarBoxWidth?.constant = avatarSize
     avatarBoxHeight?.constant = avatarSize
+    titleLabel.font = TiebaSimpleText.uiFont(style: .body)
+    subtitleLabel.font = TiebaSimpleText.uiFont(style: .footnote)
+    trailingButton.titleLabel?.font = TiebaSimpleText.uiFont(style: .body)
+    trailingLabel.font = TiebaSimpleText.uiFont(style: .footnote)
 
     titleLabel.text = row.title
     titleLabel.isHidden = row.title.isEmpty
@@ -395,7 +410,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
       trailingButton.isHidden = true
       trailingLabel.isHidden = false
       trailingLabel.text = row.trailingTitle
-      trailingLabel.textColor = row.trailingColor ?? .tertiaryLabel
+      trailingLabel.textColor = row.trailingColor ?? .secondaryLabel
     default:
       trailingButton.isHidden = true
       trailingLabel.isHidden = true
@@ -591,13 +606,13 @@ final class TiebaFormStatusCell: TiebaFormBaseCell {
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
     let hasTitle = !row.title.isEmpty
     titleLabel.isHidden = !hasTitle
-    if hasTitle {
-      titleLabel.text = row.title
-      // 用本文件既有的 tiebaFormFont（Dynamic Type 档位 + trait 加字重）：把 preferredFont
-      // 的 pointSize 包成静态 systemFont 会让 adjustsFontForContentSizeCategory 变成空操作。
-      titleLabel.font = UIFont.tiebaFormFont(
-        TiebaSimpleText.uiFont(style: .body), weight: row.resolvedTitleWeight)
-    }
+    if hasTitle { titleLabel.text = row.title }
+    // 用本文件既有的 tiebaFormFont（Dynamic Type 档位 + trait 加字重）：把 preferredFont
+    // 的 pointSize 包成静态 systemFont 会让 adjustsFontForContentSizeCategory 变成空操作。
+    // 每次 apply 重设（含无标题复用后又有标题），应用内字号变化才会落到复用的 cell 上。
+    titleLabel.font = UIFont.tiebaFormFont(
+      TiebaSimpleText.uiFont(style: .body), weight: row.resolvedTitleWeight)
+    trailingLabel.font = TiebaSimpleText.uiFont(style: .body)
     while itemViews.count < row.statusItems.count { itemViews.append(makeItemPair()) }
     for (index, pair) in itemViews.enumerated() {
       let item = index < row.statusItems.count ? row.statusItems[index] : nil
@@ -711,6 +726,7 @@ final class TiebaFormDateCell: TiebaFormBaseCell {
 
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
     onPick = context.onPick
+    titleLabel.font = TiebaSimpleText.uiFont(style: .body)
     titleLabel.text = row.title
     titleLabel.isHidden = row.title.isEmpty
     picker.isEnabled = !row.disabled

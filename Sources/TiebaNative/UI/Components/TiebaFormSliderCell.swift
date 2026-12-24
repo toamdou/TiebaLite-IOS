@@ -90,7 +90,10 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
 
     previewBox.layer.cornerRadius = 10
     previewBox.layer.cornerCurve = .continuous
-    previewBox.backgroundColor = .secondarySystemGroupedBackground
+    // 预览区与 cell 同用 secondarySystemGroupedBackground 会完全融在一起；改用
+    // 三级填充做一张可辨的浅底卡片。文字显式走语义 label（深色下不会黑字压黑底）。
+    previewBox.backgroundColor = .tertiarySystemFill
+    previewLabel.textColor = .label
     previewLabel.numberOfLines = 0
     previewLabel.textAlignment = .natural
     previewLabel.translatesAutoresizingMaskIntoConstraints = false

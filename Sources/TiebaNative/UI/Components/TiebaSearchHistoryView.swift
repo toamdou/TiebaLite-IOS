@@ -84,6 +84,15 @@ final class TiebaSearchHistoryView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  override func safeAreaInsetsDidChange() {
+    super.safeAreaInsetsDidChange()
+    // 本视图铺到屏幕底（含 Home Indicator 区域）：底部内白跟随安全区，
+    // 滚到最后的药丸不会被横条压住；顶部由页面按 scope bar 单独下发。
+    let bottom = safeAreaInsets.bottom
+    scroll.contentInset.bottom = bottom
+    scroll.verticalScrollIndicatorInsets.bottom = bottom
+  }
+
   func configure(
     suggestions: [String],
     history: [TiebaSearchHistory.Item],

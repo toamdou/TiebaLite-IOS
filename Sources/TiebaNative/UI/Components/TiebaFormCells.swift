@@ -142,7 +142,11 @@ final class TiebaFormRowCell: UITableViewCell {
 
     if let icon = row.icon, row.kind != .hero {
       if let iconTint = row.iconTint {
-        config.image = Self.squareIconImage(symbol: icon, color: row.disabled ? .systemGray3 : iconTint)
+        // 动态色按当前 trait 解析后再进位图缓存键：未解析时 getRed 失败会落成
+        // 同一个 "#000000" 键，深浅色/两个动态 token 之间会互相命中错图。
+        let resolvedTint = (row.disabled ? UIColor.systemGray3 : iconTint)
+          .resolvedColor(with: traitCollection)
+        config.image = Self.squareIconImage(symbol: icon, color: resolvedTint)
         // 图标槽统一 29×29（与系统设置一致；旧 30×30 是"看着差不多"的调参残留）。
         config.imageProperties.maximumSize = CGSize(width: 29, height: 29)
         config.imageProperties.reservedLayoutSize = CGSize(width: 29, height: 29)
@@ -238,12 +242,17 @@ final class TiebaFormRowCell: UITableViewCell {
         pickerMenuButton.isHidden = false
         pickerMenuButton.isEnabled = !row.disabled
         pickerMenuButton.menu = buildMenu(row: row)
+        let selectedLabel = row.options.first { $0.value == row.value }?.label ?? row.value
         var buttonConfig = pickerMenuButton.configuration ?? .plain()
-        buttonConfig.title = row.options.first { $0.value == row.value }?.label ?? row.value
+        buttonConfig.title = selectedLabel
         buttonConfig.baseForegroundColor = row.disabled
           ? .tertiaryLabel
           : (explicitTint ? emphasized : .secondaryLabel)
         pickerMenuButton.configuration = buttonConfig
+        // 覆盖层按钮盖住了行内容：VoiceOver 必须能听到「标题 + 当前值」。
+        pickerMenuButton.accessibilityLabel = row.title
+        pickerMenuButton.accessibilityValue = selectedLabel
+        pickerMenuButton.accessibilityHint = "选择\(row.title)"
       }
 
     case .button, .confirm:
