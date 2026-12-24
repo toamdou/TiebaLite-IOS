@@ -63,7 +63,6 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
     case "habit.mediaPrivacy": page = .mediaPrivacy
     default: return
     }
-    TiebaSceneHaptics.fire("press")
     let detail = TiebaHabitSettingsDetailViewController(page: page)
     if let nav = navigationController {
       nav.pushViewController(detail, animated: true)
@@ -438,7 +437,6 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
       TiebaStatusPill.shared.show(message: "登录后才能同步\(kind.title)", style: .error)
       return
     }
-    TiebaSceneHaptics.fire("press")
     syncingRowIDs.insert(rowID)
     reload()
     Task { @MainActor [weak self] in

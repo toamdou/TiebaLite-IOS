@@ -270,6 +270,7 @@ final class TiebaAboutViewController: UIViewController {
 
   // MARK: - 动作
 
+  /// 行点击的 press 触觉由表单层统一发（didSelectRowAt），这里不再重复补发。
   private func handleRowPress(_ id: String) {
     switch id {
     case "hiddenFeature":
@@ -277,7 +278,6 @@ final class TiebaAboutViewController: UIViewController {
     case "checkUpdate":
       handleCheck()
     case "openRelease":
-      TiebaSceneHaptics.fire("press")
       // 原：openRelease(release?.url || RELEASES_PAGE_URL)，强制系统浏览器。
       TiebaLinkOpener.openExternal(service.release?.url ?? TiebaReleaseAPI.releasesPage)
     case "repoApp":
@@ -298,7 +298,6 @@ final class TiebaAboutViewController: UIViewController {
   /// 点「检查更新」= 拉一次最新 Release，然后弹窗展示版本与更新日志
   ///（原 handleCheck：await check() 之后**无条件** setDialogVisible(true)）。
   private func handleCheck() {
-    TiebaSceneHaptics.fire("press")
     Task { @MainActor [weak self] in
       await self?.service.check()
       guard let self, self.viewIfLoaded?.window != nil else { return }
@@ -307,12 +306,10 @@ final class TiebaAboutViewController: UIViewController {
   }
 
   private func openRepo(_ url: String) {
-    TiebaSceneHaptics.fire("press")
     TiebaLinkOpener.open(url)
   }
 
   private func openHiddenFeature() {
-    TiebaSceneHaptics.fire("press")
     let detail = TiebaHiddenFeatureViewController()
     if let nav = navigationController {
       nav.pushViewController(detail, animated: true)

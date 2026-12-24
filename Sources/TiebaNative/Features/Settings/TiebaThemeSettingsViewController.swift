@@ -437,7 +437,6 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       }
       applyChrome()
     case "followSystemDarkMode":
-      TiebaSceneHaptics.fire("toggle")
       guard write("followSystemDarkMode", bool: value) else { return }
       if value {
         // 跟随打开：深色模式行的显示值 = 当前系统外观（跟随语义）。
@@ -449,7 +448,6 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       }
       applyChrome()
     case TiebaTypography.followsBodyKey:
-      TiebaSceneHaptics.fire("toggle")
       // 写库 → TiebaTypography 快照重解析（世代 +1，全仓度量缓存随之失效）→
       // 广播回本页 → refreshDisplayedValues 里收起/展开界面字号滑杆（带动画）。
       // 关闭跟随时先落一次当前生效的界面字号，避免"关掉后界面突然跳档"。
@@ -466,10 +464,8 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
       }
       scheduleTypographyRefresh()
     case "entranceAnimation":
-      TiebaSceneHaptics.fire("toggle")
       write(id, bool: value)
     case "toolbarPrimaryColor", "statusBarFontDark":
-      TiebaSceneHaptics.fire("toggle")
       guard write(id, bool: value) else { return }
       applyChrome()
       // 「导航栏使用主色调」会增删下面的状态栏字体行 → 结构性变化走整份重建；

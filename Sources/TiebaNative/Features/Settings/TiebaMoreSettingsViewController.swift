@@ -172,7 +172,6 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       handleConfirm(id)
     case .press(let id):
       guard id == "systemSettings" else { return }
-      TiebaSceneHaptics.fire("press")
       guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
       UIApplication.shared.open(url)
     default:
@@ -244,7 +243,6 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   }
 
   private func clearImageCache() {
-    TiebaSceneHaptics.fire("destructive")
     setBusy(true)
     Task { @MainActor [weak self] in
       // Nuke 内存+磁盘（唯一图片缓存栈）；吧头像缓存立即清内存/负缓存，SQLite 表与
@@ -290,7 +288,6 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   // MARK: - 重置 / 清除
 
   private func resetAllSettings() {
-    TiebaSceneHaptics.fire("destructive")
     setBusy(true)
     Task { @MainActor [weak self] in
       do {
@@ -325,7 +322,6 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   }
 
   private func clearAllData() {
-    TiebaSceneHaptics.fire("destructive")
     setBusy(true)
     Task { @MainActor [weak self] in
       do {

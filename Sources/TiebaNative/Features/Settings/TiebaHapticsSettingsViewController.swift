@@ -220,7 +220,6 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
       if id == "hapticPreset" { applyPreset(value) }
     case .press(let id):
       if id == "openSceneDetail" {
-        TiebaSceneHaptics.fire("press")
         push(TiebaHapticsSceneSettingsViewController())
       }
     default:
@@ -399,7 +398,6 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
       reportWriteFailure()
       return
     }
-    TiebaSceneHaptics.fire("press")
     reload()
   }
 }
