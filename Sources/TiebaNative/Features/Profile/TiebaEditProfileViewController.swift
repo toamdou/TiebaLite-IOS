@@ -35,7 +35,7 @@ final class TiebaEditProfileViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     form.onPick = { [weak self] group, value in self?.handlePick(group, value) }
     form.onTextChange = { [weak self] id, value in self?.handleTextChange(id, value) }

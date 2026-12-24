@@ -9,7 +9,7 @@ final class TiebaAccountViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     form.onPick = { [weak self] id, menuID in self?.handlePick(id, menuID: menuID) }
     form.onConfirm = { [weak self] id in self?.handleConfirm(id) }

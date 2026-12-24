@@ -748,6 +748,9 @@ private final class TiebaMyAccountCell: UITableViewCell {
       chevron.widthAnchor.constraint(equalToConstant: 12),
       chevron.heightAnchor.constraint(equalToConstant: 18),
     ])
+    // 可点单元格把 label/hint 聚合为单元素，VoiceOver 不再逐个朗读内部标签。
+    isAccessibilityElement = true
+    accessibilityTraits = .button
   }
 
   @available(*, unavailable)
