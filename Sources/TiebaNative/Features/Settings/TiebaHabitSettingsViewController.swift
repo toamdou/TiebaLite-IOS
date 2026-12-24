@@ -404,14 +404,16 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
             kind: .link,
             title: "同步账号黑名单",
             subtitle: syncSubtitle(.blacklist, rowID: Self.syncBlacklistRowID),
-            icon: "person.crop.circle.badge.xmark"
+            icon: "person.crop.circle.badge.xmark",
+            disabled: syncingRowIDs.contains(Self.syncBlacklistRowID)
           ),
           TiebaFormRow(
             id: Self.syncDislikeRowID,
             kind: .link,
             title: "同步反感吧",
             subtitle: syncSubtitle(.dislikeForums, rowID: Self.syncDislikeRowID),
-            icon: "hand.thumbsdown.fill"
+            icon: "hand.thumbsdown.fill",
+            disabled: syncingRowIDs.contains(Self.syncDislikeRowID)
           ),
         ]
       ),
@@ -439,6 +441,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     }
     syncingRowIDs.insert(rowID)
     reload()
+    announce("正在同步\(kind.title)")
     Task { @MainActor [weak self] in
       do {
         let summary: TiebaAccountSyncService.Summary
@@ -463,6 +466,12 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
         self.syncingRowIDs.remove(rowID)
         self.reload()
       }
+    }
+  }
+
+  private func announce(_ message: String) {
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: message)
     }
   }
 

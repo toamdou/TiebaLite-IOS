@@ -92,9 +92,13 @@ final class TiebaAboutViewController: UIViewController {
 
   #if DEBUG
   private var didAutoOpenHidden = false
+  #endif
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    // 此时 hero 行已在 window 中：VoiceOver 自定义操作确保挂到可见的版本号标签上。
+    configureVersionAccessibility()
+    #if DEBUG
     // 无头验证：解锁后自动进入隐藏功能页（DEBUG 专用，不影响正常交互）。
     if ProcessInfo.processInfo.environment["TIEBA_UI_TEST_OPEN_HIDDEN"] == "1",
       !didAutoOpenHidden
@@ -102,8 +106,8 @@ final class TiebaAboutViewController: UIViewController {
       didAutoOpenHidden = true
       openHiddenFeature()
     }
+    #endif
   }
-  #endif
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
@@ -336,13 +340,23 @@ final class TiebaAboutViewController: UIViewController {
     resetUnlockTaps()
     guard TiebaHiddenFeature.unlock(), TiebaHiddenFeature.isUnlocked else {
       TiebaSceneHaptics.fire("action-fail")
-      TiebaToast.show("解锁失败，请重试", success: false)
+      let message = "解锁失败，请重试"
+      TiebaToast.show(message, success: false)
+      announce(message)
       return
     }
     TiebaSceneHaptics.fire("action-success")
     // 解锁偏好变更会经 hiddenFeaturePrefToken 观察者触发一次 reloadSections，
     // 这里不再重复重载整表。
-    TiebaToast.show("隐藏功能已解锁", success: true)
+    let message = "隐藏功能已解锁"
+    TiebaToast.show(message, success: true)
+    announce(message)
+  }
+
+  private func announce(_ message: String) {
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: message)
+    }
   }
 
   /// VoiceOver 下无法完成「连点版本号 5 次」手势：给版本号文字挂自定义操作作为等价入口。
@@ -367,10 +381,12 @@ final class TiebaAboutViewController: UIViewController {
     lastUnlockTapTime = 0
   }
 
-  /// 命中区：当前可见的 hero 版本号文字（「Version x」）外扩一点，方便连续点按。
+  /// 命中区：当前可见的 hero 版本号文字（「Version x」）外扩到至少 44pt，方便连续点按。
   private func isVersionLabelHit(_ point: CGPoint) -> Bool {
     guard let label = versionLabel(in: form) else { return false }
-    let rect = label.convert(label.bounds, to: form).insetBy(dx: -8, dy: -6)
+    let slackX = max(8, (44 - label.bounds.width) / 2)
+    let slackY = max(6, (44 - label.bounds.height) / 2)
+    let rect = label.convert(label.bounds, to: form).insetBy(dx: -slackX, dy: -slackY)
     return rect.contains(point)
   }
 
