@@ -154,6 +154,8 @@ nonisolated enum TiebaTypography {
     state.withLock { state in
       state.generation &+= 1
       state.textGeneration &+= 1
+      // 主贴标题同样吃 UIFontMetrics（Dynamic Type），标题世代也必须前进。
+      state.titleGeneration &+= 1
     }
   }
 

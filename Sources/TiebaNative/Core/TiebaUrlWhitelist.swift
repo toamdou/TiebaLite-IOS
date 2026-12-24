@@ -39,8 +39,12 @@ public func tiebaParseUrl(url: String, wasConcealed: Bool) -> (string: String, c
         parsedUrlValue = parsed
     } else if let parsed = URL(string: "https://" + url) {
         parsedUrlValue = parsed
-    } else if let encoded = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed), let parsed = URL(string: encoded) {
-        parsedUrlValue = parsed
+    } else if let encoded = url.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+        // 已带 scheme（如 https://…/中文 在上一支解析失败）不能再补 https://；
+        // 裸域名（tieba.baidu.com/中文）必须补上，否则 host 为 nil、中文路径会被
+        // 误算进 host 触发同形字伪装判定。
+        let candidate = encoded.range(of: "://") == nil ? "https://" + encoded : encoded
+        parsedUrlValue = URL(string: candidate)
     }
     let host = parsedUrlValue?.host ?? url
     
