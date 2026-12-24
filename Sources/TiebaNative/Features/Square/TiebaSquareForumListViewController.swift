@@ -37,6 +37,9 @@ final class TiebaSquareForumListViewController: UIViewController {
   private var serverLiked: [Int64: Bool] = [:]
   /// 每个吧的关注请求串行链：同一吧的连续点按按顺序发出，避免乱序响应把状态拨回。
   private var followTasks: [Int64: Task<Void, Never>] = [:]
+  /// 每个吧最新关注任务序号：完成后据此清掉 followTasks/followSeq 条目，避免已完成任务
+  /// 连同 previous 链与字典条目永久滞留。
+  private var followSeq: [Int64: Int] = [:]
   private var className = ""
   /// 当前列表/关注态归属的 UID：切号或登出后清掉账号相关的关注覆盖与在途请求。
   private var loadedAccountUID: String?
@@ -250,6 +253,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     self.loadedAccountUID = currentUID
     for task in followTasks.values { task.cancel() }
     followTasks.removeAll()
+    followSeq.removeAll()
     followedOverride.removeAll()
     serverLiked.removeAll()
     items = []
@@ -535,8 +539,16 @@ final class TiebaSquareForumListViewController: UIViewController {
     TiebaSceneHaptics.fire("favorite")
     publish(fresh: false)
     let previous = followTasks[id]
+    let seq = (followSeq[id] ?? 0) + 1
+    followSeq[id] = seq
     let forumName = forum.name
     let task = Task { @MainActor [weak self] in
+      defer {
+        if let self, self.followSeq[id] == seq {
+          self.followTasks[id] = nil
+          self.followSeq[id] = nil
+        }
+      }
       // 同一吧的请求按点按顺序串行：快速连点不会乱序落地。
       await previous?.value
       guard !Task.isCancelled else { return }
