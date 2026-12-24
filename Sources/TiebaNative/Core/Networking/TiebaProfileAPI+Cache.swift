@@ -48,6 +48,8 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
   private var loading = false
   private var loaded = false
   private var warmupScheduled = false
+  /// 清缓存代际：clearAll 递增，在途补查/搜索/加载在收尾时比对，防止清完又被旧结果写回。
+  private var epoch = 0
 
   private init() {}
 
@@ -195,7 +197,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       guard await Self.isApplicationActive() else { return }
       await self.loadStoreIfNeeded()
       let now = ProcessInfo.processInfo.systemUptime
-      let pending: [(key: String, name: String)] = self.lock.withLock {
+      let (pending, epoch): ([(key: String, name: String)], Int) = self.lock.withLock {
         var result: [(key: String, name: String)] = []
         for entry in entries where entry.name.isEmpty == false {
           if self.inflight.count >= Self.maxInflightBackfill { break }
@@ -206,7 +208,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
           result.append(entry)
           if result.count >= Self.maxBackfillPerRound { break }
         }
-        return result
+        return (result, self.epoch)
       }
       guard pending.isEmpty == false else { return }
       let cursor = CursorBox()
@@ -218,23 +220,29 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
           // 等并发许可期间可能开始滚动/切后台：不探测并释放该条 inflight。
           guard await Self.canProbeNow() else {
             Self.backfillLimiter.release()
-            self.releaseInflight(key: entry.key)
+            self.releaseInflight(key: entry.key, epoch: epoch)
             return
           }
           let outcome = await Self.probeForumAvatar(named: entry.name)
           Self.backfillLimiter.release()
           switch outcome {
           case .cancelled:
-            self.releaseInflight(key: entry.key)
+            self.releaseInflight(key: entry.key, epoch: epoch)
             return
           case .avatar(let avatar):
-            if self.commit(key: entry.key, avatar: avatar, negativeTTL: Self.searchNegativeTTL) {
+            if self.commit(
+              key: entry.key, avatar: avatar, negativeTTL: Self.searchNegativeTTL, epoch: epoch
+            ) {
               await MainActor.run { onUpdate() }
             }
           case .empty:
-            _ = self.commit(key: entry.key, avatar: "", negativeTTL: Self.searchNegativeTTL)
+            _ = self.commit(
+              key: entry.key, avatar: "", negativeTTL: Self.searchNegativeTTL, epoch: epoch
+            )
           case .failed:
-            _ = self.commit(key: entry.key, avatar: "", negativeTTL: Self.searchFailureNegativeTTL)
+            _ = self.commit(
+              key: entry.key, avatar: "", negativeTTL: Self.searchFailureNegativeTTL, epoch: epoch
+            )
           }
           do {
             try await Task.sleep(nanoseconds: UInt64(Self.perForumDelayMs) * 1_000_000)
@@ -250,6 +258,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       let leftover = cursor.remaining(of: pending)
       if leftover.isEmpty == false {
         self.lock.withLock {
+          guard epoch == self.epoch else { return }
           for entry in leftover { self.inflight.remove(entry.key) }
         }
       }
@@ -297,8 +306,11 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     }
   }
 
-  private func releaseInflight(key: String) {
-    lock.withLock { inflight.remove(key) }
+  private func releaseInflight(key: String, epoch: Int) {
+    lock.withLock {
+      guard epoch == self.epoch else { return }
+      inflight.remove(key)
+    }
   }
 
   private func isNegativeLocked(_ key: String, now: TimeInterval) -> Bool {
@@ -356,21 +368,23 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       lock.withLock { lookupScheduled = false }
       return
     }
-    let keys: [String] = lock.withLock {
+    let (keys, epoch): ([String], Int) = lock.withLock {
       let keys = Array(pendingLookup)
       pendingLookup.removeAll(keepingCapacity: true)
       lookupScheduled = false
-      return keys
+      return (keys, self.epoch)
     }
     guard keys.isEmpty == false else { return }
     let now = ProcessInfo.processInfo.systemUptime
     let missing: [String] = lock.withLock {
-      keys.filter { memory[$0] == nil && !isNegativeLocked($0, now: now) }
+      guard epoch == self.epoch else { return [] }
+      return keys.filter { memory[$0] == nil && !isNegativeLocked($0, now: now) }
     }
     guard missing.isEmpty == false else { return }
     let found = await Self.lookupAvatarRows(keys: missing)
     let finishedAt = ProcessInfo.processInfo.systemUptime
     lock.withLock {
+      guard epoch == self.epoch else { return }
       for (key, avatar) in found {
         memory[key] = avatar
         negative.removeValue(forKey: key)
@@ -382,10 +396,11 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     }
   }
 
-  private func commit(key: String, avatar: String, negativeTTL: TimeInterval) -> Bool {
+  private func commit(key: String, avatar: String, negativeTTL: TimeInterval, epoch: Int) -> Bool {
     var changed = false
     let now = ProcessInfo.processInfo.systemUptime
     lock.withLock {
+      guard epoch == self.epoch else { return }
       inflight.remove(key)
       if avatar.isEmpty == false {
         negative.removeValue(forKey: key)
@@ -471,6 +486,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
 
   /// 加载主体：只在 loadStoreIfNeeded 的 loader 分支、专用后台队列上执行一次。
   private func performLoadAndFinish() {
+    let startEpoch: Int = lock.withLock { epoch }
     let legacy = Self.readLegacyKV()
     var tableMap = Self.readAllAvatarRows()
     var legacyConsumed = false
@@ -507,11 +523,18 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       tableMap = Self.readAllAvatarRows()
     }
 
+    var clearedDuringLoad = false
     let waiters: [CheckedContinuation<Void, Never>] = lock.withLock {
-      memory = tableMap
-      if clearedByLegacy { negative.removeAll(keepingCapacity: true) }
-      for key in tableMap.keys {
-        negative.removeValue(forKey: key)
+      clearedDuringLoad = startEpoch != epoch
+      if clearedDuringLoad {
+        // 加载期间被手动清缓存：旧表结果不得灌回内存。
+        memory.removeAll(keepingCapacity: true)
+      } else {
+        memory = tableMap
+        if clearedByLegacy { negative.removeAll(keepingCapacity: true) }
+        for key in tableMap.keys {
+          negative.removeValue(forKey: key)
+        }
       }
       loaded = true
       loading = false
@@ -520,6 +543,12 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       return pending
     }
     for waiter in waiters { waiter.resume() }
+
+    if clearedDuringLoad {
+      // 旧 KV 迁移可能抢在清表之后落盘：再排一次清表，旧 KV 交给 clearAll 的清理任务。
+      Self.enqueueClearAvatarTable()
+      return
+    }
 
     if legacyConsumed {
       do {
@@ -673,17 +702,31 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
   }
 
   /// 手动清理缓存（设置页）：立即清空内存/负缓存，并在后台清 SQLite 表与旧 KV 键。
+  /// 递增 epoch 让在途补查/搜索/加载的旧结果作废；清表排进同一串行 IO 队列，
+  /// 保证排在此前已入队的 upsert 之后。
   static func clearAll() {
     let cache = shared
     cache.lock.withLock {
+      cache.epoch &+= 1
+      cache.loaded = true
       cache.memory.removeAll()
       cache.negative.removeAll()
       cache.pendingLookup.removeAll()
       cache.inflight.removeAll()
     }
+    enqueueClearAvatarTable()
     Task.detached(priority: .utility) {
-      _ = clearAvatarTable()
       try? TiebaKvStore.shared.remove(key: diskKey)
+    }
+  }
+
+  /// 清空头像表（排进 ioQueue，与 enqueueAvatarUpsert 按入队顺序串行）。
+  private static func enqueueClearAvatarTable() {
+    let sql = "DELETE FROM \(TiebaDatabaseSchema.forumAvatarTable);"
+    TiebaSQLite.shared.enqueue(database: TiebaDatabaseSchema.mainDatabaseName) { db in
+      guard let prepared = TiebaSQLiteCore.prepareCached(db, sql) else { return }
+      defer { prepared.recycle() }
+      _ = sqlite3_step(prepared.statement)
     }
   }
 

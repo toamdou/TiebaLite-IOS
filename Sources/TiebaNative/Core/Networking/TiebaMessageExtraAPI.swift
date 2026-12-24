@@ -105,9 +105,14 @@ enum TiebaMessageExtraAPI {
       coalescingKey: "msg-agrees|\(lastAgreeId)|\(safeCount)|\(uid)",
       retryRead: true
     )
-    let list = (body["agree_list"] as? [[String: Any]]) ?? []
+    let data = (body["data"] as? [String: Any]) ?? body
+    let list = (data["agree_list"] as? [[String: Any]])
+      ?? (body["agree_list"] as? [[String: Any]])
+      ?? []
     let items = list.compactMap(parseAgreeItem)
-    let hasMore = TiebaJSON.bool(body, "has_more", "hasMore") ?? (items.count >= safeCount)
+    let hasMore = TiebaJSON.bool(data, "has_more", "hasMore")
+      ?? TiebaJSON.bool(body, "has_more", "hasMore")
+      ?? (items.count >= safeCount)
     return AgreesPage(
       items: items,
       hasMore: hasMore,
