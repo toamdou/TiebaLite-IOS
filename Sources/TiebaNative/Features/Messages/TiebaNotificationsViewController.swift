@@ -42,6 +42,12 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   var countsGeneration = 0
   /// 已装载页面数据归属的登录身份（未登录为空串）；UID 变化时重建三页，避免跨账号残留。
   var loadedAccountUID: String?
+  /// 当前是否在屏（viewWillAppear → viewDidDisappear）：会话/前台通知只在在屏时刷新，
+  /// 避免在别的 tab 登录/切号时误把未读计数写成已读基线。
+  private var isOnScreen = false
+  /// 登录/切号/冷启动快照装载与回前台刷新订阅（RAII 自动注销）。
+  private var sessionObserver: TiebaPreferenceObservation?
+  private var foregroundObserver: TiebaPreferenceObservation?
   /// 布局趟已把滚动件关联投递到下一轮主队列：连续布局趟合并为一次，避免重复 setContentScrollView。
   private var scrollAssignmentScheduled = false
 
@@ -128,14 +134,46 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       self.pendingIndex = nil
       requestShow(pendingIndex)
     }
+    // 冷启动快照异步装载完成 / 登录切号：在屏时立刻重算登录态与未读计数；
+    // 回前台：再次校正登录态并刷新未读计数（角标/基线同步）。
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.isOnScreen else { return }
+        self.applyLoginState()
+        guard TiebaUserAPI.isLoggedIn else { return }
+        self.requestShow(self.activeIndex)
+        self.refreshCounts()
+      }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
+    let foregroundToken = NotificationCenter.default.addObserver(
+      forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.isOnScreen else { return }
+        TiebaUserAPI.refreshLoginSnapshot()
+        self.applyLoginState()
+        guard TiebaUserAPI.isLoggedIn else { return }
+        self.refreshCounts()
+      }
+    }
+    foregroundObserver = TiebaPreferenceObservation(observer: foregroundToken)
   }
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    isOnScreen = true
     TiebaUserAPI.refreshLoginSnapshot()
     applyLoginState()
     if TiebaUserAPI.isLoggedIn { requestShow(activeIndex) }
     refreshCounts()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    isOnScreen = false
   }
 
   override func viewDidLayoutSubviews() {

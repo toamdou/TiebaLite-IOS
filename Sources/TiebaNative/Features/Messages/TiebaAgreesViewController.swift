@@ -13,6 +13,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private let stateView = TiebaStateContentView()
 
   private var items: [TiebaMessageExtraAPI.AgreeItem] = []
+  /// 当前 items 归属的登录 UID：切号重建页面时旧页面的滚动位必须写回旧账号缓存键。
+  private var itemsUID = ""
   private var visibleItems: [TiebaMessageExtraAPI.AgreeItem] = []
   /// 游标：下一页请求带上一页最后一条的 agree_id（没有页码语义）。
   private var nextAgreeId: Int64 = 0
@@ -74,13 +76,12 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     )
   }
 
-  private var cacheKey: String { makeCacheKey(uid: TiebaMessageCaches.currentUID()) }
-
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
     if !items.isEmpty {
       TiebaMessageCaches.agrees.updateOffset(
-        list.collectionView.contentOffset.y, for: cacheKey
+        list.collectionView.contentOffset.y,
+        for: makeCacheKey(uid: itemsUID.isEmpty ? TiebaMessageCaches.currentUID() : itemsUID)
       )
     }
     if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
@@ -156,9 +157,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   /// 首次进入：有缓存先铺上（SWR），随后网络回源刷新；不显示骨架、不丢滚动位。
   private func seedFromCacheIfNeeded() {
+    let uid = TiebaMessageCaches.currentUID()
     guard items.isEmpty,
-      let entry = TiebaMessageCaches.agrees.entry(for: cacheKey)
+      let entry = TiebaMessageCaches.agrees.entry(for: makeCacheKey(uid: uid))
     else { return }
+    itemsUID = uid
     items = entry.items
     hasMore = entry.hasMore
     nextAgreeId = entry.cursor
@@ -248,6 +251,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         else { return }
         let hadRows = !self.visibleItems.isEmpty
         self.items = result.items
+        self.itemsUID = requestUID
         self.hasMore = result.hasMore
         self.nextAgreeId = result.nextAgreeId ?? self.items.last?.agreeId ?? 0
         self.page = targetPage + 1

@@ -39,6 +39,8 @@ extension TiebaNotificationsViewController {
     activeIndex = index
     guard TiebaUserAPI.isLoggedIn else { return }
     let next = pages[index]
+    // 深链初始分段 / 切号重建后的页面：先确保 viewDidLoad 已装配再触发 load。
+    next.loadViewIfNeeded()
     if !isSamePage(next, current) {
       // 手势还在进行中就被换页请求打断：先把系统滚动手势取消掉（上游 :732-735 的三行）。
       TiebaScrollGestureHandoff.cancelInFlightScroll(resolvedPagerScrollView())
