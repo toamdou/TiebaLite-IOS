@@ -475,11 +475,10 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     case "entranceAnimation":
       write(id, bool: value)
     case "toolbarPrimaryColor", "statusBarFontDark":
+      // 偏好广播（refreshDisplayedValues）已同步处理增删行（整表重建）与本页回推，
+      // 这里只补全局 chrome，不再重复 reload 一次 sections。
       guard write(id, bool: value) else { return }
       applyChrome()
-      // 「导航栏使用主色调」会增删下面的状态栏字体行 → 结构性变化走整份重建；
-      // 状态栏字体行只是改值，已由 write 就地回推。
-      if id == "toolbarPrimaryColor" { reload() }
     default:
       break
     }
@@ -579,17 +578,14 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     case "lightTheme":
       guard Self.lightThemes.contains(where: { $0.value == value }) else { return }
       TiebaSceneHaptics.fire("toggle")
+      // 偏好广播已同步回推/按需重建（含自定义主色的增删行），无需再整表重建。
       guard write(id, string: value) else { return }
       applyChrome()
-      // 「自定义」主题会增删主色行 → 结构性变化走整份重建。
-      reload()
     case "darkTheme":
       guard Self.darkThemes.contains(where: { $0.value == value }) else { return }
       TiebaSceneHaptics.fire("toggle")
       guard write(id, string: value) else { return }
       applyChrome()
-      // 「自定义」主题会增删主色行 → 结构性变化走整份重建。
-      reload()
     default:
       break
     }

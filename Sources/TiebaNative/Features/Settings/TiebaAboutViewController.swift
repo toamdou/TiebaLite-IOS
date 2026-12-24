@@ -45,6 +45,12 @@ final class TiebaAboutViewController: UIViewController {
   private var hiddenFeaturePrefToken: TiebaPreferenceObservation?
   private var styleRegistration: UITraitChangeRegistration?
 
+  isolated deinit {
+    if let observerToken {
+      TiebaUpdateService.shared.removeObserver(observerToken)
+    }
+  }
+
   // 隐藏功能解锁：连点「Version x」5 次（相邻两次间隔不超过 2 秒），解锁前无可见提示。
   private static let unlockTapCount = 5
   private static let unlockTapMaxInterval: CFTimeInterval = 2.0
