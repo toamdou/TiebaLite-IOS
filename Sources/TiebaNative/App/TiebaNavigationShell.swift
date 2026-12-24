@@ -605,15 +605,22 @@ public final class TiebaRouteHostViewController: UIViewController {
     // C3：根屏恢复系统可见导航栏后，原生搜索与居中 titleView 也属于「子页声明、
     // 宿主落地」的形态（navigationItem 同样是宿主的）。nil 即清除，避免宿主复用
     // 时残留上一屏的 titleView / 搜索框。
-    if navigationItem.titleView !== screen.screenTitleView {
-      navigationItem.titleView = screen.screenTitleView
+    // 每项只读一次：读取即惰性构视图的屏（或每次现造新对象的实现）若比较与赋值
+    // 各取一遍，会把刚挂上的 view 误判成不同实例而反复重建（搜索框丢焦点）。
+    let titleView = screen.screenTitleView
+    if navigationItem.titleView !== titleView {
+      navigationItem.titleView = titleView
     }
-    if navigationItem.searchController !== screen.screenSearchController {
-      navigationItem.searchController = screen.screenSearchController
+    let searchController = screen.screenSearchController
+    if navigationItem.searchController !== searchController {
+      navigationItem.searchController = searchController
     }
     // 系统默认值即 true；这里显式写一次，保证屏内旋屏/重进时行为一致（搜索框随滚动收起）。
     // 搜索页声明 false：搜索栏是本屏主体，不能被滚动卷走。
-    navigationItem.hidesSearchBarWhenScrolling = screen.screenHidesSearchBarWhenScrolling
+    let hidesSearchBar = screen.screenHidesSearchBarWhenScrolling
+    if navigationItem.hidesSearchBarWhenScrolling != hidesSearchBar {
+      navigationItem.hidesSearchBarWhenScrolling = hidesSearchBar
+    }
     // iOS 26 起系统对栏内搜索框有了新的落位策略：`automatic` 会按栏形态/大标题/滚动
     // 状态自行挑「整合态 / 居中式 / 折叠成按钮」，大标题根屏上最常见的结果就是
     // **整条搜索框不出现**（用户反馈「关注页顶部搜索栏不见了」；本屏此前在 classic
