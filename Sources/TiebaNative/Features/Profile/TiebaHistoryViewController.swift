@@ -682,8 +682,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 行内图片长按菜单（保存照片 / 分享照片）：url 优先 originURL（空串按缺省，
   /// 与旧 payload 判读同）。
   private func handleMediaAction(index: Int, action: String, url: String?, originURL: String?) {
-    let source = TiebaSimpleRowParser.string(originURL)
-      ?? TiebaSimpleRowParser.string(url) ?? ""
+    let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
     guard !source.isEmpty else { return }
     guard pageRows.indices.contains(index) else { return }
     let forumName = pageRows[index].entry?.forumName ?? ""

@@ -309,8 +309,12 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
         presentAlert("添加失败", message(for: error))
         return
       }
-      words.append(word)
+      if !words.contains(where: { $0.keyword == raw }) { words.append(word) }
     } else {
+      guard Self.isValidUid(raw) else {
+        presentAlert("用户ID无效", "请输入纯数字的贴吧号")
+        return
+      }
       let user = TiebaBlockedUser(id: Self.timestampId(), uid: raw)
       do {
         try TiebaBlockStore.add(user: user)
@@ -443,6 +447,11 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
   /// 旧文案约定：无服务端/本地错误描述时用「网络错误，请稍后重试」。
   private func message(for error: Error) -> String {
     (error as? LocalizedError)?.errorDescription ?? "网络错误，请稍后重试"
+  }
+
+  /// 贴吧号：1…20 位 ASCII 数字（与搜索页 uid 精准命中口径一致）。
+  private static func isValidUid(_ text: String) -> Bool {
+    (1...20).contains(text.count) && text.allSatisfy { $0.isASCII && $0.isNumber }
   }
 
   /// 原 id: Date.now().toString()
