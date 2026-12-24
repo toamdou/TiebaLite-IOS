@@ -132,6 +132,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 这类行级偏好在设置页改动后立即重推行（行版本串已含这些键，缓存自动失效）；
   /// 此前只靠 viewWillAppear 现读，改完退回本页之前看到的还是旧排版。
   private var preferenceObservation: TiebaPreferenceObservation?
+  /// 会话观察去重（同 uid 的 refreshProfile 通知不触发整页清理）。
+  var observedSessionUid = ""
+  /// 账号切换代际：关注/签到等界面写操作的异步回包按代际丢弃，不能写回新账号状态。
+  var sessionEpoch = 0
 
   var isLoggedIn: Bool { !TiebaBackgroundSnapshot.shared.bduss.isEmpty }
 
@@ -246,6 +250,15 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       self,
       selector: #selector(handlePageCacheDidRevalidate(_:)),
       name: TiebaPageCache.didRevalidateNotification,
+      object: nil
+    )
+    // 登录/登出/切号：吧页的关注、签到、等级与帖子点赞态都是账号相关的，必须
+    // 取消旧账号在途请求并重拉当前板块，否则会一直显示旧账号状态或串号。
+    observedSessionUid = TiebaSession.activeUid
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleSessionDidChange(_:)),
+      name: TiebaSession.didChangeNotification,
       object: nil
     )
     if !forumName.isEmpty { startBootstrap() }

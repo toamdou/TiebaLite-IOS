@@ -330,6 +330,86 @@ extension TiebaForumViewController {
     }
   }
 
+  // MARK: - 会话变化
+
+  /// 登录/登出/切号：忽略同 uid 的二次通知（refreshProfile），真正切号时取消
+  /// 旧账号任务、清空账号相关展示态并重拉当前板块。
+  @objc func handleSessionDidChange(_ notification: Notification) {
+    let uid = TiebaSession.activeUid
+    guard uid != observedSessionUid else { return }
+    observedSessionUid = uid
+    resetSessionScopedState()
+  }
+
+  private func resetSessionScopedState() {
+    sessionEpoch &+= 1
+    isFollowActionInFlight = false
+    isSignActionInFlight = false
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
+    likeMirror.removeAll()
+    likeGeneration.removeAll()
+    bootstrapTask?.cancel()
+    bootstrapTask = nil
+    revalidateTask?.cancel()
+    revalidateTask = nil
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    loadMoreToken &+= 1
+    isLoadingMore = false
+    for task in loadTasks.values { task.cancel() }
+    loadTasks.removeAll()
+    inFlightLoads.removeAll()
+    inFlightLoadSeqs.removeAll()
+    loadingBoards.removeAll()
+    // 代际只递增不清表：旧任务回来时 seq 不匹配，且不复用同一序号。
+    for tab in boards.indices {
+      loadSeqs[tab] = (loadSeqs[tab] ?? 0) + 1
+    }
+    isUserRefresh = false
+    ensureBoardStorage()
+    buckets = Array(repeating: [], count: boards.count)
+    pages = Array(repeating: 1, count: boards.count)
+    hasMores = Array(repeating: true, count: boards.count)
+    boardLoaded.removeAll()
+    boardErrors.removeAll()
+    boardRevision.removeAll()
+    expandedIds.removeAll()
+    rowCache = nil
+    rowInputsVersion += 1
+    lastWarmupRange = nil
+    // 吧名片里吧名/头像/简介/人数与账号无关，只清账号相关字段；tbs 凭据也不复用。
+    if var card = self.card {
+      card.isLike = false
+      card.isSignIn = false
+      card.levelId = 0
+      card.levelName = ""
+      card.curScore = 0
+      card.levelupScore = 0
+      card.contSignNum = 0
+      card.tbs = ""
+      self.card = card
+    }
+    updateHeader()
+    guard pagingBuilt else {
+      guard !forumName.isEmpty else { return }
+      showState(.loading)
+      startBootstrap()
+      return
+    }
+    // 清掉各板块旧行的可见内容（保留分页器/驱动本身，不能 installBoards 重建）。
+    for (index, view) in boardLists {
+      view.content.footerState = .none
+      view.endRefreshing()
+      driver(for: index).publishTypedFeed(fresh: true) { [] }
+      view.stateView.applyListState(.loading)
+      view.stateView.isHidden = false
+    }
+    publish(fresh: true)
+    applyBoardState(for: currentTab)
+    load(tab: currentTab, page: 1)
+  }
+
   // MARK: - SWR 回源通知
 
   @objc func handlePageCacheDidRevalidate(_ notification: Notification) {

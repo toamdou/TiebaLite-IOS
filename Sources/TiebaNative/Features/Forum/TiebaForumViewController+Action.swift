@@ -326,42 +326,47 @@ extension TiebaForumViewController {
     // 帖级赞（obj_type=3）的 post_id 必须是首楼 pid；ThreadInfo.first_post_id 服务端
     // 常缺省、映射层会兜底成帖子 id，直接发会被按"楼层不存在"拒绝。缺省时按需拉第 1 页解析。
     let knownFirstPostId = item.firstPostId
+    let epoch = sessionEpoch
     let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
       // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
       if let previous { await previous.value }
-      guard let self, self.likeGeneration[id] == generation else { return }
+      guard let self, self.sessionEpoch == epoch,
+        self.likeGeneration[id] == generation
+      else { return }
       defer {
-        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
+        if self.sessionEpoch == epoch, self.likeGeneration[id] == generation {
+          self.likeTasks[id] = nil
+        }
       }
       guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
         threadId: targetThreadId,
         known: knownFirstPostId
       ) else {
-        guard self.likeGeneration[id] == generation else { return }
+        guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
         self.likeMirror[id] = latest
         self.applyLike(id: id, liked: latest)
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
         return
       }
-      guard self.likeGeneration[id] == generation else { return }
+      guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: targetThreadId,
           postId: likePostId,
           agree: next
         )
-        guard self.likeGeneration[id] == generation else { return }
+        guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
+        guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
-        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         self.applyLike(id: id, liked: latest)
@@ -415,6 +420,7 @@ extension TiebaForumViewController {
     guard let card else { return }
     guard !isFollowActionInFlight else { return }
     isFollowActionInFlight = true
+    let epoch = sessionEpoch
     TiebaSceneHaptics.fire("favorite")
     // 先翻页头（关注/已关注按钮与更多菜单同一判据），失败回滚——与主页关注
     // （TiebaUserProfileViewController.toggleFollow）同一条乐观策略：不等网络。
@@ -425,14 +431,16 @@ extension TiebaForumViewController {
     let forumName = self.forumName
     let cardTbs = card.tbs
     Task { @MainActor [weak self] in
-      defer { self?.isFollowActionInFlight = false }
+      defer {
+        if let self, self.sessionEpoch == epoch { self.isFollowActionInFlight = false }
+      }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
         // 用捕获时的原态分派（card 是值类型快照，但乐观翻转后读它容易误判方向）。
         if wasLike {
           try await TiebaForumFeedAPI.unlike(forumId: forumId, forumName: forumName, tbs: tbs)
-          guard !Task.isCancelled, let self else { return }
+          guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
           self.card?.isLike = false
           self.updateHeader()
           TiebaStatusPill.shared.show(message: "取消关注成功", style: .success)
@@ -442,7 +450,7 @@ extension TiebaForumViewController {
             forumName: forumName,
             tbs: tbs
           )
-          guard !Task.isCancelled, let self else { return }
+          guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
           self.card?.isLike = true
           if let levelId = result.levelId, levelId > 0 { self.card?.levelId = levelId }
           if let levelName = result.levelName, !levelName.isEmpty { self.card?.levelName = levelName }
@@ -455,10 +463,10 @@ extension TiebaForumViewController {
             : "关注成功"
           TiebaStatusPill.shared.show(message: text, style: .success)
         }
-        guard let self else { return }
+        guard let self, self.sessionEpoch == epoch else { return }
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       } catch {
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         // 回滚乐观翻转：按钮/菜单一起回到原态，再报错。
         self.card?.isLike = wasLike
         self.updateHeader()
@@ -481,12 +489,15 @@ extension TiebaForumViewController {
     }
     guard !isSignActionInFlight else { return }
     isSignActionInFlight = true
+    let epoch = sessionEpoch
     TiebaSceneHaptics.fire("action-success")
     let forumId = card.forumId
     let forumName = self.forumName
     let cardTbs = card.tbs
     Task { @MainActor [weak self] in
-      defer { self?.isSignActionInFlight = false }
+      defer {
+        if let self, self.sessionEpoch == epoch { self.isSignActionInFlight = false }
+      }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
@@ -495,7 +506,7 @@ extension TiebaForumViewController {
           tbs: tbs,
           forumId: forumId
         )
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         if result.isSuccess {
           self.markSigned(exp: result.exp)
           TiebaStatusPill.shared.show(
@@ -512,7 +523,7 @@ extension TiebaForumViewController {
           )
         }
       } catch {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         TiebaStatusPill.shared.show(message: "签到失败，请稍后重试", style: .error)
       }
     }
