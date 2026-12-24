@@ -238,7 +238,7 @@ public final class TiebaAppBootstrap {
   private func startSplash() {
     TiebaSplashController.shared.setOptions(fade: true, durationMs: 280)
     TiebaSplashController.shared.preventAutoHide()
-    DispatchQueue.main.async { TiebaSplashController.shared.hide() }
+    Task { @MainActor in TiebaSplashController.shared.hide() }
   }
 
   private func observeTraitChanges(on window: UIWindow) {

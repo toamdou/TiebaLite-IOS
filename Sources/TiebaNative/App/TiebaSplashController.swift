@@ -16,10 +16,10 @@
 // ------------------------------------------------------------
 // 本次接线（task-12，落地说明见 docs/uikit-migration/22-接线-viewport.md）：
 //   1) 淡出仍走系统 UIView.animate（判据③：系统接口更优就别动；本处不需要可中断/可拖拽）。
-//   2) 并发：原来靠 @unchecked Sendable 把线程安全交给"约定"（入口先查 isMainThread 再 hop）。
-//      本类是单例、会被任意线程调用，所以可变状态收进 TiebaMutex<State>（TiebaMutex shim：iOS 18 的 Synchronization.Mutex 在 iOS 17 不可用，见 Core/TiebaMutex.swift），
-//      类型改成真 Sendable —— 没有 nonisolated(unsafe) / @unchecked Sendable / assumeIsolated。
-//      视图操作仍然只在主线程做：入口的 isMainThread 检查与 hop 原样保留。
+//   2) 并发：之前靠 @unchecked Sendable 把线程安全交给"约定"（入口先查 isMainThread 再 hop）。
+//      现在可变状态收进 TiebaMutex<State>（TiebaMutex shim：iOS 18 的 Synchronization.Mutex 在 iOS 17 不可用，见 Core/TiebaMutex.swift），
+//      setOptions 可任意线程调用；挂/摘视图的 preventAutoHide/hide 标 @MainActor，
+//      由编译器保证 UIKit 操作只在主线程执行，不再需要手写 isMainThread + hop。
 // ============================================================
 import UIKit
 import os
@@ -51,11 +51,8 @@ final class TiebaSplashController: Sendable {
   }
 
   /// 挂上 splash（幂等）。旧实现的阻止自动隐藏调用走这里。
+  @MainActor
   func preventAutoHide() {
-    guard Thread.isMainThread else {
-      DispatchQueue.main.async { self.preventAutoHide() }
-      return
-    }
     guard state.withLock({ $0.splashViewController }) == nil else { return }
     guard let host = Self.rootViewController() else {
       // 调 preventAutoHide 时导航壳必已 install，走到这里说明启动顺序被改坏。
@@ -77,11 +74,8 @@ final class TiebaSplashController: Sendable {
 
   /// 淡出并移除（幂等）。旧实现的隐藏调用走这里；preventAutoHide 未调用时是
   /// no-op（此时由系统 launch storyboard 自己管显隐，不应凭空造一个 splash）。
+  @MainActor
   func hide() {
-    guard Thread.isMainThread else {
-      DispatchQueue.main.async { self.hide() }
-      return
-    }
     let (splash, fade, duration) = state.withLock {
       let splash = $0.splashViewController
       let fade = $0.fade
@@ -96,12 +90,12 @@ final class TiebaSplashController: Sendable {
       splash.view.removeFromSuperview()
     }
     if fade && duration > 0 {
-      // [修复] 此处保留裸 UIView.animate：该调用点在 nonisolated 上下文，而统一入口是 @MainActor
-      // （@MainActor 是必需的 —— 它要转发非 Sendable 闭包，见 TiebaAnimation 文件头）。
-      // 按「只换入口」的边界不做 MainActor 化改造，时长与曲线原样保留。
+      // 入口已 @MainActor：UIView.animate 与视图操作都在主 actor 上直接执行。
       UIView.animate(withDuration: duration, animations: {
         splash.view.alpha = 0
-      }, completion: { _ in remove() })
+      }, completion: { _ in
+        remove()
+      })
     } else {
       remove()
     }
@@ -111,6 +105,7 @@ final class TiebaSplashController: Sendable {
 
   /// key window 的 rootViewController。启动期 window 可能还没 key，
   /// 退到该 scene 的第一个 window（install 已把壳设成 rootViewController）。
+  @MainActor
   private static func rootViewController() -> UIViewController? {
     for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
       if let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
@@ -122,6 +117,7 @@ final class TiebaSplashController: Sendable {
 
   /// storyboard 名沿用旧实现的查找方式：Info.plist 的 UILaunchStoryboardName，
   /// 缺省 "SplashScreen"（本仓 TiebaLite/SplashScreen.storyboard）。
+  @MainActor
   private static func makeSplashViewController() -> UIViewController? {
     let name = Bundle.main.object(forInfoDictionaryKey: "UILaunchStoryboardName") as? String
       ?? "SplashScreen"
