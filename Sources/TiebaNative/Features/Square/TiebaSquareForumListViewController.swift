@@ -96,7 +96,8 @@ final class TiebaSquareForumListViewController: UIViewController {
       stateView.topAnchor.constraint(equalTo: list.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -40),
+      pill.bottomAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
     ])
     selectChip(index: 0)
@@ -104,13 +105,22 @@ final class TiebaSquareForumListViewController: UIViewController {
 
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
+    applyBottomInset()
   }
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    applyBottomInset()
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     driver.updateWidth(width)
+  }
+
+  /// 底部内容内白 = 安全区（含底栏）+ 24，避免最后一张吧卡被底栏盖住。
+  private func applyBottomInset() {
+    let bottom = view.safeAreaInsets.bottom + 24
+    if abs(list.contentInsetBottom - bottom) > 0.5 {
+      list.contentInsetBottom = bottom
+    }
   }
 
   // MARK: - 分类 chip 条
@@ -121,6 +131,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     chipsScroll.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
     chipsStack.translatesAutoresizingMaskIntoConstraints = false
     chipsStack.axis = .horizontal
+    chipsStack.alignment = .center
     chipsStack.spacing = 8
     view.addSubview(chipsScroll)
     chipsScroll.addSubview(chipsStack)
@@ -153,10 +164,11 @@ final class TiebaSquareForumListViewController: UIViewController {
 
   private func applyChipSelection() {
     let tint = TiebaChromeTheme.current.tint
+    let selectedFillAlpha: CGFloat = TiebaChromeTheme.current.dark ? 0.28 : 0.16
     for (offset, button) in chipButtons.enumerated() {
       let selected = offset == selectedChipIndex
       button.configuration?.baseBackgroundColor = selected
-        ? tint.withAlphaComponent(0.18) : nil
+        ? tint.withAlphaComponent(selectedFillAlpha) : nil
       button.configuration?.baseForegroundColor = selected ? tint : .secondaryLabel
       button.accessibilityTraits = selected ? [.button, .selected] : .button
     }

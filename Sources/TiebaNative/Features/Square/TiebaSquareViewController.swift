@@ -34,7 +34,7 @@ final class TiebaSquareViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
 
     segmented.selectedSegmentIndex = 0
     segmented.accessibilityLabel = "广场分区"
@@ -80,7 +80,7 @@ final class TiebaSquareViewController: UIViewController {
 
   /// 主题变化：容器底色 + 分段色 + 两个子页各自重刷。
   func screenThemeDidChange() {
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     for page in pages {
       (page as? TiebaSquareThemeable)?.squareThemeDidChange()
     }
