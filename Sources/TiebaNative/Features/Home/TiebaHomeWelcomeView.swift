@@ -340,6 +340,7 @@ final class TiebaHomeWelcomeView: UIView {
 
   /// 主题变化时重刷自绘色（动态语义色由 trait 驱动，这里同步重新应用一次）。
   func refreshTheme() {
+    applyTypography()
     applyColors()
     configureButtons()
   }

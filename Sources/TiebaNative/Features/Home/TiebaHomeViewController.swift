@@ -171,6 +171,10 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   var sessionObserver: TiebaPreferenceObservation?
   /// 偏好广播订阅（设置页改在屏键即时生效，见 viewDidLoad；RAII 同上）。
   var prefToken: TiebaPreferenceObservation?
+  /// 应用内字号偏好订阅：界面字号变化时重刷行/页头字体（系统 Dynamic Type 走 trait）。
+  var typographyToken: TiebaPreferenceObservation?
+  /// 上次刷新字体时的字号世代，避免同一世代的连续广播重复整表配置。
+  var lastTypographyGeneration: UInt64 = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -235,6 +239,21 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
       // 一起换，换档不做跨档动画（直接整表重配，见 48 号 §3.3）。
       self.applyAppearance()
       self.loadRecentForums()
+    }
+    lastTypographyGeneration = TiebaTypography.generation
+    typographyToken = TiebaPreferenceChange.observe(keys: [
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+    ]) { [weak self] in
+      guard let self else { return }
+      let generation = TiebaTypography.generation
+      guard generation != self.lastTypographyGeneration else { return }
+      self.lastTypographyGeneration = generation
+      // 字号变了：行字体/行高与页头高度都要按新字号重建（复用 cell 的字体在 configure 里刷新）。
+      self.lastAppliedForumSignatures = [:]
+      self.welcomeView.refreshTheme()
+      self.updateTopBarTypography()
+      self.refreshHistoryHeader()
+      self.applyAppearance()
     }
     applyLoginState()
     topBarTraitRegistration = registerForTraitChanges([

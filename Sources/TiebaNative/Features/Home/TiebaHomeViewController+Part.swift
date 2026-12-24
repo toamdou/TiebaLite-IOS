@@ -106,6 +106,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   private var lastConfiguredFlat: Bool?
   private var lastConfiguredRadius: CGFloat?
   private var lastConfiguredSurfaceColor: UIColor?
+  private var appliedTypographyGeneration: UInt64 = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -133,6 +134,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     // D2-6：等级数字等宽（tabular figures），换级不左右抖。
     levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
     levelLabel.adjustsFontForContentSizeCategory = true
+    appliedTypographyGeneration = TiebaTypography.generation
     checkIcon.contentMode = .center
     checkIcon.image = TiebaSymbols.image("checkmark", pointSize: 10, weight: .semibold)
     checkIcon.tintColor = .systemGreen
@@ -253,6 +255,13 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   }
 
   func configure(forum: TiebaForumInfo, showsHairline: Bool) {
+    let typographyGeneration = TiebaTypography.generation
+    if appliedTypographyGeneration != typographyGeneration {
+      appliedTypographyGeneration = typographyGeneration
+      nameLabel.font = TiebaSimpleText.font(size: 15, weight: .semibold)
+      metaLabel.font = TiebaHomeAccessibleColor.tabular(12, .regular, .caption1)
+      levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
+    }
     let flat = TiebaListAppearance.isFlat
     let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
     let surfaceColor = TiebaListAppearance.rowSurface(card: .systemBackground)
@@ -414,6 +423,7 @@ final class TiebaHistoryPill: UIControl {
 
   /// 按当前字号更新视觉胶囊高度（默认 26pt，AX 下随行高增长）。
   func applyContentSizeMetrics() {
+    label.font = TiebaSimpleText.font(size: 13, weight: .medium)
     let line = ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight)
     surfaceHeightConstraint?.constant = max(26, line + 10)
     setNeedsLayout()
@@ -683,23 +693,37 @@ final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
       toggleButton.accessibilityLabel = expanded ? "收起最近访问" : "展开最近访问"
     }
     let signature = recentForums.map { "\($0.forumName)|\($0.avatar)" }
-    guard signature != lastForumSignature else { return }
-    lastForumSignature = signature
-    pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-    pillHeightConstraints.removeAll()
-    let pillHeight = Self.pillRowHeight()
-    for forum in recentForums {
-      let pill = TiebaHistoryPill()
-      pill.configure(name: forum.forumName, avatar: forum.avatar)
-      pill.addAction(UIAction { [weak self] _ in
-        self?.onOpenForum?(forum.forumName)
-      }, for: .touchUpInside)
-      let pillHeightConstraint = pill.heightAnchor.constraint(equalToConstant: pillHeight)
-      pillHeightConstraint.isActive = true
-      pillHeightConstraints.append(pillHeightConstraint)
-      pillsStack.addArrangedSubview(pill)
+    if signature != lastForumSignature {
+      lastForumSignature = signature
+      pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+      pillHeightConstraints.removeAll()
+      let pillHeight = Self.pillRowHeight()
+      for forum in recentForums {
+        let pill = TiebaHistoryPill()
+        pill.configure(name: forum.forumName, avatar: forum.avatar)
+        pill.addAction(UIAction { [weak self] _ in
+          self?.onOpenForum?(forum.forumName)
+        }, for: .touchUpInside)
+        let pillHeightConstraint = pill.heightAnchor.constraint(equalToConstant: pillHeight)
+        pillHeightConstraint.isActive = true
+        pillHeightConstraints.append(pillHeightConstraint)
+        pillsStack.addArrangedSubview(pill)
+      }
     }
+    applyTypography()
     applyContentSizeMetrics()
+  }
+
+  /// 应用内字号变化后重刷标题与折叠按钮字体（内置字体不随 TiebaSimpleText 自动重算）。
+  private func applyTypography() {
+    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+    var toggle = toggleButton.configuration ?? .plain()
+    toggle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+      return outgoing
+    }
+    toggleButton.configuration = toggle
   }
 
   /// 按当前字号重算标题行/药丸行高度（含已生成的胶囊高度与视觉胶囊高度）。
