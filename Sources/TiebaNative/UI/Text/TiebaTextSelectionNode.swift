@@ -360,19 +360,24 @@ public final class TiebaTextSelectionNode: UIView {
     /// 用 CFStringTokenizer 的 word 单元：中英文、日文都能按系统词界切；找不到词界就退化成单字符。
     private static func wordRange(attributedString: NSAttributedString, at stringIndex: Int) -> NSRange {
         let string = attributedString.string as NSString
-        let inputRange = CFRangeMake(0, string.length)
+        let length = string.length
+        guard length > 0 else { return NSRange(location: 0, length: 0) }
+        // 索引可能是行尾（== length）或越界：先钳到字符串内，避免取出空范围/越界范围。
+        let targetIndex = min(max(stringIndex, 0), length - 1)
+        let inputRange = CFRangeMake(0, length)
         let flag = UInt(kCFStringTokenizerUnitWord)
         let locale = CFLocaleCopyCurrent()
         let tokenizer = CFStringTokenizerCreate(kCFAllocatorDefault, string as CFString, inputRange, flag, locale)
         var tokenType = CFStringTokenizerAdvanceToNextToken(tokenizer)
         while !tokenType.isEmpty {
             let currentTokenRange = CFStringTokenizerGetCurrentTokenRange(tokenizer)
-            if currentTokenRange.location <= stringIndex && currentTokenRange.location + currentTokenRange.length > stringIndex {
+            if currentTokenRange.location <= targetIndex && currentTokenRange.location + currentTokenRange.length > targetIndex {
                 return NSRange(location: currentTokenRange.location, length: currentTokenRange.length)
             }
             tokenType = CFStringTokenizerAdvanceToNextToken(tokenizer)
         }
-        return NSRange(location: stringIndex, length: 1)
+        // 退化成单字符时按字素簇取：length=1 会把代理对/组合字符（emoji、国旗）劈成半个。
+        return string.rangeOfComposedCharacterSequence(at: targetIndex)
     }
     // MARK: 公开入口（上游 :431-505、:610-616）
 
@@ -391,7 +396,11 @@ public final class TiebaTextSelectionNode: UIView {
         guard let attributedString = self.target.currentText else {
             return
         }
-        let range = self.convertSelectionFromOriginalText(attributedString: attributedString, range: range)
+        let converted = self.convertSelectionFromOriginalText(attributedString: attributedString, range: range)
+        let length = attributedString.length
+        let location = min(max(converted.location, 0), length)
+        let upper = min(max(converted.location + converted.length, location), length)
+        let range = NSRange(location: location, length: upper - location)
         self.currentRange = (range.lowerBound, range.upperBound)
         self.updateSelection(range: range, animateIn: true)
         self.updateIsActive(true)
@@ -672,7 +681,8 @@ public final class TiebaTextSelectionNode: UIView {
                 self.dismissMenu?()
                 self.setSelection(range: realFullRange, displayMenu: true)
             }))
-        } else if self.enableShare {
+        }
+        if self.enableShare {
             items.append(TiebaTextSelectionMenuItem(title: self.strings.share, action: { [weak self] in
                 self?.performAction(string, .share)
                 self?.cancelSelection()
