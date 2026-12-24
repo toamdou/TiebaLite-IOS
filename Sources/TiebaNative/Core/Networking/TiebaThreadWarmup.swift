@@ -23,6 +23,7 @@ enum TiebaThreadWarmup {
   private static var warmed: Set<String> = []
   private static var inFlight: Set<String> = []
   private static var pending: [String] = []
+  private static var pendingAccount = ""
   private static var debounce: Task<Void, Never>?
 
   private static let debounceNanoseconds: UInt64 = 320_000_000
@@ -31,43 +32,65 @@ enum TiebaThreadWarmup {
   private static let maxConcurrent = 2
   private static let maxRemembered = 200
 
+  /// 记忆键带账号作用域：页缓存按账号隔离，切号后旧账号预热过的帖子在新账号
+  /// 仍要重新预热，不能因为进程内同一个 id 被记过就永远跳过。
+  private static func scopedKey(_ id: String, account: String) -> String {
+    account + "\u{1F}" + id
+  }
+
   /// 滚动停稳后调用：ids 按可见顺序（第一条最可能被点）。
   static func schedule(_ ids: [String]) {
-    let wanted = ids.filter { !$0.isEmpty && !warmed.contains($0) && !inFlight.contains($0) }
+    let account = TiebaPageCache.currentAccountKey()
+    let wanted = ids.filter { id in
+      guard !id.isEmpty else { return false }
+      let key = scopedKey(id, account: account)
+      return !warmed.contains(key) && !inFlight.contains(key)
+    }
     guard !wanted.isEmpty else { return }
     pending = Array(wanted.prefix(maxPerRound))
+    pendingAccount = account
     debounce?.cancel()
     debounce = Task(priority: .utility) { @MainActor in
       try? await Task.sleep(nanoseconds: debounceNanoseconds)
       guard !Task.isCancelled else { return }
+      let account = pendingAccount
       let batch = pending
       pending = []
-      let valid = batch.filter { !Task.isCancelled && !warmed.contains($0) && !inFlight.contains($0) }
+      guard account == TiebaPageCache.currentAccountKey() else { return }
+      let keys = batch.map { scopedKey($0, account: account) }
+      let valid = zip(batch, keys).compactMap { pair -> (id: String, key: String)? in
+        let id = pair.0
+        let key = pair.1
+        guard !Task.isCancelled, !warmed.contains(key), !inFlight.contains(key) else {
+          return nil
+        }
+        return (id, key)
+      }
       guard !valid.isEmpty, shouldWarmupOnCurrentNetwork() else { return }
-      for id in valid { inFlight.insert(id) }
+      for item in valid { inFlight.insert(item.key) }
 
       var succeeded: [String] = []
       await withTaskGroup(of: (id: String, ok: Bool).self) { group in
         var iterator = valid.makeIterator()
         var running = 0
-        while running < maxConcurrent, let id = iterator.next() {
-          group.addTask(priority: .utility) { (id, await warmOne(id)) }
+        while running < maxConcurrent, let next = iterator.next() {
+          group.addTask(priority: .utility) { (next.id, await warmOne(next.id)) }
           running += 1
         }
         while let result = await group.next() {
           if result.ok { succeeded.append(result.id) }
           // 取消后不再补充新任务；已发出的让 withTaskGroup 收尾（子任务继承取消）。
-          if !Task.isCancelled, shouldWarmupOnCurrentNetwork(), let id = iterator.next() {
-            group.addTask(priority: .utility) { (id, await warmOne(id)) }
+          if !Task.isCancelled, shouldWarmupOnCurrentNetwork(), let next = iterator.next() {
+            group.addTask(priority: .utility) { (next.id, await warmOne(next.id)) }
           }
         }
       }
 
-      let cancelled = Task.isCancelled
-      for id in valid { inFlight.remove(id) }
-      // 取消/超时退出不能把 id 记成「已预热」：这个帖子用户可能马上会点开。
+      let cancelled = Task.isCancelled || account != TiebaPageCache.currentAccountKey()
+      for item in valid { inFlight.remove(item.key) }
+      // 取消/超时/切号退出不能把 id 记成「已预热」：新账号或用户马上点开时还要预热。
       guard !cancelled else { return }
-      for id in succeeded { warmed.insert(id) }
+      for id in succeeded { warmed.insert(scopedKey(id, account: account)) }
       if warmed.count > maxRemembered { warmed.removeAll() }
     }
   }

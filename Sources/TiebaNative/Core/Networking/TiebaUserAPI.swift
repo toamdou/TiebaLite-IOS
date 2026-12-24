@@ -87,10 +87,12 @@ enum TiebaUserAPI {
   static func currentAccount() -> TiebaAccountProfile? {
     let uid = TiebaBackgroundSnapshot.shared.uid
     guard !uid.isEmpty else { return nil }
-    var account = cachedAccount() ?? TiebaAccountProfile()
-    if account.uid.isEmpty || account.uid != uid {
-      account.uid = uid
+    if let cached = cachedAccount(), cached.uid == uid {
+      return cached
     }
+    // 缓存属于另一个账号（切号窗口/旧缓存）：丢弃全部旧档案字段，只给快照 uid。
+    var account = TiebaAccountProfile()
+    account.uid = uid
     return account
   }
 

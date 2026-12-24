@@ -506,19 +506,19 @@ enum TiebaSearchAPI {
     return collapse(text)
   }
 
-  nonisolated(unsafe) private static let htmlEntities: [(String, String)] = [
+  private static let htmlEntities: [(String, String)] = [
     ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
     ("&#39;", "'"), ("&apos;", "'"), ("&hellip;", "…"), ("&mdash;", "—"), ("&ldquo;", "“"),
     ("&rdquo;", "”"), ("&middot;", "·"), ("&copy;", "©"),
   ]
 
   // NSRegularExpression 不可变、匹配线程安全；预编译避免每次摘要解析重新编译正则。
-  nonisolated(unsafe) private static let scriptStyleRegex = try! NSRegularExpression(
+  private static let scriptStyleRegex = try! NSRegularExpression(
     pattern: "<(script|style)[^>]*>[\\s\\S]*?</\\1>",
     options: [.caseInsensitive]
   )
-  nonisolated(unsafe) private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]+>")
-  nonisolated(unsafe) private static let whitespaceRegex = try! NSRegularExpression(pattern: "\\s+")
+  private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+  private static let whitespaceRegex = try! NSRegularExpression(pattern: "\\s+")
 
   private static func replaceMatches(
     _ regex: NSRegularExpression,
