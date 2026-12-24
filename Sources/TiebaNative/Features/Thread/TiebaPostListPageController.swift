@@ -178,6 +178,7 @@ class TiebaPostListPageController: UIViewController {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
+    syncContentScrollView()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     // 宽度变化（旋转/分屏）必须按新宽度重测重推：行高按精确宽度键控，旧宽度的度量
@@ -426,9 +427,25 @@ class TiebaPostListPageController: UIViewController {
       self?.stateView.isHidden = true
       self?.skeletonView.isHidden = true
       self?.list.isHidden = false
+      self?.syncContentScrollView()
       self?.applyChromeVisibility()
     }
   }
+
+  /// 把列表交给系统跟踪（导航栏滚动边缘材质/模糊 + 底栏收纳 + 状态栏回顶）。
+  ///
+  /// 帖子页/楼中楼页的列表是顶到屏幕顶、从透明导航栏下滚过的；此前未调
+  /// `setContentScrollView`，系统拿不到滚动件就不会渲染顶栏背景/边缘模糊，滚起来
+  /// 返回按钮与吧名胶囊直接叠在正文上。宿主只在自身布局趟解析一次，而列表要等
+  /// 数据落地才显形/挂载，所以由页面自己在列表可见与每次布局时登记。
+  func syncContentScrollView() {
+    let scrollView = list.collectionView
+    setContentScrollView(scrollView, for: .top)
+    setContentScrollView(scrollView, for: .bottom)
+  }
+
+  /// 供导航壳解析主滚动视图（底栏收纳/状态栏回顶/系统跟踪的唯一名额）。
+  func screenPrimaryScrollView() -> UIScrollView? { list.collectionView }
 
   // MARK: - 子类实现（本类不做数据访问）
 

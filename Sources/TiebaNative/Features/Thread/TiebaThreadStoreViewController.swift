@@ -230,6 +230,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         if self.items.isEmpty {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
+          // 刷新会取消在途翻页并复位 isLoadingMore，失败时必须把 .loading 页脚收回。
+          self.list.footerState = self.hasMore ? .more : .none
           self.pill.showResult(success: false, text: "刷新失败")
         }
       }
@@ -247,10 +249,11 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       guard let self else { return }
+      var didFail = false
       defer {
         self.isLoadingMore = false
         if seq == self.loadSeq {
-          self.list.footerState = self.hasMore ? .more : .none
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
         }
       }
       do {
@@ -266,6 +269,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         self.ensureAvatars()
       } catch {
         guard !Task.isCancelled, seq == self.loadSeq else { return }
+        didFail = true
         self.pill.showResult(success: false, text: "加载失败")
       }
     }

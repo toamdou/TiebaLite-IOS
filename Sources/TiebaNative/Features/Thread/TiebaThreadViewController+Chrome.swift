@@ -328,8 +328,9 @@ final class TiebaThreadFloatingBar: UIView {
     let isAtTop = y + scrollView.adjustedContentInset.top <= 10
     if isAtTop {
       if barHidden { setBarHidden(false) }
-      // 回顶 = 位置被外力重置，累加量作废（否则回顶那一大段位移会被算成一次翻转）。
-      scrollDirectionGate.reset()
+      // 回顶 = 位置被外力重置，换新方向门清掉累加量与已认定方向：只 reset()
+      // 不清 direction，回顶后再往下滚同一方向不会再次翻转，浮条就再也收不起来。
+      scrollDirectionGate = TiebaScrollDirectionGate()
       return
     }
     guard let direction = scrollDirectionGate.update(scrollView: scrollView) else { return }
