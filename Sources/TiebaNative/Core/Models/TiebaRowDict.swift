@@ -24,8 +24,9 @@ nonisolated enum TiebaRowDict {
   /// 与 nonEmpty 的分工：需要「有这段内容」的渲染输入（标题/摘要）用它 —— 纯空白的串
   /// 排出来是一行高度却没有字形，留着就是一条无内容的空白（见 TiebaFeedRowModel 正文段）。
   static func visible(_ value: Any?) -> String {
-    guard let string = nonEmpty(value),
-          string.contains(where: { !$0.isWhitespace }) else { return "" }
+    guard let raw = nonEmpty(value) else { return "" }
+    let string = raw.tiebaWithoutReplacementCharacters
+    guard string.contains(where: { !$0.isWhitespace }) else { return "" }
     return string
   }
 
