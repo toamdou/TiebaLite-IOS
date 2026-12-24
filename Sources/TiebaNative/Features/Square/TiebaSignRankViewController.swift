@@ -566,7 +566,7 @@ final class TiebaSignRankViewController: UIViewController {
       let followed = likedForums.contains(forum.name)
       return .simple(TiebaTypedSimpleRow(
         variant: .user,
-        a11y: "第 \(forum.rank) 名，\(forum.name)\(followed ? "，我关注" : "")，签到 \(forum.signCount) 人",
+        a11y: "第 \(forum.rank) 名，\(forum.name)\(followed ? "，我关注" : "")，签到 \(self.formatted(forum.signCount)) 人，会员 \(self.formatted(forum.memberCount)) 人",
         title: "\(forum.rank). \(forum.name)",
         subtitle: "签到 \(self.formatted(forum.signCount)) 人 · 会员 \(self.formatted(forum.memberCount))",
         badge: followed ? "我关注" : "",
