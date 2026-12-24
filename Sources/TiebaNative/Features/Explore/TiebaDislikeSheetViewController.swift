@@ -32,6 +32,7 @@ final class TiebaDislikeSheetViewController: UIViewController {
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private let submitButton = UIButton(type: .system)
   private var selected: Set<String> = []
+  private var submitted = false
   private var traitRegistration: UITraitChangeRegistration?
 
   init(onSubmit: @escaping (String) -> Void) {
@@ -65,7 +66,9 @@ final class TiebaDislikeSheetViewController: UIViewController {
     config.buttonSize = .large
     submitButton.configuration = config
     submitButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
+      guard let self, !submitted else { return }
+      submitted = true
+      submitButton.isEnabled = false
       TiebaSceneHaptics.fire("action-success")
       onSubmit(selected.isEmpty ? "1" : selected.sorted().joined(separator: ","))
       dismiss(animated: true)

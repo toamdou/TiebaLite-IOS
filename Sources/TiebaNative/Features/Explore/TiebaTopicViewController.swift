@@ -485,6 +485,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     case .visibleRangeChange(let start, let end, _):
       scheduleWarmup(start: start, end: end)
     case .refreshRequested:
+      TiebaSceneHaptics.fire("press")
       isUserRefresh = true
       reload()
     default:

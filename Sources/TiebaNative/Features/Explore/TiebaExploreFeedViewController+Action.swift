@@ -158,6 +158,9 @@ extension TiebaExploreFeedViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
+    let target = item.resolvedThreadTarget()
+    guard !target.threadId.isEmpty else { return }
+    let knownFirstPostId = item.firstPostId
     let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
@@ -166,9 +169,6 @@ extension TiebaExploreFeedViewController {
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
 
-    let target = item.resolvedThreadTarget()
-    let knownFirstPostId = item.firstPostId
-    guard !target.threadId.isEmpty else { return }
     let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
       // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
