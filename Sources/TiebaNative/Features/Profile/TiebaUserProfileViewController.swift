@@ -58,6 +58,10 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var lastObservedLoggedIn: Bool?
   var lastObservedUid: String?
   var sessionObserver: TiebaPreferenceObservation?
+  /// 首屏/资料刷新任务：离屏/出栈时取消，避免旧请求持有页面继续跑。
+  var reloadTask: Task<Void, Never>?
+  /// 切 tab / 翻页的列表任务：同上取消。
+  var listLoadTask: Task<Void, Never>?
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
   var rowItems: [ProfileRowItem] = []
@@ -153,6 +157,19 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     }
     lastObservedLoggedIn = loggedIn
     lastObservedUid = uid
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    else { return }
+    cancelInFlightWork()
+  }
+
+  isolated deinit {
+    reloadTask?.cancel()
+    listLoadTask?.cancel()
+    for task in likeTasks.values { task.cancel() }
   }
 
   override func viewDidLayoutSubviews() {

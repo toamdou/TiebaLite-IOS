@@ -19,12 +19,17 @@ extension TiebaUserProfileViewController {
     isLoading = true
     pendingReload = false
     if detail == nil { showState(.loading) }
-    Task { @MainActor [weak self] in
+    reloadTask?.cancel()
+    reloadTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
         self.isLoading = false
+        self.reloadTask = nil
         self.list.endRefreshing()
-        if self.pendingReload {
+        if Task.isCancelled {
+          self.pendingReload = false
+          self.isUserRefresh = false
+        } else if self.pendingReload {
           self.pendingReload = false
           self.reload()
         } else {
@@ -40,6 +45,7 @@ extension TiebaUserProfileViewController {
       async let listTask: Void = loadList(reset: true)
       do {
         let result = try await profileTask
+        guard !Task.isCancelled else { return }
         detail = result
         isFollowing = result.isConcerned
         isOwn = result.uid == TiebaBackgroundSnapshot.shared.uid
@@ -56,8 +62,10 @@ extension TiebaUserProfileViewController {
         // 标题来自资料卡（路由表标题为空），到数据后让壳重刷一次。
         (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
         await listTask
+        guard !Task.isCancelled else { return }
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
+        guard !Task.isCancelled else { return }
         if detail == nil {
           showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
@@ -94,7 +102,7 @@ extension TiebaUserProfileViewController {
     let targetPage = reset ? 1 : page + 1
     do {
       let result = try await fetch(tab: tab, page: targetPage)
-      guard seq == loadSeq, tab == activeTab else { return }
+      guard !Task.isCancelled, seq == loadSeq, tab == activeTab else { return }
       if reset {
         rows = result.rows
         rowItems = result.items
@@ -122,7 +130,7 @@ extension TiebaUserProfileViewController {
       publish(fresh: reset)
       list.footerState = hasMore ? .more : .none
     } catch {
-      guard seq == loadSeq, tab == activeTab else { return }
+      guard !Task.isCancelled, seq == loadSeq, tab == activeTab else { return }
       let message = TiebaErrorCopy.message(for: error)
       if reset {
         let canKeepOldContent = rowsTab == tab && (listLoaded || !rows.isEmpty)

@@ -145,17 +145,43 @@ extension TiebaUserProfileViewController {
     } else {
       list.alpha = 0.5
     }
-    Task { @MainActor in await loadList(reset: true) }
+    listLoadTask?.cancel()
+    listLoadTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.loadList(reset: true)
+    }
   }
 
   func loadMore() {
     guard hasMore, !isLoading, !isLoadingMore, !listLoading else { return }
     isLoadingMore = true
     list.footerState = .loading
-    Task { @MainActor in
-      await loadList(reset: false)
-      isLoadingMore = false
+    listLoadTask?.cancel()
+    listLoadTask = Task { @MainActor [weak self] in
+      guard let self else { return }
+      await self.loadList(reset: false)
+      if !Task.isCancelled { self.isLoadingMore = false }
     }
+  }
+
+  /// 出栈/关闭：取消在途首屏、翻页、点赞与头像重推，避免离屏后仍写 UI/持有页面。
+  func cancelInFlightWork() {
+    reloadTask?.cancel()
+    reloadTask = nil
+    listLoadTask?.cancel()
+    listLoadTask = nil
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
+    avatarRepublishWork?.cancel()
+    avatarRepublishWork = nil
+    driver.cancelPendingPublish()
+    pendingReload = false
+    isLoading = false
+    isLoadingMore = false
+    listLoading = false
+    isUserRefresh = false
+    list.alpha = 1
+    list.endRefreshing()
   }
 
   func handleRowTap(index: Int, region: String, actionIndex: Int?) {
