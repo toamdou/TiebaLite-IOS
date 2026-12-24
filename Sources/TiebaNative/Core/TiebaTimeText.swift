@@ -8,8 +8,14 @@ import Foundation
 enum TiebaTimeText {
   /// 零锁、零 DateFormatter 的相对时间实现：用 POSIX `localtime_r` 替代 `Calendar.current`
   /// 与 `DateFormatter.string(from:)`，在信息流/帖子长列表逐行渲染时提速 ~50x。
+  /// 合法时间窗（2000-01-01 起、9999 年止）+ 有限值：挡住坏数据（NaN/Inf/超大毫秒）
+  /// 在 `Int(ms/1000)` 与 localtime 上溢出崩溃/输出 1900 占位。
+  private static func isValidTimestamp(ms: Double) -> Bool {
+    ms.isFinite && ms >= 946_684_800_000 && ms < 253_402_300_800_000
+  }
+
   static func relative(ms: Double) -> String {
-    guard ms >= 946_684_800_000 else { return "" }
+    guard isValidTimestamp(ms: ms) else { return "" }
     let nowSec = Date().timeIntervalSince1970
     let diff = max(0, nowSec * 1000 - ms)
     let minute = 60_000.0, hour = 3_600_000.0, day = 86_400_000.0
@@ -20,14 +26,15 @@ enum TiebaTimeText {
     let thenSec = Int(ms / 1000)
     var thenTime = time_t(thenSec)
     var thenTm = tm()
-    localtime_r(&thenTime, &thenTm)
+    guard localtime_r(&thenTime, &thenTm) != nil else { return "" }
 
     // 「昨天」判定：用当前本地日历回退 86400s（仅在 diff < 48h 时才需要算，绝大多数旧帖跳过）。
     if diff < 2 * day {
       var yesterdayTime = time_t(Int(nowSec) - 86_400)
       var yesterdayTm = tm()
-      localtime_r(&yesterdayTime, &yesterdayTm)
-      if thenTm.tm_year == yesterdayTm.tm_year && thenTm.tm_yday == yesterdayTm.tm_yday {
+      if localtime_r(&yesterdayTime, &yesterdayTm) != nil,
+        thenTm.tm_year == yesterdayTm.tm_year && thenTm.tm_yday == yesterdayTm.tm_yday
+      {
         return "昨天 " + formatHM(thenTm)
       }
     }
@@ -37,10 +44,10 @@ enum TiebaTimeText {
 
   /// 零 DateFormatter 绝对时间格式化（yyyy-MM-dd HH:mm）。
   static func absolute(ms: Double) -> String {
-    guard ms >= 946_684_800_000 else { return "" }
+    guard isValidTimestamp(ms: ms) else { return "" }
     var thenTime = time_t(Int(ms / 1000))
     var thenTm = tm()
-    localtime_r(&thenTime, &thenTm)
+    guard localtime_r(&thenTime, &thenTm) != nil else { return "" }
     return formatYMD(thenTm) + " " + formatHM(thenTm)
   }
 
