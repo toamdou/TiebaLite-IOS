@@ -329,6 +329,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     )
     forumLabel.text = item.forumName
     forumChip.isHidden = item.forumName.isEmpty
+    dotLabel.isHidden = item.forumName.isEmpty
     forumChip.backgroundColor = palette.placeholder
 
     replyLabel.text = TiebaForumFormat.count(item.replyNum)
