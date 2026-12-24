@@ -218,17 +218,17 @@ enum TiebaForumFeedAPI {
       var request = Tieba_FrsPage_FrsPageRequestData()
       request.common = common
       request.kw = encodedKw
-      request.pn = Int32(page)
+      request.pn = Int32(clamping: page)
       // rn = 服务端**最多**返回多少楼；rnNeed = 至少需要多少（官方客户端 90/30，
       // 沿用同一组取值）。首屏只需要铺满一屏（~6 条）+ 一段滚动缓冲，90 对首屏
       // 是纯浪费（多传输 + 多解码，弱网下直接反映在"进吧要等"）——所以第 1 页
       // 砍到 45，翻页仍是 90（深度滚动不多发请求）。
       // rnNeed 不动：响应缺 page 字段时 hasMore 的兜底判据是 threads.count >= 20，
       // 把它降到 20 会让"刚好 20 条"的边界误判成没有更多。
-      request.rn = page == 1 ? 45 : 90
+      request.rn = page <= 1 ? 45 : 90
       request.rnNeed = 30
       request.qType = 2
-      request.sortType = Int32(sortType)
+      request.sortType = Int32(clamping: sortType)
       request.stType = "recom_flist"
       request.withGroup = 1
       request.loadType = page == 1 ? 1 : 2
@@ -286,7 +286,11 @@ enum TiebaForumFeedAPI {
     guard let info = body["info"] as? [String: Any] else { return TiebaForumLikeResult() }
     func int(_ keys: String...) -> Int? {
       for key in keys {
-        if let value = TiebaSimpleRowParser.double(info[key]) { return Int(value) }
+        if let value = TiebaSimpleRowParser.double(info[key]),
+           let parsed = safeInt(value)
+        {
+          return max(0, parsed)
+        }
       }
       return nil
     }
@@ -327,7 +331,7 @@ enum TiebaForumFeedAPI {
     // 顶层 1101（今日已签到）历史上被统一错误层抛出（TiebaApiError code 1101），
     // 页面按"已签到"消费——这里等价归一为 SignResult（isSuccess=false + errorCode=1101）。
     let topError = TiebaViewModelMapper.getTiebaError(body)
-    if let topError, Int(topError.code) == 1101 {
+    if let topError, topError.code == 1101 {
       let fallback = signFields(in: body["data"] as? [String: Any] ?? [:])
       return TiebaForumSignResult(
         isSuccess: false,
@@ -344,7 +348,7 @@ enum TiebaForumFeedAPI {
     return TiebaForumSignResult(
       isSuccess: innerError == nil,
       exp: parsed.exp,
-      errorCode: innerError.map { Int($0.code) },
+      errorCode: innerError.flatMap { safeInt($0.code) },
       errorMessage: innerError?.message ?? parsed.errorMessage
     )
   }
@@ -356,7 +360,14 @@ enum TiebaForumFeedAPI {
       ?? TiebaSimpleRowParser.double(userInfo["sign_bonus_point"] ?? userInfo["signBonusPoint"])
       ?? 0
     let message = TiebaSimpleRowParser.string(raw["error_msg"] ?? raw["errorMsg"]) ?? ""
-    return (Int(exp), message)
+    return (max(0, safeInt(exp) ?? 0), message)
+  }
+
+  /// JSON/缓存里的数值 → Int：拒绝 NaN/∞/越界，避免 `Int(Double)` 运行时陷阱。
+  private static func safeInt(_ value: Double) -> Int? {
+    guard value.isFinite else { return nil }
+    let clamped = min(max(value, -9_000_000_000_000_000_000), 9_000_000_000_000_000_000)
+    return Int(clamped)
   }
 
   // MARK: - 已关注吧缓存兜底
@@ -406,10 +417,10 @@ enum TiebaForumFeedAPI {
     for entry in forums {
       guard let forumId = TiebaSimpleRowParser.string(entry["forumId"]), !forumId.isEmpty else { continue }
       map[forumId] = FollowedForumEntry(
-        levelId: Int(TiebaSimpleRowParser.double(entry["levelId"]) ?? 0),
+        levelId: max(0, safeInt(TiebaSimpleRowParser.double(entry["levelId"]) ?? 0) ?? 0),
         levelName: TiebaSimpleRowParser.string(entry["levelName"]) ?? "",
         isSign: TiebaSimpleRowParser.bool(entry["isSign"]) == true,
-        signCount: Int(TiebaSimpleRowParser.double(entry["signCount"]) ?? 0)
+        signCount: max(0, safeInt(TiebaSimpleRowParser.double(entry["signCount"]) ?? 0) ?? 0)
       )
     }
     let snapshot = FollowedCacheSnapshot(

@@ -106,7 +106,8 @@ struct TiebaBawuTeam: Sendable {
     var roleName = ""
 
     var displayName: String {
-      let show = nameShow.isEmpty ? userName : nameShow
+      let show = (nameShow.isEmpty ? userName : nameShow)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       return show.isEmpty ? "匿名用户" : show
     }
   }
@@ -136,16 +137,22 @@ enum TiebaForumAPI {
       throw TiebaForumAPIError.invalidResponse
     }
     var detail = TiebaForumDetail()
-    detail.forumId = info.forumID > 0 ? String(info.forumID) : forumId
+    detail.forumId = info.forumID > 0
+      ? String(info.forumID)
+      : forumId.trimmingCharacters(in: .whitespacesAndNewlines)
     detail.name = info.forumName.tiebaWithoutReplacementCharacters
-    detail.avatar = info.avatar
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    detail.avatar = info.avatar.trimmingCharacters(in: .whitespacesAndNewlines)
     detail.slogan = info.slogan.tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     detail.intro = plainText(info.content).trimmingCharacters(in: .whitespacesAndNewlines)
-    detail.memberCount = Int(info.memberCount)
-    detail.threadCount = Int(info.threadCount)
+    detail.memberCount = max(0, Int(info.memberCount))
+    detail.threadCount = max(0, Int(info.threadCount))
     detail.isLike = info.isLike != 0
     detail.hotText = info.hotText.tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     detail.recomReason = info.recomReason.tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     return detail
   }
 
@@ -196,15 +203,18 @@ enum TiebaForumAPI {
 
       var rules = TiebaForumRules()
       rules.title = info.title.tiebaWithoutReplacementCharacters
-      rules.publishTime = info.publishTime
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      rules.publishTime = info.publishTime.trimmingCharacters(in: .whitespacesAndNewlines)
       rules.preface = info.preface.tiebaWithoutReplacementCharacters
       if info.hasBazhu {
         rules.authorName = (info.bazhu.nameShow.isEmpty ? info.bazhu.userName : info.bazhu.nameShow)
           .tiebaWithoutReplacementCharacters
-        rules.authorPortrait = info.bazhu.portrait
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        rules.authorPortrait = info.bazhu.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
       }
       rules.sections = info.rules.compactMap { rule in
         let title = rule.title.tiebaWithoutReplacementCharacters
+          .trimmingCharacters(in: .whitespacesAndNewlines)
         let segments = rule.content.map { segment(from: $0) }
         guard !title.isEmpty || !segments.isEmpty else { return nil }
         return TiebaForumRules.Section(title: title, segments: segments)
@@ -230,10 +240,16 @@ enum TiebaForumAPI {
       if width <= 0 || height <= 0 {
         let parts = content.bsize.split(separator: ",")
         if parts.count == 2 {
-          if width <= 0, let parsed = Double(parts[0].trimmingCharacters(in: .whitespaces)), parsed > 0 {
+          if width <= 0,
+             let parsed = Double(parts[0].trimmingCharacters(in: .whitespaces)),
+             parsed.isFinite, parsed > 0
+          {
             width = CGFloat(parsed)
           }
-          if height <= 0, let parsed = Double(parts[1].trimmingCharacters(in: .whitespaces)), parsed > 0 {
+          if height <= 0,
+             let parsed = Double(parts[1].trimmingCharacters(in: .whitespaces)),
+             parsed.isFinite, parsed > 0
+          {
             height = CGFloat(parsed)
           }
         }
@@ -271,17 +287,21 @@ enum TiebaForumAPI {
 
       let team = response.data.bawuTeamInfo
       var result = TiebaBawuTeam()
-      result.totalNum = Int(team.totalNum)
+      result.totalNum = max(0, Int(team.totalNum))
       result.roles = team.bawuTeamList.compactMap { role in
         let rawRoleName = role.roleName.tiebaWithoutReplacementCharacters
+          .trimmingCharacters(in: .whitespacesAndNewlines)
         let members = role.roleInfo.map { info -> TiebaBawuTeam.Member in
           var member = TiebaBawuTeam.Member()
-          member.userId = String(info.userID)
+          member.userId = info.userID != 0 ? String(info.userID) : ""
           member.userName = info.userName.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines)
           member.nameShow = info.nameShow.tiebaWithoutReplacementCharacters
-          member.portrait = info.portrait
-          member.userLevel = Int(info.userLevel)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          member.portrait = info.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+          member.userLevel = max(0, Int(info.userLevel))
           member.levelName = info.levelName.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines)
           member.roleName = bawuRoleDisplayName(
             (info.roleName.isEmpty ? role.roleName : info.roleName)
               .tiebaWithoutReplacementCharacters
@@ -298,11 +318,12 @@ enum TiebaForumAPI {
 
   /// 吧务角色英文枚举值归一化为中文展示名（中文原名原样透传）。
   private static func bawuRoleDisplayName(_ raw: String) -> String {
-    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    switch trimmed.lowercased() {
     case "manager": return "吧主"
     case "assist", "assistant": return "小吧主"
     case "bawu": return "吧务"
-    default: return raw
+    default: return trimmed
     }
   }
 
@@ -320,7 +341,8 @@ enum TiebaForumAPI {
       var levelName = ""
 
       var displayName: String {
-        let show = nameShow.isEmpty ? userName : nameShow
+        let show = (nameShow.isEmpty ? userName : nameShow)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
         return show.isEmpty ? "?" : show
       }
     }
@@ -340,7 +362,7 @@ enum TiebaForumAPI {
 
       var progress: Double {
         guard levelupScore > 0 else { return 0 }
-        return min(Double(curScore) / Double(levelupScore), 1)
+        return max(0, min(Double(curScore) / Double(levelupScore), 1))
       }
     }
 
@@ -383,18 +405,21 @@ enum TiebaForumAPI {
       var groups: [TiebaForumMembers.Group] = info.memberGroupInfo.compactMap { raw in
         let members = raw.memberGroupList.map { pub -> TiebaForumMembers.Member in
           var member = TiebaForumMembers.Member()
-          member.userId = String(pub.userID)
+          member.userId = pub.userID != 0 ? String(pub.userID) : ""
           member.userName = pub.userName.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines)
           member.nameShow = pub.nameShow.tiebaWithoutReplacementCharacters
-          member.portrait = pub.portrait
-          member.userLevel = Int(pub.userLevel)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          member.portrait = pub.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+          member.userLevel = max(0, Int(pub.userLevel))
           member.levelName = pub.levelName.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines)
           return member
         }
         guard !members.isEmpty || raw.memberGroupNum > 0 else { return nil }
         return TiebaForumMembers.Group(
           type: raw.memberGroupType,
-          num: Int(raw.memberGroupNum),
+          num: max(0, Int(raw.memberGroupNum)),
           members: members
         )
       }
@@ -404,16 +429,23 @@ enum TiebaForumAPI {
         let god = info.memberGodInfo
         let godMembers = god.forumGodList.map { user -> TiebaForumMembers.Member in
           var member = TiebaForumMembers.Member()
-          member.userId = String(user.id)
+          member.userId = user.id != 0 ? String(user.id) : ""
           member.userName = user.name.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines)
           member.nameShow = user.nameShow.tiebaWithoutReplacementCharacters
-          member.portrait = user.portrait
-          member.userLevel = Int(user.levelID)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+          member.portrait = user.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+          member.userLevel = max(0, Int(user.levelID))
           member.levelName = user.levelName.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines)
           return member
         }
-        let godNum = max(Int(god.forumGodNum), godMembers.count)
-        if let index = groups.firstIndex(where: { $0.type == "god" }) {
+        let godNum = max(max(0, Int(god.forumGodNum)), godMembers.count)
+        let existingGod = groups.firstIndex { group in
+          let normalized = normalizeMemberGroupType(group.type).lowercased()
+          return normalized == "god" || memberGroupTitle(group.type) == "本吧大神"
+        }
+        if let index = existingGod {
           if godMembers.count >= groups[index].members.count {
             groups[index].members = godMembers
           }
@@ -429,10 +461,11 @@ enum TiebaForumAPI {
         let raw = info.forumMemberInfo
         result.myInfo = TiebaForumMembers.MyInfo(
           isLike: raw.isLike == 1,
-          userLevel: Int(raw.userLevel),
-          levelName: raw.levelName.tiebaWithoutReplacementCharacters,
-          curScore: Int(raw.curScore),
-          levelupScore: Int(raw.levelupScore)
+          userLevel: max(0, Int(raw.userLevel)),
+          levelName: raw.levelName.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          curScore: max(0, Int(raw.curScore)),
+          levelupScore: max(0, Int(raw.levelupScore))
         )
       }
       return result
@@ -469,6 +502,7 @@ enum TiebaForumAPI {
     case "active": return "活跃成员"
     case "member": return "普通成员"
     case "friend": return "互关好友"
+    case "bawu": return "吧务管理团队"
     default: break
     }
     if normalized.isEmpty { return "成员" }
@@ -501,10 +535,7 @@ enum TiebaForumAPI {
     guard !teamMembers.isEmpty else { return }
 
     let managerIndex = groups.firstIndex { group in
-      let normalized = normalizeMemberGroupType(group.type)
-      let lower = normalized.lowercased()
-      return lower == "manager" || lower.contains("bawu")
-        || normalized.contains("吧务") || normalized.contains("管理团队")
+      memberGroupTitle(group.type) == "吧务管理团队"
     }
     let targetIndex: Int
     if let managerIndex {
@@ -560,10 +591,13 @@ enum TiebaForumAPI {
     let text = html as NSString
     func member(_ name: String, _ portrait: String) -> TiebaForumMembers.Member {
       var item = TiebaForumMembers.Member()
-      let cleaned = name.tiebaWithoutReplacementCharacters
+      let cleaned = decodeHTMLEntities(name)
+        .tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       item.userName = cleaned
       item.nameShow = cleaned
-      item.portrait = portrait
+      item.portrait = decodeHTMLEntities(portrait)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       return item
     }
     var items: [TiebaForumMembers.Member] = []
@@ -590,6 +624,22 @@ enum TiebaForumAPI {
     pattern: #"drl_item_vip|bg_lv(\d+)|<td[^>]*>([^<]+)</td>"#
   )
 
+  /// 网页兜底昵称/头像属性里的常见 HTML 实体（`&amp;` 最后解码，避免二次解码）。
+  private static let htmlEntities: [(String, String)] = [
+    ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+    ("&#39;", "'"), ("&apos;", "'"), ("&hellip;", "…"), ("&mdash;", "—"),
+    ("&ldquo;", "“"), ("&rdquo;", "”"), ("&amp;", "&"),
+  ]
+
+  private static func decodeHTMLEntities(_ raw: String) -> String {
+    guard raw.contains("&") else { return raw }
+    var text = raw
+    for (entity, replacement) in htmlEntities {
+      text = text.replacingOccurrences(of: entity, with: replacement, options: .caseInsensitive)
+    }
+    return text
+  }
+
   /// 逐匹配状态机（等价正则 /drl_item_vip|bg_lv(\d+)|<td[^>]*>([^<]+)<\/td>/g）
   ///（vip 标记看命中点前 40 个 UTF-16 单元，td 文本是待配对的用户名）。
   private static func parseRankUsersHtml(_ html: String) -> [TiebaForumRankUser] {
@@ -608,7 +658,9 @@ enum TiebaForumAPI {
         pendingName = ""
         pendingVip = false
       } else if nameRange.location != NSNotFound {
-        pendingName = text.substring(with: nameRange).tiebaWithoutReplacementCharacters
+        pendingName = decodeHTMLEntities(text.substring(with: nameRange))
+          .tiebaWithoutReplacementCharacters
+          .trimmingCharacters(in: .whitespacesAndNewlines)
       } else {
         // 该分支命中的就是字面量 drl_item_vip 本身（此前检查命中点前 40 字符，
         // 永远不包含自身 → isVip 恒为 false）。
@@ -926,7 +978,11 @@ enum TiebaForumAPI {
   }
 
   private static func firstNonEmpty(_ values: String...) -> String {
-    values.first { !$0.isEmpty } ?? ""
+    for value in values {
+      let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    return ""
   }
 }
 
@@ -1036,35 +1092,42 @@ extension TiebaForumAPI {
     var rawSignIn: Bool?
     if let forum, page == 1 {
       var c = TiebaForumCard()
-      c.forumId = String(forum.id)
-      c.name = forum.name.isEmpty ? forumName : forum.name
-      c.avatar = forum.avatar
-      c.intro = forum.slogan
-      c.memberCount = Int(forum.memberNum)
-      c.threadCount = Int(forum.threadNum)
+      c.forumId = forum.id != 0 ? String(forum.id) : ""
+      c.name = (forum.name.isEmpty ? forumName : forum.name)
+        .tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      c.avatar = forum.avatar.trimmingCharacters(in: .whitespacesAndNewlines)
+      c.intro = forum.slogan.tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      c.memberCount = max(0, Int(forum.memberNum))
+      c.threadCount = max(0, Int(forum.threadNum))
       c.isLike = forum.isLike == 1
       c.levelId = forum.userLevel > 0 ? Int(forum.userLevel) : 0
-      c.levelName = forum.levelName
-      c.curScore = Int(forum.curScore)
-      c.levelupScore = Int(forum.levelupScore)
-      c.tbs = payload.hasAnti ? payload.anti.tbs : ""
+      c.levelName = forum.levelName.tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      c.curScore = max(0, Int(forum.curScore))
+      c.levelupScore = max(0, Int(forum.levelupScore))
+      c.tbs = payload.hasAnti
+        ? payload.anti.tbs.trimmingCharacters(in: .whitespacesAndNewlines)
+        : ""
       if forum.hasSignInInfo, forum.signInInfo.hasUserInfo {
         let user = forum.signInInfo.userInfo
         c.isSignIn = user.isSignIn == 1
-        c.contSignNum = Int(user.contSignNum)
+        c.contSignNum = max(0, Int(user.contSignNum))
         rawSignIn = user.isSignIn == 1
       }
       card = c
       if forum.isLike != 0 { rawIsLike = forum.isLike == 1 }
-      if forum.userLevel != 0 { rawUserLevel = Int(forum.userLevel) }
+      if forum.userLevel > 0 { rawUserLevel = Int(forum.userLevel) }
     }
 
     let classifies: [TiebaForumClassify] = (forum?.goodClassify ?? []).compactMap { classify in
       let classId = classify.classID != 0 ? classify.classID : Int32(clamping: classify.id)
-      let className = classify.className.isEmpty ? classify.name : classify.className
-      let idStr = String(classId)
-      guard !idStr.isEmpty, !className.isEmpty else { return nil }
-      return TiebaForumClassify(id: idStr, name: className)
+      let className = decodeHTMLEntities(classify.className.isEmpty ? classify.name : classify.className)
+        .tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard classId != 0, !className.isEmpty else { return nil }
+      return TiebaForumClassify(id: String(classId), name: className)
     }
 
     let boards: [TiebaForumBoard]? = page == 1
@@ -1101,10 +1164,14 @@ extension TiebaForumAPI {
       authorId = ""
     }
     let author: Tieba_User? = thread.hasAuthor ? thread.author : userMap[authorId]
-    let authorName = (author?.name ?? "").tiebaWithoutReplacementCharacters
+    let authorName = (author?.name ?? "")
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     let authorNameShow: String = {
-      if let show = author?.nameShow, !show.isEmpty {
-        return show.tiebaWithoutReplacementCharacters
+      if let show = author?.nameShow {
+        let cleaned = show.tiebaWithoutReplacementCharacters
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleaned.isEmpty { return cleaned }
       }
       return authorName
     }()
@@ -1115,7 +1182,7 @@ extension TiebaForumAPI {
       resolvedForumId = String(thread.forumID)
     } else if thread.hasForumInfo, thread.forumInfo.id != 0 {
       resolvedForumId = String(thread.forumInfo.id)
-    } else if let forum {
+    } else if let forum, forum.id != 0 {
       resolvedForumId = String(forum.id)
     } else {
       resolvedForumId = ""
@@ -1143,29 +1210,34 @@ extension TiebaForumAPI {
       resolvedForumAvatar = ""
     }
 
-    let lastTimeValue: Double = thread.lastTimeInt != 0
+    let lastTimeRaw = thread.lastTime.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lastTimeValue: Double = thread.lastTimeInt > 0
       ? Double(thread.lastTimeInt)
-      : (Double(thread.lastTime) ?? 0)
-    let zanNum: Double
+      : (Double(lastTimeRaw) ?? 0)
+    let zanRaw: Double
     if thread.agreeNum != 0 {
-      zanNum = Double(thread.agreeNum)
+      zanRaw = Double(thread.agreeNum)
     } else if thread.hasAgree {
-      zanNum = Double(thread.agree.agreeNum)
+      zanRaw = Double(thread.agree.agreeNum)
     } else {
-      zanNum = 0
+      zanRaw = 0
     }
+    let zanNum = max(0, zanRaw)
 
     let medias: [TiebaTypedFeedMedia] = thread.media.compactMap { media in
-      let src = httpsURL(firstNonEmpty(media.bigPic, media.srcPic, media.originPic))
+      let bigPic = media.bigPic.trimmingCharacters(in: .whitespacesAndNewlines)
+      let srcPic = media.srcPic.trimmingCharacters(in: .whitespacesAndNewlines)
+      let originPic = media.originPic.trimmingCharacters(in: .whitespacesAndNewlines)
+      let src = httpsURL(firstNonEmpty(bigPic, srcPic, originPic))
       guard !src.isEmpty else { return nil }
-      let originSrc = httpsURL(firstNonEmpty(media.originPic, media.bigPic))
-      let smallSrc = (!media.srcPic.isEmpty && media.srcPic != media.bigPic)
-        ? httpsURL(media.srcPic)
+      let originSrc = httpsURL(firstNonEmpty(originPic, bigPic, srcPic))
+      let smallSrc = (!srcPic.isEmpty && srcPic != bigPic)
+        ? httpsURL(srcPic)
         : ""
       return TiebaTypedFeedMedia(
         src: src,
         smallSrc: smallSrc,
-        originSrc: originSrc,
+        originSrc: originSrc.isEmpty ? src : originSrc,
         width: media.width == 0 ? 300 : Double(media.width),
         height: media.height == 0 ? 300 : Double(media.height),
         isLongPic: media.isLongPic == 1,
@@ -1175,9 +1247,11 @@ extension TiebaForumAPI {
 
     let origin: TiebaTypedOriginThread? = thread.hasOriginThreadInfo
       ? TiebaTypedOriginThread(
-          threadId: thread.originThreadInfo.tid,
-          forumName: thread.originThreadInfo.fname.tiebaWithoutReplacementCharacters,
-          title: thread.originThreadInfo.title.tiebaWithoutReplacementCharacters,
+          threadId: thread.originThreadInfo.tid.trimmingCharacters(in: .whitespacesAndNewlines),
+          forumName: thread.originThreadInfo.fname.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+          title: thread.originThreadInfo.title.tiebaWithoutReplacementCharacters
+            .trimmingCharacters(in: .whitespacesAndNewlines),
           contentText: thread.originThreadInfo.content
             .map { $0.text.isEmpty ? $0.c : $0.text }
             .joined()
@@ -1193,19 +1267,23 @@ extension TiebaForumAPI {
       postId: thread.postID != 0 ? String(thread.postID) : "",
       isAd: false,
       isDeleted: thread.isDeleted != 0,
-      title: thread.title.tiebaWithoutReplacementCharacters,
-      abstractText: thread.abstract.map(\.text).joined().tiebaWithoutReplacementCharacters,
+      title: thread.title.tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      abstractText: thread.abstract.map(\.text).joined()
+        .tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines),
       forumId: resolvedForumId,
-      forumName: resolvedForumName.tiebaWithoutReplacementCharacters,
-      forumAvatar: resolvedForumAvatar,
+      forumName: resolvedForumName.tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+      forumAvatar: resolvedForumAvatar.trimmingCharacters(in: .whitespacesAndNewlines),
       authorId: authorId,
       authorName: authorName,
       authorNameShow: authorNameShow,
-      authorPortrait: author?.portrait ?? "",
-      authorLevelId: Double(author?.levelID ?? 0),
-      authorIP: author.map { $0.ipAddress.isEmpty ? $0.ip : $0.ipAddress } ?? "",
-      replyNum: Double(thread.replyNum),
-      viewNum: Double(thread.viewNum),
+      authorPortrait: (author?.portrait ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+      authorLevelId: Double(max(0, author?.levelID ?? 0)),
+      authorIP: author.map { firstNonEmpty($0.ipAddress, $0.ip) } ?? "",
+      replyNum: Double(max(0, thread.replyNum)),
+      viewNum: Double(max(0, thread.viewNum)),
       lastTime: millisDouble(lastTimeValue),
       createTime: millisDouble(Double(thread.createTime)),
       isTop: thread.isTop == 1,
@@ -1214,7 +1292,7 @@ extension TiebaForumAPI {
       videoPoster: "",
       mediaList: medias,
       zanNum: zanNum,
-      shareNum: Double(thread.shareNum),
+      shareNum: Double(max(0, thread.shareNum)),
       hasAgree: thread.hasAgree && thread.agree.hasAgree_p == 1,
       isShareThread: thread.isShareThread == 1,
       originThread: origin
@@ -1222,13 +1300,16 @@ extension TiebaForumAPI {
   }
 
   private static func httpsURL(_ value: String) -> String {
-    if value.hasPrefix("http://") {
-      return "https://" + value.dropFirst("http://".count)
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    let lower = trimmed.lowercased()
+    if lower.hasPrefix("http://") {
+      return "https://" + trimmed.dropFirst("http://".count)
     }
-    if value.hasPrefix("//") {
-      return "https://" + value.dropFirst(2)
+    if trimmed.hasPrefix("//") {
+      return "https:" + trimmed
     }
-    return value
+    return trimmed
   }
 
   private static func millisDouble(_ value: Double) -> Double {

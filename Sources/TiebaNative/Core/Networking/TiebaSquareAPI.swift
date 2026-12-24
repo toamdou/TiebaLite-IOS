@@ -126,19 +126,23 @@ enum TiebaSquareAPI {
   ) throws -> SquareForumsPage {
     var outer = TiebaProtoReader(data)
     var forums: [SquareForum] = []
+    var rawForumCount = 0
     var pageInfo: Tieba_Page?
     while let field = try outer.nextField() {
-      switch field.field {
-      case 1:
+      switch (field.field, field.wire) {
+      case (1, 2):
         try TiebaProtoChannel.throwIfError(try outer.readBytes())
-      case 2:
+      case (2, 2):
         let payload = try outer.readBytes()
         var inner = TiebaProtoReader(payload)
         while let innerField = try inner.nextField() {
-          switch innerField.field {
-          case 2:
-            forums.append(try parseSquareForum(try inner.readBytes()))
-          case 3:
+          switch (innerField.field, innerField.wire) {
+          case (2, 2):
+            rawForumCount += 1
+            if let forum = try parseSquareForum(try inner.readBytes()) {
+              forums.append(forum)
+            }
+          case (3, 2):
             pageInfo = try Tieba_Page(serializedBytes: inner.readBytes())
           default:
             try inner.skip(wire: innerField.wire)
@@ -148,38 +152,45 @@ enum TiebaSquareAPI {
         try outer.skip(wire: field.wire)
       }
     }
-    let currentPage = pageInfo.map { Int($0.currentPage) } ?? requestedPage
-    let hasMore = pageInfo.map { $0.hasMore_p != 0 } ?? (forums.count >= requestedCount)
+    let parsedCurrent = pageInfo.map { Int($0.currentPage) } ?? 0
+    let currentPage = parsedCurrent > 0 ? parsedCurrent : requestedPage
+    let hasMore = pageInfo.map { $0.hasMore_p != 0 } ?? (rawForumCount >= requestedCount)
     return SquareForumsPage(
       items: forums,
       hasMore: hasMore,
       page: currentPage,
-      totalPage: pageInfo.map { Int($0.totalPage) } ?? 0
+      totalPage: pageInfo.map { max(Int($0.totalPage), 0) } ?? 0
     )
   }
 
   /// 字段号来自 aiotieba protocols/get_square_forums.proto（RecommendForumInfo）：
   /// forum_id=2、forum_name=3、is_like=4、member_count=5、thread_count=6。
-  private static func parseSquareForum(_ data: Data) throws -> SquareForum {
-    var forumId: Int64 = 0
+  private static func parseSquareForum(_ data: Data) throws -> SquareForum? {
+    var rawForumId: UInt64 = 0
     var name = ""
     var isLiked = false
     var memberCount = 0
     var threadCount = 0
     var reader = TiebaProtoReader(data)
     while let field = try reader.nextField() {
-      switch field.field {
-      case 2: forumId = Int64(bitPattern: try reader.readUInt64())
-      case 3: name = try reader.readString()
-      case 4: isLiked = try reader.readUInt32() != 0
-      case 5: memberCount = Int(try reader.readUInt32())
-      case 6: threadCount = Int(try reader.readUInt32())
+      switch (field.field, field.wire) {
+      case (2, 0): rawForumId = try reader.readUInt64()
+      case (3, 2): name = try reader.readString()
+      case (4, 0): isLiked = try reader.readUInt32() != 0
+      case (5, 0):
+        memberCount = max(Int(Int32(truncatingIfNeeded: try reader.readUInt32())), 0)
+      case (6, 0):
+        threadCount = max(Int(Int32(truncatingIfNeeded: try reader.readUInt32())), 0)
       default: try reader.skip(wire: field.wire)
       }
     }
+    let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard rawForumId > 0, rawForumId <= UInt64(Int64.max), !trimmedName.isEmpty else {
+      return nil
+    }
     return SquareForum(
-      forumId: forumId,
-      name: name,
+      forumId: Int64(rawForumId),
+      name: trimmedName,
       isLiked: isLiked,
       memberCount: memberCount,
       threadCount: threadCount
@@ -272,8 +283,12 @@ enum TiebaSquareAPI {
   private static func parseRankPage(_ html: String, requestedPage: Int) -> RankForumsPage {
     // 分页信息：div.pagination 内 span.current=当前页，最后一个 a 的 pn= 是总页数。
     let pagination = slice(html, from: "<div class=\"pagination", to: "</div>") ?? html
-    let totalPage = maxPaginationPage(in: pagination) ?? 1
-    let currentPage = intValue(stripTags(slice(pagination, from: "<span class=\"current\"", to: "</span>") ?? "")) ?? requestedPage
+    let parsedTotal = maxPaginationPage(in: pagination)
+    let parsedCurrent = intValue(stripTags(
+      slice(pagination, from: "<span class=\"current\"", to: "</span>") ?? ""
+    )) ?? requestedPage
+    let currentPage = max(parsedCurrent, 1)
+    let totalPage = max(parsedTotal ?? currentPage, currentPage)
 
     // 逐行切分 tr.j_rank_row（每页 20 行）。
     var rows: [RankForum] = []
@@ -292,13 +307,17 @@ enum TiebaSquareAPI {
 
   private static func parseRankRow(_ row: String, fallbackRank: Int) -> RankForum? {
     guard let nameCell = slice(row, from: "<td class=\"forum_name\"", to: "</td>") else { return nil }
-    guard let name = anchorText(nameCell)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
-      return nil
-    }
+    let rawName = anchorText(nameCell) ?? stripTags(nameCell)
+    let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty else { return nil }
     let rankText = slice(row, from: "<td class=\"rank_index\"", to: "</td>") ?? ""
-    let rank = intValue(stripTags(rankText)) ?? fallbackRank
-    let signCount = intValue(stripTags(slice(row, from: "<td class=\"forum_sign_num\"", to: "</td>") ?? "")) ?? 0
-    let memberCount = intValue(stripTags(slice(row, from: "<td class=\"forum_member\"", to: "</td>") ?? "")) ?? 0
+    let rank = max(intValue(stripTags(rankText)) ?? fallbackRank, 1)
+    let signCount = max(
+      intValue(stripTags(slice(row, from: "<td class=\"forum_sign_num\"", to: "</td>") ?? "")) ?? 0, 0
+    )
+    let memberCount = max(
+      intValue(stripTags(slice(row, from: "<td class=\"forum_member\"", to: "</td>") ?? "")) ?? 0, 0
+    )
     let rateText = stripTags(slice(row, from: "<td class=\"forum_sign_rate\"", to: "</td>") ?? "")
     let manager = slice(row, from: "forum_sign_manager", to: "</td>") ?? ""
     let hasBawu = !manager.contains("no_bawu")
@@ -344,8 +363,8 @@ enum TiebaSquareAPI {
       }
     }
     let entities: [(String, String)] = [
-      ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
-      ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"),
+      ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+      ("&#39;", "'"), ("&amp;", "&"),
     ]
     for (entity, replacement) in entities {
       result = result.replacingOccurrences(of: entity, with: replacement)
@@ -354,15 +373,28 @@ enum TiebaSquareAPI {
   }
 
   private static func intValue(_ text: String) -> Int? {
-    let digits = text.filter { $0.isNumber || $0 == "-" }
-    return Int(digits)
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    var negative = false
+    var digits = ""
+    for character in trimmed {
+      if character == "-", digits.isEmpty, !negative {
+        negative = true
+      } else if character.isASCII, character.isNumber {
+        digits.append(character)
+      }
+    }
+    guard !digits.isEmpty, let value = Int(digits) else { return nil }
+    return negative ? -value : value
   }
 
   private static func parsePercent(_ text: String) -> Double? {
-    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let cleaned = trimmed.replacingOccurrences(of: "%", with: "")
-    return Double(cleaned)
+    let cleaned = text.replacingOccurrences(of: "%", with: "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !cleaned.isEmpty, let value = Double(cleaned),
+      value.isFinite, (0...100).contains(value)
+    else { return nil }
+    return value
   }
 
   private static func maxPaginationPage(in text: String) -> Int? {
@@ -371,7 +403,7 @@ enum TiebaSquareAPI {
     while let range = text.range(of: "pn=", range: cursor..<text.endIndex) {
       var digits = ""
       var index = range.upperBound
-      while index < text.endIndex, text[index].isNumber {
+      while index < text.endIndex, text[index].isASCII, text[index].isNumber {
         digits.append(text[index])
         index = text.index(after: index)
       }

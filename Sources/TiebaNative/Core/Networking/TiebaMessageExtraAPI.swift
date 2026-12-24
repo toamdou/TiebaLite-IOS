@@ -112,11 +112,11 @@ enum TiebaMessageExtraAPI {
     let items = list.compactMap(parseAgreeItem)
     let hasMore = TiebaJSON.bool(data, "has_more", "hasMore")
       ?? TiebaJSON.bool(body, "has_more", "hasMore")
-      ?? (items.count >= safeCount)
+      ?? (list.count >= safeCount)
     return AgreesPage(
       items: items,
       hasMore: hasMore,
-      page: page,
+      page: max(page, 1),
       nextAgreeId: items.last?.agreeId
     )
   }
@@ -125,17 +125,19 @@ enum TiebaMessageExtraAPI {
     let agreeer = raw["agreeer"] as? [String: Any] ?? [:]
     let thread = raw["thread_info"] as? [String: Any] ?? [:]
     let post = raw["post_info"] as? [String: Any] ?? [:]
-    let uid = TiebaJSON.string(agreeer, "id", "uid", "user_id") ?? ""
-    let agreeId = Int64(TiebaJSON.string(raw, "id", "agree_id") ?? "") ?? 0
+    let rawUid = (TiebaJSON.string(agreeer, "id", "uid", "user_id") ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let uid = rawUid == "0" ? "" : rawUid
+    let agreeId = max(int64(raw, "id", "agree_id"), 0)
     guard !uid.isEmpty || agreeId > 0 else { return nil }
-    let postId = Int64(TiebaJSON.string(post, "id", "pid") ?? "") ?? 0
+    let postId = max(int64(post, "id", "pid"), 0)
     var text = ""
     if let fragments = post["content"] as? [[String: Any]] {
-      text = fragments.compactMap { $0["text"] as? String }.joined()
+      text = fragments.compactMap { TiebaJSON.stringValue($0["text"]) }.joined()
+    } else if let single = TiebaJSON.stringValue(post["content"]) {
+      text = single
     }
-    let time = TiebaJSON.double(raw, "time", "create_time") ?? 0
-    // 服务端时间戳容错：毫秒归一为秒（与 TiebaMessageAPI.mapItem 同判据）。
-    let seconds = time >= 100_000_000_000 ? time / 1000 : time
+    let ms = TiebaMessageAPI.normalizedMillis(raw["time"] ?? raw["create_time"])
     let type = AgreeObjectType(rawValue: TiebaJSON.int(raw, "type") ?? 0) ?? .thread
     return AgreeItem(
       agreeId: agreeId,
@@ -143,15 +145,24 @@ enum TiebaMessageExtraAPI {
       userName: TiebaJSON.string(agreeer, "name", "user_name") ?? "",
       nickName: TiebaJSON.string(agreeer, "name_show", "nameShow") ?? "",
       portrait: TiebaSimpleRowParser.cleanPortrait(TiebaJSON.string(agreeer, "portrait") ?? ""),
-      forumId: Int64(TiebaJSON.string(thread, "fid", "forum_id") ?? "") ?? 0,
+      forumId: max(int64(thread, "fid", "forum_id"), 0),
       forumName: TiebaJSON.string(thread, "fname", "forum_name") ?? "",
-      threadId: Int64(TiebaJSON.string(thread, "id", "tid") ?? "") ?? 0,
-      threadTitle: TiebaJSON.string(thread, "title") ?? "",
+      threadId: max(int64(thread, "id", "tid"), 0),
+      threadTitle: TiebaMessageAPI.plainSnippet(TiebaJSON.string(thread, "title") ?? ""),
       postId: postId,
-      postText: text,
+      postText: TiebaMessageAPI.plainSnippet(text),
       objectType: type,
-      createTime: Date(timeIntervalSince1970: seconds)
+      createTime: Date(timeIntervalSince1970: ms > 0 ? ms / 1000 : 0)
     )
+  }
+
+  /// 数字/字符串 ID 容错（JSON 大整数可能是 NSNumber，不能只按 String 读）。
+  private static func int64(_ object: [String: Any]?, _ keys: String...) -> Int64 {
+    for key in keys {
+      guard let raw = object?[key] else { continue }
+      if let value = TiebaJSON.intValue(raw) { return Int64(value) }
+    }
+    return 0
   }
 
   // MARK: - 私信已读（WS only）
@@ -374,8 +385,8 @@ enum TiebaMessageExtraAPI {
     return PrivateMessage(
       msgId: msgId,
       msgType: msgType,
-      content: content,
-      createTime: Date(timeIntervalSince1970: TimeInterval(createTime)),
+      content: TiebaMessageAPI.plainSnippet(content),
+      createTime: Date(timeIntervalSince1970: createTime > 0 ? TimeInterval(createTime) : 0),
       userId: userId,
       userName: userName,
       portrait: TiebaSimpleRowParser.cleanPortrait(portrait)

@@ -68,7 +68,8 @@ enum TiebaUserAPI {
       let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     else { return nil }
     let ts = TiebaJSON.doubleValue(object["ts"]) ?? 0
-    if ts > 0, Date().timeIntervalSince1970 * 1000 - ts > accountCacheTTL * 1000 { return nil }
+    guard ts.isFinite, ts > 0 else { return nil }
+    if Date().timeIntervalSince1970 * 1000 - ts > accountCacheTTL * 1000 { return nil }
     var account = TiebaAccountProfile()
     account.uid = TiebaJSON.stringValue(object["uid"]) ?? ""
     account.name = TiebaJSON.stringValue(object["name"]) ?? ""
@@ -76,9 +77,9 @@ enum TiebaUserAPI {
     account.portrait = TiebaSimpleRowParser.cleanPortrait(
       TiebaJSON.stringValue(object["portrait"]) ?? "")
     account.intro = TiebaJSON.stringValue(object["intro"]) ?? ""
-    account.fansNum = TiebaJSON.intValue(object["fansNum"]) ?? 0
-    account.concernNum = TiebaJSON.intValue(object["concernNum"]) ?? 0
-    account.postNum = TiebaJSON.intValue(object["postNum"]) ?? 0
+    account.fansNum = max(TiebaJSON.intValue(object["fansNum"]) ?? 0, 0)
+    account.concernNum = max(TiebaJSON.intValue(object["concernNum"]) ?? 0, 0)
+    account.postNum = max(TiebaJSON.intValue(object["postNum"]) ?? 0, 0)
     return account.uid.isEmpty ? nil : account
   }
 

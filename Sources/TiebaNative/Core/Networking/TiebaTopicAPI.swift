@@ -103,7 +103,7 @@ enum TiebaTopicAPI {
       let value = query[key] ?? ""
       return "\(key.utf8.count):\(key)=\(value.utf8.count):\(value)"
     }.joined(separator: "\u{1F}")
-    var headers: [String: String] = [
+    let headers: [String: String] = [
       "User-Agent": "tieba/22.6.5.1",
       "Accept-Language": "zh-CN,zh;q=0.9",
       "Accept": "application/json",

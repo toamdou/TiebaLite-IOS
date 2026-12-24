@@ -205,8 +205,10 @@ enum TiebaSearchAPI {
       var hit = PostHit()
       hit.threadId = threadId
       hit.postId = TiebaSimpleRowParser.string(item["pid"] ?? postInfo?["pid"]) ?? ""
-      hit.floor = Int(TiebaSimpleRowParser.double(item["floor"] ?? postInfo?["floor"]) ?? 0)
-      hit.isReply = (TiebaSimpleRowParser.double(item["floor"] ?? postInfo?["floor"]) ?? 0) > 1
+      let rawFloor = TiebaSimpleRowParser.double(item["floor"] ?? postInfo?["floor"]) ?? 0
+      let validFloor = rawFloor.isFinite && rawFloor >= 0 && rawFloor < Double(Int.max)
+      hit.floor = validFloor ? Int(rawFloor) : 0
+      hit.isReply = validFloor && rawFloor > 1
       hit.row = postRow(item)
       return hit
     }
@@ -304,8 +306,8 @@ enum TiebaSearchAPI {
         ?? item["thread_num"] ?? item["threadNum"]
     ) ?? 0
     let liked = (TiebaSimpleRowParser.double(item["has_concerned"] ?? item["hasConcerned"]) ?? 0) == 1
-    let subtitle = "\(TiebaForumFormat.count(Int(members))) 关注 ·"
-      + " \(TiebaForumFormat.count(Int(threads))) 贴子\(liked ? " · 已关注" : "")"
+    let subtitle = "\(TiebaForumFormat.count(members)) 关注 ·"
+      + " \(TiebaForumFormat.count(threads)) 贴子\(liked ? " · 已关注" : "")"
     let name = TiebaSimpleRowParser.string(item["forum_name"] ?? item["forumName"]) ?? ""
     return TiebaTypedSimpleRow(
       variant: .user,
@@ -340,7 +342,7 @@ enum TiebaSearchAPI {
     let intro = htmlToText(TiebaSimpleRowParser.string(item["intro"]) ?? "")
     var parts: [String] = []
     if !intro.isEmpty { parts.append(intro) }
-    if fans > 0 { parts.append("\(TiebaForumFormat.count(Int(fans))) 粉丝") }
+    if fans > 0 { parts.append("\(TiebaForumFormat.count(fans)) 粉丝") }
     let displayName = nameShow.isEmpty ? name : nameShow
     return TiebaTypedSimpleRow(
       variant: .user,
@@ -495,9 +497,11 @@ enum TiebaSearchAPI {
 
   /// 搜索摘要里的 HTML 去标签：块级标签留空格 + 实体解码。
   static func htmlToText(_ html: String) -> String {
-    guard html.contains("<") else { return collapse(html) }
-    var text = replaceMatches(scriptStyleRegex, in: html, with: " ")
-    text = replaceMatches(tagRegex, in: text, with: " ")
+    var text = html
+    if html.contains("<") {
+      text = replaceMatches(scriptStyleRegex, in: text, with: " ")
+      text = replaceMatches(tagRegex, in: text, with: " ")
+    }
     if text.contains("&") {
       for (key, value) in htmlEntities {
         text = text.replacingOccurrences(of: key, with: value, options: .caseInsensitive)
@@ -506,10 +510,11 @@ enum TiebaSearchAPI {
     return collapse(text)
   }
 
+  /// `&amp;` 必须最后解码：否则 `&amp;lt;` 会被二次解码成 `<`（摘要里直接露出标签）。
   private static let htmlEntities: [(String, String)] = [
-    ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+    ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
     ("&#39;", "'"), ("&apos;", "'"), ("&hellip;", "…"), ("&mdash;", "—"), ("&ldquo;", "“"),
-    ("&rdquo;", "”"), ("&middot;", "·"), ("&copy;", "©"),
+    ("&rdquo;", "”"), ("&middot;", "·"), ("&copy;", "©"), ("&amp;", "&"),
   ]
 
   // NSRegularExpression 不可变、匹配线程安全；预编译避免每次摘要解析重新编译正则。

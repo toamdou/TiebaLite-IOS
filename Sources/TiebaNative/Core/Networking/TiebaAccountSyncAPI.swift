@@ -130,8 +130,9 @@ enum TiebaAccountSyncAPI {
     let data = (body["data"] as? [String: Any]) ?? body
     let list = TiebaJSON.list(data, ["user_perm_list", "user_list", "black_list", "list"])
     return list.compactMap { item -> BlacklistEntry? in
-      let uid = TiebaJSON.string(item, "uid", "user_id", "id") ?? ""
-      guard !uid.isEmpty else { return nil }
+      let uid = (TiebaJSON.string(item, "uid", "user_id", "id") ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !uid.isEmpty, uid != "0" else { return nil }
       let portrait = TiebaSimpleRowParser.cleanPortrait(TiebaJSON.string(item, "portrait") ?? "")
       let permissions = BlacklistPermission(permList: item["perm_list"] as? [String: Any])
       return BlacklistEntry(

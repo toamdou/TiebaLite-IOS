@@ -201,15 +201,15 @@ enum TiebaMessageAPI {
     var item = TiebaMessageItem()
     item.tab = tab
     let replyer = (raw["replyer"] as? [String: Any]) ?? (raw["replyer_info"] as? [String: Any]) ?? [:]
-    let threadId = text(raw["thread_id"] ?? raw["threadId"] ?? raw["tid"])
-    let postId = text(raw["post_id"] ?? raw["postId"] ?? raw["pid"])
+    let threadId = idText(raw["thread_id"] ?? raw["threadId"] ?? raw["tid"])
+    let postId = idText(raw["post_id"] ?? raw["postId"] ?? raw["pid"])
     item.threadId = threadId
     item.postId = postId
-    item.id = text(raw["id"] ?? raw["reply_id"] ?? raw["msg_id"])
+    item.id = idText(raw["id"] ?? raw["reply_id"] ?? raw["msg_id"])
     if item.id.isEmpty {
       item.id = postId.isEmpty ? threadId : "\(threadId)_\(postId)"
     }
-    item.fromUserId = text(
+    item.fromUserId = idText(
       replyer["id"] ?? raw["user_id"] ?? raw["userId"] ?? raw["from_user_id"] ?? raw["fromUserId"] ?? raw["uid"]
     )
     item.fromUserName = text(
@@ -218,12 +218,11 @@ enum TiebaMessageAPI {
     item.fromUserPortrait = TiebaSimpleRowParser.cleanPortrait(text(
       replyer["portrait"] ?? raw["user_portrait"] ?? raw["userPortrait"] ?? raw["portrait"]
     ))
-    item.threadTitle = text(raw["thread_title"] ?? raw["threadTitle"] ?? raw["title"])
-    item.content = text(raw["content"] ?? raw["reply_content"] ?? raw["replyContent"] ?? raw["summary"])
-    let time = TiebaJSON.doubleValue(
+    item.threadTitle = plainSnippet(text(raw["thread_title"] ?? raw["threadTitle"] ?? raw["title"]))
+    item.content = plainSnippet(text(raw["content"] ?? raw["reply_content"] ?? raw["replyContent"] ?? raw["summary"]))
+    item.createTime = normalizedMillis(
       raw["time"] ?? raw["create_time"] ?? raw["createTime"] ?? raw["reply_time"] ?? raw["agree_time"]
-    ) ?? 0
-    item.createTime = time >= 100_000_000_000 ? time : time * 1000
+    )
     // unread=true 表示未读；is_read/isRead=true 表示已读，两者语义相反，不能共用一个取反。
     if let unread = TiebaJSON.boolValue(raw["unread"]) {
       item.isRead = !unread
@@ -233,6 +232,58 @@ enum TiebaMessageAPI {
       item.isRead = true
     }
     return item
+  }
+
+  /// 服务端时间戳容错：秒归一为毫秒，非有限/非正/明显越界值归零（避免显示成刚发）。
+  static func normalizedMillis(_ value: Any?) -> Double {
+    guard let time = TiebaJSON.doubleValue(value), time.isFinite, time > 0 else { return 0 }
+    let ms = time >= 100_000_000_000 ? time : time * 1000
+    guard ms.isFinite, ms > 0, ms < 32_503_680_000_000 else { return 0 }
+    return ms
+  }
+
+  /// 摘要/正文里的 HTML 标签与常见实体清理（保留原始空白，仅去除真正闭合的标签）。
+  static func plainSnippet(_ raw: String) -> String {
+    guard raw.contains("<") || raw.contains("&") else { return raw }
+    var output = ""
+    output.reserveCapacity(raw.count)
+    var index = raw.startIndex
+    while index < raw.endIndex {
+      let character = raw[index]
+      if character == "<", let close = raw[index...].firstIndex(of: ">") {
+        let next = raw.index(after: index)
+        if next < close {
+          let head = raw[next]
+          if head.isASCII, head.isLetter || head == "/" || head == "!" || head == "?" {
+            index = raw.index(after: close)
+            continue
+          }
+        }
+      }
+      output.append(character)
+      index = raw.index(after: index)
+    }
+    guard output.contains("&") else { return output }
+    for (entity, replacement) in snippetEntities {
+      output = output.replacingOccurrences(
+        of: entity, with: replacement, options: .caseInsensitive)
+    }
+    return output
+  }
+
+  private static let snippetEntities: [(String, String)] = [
+    ("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+    ("&#39;", "'"), ("&apos;", "'"), ("&hellip;", "…"), ("&mdash;", "—"),
+    ("&ldquo;", "“"), ("&rdquo;", "”"), ("&middot;", "·"), ("&copy;", "©"),
+    ("&amp;", "&"),
+  ]
+
+  /// 非空且非 0 的 ID 字段（字符串或数字）。
+  private static func idText(_ value: Any?) -> String {
+    let trimmed = text(value).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if let numeric = Int64(trimmed), numeric <= 0 { return "" }
+    return trimmed
   }
 
   private static func hasMore(_ raw: [String: Any]) -> Bool {

@@ -507,7 +507,8 @@ enum TiebaThreadAPI {
       request.common = common
       request.kz = Int64(threadId) ?? 0
       if let postId, let pid = Int64(postId) { request.pid = pid }
-      request.pn = Int32(page)
+      request.pn = Int32(clamping: max(page, 1))
+      if let postId, let pid = Int64(postId) { request.pid = pid }
       // r = 排序档位（热门 2 / 正序 0 / 倒序 1），服务端自己在 pb_sort_info 里列的
       // 就是这三档（实测：热门档回的是按热度重排、不带楼层的列表）。
       request.r = Int32(sort.rawValue)
@@ -610,7 +611,7 @@ enum TiebaThreadAPI {
       request.common = common
       request.kz = Int64(threadId) ?? 0
       request.pid = Int64(postId) ?? 0
-      request.pn = Int32(page)
+      request.pn = Int32(clamping: max(page, 1))
       request.forumID = Int64(forumId) ?? 0
       // 服务端要求的非零常量（其余保持 proto 默认 0）。
       request.scrW = 1170
@@ -655,7 +656,7 @@ enum TiebaThreadAPI {
     // firstFloorPost 恒并入头部（倒序时楼主楼可能只在这里下发）；按 id 去重。
     if data.hasFirstFloorPost, data.firstFloorPost.id != 0 || !data.firstFloorPost.content.isEmpty {
       let first = post(data.firstFloorPost, users: users)
-      if !posts.contains(where: { $0.id == first.id }) {
+      if first.id.isEmpty || !posts.contains(where: { $0.id == first.id }) {
         posts.insert(first, at: 0)
       }
     }
@@ -683,8 +684,8 @@ enum TiebaThreadAPI {
       }
     }
 
-    let current = data.page.currentPage > 0 ? Int(data.page.currentPage) : page
-    let total = data.page.totalPage > 0 ? Int(data.page.totalPage) : Int(data.page.totalCount)
+    let current = max(1, data.page.currentPage > 0 ? Int(data.page.currentPage) : page)
+    let total = data.page.totalPage > 0 ? Int(data.page.totalPage) : max(0, Int(data.page.totalCount))
     result.current = current
     result.total = total
     result.hasMore = total > 0 ? current < total : data.page.hasMore_p == 1
@@ -725,8 +726,10 @@ enum TiebaThreadAPI {
     guard !display.isEmpty else { return nil }
     var image = TiebaThreadImage()
     image.src = display
-    image.bigSrc = mediaURL(firstNonEmpty(media.srcPic, media.bigPic, media.originPic, media.dynamicPic))
-    image.originSrc = mediaURL(firstNonEmpty(media.originPic, media.bigPic, media.srcPic, media.dynamicPic))
+    let big = mediaURL(firstNonEmpty(media.srcPic, media.bigPic, media.originPic, media.dynamicPic))
+    let origin = mediaURL(firstNonEmpty(media.originPic, media.bigPic, media.srcPic, media.dynamicPic))
+    image.bigSrc = big.isEmpty ? display : big
+    image.originSrc = origin.isEmpty ? display : origin
     image.width = media.width == 0 ? 300 : Double(media.width)
     image.height = media.height == 0 ? 300 : Double(media.height)
     image.isLongPic = media.isLongPic != 0
@@ -744,8 +747,8 @@ enum TiebaThreadAPI {
       result.floorPost = post(data.post, users: [:])
     }
     result.subPosts = data.subpostList.compactMap(subPost)
-    let current = data.page.currentPage > 0 ? Int(data.page.currentPage) : page
-    let total = data.page.totalPage > 0 ? Int(data.page.totalPage) : Int(data.page.totalCount)
+    let current = max(1, data.page.currentPage > 0 ? Int(data.page.currentPage) : page)
+    let total = data.page.totalPage > 0 ? Int(data.page.totalPage) : max(0, Int(data.page.totalCount))
     result.current = current
     result.total = total
     result.hasMore = total > 0 ? current < total : data.page.hasMore_p == 1
@@ -756,19 +759,18 @@ enum TiebaThreadAPI {
   private static func subPost(_ raw: Tieba_SubPostList) -> TiebaThreadPost? {
     guard raw.id != 0 || !raw.content.isEmpty else { return nil }
     var post = TiebaThreadPost()
-    post.id = String(raw.id)
+    post.id = raw.id != 0 ? String(raw.id) : ""
     post.createTimeMs = TiebaViewModelMapper.toMillis(Double(raw.time))
     post.content = content(raw.content)
-    post.agreeNum = Int(raw.agree.agreeNum)
+    post.agreeNum = max(0, Int(raw.agree.agreeNum))
     post.isAgree = raw.agree.hasAgree_p == 1
     let authorId = raw.authorID != 0 ? raw.authorID : raw.author.id
     let author = raw.hasAuthor ? raw.author : Tieba_User()
-    post.authorId = String(authorId)
-    post.authorName = author.name
-    post.authorNameShow = author.nameShow.isEmpty ? author.name : author.nameShow
-    post.authorPortrait = author.portrait
-    post.authorLevel = Int(author.levelID)
+    post.authorId = authorId != 0 ? String(authorId) : ""
+    applyAuthor(author, to: &post)
     post.authorLevelName = author.levelName
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     return post
   }
 
@@ -783,7 +785,23 @@ enum TiebaThreadAPI {
   /// IP 属地：服务端下发的是 ip_address(127)，ip(28) 多为空；兜底链先取
   /// ipAddress 再落回 ip。
   private static func authorIp(_ author: Tieba_User) -> String {
-    author.ipAddress.isEmpty ? author.ip : author.ipAddress
+    firstNonEmpty(author.ipAddress, author.ip)
+  }
+
+  private static func authorName(_ author: Tieba_User) -> (name: String, nameShow: String) {
+    let name = author.name.tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let show = author.nameShow.tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    return (name, show.isEmpty ? name : show)
+  }
+
+  private static func applyAuthor(_ author: Tieba_User, to post: inout TiebaThreadPost) {
+    let resolved = authorName(author)
+    post.authorName = resolved.name
+    post.authorNameShow = resolved.nameShow
+    post.authorPortrait = author.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+    post.authorLevel = max(0, Int(author.levelID))
   }
 
   /// 投票映射（PollInfo.pb：type/isMulti/totalNum/isPolled/polledValue/tips/endTime/
@@ -792,22 +810,25 @@ enum TiebaThreadAPI {
   private static func poll(_ raw: Tieba_PollInfo) -> TiebaThreadPoll {
     var poll = TiebaThreadPoll()
     poll.title = raw.title.tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     poll.type = Int(raw.type)
     poll.isMulti = raw.isMulti == 1
-    poll.totalNum = Int(raw.totalNum)
-    poll.totalPoll = Int(raw.totalPoll)
+    poll.totalNum = max(0, Int(raw.totalNum))
+    poll.totalPoll = max(0, Int(raw.totalPoll))
     poll.isPolled = raw.isPolled == 1
+    var seenIndexes = Set<Int>()
     poll.polledIndexes = raw.polledValue
       .split(separator: ",")
-      .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+      .compactMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+      .filter { $0 > 0 && seenIndexes.insert($0).inserted }
     poll.tips = raw.tips.tiebaWithoutReplacementCharacters
-    poll.endTime = raw.endTime
+    poll.endTime = max(0, raw.endTime)
     poll.lastTime = raw.lastTime
     poll.status = Int(raw.status)
     poll.options = raw.options.enumerated().map { offset, option in
       var item = TiebaThreadPollOption()
       item.id = Int(option.id)
-      item.num = Int(option.num)
+      item.num = max(0, Int(option.num))
       item.text = option.text.tiebaWithoutReplacementCharacters
       item.image = mediaURL(option.image)
       item.index = offset + 1
@@ -818,32 +839,38 @@ enum TiebaThreadAPI {
 
   private static func thread(_ raw: Tieba_ThreadInfo, forum: Tieba_SimpleForum?) -> TiebaThreadInfo {
     var info = TiebaThreadInfo()
-    info.id = String(raw.id != 0 ? raw.id : raw.threadID)
+    let resolvedId = raw.id != 0 ? raw.id : raw.threadID
+    info.id = resolvedId != 0 ? String(resolvedId) : ""
     info.title = raw.title.tiebaWithoutReplacementCharacters
     let forumInfo = raw.hasForumInfo ? raw.forumInfo : nil
-    info.forumId = String(
-      raw.forumID != 0 ? raw.forumID : (forum?.id ?? forumInfo?.id ?? 0))
+    let rawForumId = raw.forumID != 0 ? raw.forumID : (forum?.id ?? forumInfo?.id ?? 0)
+    info.forumId = rawForumId != 0 ? String(rawForumId) : ""
     let forumName = firstNonEmpty(raw.forumName, forum?.name ?? "", forumInfo?.name ?? "")
     info.forumName = forumName.tiebaWithoutReplacementCharacters
     let avatarRaw = firstNonEmpty(forumInfo?.avatar ?? "", forum?.avatar ?? "")
     info.forumAvatar = TiebaRowDict.avatarURL(avatarRaw)?.absoluteString ?? avatarRaw
     let author = raw.hasAuthor ? raw.author : Tieba_User()
-    info.authorId = String(author.id != 0 ? author.id : raw.authorID)
-    info.authorName = author.name
-    info.authorNameShow = author.nameShow.isEmpty ? author.name : author.nameShow
-    info.authorPortrait = author.portrait
-    info.authorLevel = Int(author.levelID)
+    let resolvedAuthorId = author.id != 0 ? author.id : raw.authorID
+    info.authorId = resolvedAuthorId != 0 ? String(resolvedAuthorId) : ""
+    let resolvedAuthor = authorName(author)
+    info.authorName = resolvedAuthor.name
+    info.authorNameShow = resolvedAuthor.nameShow
+    info.authorPortrait = author.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+    info.authorLevel = max(0, Int(author.levelID))
     info.authorIp = authorIp(author)
-    info.replyNum = Int(raw.replyNum)
-    info.viewNum = Int(raw.viewNum)
-    info.zanNum = Int(raw.agreeNum)
+    info.replyNum = max(0, Int(raw.replyNum))
+    info.viewNum = max(0, Int(raw.viewNum))
+    info.zanNum = max(0, Int(raw.agreeNum))
     info.hasAgree = raw.agree.hasAgree_p == 1
-    info.createTimeMs = TiebaViewModelMapper.toMillis(Double(raw.createTime))
+    info.createTimeMs = raw.createTime > 0
+      ? TiebaViewModelMapper.toMillis(Double(raw.createTime))
+      : 0
     // 服务端实测从不回 first_post_id(40)（连查四帖皆缺）⇒ 这里实际总是兜底成**帖子
     // id**。帖级写接口的 post_id 要的是首楼 post id，把帖子 id 发过去服务端按"楼层
     // 不存在"回错（"点收藏永远失败"）。消费方必须先认这个兜底值：
     // 见 TiebaThreadViewController.firstFloorPostId。
-    info.firstPostId = String(raw.firstPostID != 0 ? raw.firstPostID : raw.id)
+    let resolvedFirstPostId = raw.firstPostID != 0 ? raw.firstPostID : raw.id
+    info.firstPostId = resolvedFirstPostId != 0 ? String(resolvedFirstPostId) : ""
     if raw.hasPollInfo {
       info.poll = poll(raw.pollInfo)
     }
@@ -855,17 +882,17 @@ enum TiebaThreadAPI {
     users: [String: Tieba_User]
   ) -> TiebaThreadPost {
     var post = TiebaThreadPost()
-    post.id = String(raw.id)
+    post.id = raw.id != 0 ? String(raw.id) : ""
     post.floor = Int(raw.floor)
     post.createTimeMs = TiebaViewModelMapper.toMillis(Double(raw.time))
     post.content = content(raw.content)
-    post.subPostNum = Int(raw.subPostNumber)
-    post.agreeNum = Int(raw.agree.agreeNum)
+    post.subPostNum = max(0, Int(raw.subPostNumber))
+    post.agreeNum = max(0, Int(raw.agree.agreeNum))
     post.isAgree = raw.agree.hasAgree_p == 1
     // 踩：aiotieba agree_type 语义 2=赞 / 5=踩（opAgree 的 agree_type），PbPost 里
     // 服务端回显的 agree_type 未抓包核对，先按「非 0 且非赞」当踩，计数仍以
     // disagree_num 为准（客户端乐观翻转后由 patched post 覆盖）。
-    post.disagreeNum = Int(raw.agree.disagreeNum)
+    post.disagreeNum = max(0, Int(raw.agree.disagreeNum))
     // Agree.proto（官方/安卓/aiotieba 三处一致）只有 agree_num/has_agree/agree_type/
     // disagree_num/diff_agree_num —— **没有** has_disagree，也没有可判"我踩过"的字段；
     // agree_type 在响应里的取值域未抓包（不能把 2/5 当成踩态，否则会大面积误标已踩）。
@@ -875,27 +902,26 @@ enum TiebaThreadAPI {
 
     let authorId = raw.authorID != 0 ? raw.authorID : raw.author.id
     let author = raw.hasAuthor ? raw.author : (users[String(authorId)] ?? Tieba_User())
-    post.authorId = String(authorId)
-    post.authorName = author.name
-    post.authorNameShow = author.nameShow.isEmpty ? author.name : author.nameShow
-    post.authorPortrait = author.portrait
-    post.authorLevel = Int(author.levelID)
+    post.authorId = authorId != 0 ? String(authorId) : ""
+    applyAuthor(author, to: &post)
     post.authorLevelName = author.levelName
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     post.ipLocation = authorIp(author)
 
     // UI 预览最多 3 条楼中楼（完整楼中楼走楼中楼页）。
     let subPosts = raw.hasSubPostList ? raw.subPostList.subPostList : []
-    post.subPosts = subPosts.prefix(3).compactMap { sub in
-      guard sub.id != 0 || !sub.content.isEmpty else { return nil }
+    post.subPosts = subPosts.filter { $0.id != 0 || !$0.content.isEmpty }.prefix(3).map { sub in
       var item = TiebaThreadSubPost()
-      item.id = String(sub.id)
+      item.id = sub.id != 0 ? String(sub.id) : ""
       let subAuthorId = sub.authorID != 0 ? sub.authorID : sub.author.id
       let subAuthor = sub.hasAuthor ? sub.author : (users[String(subAuthorId)] ?? Tieba_User())
-      item.authorId = String(subAuthorId)
-      item.authorName = subAuthor.name
-      item.authorNameShow = subAuthor.nameShow.isEmpty ? subAuthor.name : subAuthor.nameShow
-      item.authorPortrait = subAuthor.portrait
-      item.authorLevel = Int(subAuthor.levelID)
+      item.authorId = subAuthorId != 0 ? String(subAuthorId) : ""
+      let resolvedSubAuthor = authorName(subAuthor)
+      item.authorName = resolvedSubAuthor.name
+      item.authorNameShow = resolvedSubAuthor.nameShow
+      item.authorPortrait = subAuthor.portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+      item.authorLevel = max(0, Int(subAuthor.levelID))
       item.content = content(sub.content)
       item.createTimeMs = TiebaViewModelMapper.toMillis(Double(sub.time))
       return item
@@ -1028,24 +1054,31 @@ enum TiebaThreadAPI {
         var image = TiebaThreadImage()
         var width = Double(element.width)
         var height = Double(element.height)
-        if width == 0 || height == 0 {
+        if width <= 0 || height <= 0 {
           let parts = element.bsize.split(separator: ",")
           if parts.count == 2 {
             let parsedW = Double(parts[0].trimmingCharacters(in: .whitespaces))
             let parsedH = Double(parts[1].trimmingCharacters(in: .whitespaces))
-            if width == 0, let parsedW { width = parsedW }
-            if height == 0, let parsedH { height = parsedH }
+            if width <= 0, let parsedW, parsedW.isFinite, parsedW > 0 { width = parsedW }
+            if height <= 0, let parsedH, parsedH.isFinite, parsedH > 0 { height = parsedH }
           }
         }
-        image.width = width == 0 ? 300 : width
-        image.height = height == 0 ? 300 : height
+        image.width = width.isFinite && width > 0 ? width : 300
+        image.height = height.isFinite && height > 0 ? height : 300
         // 三档（实测口径见 TiebaNuke「GIF 三档」注）：cdn_src=g=0 强制静态压缩
         // （列表显示）；big_cdn_src=w=1920 保留动图字节（查看器默认/播放）；
         // origin_src=原图（查看原图）。cdn_src_active 是 w=720 动图档，与
         // big_cdn_src 同字节但更大（CDN 对 GIF 不重采样反膨胀），不用。
-        image.src = mediaURL(firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.cdnSrcActive, element.src))
-        image.bigSrc = mediaURL(firstNonEmpty(element.bigCdnSrc, element.cdnSrcActive, element.bigSrc, element.src))
-        image.originSrc = mediaURL(firstNonEmpty(element.originSrc, element.bigSrc, element.bigCdnSrc, element.src))
+        let display = mediaURL(firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.cdnSrcActive, element.src))
+        let big = mediaURL(firstNonEmpty(element.bigCdnSrc, element.cdnSrcActive, element.bigSrc, element.src))
+        let origin = mediaURL(firstNonEmpty(
+          element.originSrc, element.bigSrc, element.bigCdnSrc, element.cdnSrcActive, element.src
+        ))
+        guard !display.isEmpty || !big.isEmpty || !origin.isEmpty else { continue }
+        let primary = !display.isEmpty ? display : (!big.isEmpty ? big : origin)
+        image.src = primary
+        image.bigSrc = big.isEmpty ? primary : big
+        image.originSrc = origin.isEmpty ? primary : origin
         image.isLongPic = element.isLongPic != 0
         image.showOriginalBtn = element.showOriginalBtn != 0
         segments.append(.image(image))
@@ -1074,21 +1107,25 @@ enum TiebaThreadAPI {
           segments.append(.emoticon(name: text, src: TiebaViewModelMapper.buildEmoticonSrc(number)))
           continue
         }
-        segments.append(.emoji(name.isEmpty ? text : name))
+        let resolved = name.isEmpty ? text : name
+        if !resolved.isEmpty { segments.append(.emoji(resolved)) }
 
       case 1:
         expectingReplyTarget = false
         trimReplyFallbackColon = false
-        segments.append(.link(
-          text: element.text.isEmpty ? element.link : element.text,
-          url: element.link.isEmpty ? element.text : element.link
-        ))
+        let linkText = element.text.isEmpty ? element.link : element.text
+        let linkURL = element.link.isEmpty ? element.text : element.link
+        if !linkText.isEmpty || !linkURL.isEmpty {
+          segments.append(.link(text: linkText, url: linkURL))
+        }
 
       case 5:
         expectingReplyTarget = false
         trimReplyFallbackColon = false
+        let videoSrc = mediaURL(firstNonEmpty(element.link, element.src))
+        guard !videoSrc.isEmpty else { continue }
         segments.append(.video(TiebaThreadVideo(
-          src: mediaURL(firstNonEmpty(element.link, element.src)),
+          src: videoSrc,
           poster: mediaURL(firstNonEmpty(element.cdnSrc, element.bigCdnSrc, element.src)),
           width: element.width == 0 ? 280 : Double(element.width),
           height: element.height == 0 ? 158 : Double(element.height)
@@ -1097,11 +1134,16 @@ enum TiebaThreadAPI {
       case 9:
         expectingReplyTarget = false
         trimReplyFallbackColon = false
-        let md5 = element.voiceMd5
-        let src = md5.isEmpty
-          ? mediaURL(element.src)
-          : "https://tiebac.baidu.com/c/p/voice?voice_md5=\(md5)&play_from=pb_voice_play"
-        segments.append(.audio(src: src, duration: Double(element.duringTime)))
+        let md5 = element.voiceMd5.trimmingCharacters(in: .whitespacesAndNewlines)
+        let audioSrc: String
+        if md5.isEmpty {
+          audioSrc = mediaURL(element.src)
+        } else {
+          let encoded = md5.addingPercentEncoding(withAllowedCharacters: .tiebaURLQueryValueAllowed) ?? md5
+          audioSrc = "https://tiebac.baidu.com/c/p/voice?voice_md5=\(encoded)&play_from=pb_voice_play"
+        }
+        guard !audioSrc.isEmpty else { continue }
+        segments.append(.audio(src: audioSrc, duration: Double(element.duringTime)))
 
       case 10:
         expectingReplyTarget = false
@@ -1126,7 +1168,7 @@ enum TiebaThreadAPI {
         segments.append(.at(uid: String(element.uid), text: target.isEmpty ? "吧友" : target))
 
       default:
-        let rawText = element.text
+        let rawText = element.text.isEmpty ? element.c : element.text
         if expectingReplyTarget {
           let hasDamage = rawText.contains("\u{FFFD}")
           let residual = hasDamage
@@ -1191,7 +1233,14 @@ enum TiebaThreadAPI {
 
   /// 图/视频/音频 URL 归一：协议相对 // 与 http:// 统一升级 https（ATS 禁明文）。
   private static func mediaURL(_ raw: String) -> String {
-    guard !raw.isEmpty else { return "" }
-    return TiebaViewModelMapper.toHttpsImgUrl(raw)
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if trimmed.lowercased().hasPrefix("http://") {
+      return "https://" + trimmed.dropFirst("http://".count)
+    }
+    if trimmed.hasPrefix("//") {
+      return "https:" + trimmed
+    }
+    return TiebaViewModelMapper.toHttpsImgUrl(trimmed)
   }
 }

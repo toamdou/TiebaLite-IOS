@@ -43,9 +43,11 @@ enum TiebaThreadWarmup {
   /// 滚动停稳后调用：ids 按可见顺序（第一条最可能被点）。
   static func schedule(_ ids: [String]) {
     let account = TiebaPageCache.currentAccountKey()
+    var seen = Set<String>()
     let wanted = ids.filter { id in
       guard !id.isEmpty else { return false }
       let key = scopedKey(id, account: account)
+      guard seen.insert(key).inserted else { return false }
       return !warmed.contains(key) && !inFlight.contains(key)
     }
     guard !wanted.isEmpty else { return }
@@ -61,13 +63,13 @@ enum TiebaThreadWarmup {
       pending = []
       guard account == TiebaPageCache.currentAccountKey() else { return }
       let keys = batch.map { scopedKey($0, account: account) }
-      let valid = zip(batch, keys).compactMap { pair -> (id: String, key: String)? in
-        let id = pair.0
-        let key = pair.1
-        guard !Task.isCancelled, !warmed.contains(key), !inFlight.contains(key) else {
-          return nil
-        }
-        return (id, key)
+      var valid: [(id: String, key: String)] = []
+      var batchSeen = Set<String>()
+      for (id, key) in zip(batch, keys) {
+        guard !Task.isCancelled, batchSeen.insert(key).inserted,
+              !warmed.contains(key), !inFlight.contains(key)
+        else { continue }
+        valid.append((id, key))
       }
       guard !valid.isEmpty, shouldWarmupOnCurrentNetwork() else { return }
       for item in valid { inFlight.insert(item.key) }

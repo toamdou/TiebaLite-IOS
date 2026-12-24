@@ -72,10 +72,15 @@ enum TiebaThreadActionAPI {
   ///
   /// 写操作：走 no-retry 的 v12 proto 通道，避免服务端已处理请求但回 5xx 时重复投票。
   static func votePoll(threadId: String, optionIndexes: [Int]) async throws {
-    guard let threadIdValue = UInt64(threadId), !optionIndexes.isEmpty else {
+    // 选项序号从 1 开始；去重/排序/剔除非法值，避免把 0/负序号发给服务端。
+    let indexes = Array(Set(optionIndexes.filter { $0 > 0 })).sorted()
+    let trimmedThreadId = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let threadIdValue = UInt64(trimmedThreadId), threadIdValue != 0,
+          !indexes.isEmpty
+    else {
       throw TiebaForumAPIError.invalidResponse
     }
-    let options = optionIndexes.sorted().map(String.init).joined(separator: ",")
+    let options = indexes.map(String.init).joined(separator: ",")
     // 写操作不走 protoPost 的只读重试/合并：手工构造请求体后走 no-retry 通道。
     let commonBytes = [UInt8](try TiebaForumAPI.commonRequest().serializedData())
     var body: [UInt8] = []
@@ -108,29 +113,33 @@ enum TiebaThreadActionAPI {
   /// （空/"0"/等于帖子 id）时一律视为缺失。帖子页数据本身走 TiebaPageCache（SWR），
   /// 已经打开过的帖子直接命中缓存，不会重复请求。
   static func resolveThreadFirstPostId(threadId: String, known: String = "") async -> String? {
-    guard !threadId.isEmpty else { return nil }
-    if isUsableFirstFloorPostId(known, threadId: threadId) { return known }
+    let tid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !tid.isEmpty else { return nil }
+    let trimmedKnown = known.trimmingCharacters(in: .whitespacesAndNewlines)
+    if isUsableFirstFloorPostId(trimmedKnown, threadId: tid) { return trimmedKnown }
     guard let page = try? await TiebaThreadAPI.page(
-      threadId: threadId,
+      threadId: tid,
       page: 1,
       postId: nil,
       seeLz: false,
       sort: .asc
     ) else { return nil }
-    if let first = page.posts.first(where: { $0.floor == 1 })?.id,
-       isUsableFirstFloorPostId(first, threadId: threadId) {
-      return first
+    if let first = page.posts.first(where: { $0.floor == 1 })?.id {
+      let value = first.trimmingCharacters(in: .whitespacesAndNewlines)
+      if isUsableFirstFloorPostId(value, threadId: tid) { return value }
     }
-    if let fromThread = page.thread?.firstPostId,
-       isUsableFirstFloorPostId(fromThread, threadId: threadId) {
-      return fromThread
+    if let fromThread = page.thread?.firstPostId {
+      let value = fromThread.trimmingCharacters(in: .whitespacesAndNewlines)
+      if isUsableFirstFloorPostId(value, threadId: tid) { return value }
     }
     return nil
   }
 
   /// 真首楼 pid 判据：非空、非 "0"、且不等于帖子 id（等于帖子 id 说明是映射层兜底值）。
   private static func isUsableFirstFloorPostId(_ value: String, threadId: String) -> Bool {
-    !value.isEmpty && value != "0" && value != threadId
+    let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    let tid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !v.isEmpty && v != "0" && v != tid
   }
 
   /// 收藏 / 取消收藏（fid=null 时按 user_id 删）。
@@ -169,6 +178,7 @@ enum TiebaThreadActionAPI {
     forumName: String,
     postId: String?
   ) async throws {
+    guard !threadId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
     let tbs = try await TiebaSession.requireTbs()
     if let postId, !postId.isEmpty {
       _ = try await TiebaSocialAPI.signedPost(path: "/c/c/bawu/delpost", fields: [

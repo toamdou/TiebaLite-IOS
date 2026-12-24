@@ -223,11 +223,11 @@ enum TiebaProfileAPI {
       detail.portrait = TiebaSimpleRowParser.cleanPortrait(user.portrait)
       detail.sex = Int(user.sex)
       detail.intro = user.intro
-      detail.fansNum = Int(user.fansNum)
-      detail.concernNum = Int(user.concernNum)
-      detail.totalAgreeNum = Int(user.totalAgreeNum)
-      detail.postNum = Int(user.postNum)
-      detail.likedForumNum = Int(user.myLikeNum)
+      detail.fansNum = max(Int(user.fansNum), 0)
+      detail.concernNum = max(Int(user.concernNum), 0)
+      detail.totalAgreeNum = max(Int(user.totalAgreeNum), 0)
+      detail.postNum = max(Int(user.postNum), 0)
+      detail.likedForumNum = max(Int(user.myLikeNum), 0)
       detail.ipLocation = user.ipAddress
       detail.tbAge = user.tbAge
       detail.tiebaUid = user.tiebaUid.isEmpty ? detail.uid : user.tiebaUid
@@ -254,8 +254,9 @@ enum TiebaProfileAPI {
   ) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
     guard uid.isEmpty == false else { return ([], false) }
     guard let uid = validUID(uid) else { throw TiebaForumAPIError.invalidURL }
+    let safePage = max(page, 1)
     let selfUid = TiebaBackgroundSnapshot.shared.uid
-    let coalescingKey = "profile-posts|\(selfUid)|\(uid)|\(page)|\(isThread ? "thread" : "post")"
+    let coalescingKey = "profile-posts|\(selfUid)|\(uid)|\(safePage)|\(isThread ? "thread" : "post")"
     let makeRequest: (Tieba_CommonRequest) -> Tieba_UserPost_UserPostRequest = { common in
       var body = Tieba_UserPost_UserPostRequestData()
       body.common = common
@@ -263,7 +264,7 @@ enum TiebaProfileAPI {
       body.rn = UInt32(postPageSize)
       body.isThread = isThread ? 1 : 0
       body.needContent = 1
-      body.pn = UInt32(clamping: page)
+      body.pn = UInt32(clamping: safePage)
       body.scrW = 1170
       body.scrH = 2532
       body.scrDip = 3
@@ -314,7 +315,8 @@ enum TiebaProfileAPI {
   ) async throws -> (items: [TiebaProfileForum], hasMore: Bool) {
     let myUid = TiebaBackgroundSnapshot.shared.uid
     let isSelf = myUid.isEmpty || myUid == uid
-    var fields = ["page_no": String(page), "page_size": "50"]
+    let safePage = max(page, 1)
+    var fields = ["page_no": String(safePage), "page_size": "50"]
     if !myUid.isEmpty { fields["uid"] = myUid }
     if !isSelf {
       fields["friend_uid"] = uid
@@ -325,7 +327,7 @@ enum TiebaProfileAPI {
       body = try await TiebaSocialAPI.signedPost(
         path: "/c/f/forum/like",
         fields: fields,
-        coalescingKey: "profile-liked-forums|\(myUid)|\(uid)|\(page)",
+        coalescingKey: "profile-liked-forums|\(myUid)|\(uid)|\(safePage)",
         retryRead: true
       )
     } catch TiebaForumAPIError.api(let code, _) where code == 110001 {
@@ -340,13 +342,15 @@ enum TiebaProfileAPI {
       ?? []
     let items = list.map { raw -> TiebaProfileForum in
       var forum = TiebaProfileForum()
-      forum.forumId = TiebaJSON.string(raw, "forum_id", "forumId", "fid") ?? ""
-      forum.forumName = TiebaJSON.string(raw, "forum_name", "forumName") ?? ""
+      forum.forumId = (TiebaJSON.string(raw, "forum_id", "forumId", "fid") ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      forum.forumName = (TiebaJSON.string(raw, "forum_name", "forumName") ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       forum.avatar = TiebaJSON.string(raw, "avatar") ?? ""
       forum.levelName = TiebaJSON.string(raw, "level_name", "levelName") ?? ""
       return forum
     }.filter { !$0.forumName.isEmpty }
-    return (items, TiebaJSON.int(data, "has_more", "hasMore") == 1)
+    return (items, TiebaJSON.bool(data, "has_more", "hasMore") ?? false)
   }
 
   // MARK: 粉丝 / 关注
@@ -358,10 +362,11 @@ enum TiebaProfileAPI {
   ) async throws -> (items: [TiebaProfileSocialUser], hasMore: Bool) {
     let myUid = TiebaBackgroundSnapshot.shared.uid
     let target = uid.isEmpty ? myUid : uid
+    let safePage = max(page, 1)
     let body = try await TiebaSocialAPI.signedPost(
       path: fans ? "/c/u/fans/page" : "/c/u/follow/followList",
-      fields: ["pn": String(page), "uid": target],
-      coalescingKey: "profile-social|\(myUid)|\(target)|\(fans ? "fans" : "follow")|\(page)",
+      fields: ["pn": String(safePage), "uid": target],
+      coalescingKey: "profile-social|\(myUid)|\(target)|\(fans ? "fans" : "follow")|\(safePage)",
       retryRead: true
     )
     let data = (body["data"] as? [String: Any]) ?? body
@@ -371,19 +376,21 @@ enum TiebaProfileAPI {
       ?? []
     let items = list.map { raw -> TiebaProfileSocialUser in
       var user = TiebaProfileSocialUser()
-      user.uid = TiebaJSON.string(raw, "id", "uid") ?? ""
+      user.uid = (TiebaJSON.string(raw, "id", "uid") ?? "")
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       user.portrait = TiebaSimpleRowParser.cleanPortrait(TiebaJSON.string(raw, "portrait") ?? "")
       user.userName = TiebaJSON.string(raw, "name", "user_name") ?? ""
       user.nickName = TiebaJSON.string(raw, "name_show", "nick_name_new", "nickName") ?? ""
       return user
-    }.filter { !$0.uid.isEmpty }
-    return (items, TiebaJSON.int(data, "has_more", "hasMore") == 1)
+    }.filter { !$0.uid.isEmpty && $0.uid != "0" }
+    return (items, TiebaJSON.bool(data, "has_more", "hasMore") ?? false)
   }
 
   // MARK: 收藏
 
   static func favorites(page: Int) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
-    let offset = max(0, page - 1) * favoritePageSize
+    let safePage = max(page, 1)
+    let offset = (safePage - 1) * favoritePageSize
     let uid = TiebaBackgroundSnapshot.shared.uid
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/f/post/threadstore",
@@ -392,7 +399,7 @@ enum TiebaProfileAPI {
         "offset": String(offset),
         "user_id": uid,
       ],
-      coalescingKey: "profile-favorites|\(uid)|\(page)",
+      coalescingKey: "profile-favorites|\(uid)|\(safePage)",
       retryRead: true
     )
     let data = (body["data"] as? [String: Any]) ?? body
@@ -400,7 +407,8 @@ enum TiebaProfileAPI {
       ?? (body["store_list"] as? [[String: Any]])
       ?? (body["store_thread"] as? [[String: Any]])
       ?? []
-    return (list.map(typedFavorite), TiebaJSON.int(data, "has_more", "hasMore") == 1)
+    let items = list.map(typedFavorite).filter { !$0.threadId.isEmpty }
+    return (items, TiebaJSON.bool(data, "has_more", "hasMore") ?? false)
   }
 
   static func removeFavorite(tid: String) async throws {
@@ -449,7 +457,8 @@ enum TiebaProfileAPI {
   /// 服务端时间戳容错：秒 → 毫秒（旧实现时间戳换算同判据）。
   static func toMillis(_ raw: Double) -> Double {
     guard raw.isFinite, raw > 0 else { return 0 }
-    return raw >= 1e11 ? raw : raw * 1000
+    let ms = raw >= 1e11 ? raw : raw * 1000
+    return ms.isFinite && ms > 0 && ms < 32_503_680_000_000 ? ms : 0
   }
 
 }
