@@ -42,6 +42,17 @@ final class TiebaPreferenceObservation: NSObject {
   }
 }
 
+/// 把主队列回调转交给 NotificationCenter 的 @Sendable block。
+/// 不可变盒子：block 由 `queue: .main` 在主线程同步调用，handler 只在该次调用里
+/// 使用、从不由别的线程并发访问；@unchecked Sendable 声明的就是这条主队列纪律。
+private final class TiebaPreferenceHandlerBox: @unchecked Sendable {
+  let handler: () -> Void
+
+  init(_ handler: @escaping () -> Void) {
+    self.handler = handler
+  }
+}
+
 enum TiebaPreferenceChange {
   private static let keyUserInfoKey = "key"
 
@@ -60,6 +71,7 @@ enum TiebaPreferenceChange {
   /// 页面刷新订阅不允许被扔到任意线程。token 由 `TiebaPreferenceObservation` 托管，
   /// 调用方无需（也不能）再手动注销。
   static func observe(key: String? = nil, _ handler: @escaping () -> Void) -> TiebaPreferenceObservation {
+    let box = TiebaPreferenceHandlerBox(handler)
     let observer = NotificationCenter.default.addObserver(
       forName: .tiebaPreferenceDidChange,
       object: nil,
@@ -67,13 +79,14 @@ enum TiebaPreferenceChange {
     ) { note in
       guard let changed = note.userInfo?[keyUserInfoKey] as? String else { return }
       guard key == nil || key == changed else { return }
-      handler()
+      box.handler()
     }
     return TiebaPreferenceObservation(observer: observer)
   }
 
   /// 订阅一组键（任一变化即回调一次）。返回句柄释放即失效。
   static func observe(keys: [String], _ handler: @escaping () -> Void) -> TiebaPreferenceObservation {
+    let box = TiebaPreferenceHandlerBox(handler)
     let observer = NotificationCenter.default.addObserver(
       forName: .tiebaPreferenceDidChange,
       object: nil,
@@ -81,7 +94,7 @@ enum TiebaPreferenceChange {
     ) { note in
       guard let changed = note.userInfo?[keyUserInfoKey] as? String else { return }
       guard keys.contains(changed) else { return }
-      handler()
+      box.handler()
     }
     return TiebaPreferenceObservation(observer: observer)
   }

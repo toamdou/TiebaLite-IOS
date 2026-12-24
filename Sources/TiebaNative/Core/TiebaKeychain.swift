@@ -164,7 +164,7 @@ enum TiebaKeychain {
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecMatchLimit as String: kSecMatchLimitAll,
-        kSecReturnAttributes as String: kCFBooleanTrue,
+        kSecReturnAttributes as String: true,
       ]
       var items: CFTypeRef?
       guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
@@ -191,7 +191,7 @@ enum TiebaKeychain {
   private static func copy(service: String, key: String) -> Data? {
     var query = baseQuery(service: service, key: key)
     query[kSecMatchLimit as String] = kSecMatchLimitOne
-    query[kSecReturnData as String] = kCFBooleanTrue
+    query[kSecReturnData as String] = true
     var item: CFTypeRef?
     guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
     return item as? Data

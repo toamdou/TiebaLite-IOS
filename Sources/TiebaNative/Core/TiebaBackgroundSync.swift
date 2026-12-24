@@ -51,7 +51,7 @@ final class TiebaBackgroundSync: @unchecked Sendable {
     // 后台调度本就是真机能力，注册语义保持成功。
     #if targetEnvironment(simulator)
     return
-    #endif
+    #else
     defaults.set(minutes, forKey: intervalKey)
     let request = BGAppRefreshTaskRequest(identifier: Self.notificationTaskIdentifier)
     request.earliestBeginDate = Date(timeIntervalSinceNow: minutes * 60 + max(0, backoff))
@@ -65,13 +65,14 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       Self.log.error("registerNotificationPoll submit failed: \(error.localizedDescription, privacy: .public)")
       throw error
     }
+    #endif
   }
 
   func registerAutoSign(hour: Int, minute: Int, backoff: TimeInterval = 0) throws {
     // 模拟器守卫：同 registerNotificationPoll（BGTaskScheduler 真机专属）。
     #if targetEnvironment(simulator)
     return
-    #endif
+    #else
     defaults.set("\(hour):\(minute)", forKey: autoSignTimeKey)
     let request = BGProcessingTaskRequest(identifier: Self.autoSignTaskIdentifier)
     request.requiresNetworkConnectivity = true
@@ -84,22 +85,25 @@ final class TiebaBackgroundSync: @unchecked Sendable {
       Self.log.error("registerAutoSign submit failed: \(error.localizedDescription, privacy: .public)")
       throw error
     }
+    #endif
   }
 
   func cancelAutoSign() {
     #if targetEnvironment(simulator)
     return
-    #endif
+    #else
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.autoSignTaskIdentifier)
     defaults.removeObject(forKey: autoSignTimeKey)
+    #endif
   }
 
   func cancelNotificationSync() {
     #if targetEnvironment(simulator)
     return
-    #endif
+    #else
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.notificationTaskIdentifier)
     defaults.removeObject(forKey: intervalKey)
+    #endif
   }
 
   func cancelAll() {

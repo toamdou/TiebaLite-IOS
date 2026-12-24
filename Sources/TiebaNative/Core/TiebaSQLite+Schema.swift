@@ -123,7 +123,12 @@ enum TiebaDatabaseSchema {
             return
           }
           let jittered = delayMilliseconds * Double.random(in: 0.8...1.2)
-          try await Task.sleep(for: .milliseconds(jittered))
+          do {
+            try await Task.sleep(for: .milliseconds(jittered))
+          } catch {
+            // 任务被取消：结束迁移重试，不吞掉取消信号继续下一轮。
+            return
+          }
           delayMilliseconds = min(delayMilliseconds * 2, 8000)
         }
       }
