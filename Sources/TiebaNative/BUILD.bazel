@@ -8,16 +8,13 @@
 #    与 swiftc 逐文件探针——结论一致）。swift_library 的依赖不许成环，因此在「不搬代码、不改封装」
 #    的前提下不可能再往下切；要再拆必须先做依赖倒置/声明搬迁。
 #
-# 注意：Proto 的 target 定义在本文件而不是 Proto/BUILD.bazel——一旦 Proto/ 成为子包，
-#   本包就不能再 exports_files 它下面的 proto-descriptors.json，//TiebaLite:app_resources 会断。
+# 注意：Proto 的 target 定义在本文件而不是 Proto/BUILD.bazel，避免形成子包。
 load("@rules_swift//swift:swift_library.bzl", "swift_library")
 
 package(default_visibility = ["//visibility:public"])
 
-# proto 描述符：随 app bundle 发布，启动时由 TiebaAppBootstrap 读入注册表。
+# Tests/ 里直接编译 Foundation-only 的纯逻辑文件做回归测试（不引入 UIKit 依赖）。
 exports_files([
-    "Proto/proto-descriptors.json",
-    # Tests/ 里直接编译 Foundation-only 的纯逻辑文件做回归测试（不引入 UIKit 依赖）。
     "Core/TiebaURLQueryValue.swift",
     "Core/TiebaEmoji.swift",
     "Core/Tables/TiebaTransliteration.swift",
