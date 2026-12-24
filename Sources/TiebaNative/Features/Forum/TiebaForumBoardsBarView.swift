@@ -9,6 +9,7 @@ import UIKit
 /// scrollView 完成首次布局，在栏里写一次 mask.frame 会永久停在 .zero 把整栏内容遮没。
 private final class TiebaForumBoardsScrollView: UIScrollView {
   let edgeFadeLayer = CAGradientLayer()
+  private var appliedFade = ""
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -29,6 +30,48 @@ private final class TiebaForumBoardsScrollView: UIScrollView {
     fatalError("init(coder:) has not been implemented")
   }
 
+  override var contentOffset: CGPoint {
+    didSet {
+      if oldValue.x != contentOffset.x { updateEdgeFade() }
+    }
+  }
+
+  /// 只淡化真正被裁掉的一侧：停在最左时首颗胶囊保持完全不透明（此前固定 5%
+  /// 左遮罩会把「最新」选中胶囊左缘洗淡）；滚到最右时右侧也恢复实色。
+  func updateEdgeFade() {
+    let width = bounds.width
+    guard width > 1 else { return }
+    let maxOffset = max(contentSize.width - width, 0)
+    let atStart = contentOffset.x <= 0.5
+    let atEnd = contentOffset.x >= maxOffset - 0.5
+    let hasOverflow = maxOffset > 0.5
+    let key = "\(atStart)|\(atEnd)|\(hasOverflow)"
+    guard key != appliedFade else { return }
+    appliedFade = key
+    let solid = UIColor.black.cgColor
+    let clear = UIColor.clear.cgColor
+    let colors: [CGColor]
+    let locations: [NSNumber]
+    if !hasOverflow || (atStart && atEnd) {
+      colors = [solid, solid, solid, solid]
+      locations = [0, 0, 1, 1]
+    } else if atStart {
+      colors = [solid, solid, solid, clear]
+      locations = [0, 0, 0.95, 1]
+    } else if atEnd {
+      colors = [clear, solid, solid, solid]
+      locations = [0, 0.05, 1, 1]
+    } else {
+      colors = [clear, solid, solid, clear]
+      locations = [0, 0.05, 0.95, 1]
+    }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    edgeFadeLayer.colors = colors
+    edgeFadeLayer.locations = locations
+    CATransaction.commit()
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     CATransaction.begin()
@@ -37,6 +80,7 @@ private final class TiebaForumBoardsScrollView: UIScrollView {
       edgeFadeLayer.frame = bounds
     }
     CATransaction.commit()
+    updateEdgeFade()
   }
 }
 
@@ -387,6 +431,7 @@ final class TiebaForumBoardsBarView: UIView {
     }
     let contentWidth = max(x - Self.itemSpacing + Self.horizontalPadding, scrollView.bounds.width)
     scrollView.contentSize = CGSize(width: contentWidth, height: scrollView.bounds.height)
+    scrollView.updateEdgeFade()
     activeLens.isHidden = false
     moveLens(to: selectedIndex, animated: animatedLens)
   }

@@ -680,8 +680,11 @@ extension TiebaForumViewController {
     // 传有效滚动区间：滚到底/顶的橡皮筋回弹位移不进方向累加，否则到内容底部
     // 回弹被误判成「往回翻」，刚收起的 FAB 又弹出来压在末行标题上。
     let maxCombinedY = max(combinedMaxScrollOffsetY(), 1)
+    // 先夹到有效滚动区间再喂方向门：越界回弹帧（底部橡皮筋）原样喂入会把基线留在
+    // 越界值上，回弹回落的那段负位移被误判成「往回滚」→ 收起后的 FAB 又弹出来压末行。
+    let clampedY = min(max(y, 0), maxCombinedY)
     guard let direction = fabDirectionGate.update(
-      contentOffsetY: y,
+      contentOffsetY: clampedY,
       validRange: 0...maxCombinedY
     ) else { return }
     switch direction {

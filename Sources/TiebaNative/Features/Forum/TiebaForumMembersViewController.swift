@@ -987,6 +987,8 @@ final class MemberGridCell: UICollectionViewCell {
       stack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -10),
       stack.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 4),
       stack.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -4),
+      nameGuide.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+      nameGuide.topAnchor.constraint(equalTo: contentView.topAnchor),
       nameGuide.widthAnchor.constraint(equalTo: nameLabel.widthAnchor),
       nameLabel.heightAnchor.constraint(greaterThanOrEqualTo: nameGuide.heightAnchor),
     ])

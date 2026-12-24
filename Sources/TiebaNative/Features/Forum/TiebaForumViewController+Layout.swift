@@ -184,12 +184,17 @@ extension TiebaForumViewController {
   func revealFabIfHidden() {
     guard fabHidden, fabFunction != "hide", fab.isHidden == false else { return }
     fabHidden = false
+    fab.isUserInteractionEnabled = true
+    fab.accessibilityElementsHidden = false
     setFabPresentation(scale: 1, animated: true, spring: true)
   }
 
   func hideFabIfVisible() {
     guard fabFunction != "hide", fab.isHidden == false, fabHidden == false else { return }
     fabHidden = true
+    // 下滑藏出屏幕后同步退出命中/读屏焦点，避免 VoiceOver 仍聚焦到屏外按钮。
+    fab.isUserInteractionEnabled = false
+    fab.accessibilityElementsHidden = true
     // 只做下滑位移，不再手写缩放（原生玻璃按钮的按压态由系统负责）。
     setFabPresentation(scale: 1, animated: true, spring: true)
   }
@@ -312,6 +317,13 @@ extension TiebaForumViewController {
     let hidesFab = fabFunction == "hide"
     let wasHidden = fab.isHidden
     fab.isHidden = hidesFab
+    if hidesFab {
+      fab.isUserInteractionEnabled = false
+      fab.accessibilityElementsHidden = true
+    } else if wasHidden {
+      fab.isUserInteractionEnabled = true
+      fab.accessibilityElementsHidden = false
+    }
     applyFabConfiguration()
     if hidesFab {
       fabHidden = true

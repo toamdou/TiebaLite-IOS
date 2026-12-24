@@ -521,10 +521,13 @@ private final class TiebaRuleSectionHeaderView: UITableViewHeaderFooterView {
     row.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(row)
     NSLayoutConstraint.activate([
-      chipBox.widthAnchor.constraint(equalToConstant: 24),
-      chipBox.heightAnchor.constraint(equalToConstant: 24),
-      chip.centerXAnchor.constraint(equalTo: chipBox.centerXAnchor),
-      chip.centerYAnchor.constraint(equalTo: chipBox.centerYAnchor),
+      // 最小 24pt 但允许随 Dynamic Type 撑开：此前定死 24×24，AX 档序号会被裁掉。
+      chipBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 24),
+      chipBox.heightAnchor.constraint(greaterThanOrEqualToConstant: 24),
+      chip.leadingAnchor.constraint(equalTo: chipBox.leadingAnchor, constant: 4),
+      chip.trailingAnchor.constraint(equalTo: chipBox.trailingAnchor, constant: -4),
+      chip.topAnchor.constraint(equalTo: chipBox.topAnchor, constant: 2),
+      chip.bottomAnchor.constraint(equalTo: chipBox.bottomAnchor, constant: -2),
       row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 32),
       row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -20),
       row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 14),
@@ -591,7 +594,8 @@ private final class TiebaRuleAuthorCell: UITableViewCell {
     nameLabel.font = UIFont.tiebaFormFont(TiebaSimpleText.uiFont(style: .subheadline), weight: .semibold)
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
-    nameLabel.numberOfLines = 1
+    nameLabel.numberOfLines = 0
+    nameLabel.lineBreakMode = .byWordWrapping
     timeLabel.font = TiebaSimpleText.uiFont(style: .caption1)
     timeLabel.adjustsFontForContentSizeCategory = true
     timeLabel.textColor = TiebaAccessibleColors.metadata

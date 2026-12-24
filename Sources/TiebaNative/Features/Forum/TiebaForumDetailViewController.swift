@@ -570,11 +570,14 @@ private final class TiebaForumProfileCell: UITableViewCell {
     nameLabel.font = TiebaSimpleText.font(size: 24, weight: .bold)
     nameLabel.textColor = .label
     nameLabel.textAlignment = .center
+    nameLabel.numberOfLines = 0
+    nameLabel.lineBreakMode = .byWordWrapping
     nameLabel.adjustsFontForContentSizeCategory = true
     sloganLabel.font = TiebaSimpleText.uiFont(style: .footnote)
     sloganLabel.textColor = TiebaAccessibleColors.metadata
     sloganLabel.textAlignment = .center
-    sloganLabel.numberOfLines = 2
+    sloganLabel.numberOfLines = 0
+    sloganLabel.lineBreakMode = .byWordWrapping
     sloganLabel.adjustsFontForContentSizeCategory = true
 
     chipIcon.contentMode = .scaleAspectFit
