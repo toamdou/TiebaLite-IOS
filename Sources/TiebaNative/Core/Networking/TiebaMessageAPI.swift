@@ -161,11 +161,14 @@ enum TiebaMessageAPI {
   /// 行字典（TiebaSimpleRows 的 message 变体；字号/色板键与旧 MessageRow 一致）。
   static func typedRow(for item: TiebaMessageItem, palette: TiebaSimpleRowPalette) -> TiebaTypedSimpleRow {
     let icon = typeIcon(item.tab, palette: palette)
+    let card = palette.base.card
+    let unreadPrefix = item.isRead ? "" : "未读，"
+    let displayContent = item.content.isEmpty ? "..." : item.content
     return TiebaTypedSimpleRow(
       variant: .message,
-      a11y: "\(item.fromUserName) \(item.content)",
+      a11y: "\(unreadPrefix)\(item.tab.title)，\(item.fromUserName)：\(displayContent)",
       name: item.fromUserName,
-      content: item.content.isEmpty ? "..." : item.content,
+      content: displayContent,
       threadTitle: item.threadTitle.isEmpty ? "" : "原贴: \(item.threadTitle)",
       time: TiebaTimeText.label(ms: item.createTime),
       avatar: TiebaSimpleRowParser.avatarURL(item.fromUserPortrait)?.absoluteString ?? "",
@@ -187,9 +190,9 @@ enum TiebaMessageAPI {
       timeWeight: 400,
       timeLineHeight: 13,
       colors: TiebaTypedSimpleRowColors(
-        bg: hex(palette.base.card),
-        unreadDotColor: hex(palette.base.primary),
-        iconColor: hex(icon.color)
+        bg: hex(card),
+        unreadDotColor: hex(accessibleColor(palette.base.primary, on: card)),
+        iconColor: hex(accessibleColor(icon.color, on: card))
       )
     )
   }
@@ -200,6 +203,16 @@ enum TiebaMessageAPI {
     case .at: return ("at", palette.base.warning)
     case .agree: return ("hand.thumbsup.fill", palette.success)
     }
+  }
+
+  /// 色板色在卡片底上的对比安全版本（小图标/未读点不再靠低对比系统色硬撑）。
+  static func accessibleColor(_ color: UIColor, on background: UIColor) -> UIColor {
+    let traits = UITraitCollection(
+      userInterfaceStyle: TiebaChromeTheme.current.dark ? .dark : .light)
+    return TiebaChromeTheme.accessibleForeground(
+      from: color.resolvedColor(with: traits),
+      on: background.resolvedColor(with: traits)
+    )
   }
 
   /// 消息项映射：replyer 子对象优先，unread 是未读权威。

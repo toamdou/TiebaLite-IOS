@@ -283,6 +283,11 @@ enum TiebaForumAPI {
   }
 
   static func members(forumId: String) async throws -> TiebaForumMembers {
+    // 吧务名单完整版（含全部吧主/小吧主等）与成员分组并行拉取：getMemberInfo 的
+    // 「吧务管理团队」组常常只回预览条目（例如 5 条），完整名单在 getBawuInfo。
+    // 失败不影响成员页主体（best effort）。
+    let bawuTask = Task { try? await bawuTeam(forumId: forumId) }
+    defer { bawuTask.cancel() }
     let data = try await protoPost(
       path: "/c/f/forum/getMemberInfo",
       cmd: "301004",
@@ -345,6 +350,9 @@ enum TiebaForumAPI {
         )
       }
     }
+    if !groups.isEmpty, let team = await bawuTask.value {
+      mergeBawuTeam(team, into: &groups)
+    }
     result.groups = groups
     if info.hasForumMemberInfo {
       let raw = info.forumMemberInfo
@@ -357,6 +365,96 @@ enum TiebaForumAPI {
       )
     }
     return result
+  }
+
+  /// 去掉服务端分组类型的前导序号/分隔符（如 "1_吧务管理团队" → "吧务管理团队"）。
+  static func normalizeMemberGroupType(_ raw: String) -> String {
+    var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let digits = text.prefix { $0.isNumber }
+    if !digits.isEmpty {
+      text.removeFirst(digits.count)
+      while let first = text.first,
+        first == "_" || first == "-" || first == "." || first == "、" || first == " "
+          || first == ":" || first == "："
+      {
+        text.removeFirst()
+      }
+    }
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  /// 成员分组友好标题：已知类型映射 + 去数字前缀后的中文原名，空则回退「成员」。
+  static func memberGroupTitle(_ rawType: String) -> String {
+    let normalized = normalizeMemberGroupType(rawType)
+    switch normalized.lowercased() {
+    case "manager": return "吧务管理团队"
+    case "god": return "本吧大神"
+    case "active": return "活跃成员"
+    case "member": return "普通成员"
+    case "friend": return "互关好友"
+    default: break
+    }
+    if normalized.isEmpty { return "成员" }
+    if normalized.contains("吧务") || normalized.contains("管理团队") { return "吧务管理团队" }
+    if normalized.contains("大神") { return "本吧大神" }
+    if normalized.contains("活跃") { return "活跃成员" }
+    return normalized
+  }
+
+  /// 把完整吧务团队名单合并进「吧务管理团队」分组（按 uid 去重并校准人数）。
+  private static func mergeBawuTeam(
+    _ team: TiebaBawuTeam,
+    into groups: inout [TiebaForumMembers.Group]
+  ) {
+    var teamMembers: [TiebaForumMembers.Member] = []
+    var seenTeam = Set<String>()
+    for role in team.roles {
+      for member in role.members {
+        if !member.userId.isEmpty, !seenTeam.insert(member.userId).inserted { continue }
+        var item = TiebaForumMembers.Member()
+        item.userId = member.userId
+        item.userName = member.userName
+        item.nameShow = member.nameShow
+        item.portrait = member.portrait
+        item.userLevel = member.userLevel
+        item.levelName = member.levelName
+        teamMembers.append(item)
+      }
+    }
+    guard !teamMembers.isEmpty else { return }
+
+    let managerIndex = groups.firstIndex { group in
+      let normalized = normalizeMemberGroupType(group.type)
+      let lower = normalized.lowercased()
+      return lower == "manager" || lower.contains("bawu")
+        || normalized.contains("吧务") || normalized.contains("管理团队")
+    }
+    let targetIndex: Int
+    if let managerIndex {
+      targetIndex = managerIndex
+    } else {
+      groups.insert(
+        TiebaForumMembers.Group(type: "manager", num: 0, members: []),
+        at: 0
+      )
+      targetIndex = 0
+    }
+
+    var merged: [TiebaForumMembers.Member] = []
+    var seenUIDs = Set<String>()
+    for member in groups[targetIndex].members + teamMembers {
+      if !member.userId.isEmpty {
+        guard seenUIDs.insert(member.userId).inserted else { continue }
+      }
+      merged.append(member)
+    }
+    groups[targetIndex].members = merged
+    groups[targetIndex].num = max(
+      groups[targetIndex].num,
+      merged.count,
+      team.memberCount,
+      team.totalNum
+    )
   }
 
   /// web 兜底（/bawu2/platform/listMemberInfo，HTML 解析，可能因反爬返回空）。
