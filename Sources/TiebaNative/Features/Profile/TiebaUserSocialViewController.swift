@@ -3,7 +3,7 @@
 // sheet（同一能力，手势返回与滚动链路交给系统）。
 import UIKit
 
-final class TiebaUserSocialViewController: UIViewController {
+final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
   private let uid: String
   private let list = TiebaKindListContentView()
   private let stateView = UIContentUnavailableView(configuration: .loading())
@@ -16,6 +16,7 @@ final class TiebaUserSocialViewController: UIViewController {
   private var isLoading = false
   private var isLoadingMore = false
   private var loadSeq = 0
+  private var traitRegistration: UITraitChangeRegistration?
   /// 切段撞上在途请求时把重置挂起（早退分支只作废在途结果，不能把这次切段丢掉）。
   private var pendingReset = false
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
@@ -32,7 +33,8 @@ final class TiebaUserSocialViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     navigationItem.titleView = segmented
     segmented.selectedSegmentIndex = fans ? 0 : 1
     segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
@@ -47,6 +49,7 @@ final class TiebaUserSocialViewController: UIViewController {
     navigationItem.leftBarButtonItem = close
 
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    list.palette = TiebaChromePalette.listPalette()
     list.horizontalInset = 10
     list.separatorHeight = 8
     list.reachEndThreshold = 0.3
@@ -64,7 +67,28 @@ final class TiebaUserSocialViewController: UIViewController {
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    // 本页是独立 sheet（不在路由壳的 live host 树里）：系统深浅切换时自己兜底
+    // 重刷底色/列表色板（延后一拍等窗口级主题先落定）。
+    traitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+      (vc: TiebaUserSocialViewController, _: UITraitCollection) in
+      DispatchQueue.main.async { [weak vc] in vc?.applyTheme() }
+    }
     reload(reset: true)
+  }
+
+  /// 应用主题变化（导航壳回调 / sheet 自己的 trait 兜底）：刷新底色、色板与在屏行色。
+  func screenThemeDidChange() {
+    applyTheme()
+  }
+
+  private func applyTheme() {
+    guard isViewLoaded else { return }
+    let theme = TiebaChromeTheme.current
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = theme.tint
+    list.palette = TiebaChromePalette.listPalette()
+    list.refreshVisibleRowsSurface()
+    if !users.isEmpty { publish(fresh: false) }
   }
 
   override func viewDidLayoutSubviews() {

@@ -7,6 +7,7 @@ extension TiebaUserProfileViewController {
 
   @objc func reload() {
     guard !isLoading else {
+      pendingReload = true
       list.endRefreshing()
       return
     }
@@ -16,12 +17,19 @@ extension TiebaUserProfileViewController {
       return
     }
     isLoading = true
+    pendingReload = false
     if detail == nil { showState(.loading) }
-    Task { @MainActor in
+    Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
+        self.isLoading = false
+        self.list.endRefreshing()
+        if self.pendingReload {
+          self.pendingReload = false
+          self.reload()
+        } else {
+          self.isUserRefresh = false
+        }
       }
       // 列表 tab 校正要在并发前定下来（loadList 一进去就读 activeTab）：回复 tab
       // 只在本人主页存在，别人的主页被指到 replies 时回落贴子（旧实现同判据）。
@@ -51,9 +59,12 @@ extension TiebaUserProfileViewController {
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
         if detail == nil {
-          showState(.error(error.localizedDescription))
+          showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
-          TiebaStatusPill.shared.show(message: "主页信息刷新失败", style: .error)
+          TiebaStatusPill.shared.show(
+            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : TiebaErrorCopy.message(for: error),
+            style: .error
+          )
         }
       }
     }
@@ -64,7 +75,22 @@ extension TiebaUserProfileViewController {
     let seq = reset ? (loadSeq + 1) : loadSeq
     if reset { loadSeq += 1 }
     let tab = activeTab
-    if reset { page = 1 }
+    if reset {
+      page = 1
+      if rowsTab != tab {
+        // 切到新 tab：旧 tab 内容不视为当前 tab 已加载（失败时不能显示空态）。
+        listLoaded = false
+      }
+      listLoading = true
+      listLoadFailed = false
+      if rows.isEmpty {
+        // 无旧内容：列表里先放「加载中」占位行（页头保留）。
+        publish(fresh: true)
+      } else {
+        // 有旧内容：保留并压暗，等新结果替换。
+        list.alpha = 0.5
+      }
+    }
     let targetPage = reset ? 1 : page + 1
     do {
       let result = try await fetch(tab: tab, page: targetPage)
@@ -72,8 +98,13 @@ extension TiebaUserProfileViewController {
       if reset {
         rows = result.rows
         rowItems = result.items
+        rowsTab = tab
         page = 1
         expandedKeys.removeAll()
+        listLoading = false
+        listLoaded = true
+        listLoadFailed = false
+        list.alpha = 1
       } else {
         rows.append(contentsOf: result.rows)
         // 与 rows 严格同序同步追加：rowItems 曾是「整表替换」，翻到第 2 页后
@@ -92,19 +123,36 @@ extension TiebaUserProfileViewController {
       list.footerState = hasMore ? .more : .none
     } catch {
       guard seq == loadSeq, tab == activeTab else { return }
+      let message = TiebaErrorCopy.message(for: error)
       if reset {
-        rows = []
-        rowItems = []
-        hasMore = false
-        page = 1
-        publish(fresh: true)
-        // 首屏失败由整页错误态/下拉刷新兜底，页脚不再叠一颗点了没反应的「重试」。
-        list.footerState = .none
-        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+        let canKeepOldContent = rowsTab == tab && (listLoaded || !rows.isEmpty)
+        listLoading = false
+        list.alpha = 1
+        if canKeepOldContent {
+          // 同 tab 刷新失败：保留旧内容/旧空态，只弹错误药丸。
+          listLoadFailed = false
+          if rows.isEmpty { publish(fresh: true) }
+        } else {
+          // 切 tab/首屏失败且没有本 tab 内容：清空并放「加载失败」占位（不是假空态）。
+          rows = []
+          rowItems = []
+          rowsTab = tab
+          hasMore = false
+          page = 1
+          expandedKeys.removeAll()
+          listLoaded = false
+          listLoadFailed = true
+          publish(fresh: true)
+          list.footerState = .none
+        }
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
+          style: .error
+        )
       } else {
         // 翻页失败：页脚留唯一一颗可点的「重试」（点它 = 再触发一次 loadMore）。
         list.footerState = .retry
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        TiebaStatusPill.shared.show(message: message, style: .error)
       }
     }
   }
@@ -176,13 +224,20 @@ extension TiebaUserProfileViewController {
     let work = DispatchWorkItem { [weak self] in
       guard let self, self.loadSeq == seq, self.activeTab == tab, !self.rows.isEmpty
       else { return }
+      // 头像回填是同一列表内容更新：保留页键（fresh: false）并锚定当前可见行，
+      // 避免 0.35s 后整页 fresh 重发导致滚动位置跳回顶部。
+      let anchor = self.captureListAnchor()
       self.fillCachedForumAvatars()
-      self.publish(fresh: true)
+      self.publish(fresh: false, onLanded: { [weak self] in
+        guard let self else { return }
+        DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+      })
     }
     avatarRepublishWork = work
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
   }
 
+  /// 头像补齐：只读内存命中（其他实现方异步 ensure 回填）；逐行不触发同步磁盘查询。
   func fillCachedForumAvatars() {
     for index in rows.indices {
       guard case .feed(var input) = rows[index],
@@ -223,17 +278,87 @@ extension TiebaUserProfileViewController {
 
   // MARK: - 强类型发布
 
-  func publish(fresh: Bool) {
+  struct ListAnchor {
+    let index: Int
+    let screenOffset: CGFloat
+  }
+
+  /// 记录首个可见行的屏幕位置，供同页内容更新后恢复（不打断用户当前位置）。
+  func captureListAnchor() -> ListAnchor? {
+    let collectionView = list.collectionView
+    guard collectionView.window != nil,
+      let first = collectionView.indexPathsForVisibleItems.min(by: { $0.item < $1.item }),
+      let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(at: first)
+    else { return nil }
+    return ListAnchor(
+      index: first.item,
+      screenOffset: attrs.frame.minY - collectionView.contentOffset.y
+    )
+  }
+
+  func restoreListAnchor(_ anchor: ListAnchor?, indexShift: Int = 0) {
+    guard let anchor else { return }
+    let collectionView = list.collectionView
+    guard !collectionView.isDragging, !collectionView.isDecelerating,
+      !collectionView.isTracking
+    else { return }
+    collectionView.layoutIfNeeded()
+    let targetIndex = anchor.index + indexShift
+    guard targetIndex >= 0, collectionView.numberOfItems(inSection: 0) > targetIndex,
+      let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(
+        at: IndexPath(item: targetIndex, section: 0)
+      )
+    else { return }
+    let targetY = attrs.frame.minY - anchor.screenOffset
+    guard abs(collectionView.contentOffset.y - targetY) > 0.5 else { return }
+    list.withoutScrollCallbacks {
+      collectionView.setContentOffset(
+        CGPoint(x: collectionView.contentOffset.x, y: targetY),
+        animated: false
+      )
+    }
+  }
+
+  /// Dynamic Type 变化：清字号/测量缓存并重推行与页头（页头高度需重算）。
+  func contentSizeDidChange() {
+    guard isViewLoaded else { return }
+    let anchor = captureListAnchor()
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    syncHeader()
+    list.refreshHeaderForContentSizeChange()
+    applyInsets()
+    publish(fresh: true, onLanded: { [weak self] in
+      guard let self else { return }
+      DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+    })
+    view.setNeedsLayout()
+  }
+
+  func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
     list.horizontalInset = 0
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: onLanded
+    ) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
       return displayRows()
     }
   }
 
   func displayRows() -> [TiebaTypedKindRow] {
-    let content = rows.isEmpty ? emptyRows() : rows
+    let content: [TiebaTypedKindRow]
+    if rows.isEmpty {
+      if listLoading || (!listLoaded && !listLoadFailed) {
+        content = loadingRows()
+      } else if listLoadFailed {
+        content = failedRows()
+      } else {
+        content = emptyRows()
+      }
+    } else {
+      content = rows
+    }
     guard let cardRow = forumCardRow else { return content }
     return [cardRow] + content
   }
@@ -285,13 +410,25 @@ extension TiebaUserProfileViewController {
     forumCardRequested = true
     let forumId = forumContext.forumId
     let portrait = detail.portrait
-    Task { @MainActor in
+    Task { @MainActor [weak self] in
+      guard let self else { return }
       do {
-        forumCard = try await TiebaUserCardAPI.userForumInfo(
+        let card = try await TiebaUserCardAPI.userForumInfo(
           forumId: forumId,
           portrait: portrait
         )
-        publish(fresh: true)
+        // 吧内名片插到列表首行：同页键更新 + 保留可见锚点（插入在顶部，锚点下标 +1）。
+        // 若用户正停在顶部则保持顶部，让新名片自然出现在首行。
+        let collectionView = list.collectionView
+        let atTop = collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
+        let anchor = atTop ? nil : captureListAnchor()
+        forumCard = card
+        publish(fresh: false, onLanded: { [weak self] in
+          guard let self else { return }
+          DispatchQueue.main.async {
+            self.restoreListAnchor(anchor, indexShift: anchor == nil ? 0 : 1)
+          }
+        })
         (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       } catch {
         // 降级：不展示吧内等级（无数据隐藏），主页其余功能不受影响。
@@ -300,7 +437,7 @@ extension TiebaUserProfileViewController {
     }
   }
 
-  /// 空 tab 的占位行（列表头仍在，滚动不塌）。
+  /// 空 tab 的占位行（列表头仍在，滚动不塌）：仅在成功拿到空结果后显示。
   func emptyRows() -> [TiebaTypedKindRow] {
     let description: String
     switch activeTab {
@@ -315,6 +452,38 @@ extension TiebaUserProfileViewController {
         title: "暂无内容",
         subtitle: description,
         icon: "tray"
+      ))
+    ]
+  }
+
+  /// 切 tab / 首屏加载中的占位行（不把加载中误显示成「暂无内容」）。
+  func loadingRows() -> [TiebaTypedKindRow] {
+    let description: String
+    switch activeTab {
+    case "replies": description = "正在加载回复"
+    case "forums": description = "正在加载关注的吧"
+    default: description = "正在加载贴子"
+    }
+    return [
+      .simple(TiebaTypedSimpleRow(
+        variant: .summary,
+        a11y: "加载中",
+        title: "加载中…",
+        subtitle: description,
+        icon: "hourglass"
+      ))
+    ]
+  }
+
+  /// 加载失败且没有可保留内容时的占位行（不是空态，提示下拉重试）。
+  func failedRows() -> [TiebaTypedKindRow] {
+    [
+      .simple(TiebaTypedSimpleRow(
+        variant: .summary,
+        a11y: "加载失败",
+        title: "加载失败",
+        subtitle: "下拉刷新重试",
+        icon: "exclamationmark.triangle"
       ))
     ]
   }

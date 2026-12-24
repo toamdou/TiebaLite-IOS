@@ -64,10 +64,12 @@ extension TiebaUserProfileViewController {
     // 切深色或换主题后页面底与页头仍是旧色（漏刷）。
     view.backgroundColor = TiebaChromeTheme.current.background
     syncHeader()
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
   }
 
   func applyPalette() {
     list.palette = TiebaChromePalette.listPalette()
     skeletonView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
   }
 }

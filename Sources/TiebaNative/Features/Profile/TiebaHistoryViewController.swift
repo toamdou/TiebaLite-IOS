@@ -12,7 +12,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private let list = TiebaKindListContentView()
   private let topBar = UIView()
   private let segmented = UISegmentedControl(items: ["贴子记录", "经过贴吧"])
-  private let clearButton = UIButton(type: .system)
+  private let clearButton = TiebaHistoryHitButton(type: .system)
   private let stateView = UIContentUnavailableView(configuration: .loading())
   /// 首屏浏览记录骨架（旧实现同款：thread 变体、6 行）
   private let skeletonView = TiebaSkeletonList(variant: .thread, count: 6)
@@ -35,7 +35,19 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private var backfillExtra: [String: HistoryBackfill] = [:]
   private var backfillBusy: Set<String> = []
   private var backfillFailedAt: [String: Int] = [:]
+  /// 回填任务队列（最多 2 并发）与停留防抖：避免可见行逐个发整帖请求的风暴。
+  private var backfillPending: [TiebaHistoryEntry] = []
+  private var backfillPendingIds: Set<String> = []
+  private var backfillActive = 0
+  private let backfillMaxConcurrency = 2
+  private var backfillTasks: [String: Task<Void, Never>] = [:]
+  private var backfillDebounceTask: Task<Void, Never>?
+  private var backfillEpoch = 0
+  /// 批量更新后的合并重推（多个回填/头像补齐合并成一次 rebuild+publish）。
+  private var coalescedRepublishWork: DispatchWorkItem?
   private var loadSeq = 0
+  /// 列表读取任务：新 reload 取消旧任务；离屏/deinit 取消，避免返回后仍被网络任务持有。
+  private var reloadTask: Task<Void, Never>?
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "history")
   private var isLoadingRows = true
@@ -99,6 +111,28 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     applyInsets()
   }
 
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    // 上次离屏把加载任务取消了：仍停在加载态时回来补拉一次。
+    if isLoadingRows, reloadTask == nil {
+      reload()
+    }
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    reloadTask?.cancel()
+    reloadTask = nil
+    cancelBackfill()
+  }
+
+  isolated deinit {
+    reloadTask?.cancel()
+    backfillDebounceTask?.cancel()
+    for task in backfillTasks.values { task.cancel() }
+    coalescedRepublishWork?.cancel()
+  }
+
   /// 顶部内白 = 旧实现的 listContent.paddingTop(2)（列表已在顶栏之下，
   /// 不再叠加安全区）；底部 = insets.bottom + Spacing.lg(16)，与该页同值。
   private func applyInsets() {
@@ -151,19 +185,24 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     NSLayoutConstraint.activate([
       row.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 16),
       row.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
-      row.topAnchor.constraint(equalTo: topBar.topAnchor, constant: 6),
-      row.bottomAnchor.constraint(equalTo: topBar.bottomAnchor, constant: -6),
-      // = 分段控件自身高度（32）⇒ 顶栏 = 6 + 32 + 6 = 44，与设计值逐位相同；
-      // clearButton 高度（动态字号）仍由 .center 对齐自理，不参与这条链路。
-      row.heightAnchor.constraint(equalTo: segmented.heightAnchor),
+      // 顶栏总高 44：分段/清除按钮垂直居中（与旧 6 + 32 + 6 视觉一致），
+      // 同时给 clearButton 留出 44pt 高的命中行（按钮本体视觉尺寸不变）。
+      row.topAnchor.constraint(equalTo: topBar.topAnchor),
+      row.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+      row.heightAnchor.constraint(equalToConstant: 44),
     ])
   }
 
   // MARK: - 数据
 
   @objc private func reload() {
+    // 新代际：取消旧加载任务（旧回包也会被 loadSeq/取消态拦下）。
+    reloadTask?.cancel()
+    reloadTask = nil
     loadSeq += 1
     let seq = loadSeq
+    let tab = activeTab
+    cancelBackfill()
     isLoadingRows = entries.isEmpty
     if isLoadingRows {
       // 首次加载且无记录：骨架（原 loading && history.length === 0 分支）
@@ -174,10 +213,11 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       rebuildRows()
       publish(fresh: driver.pageKey.isEmpty)
     }
-    Task { @MainActor in
+    reloadTask = Task { @MainActor [weak self] in
       do {
-        let items = try await TiebaVisitHistoryStore.list(type: activeTab)
-        guard seq == self.loadSeq else { return }
+        let items = try await TiebaVisitHistoryStore.list(type: tab)
+        guard let self, !Task.isCancelled, seq == self.loadSeq, tab == self.activeTab else { return }
+        self.reloadTask = nil
         self.entries = items
         self.isLoadingRows = false
         // 行还没测量落地时不让位（同吧页/楼中楼）：数据到手 ≠ 行能画。
@@ -191,14 +231,15 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         self.publish(fresh: true)
         self.ensureAvatars()
       } catch {
-        guard seq == self.loadSeq else { return }
+        guard let self, !Task.isCancelled, seq == self.loadSeq, tab == self.activeTab else { return }
+        self.reloadTask = nil
         self.isLoadingRows = false
         self.skeletonView.isHidden = true
         self.list.endRefreshing()
         // 已有数据时保留列表（原页 error 只在 history.length === 0 时整屏显示）；
         // 空态由 schema 自愈后的空行承担，不把整屏顶成"加载失败"。
         if self.entries.isEmpty {
-          self.showErrorState(error.localizedDescription)
+          self.showErrorState(TiebaErrorCopy.message(for: error))
         }
       }
     }
@@ -312,90 +353,215 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     "\(entry.type)-\(entry.threadId.isEmpty ? entry.forumName : entry.threadId)-\(Int(entry.timestamp))"
   }
 
-  private func publish(fresh: Bool) {
-    driver.publishTypedRows(fresh: fresh) { [weak self] in
+  private struct ListAnchor {
+    let index: Int
+    let screenOffset: CGFloat
+  }
+
+  /// 记录首个可见行的屏幕位置：同页合并重推（回填/头像补齐）后按绝对位置还原，
+  /// 避免行高变化导致可见内容整体跳动；绝对位置口径对内部锚点补偿幂等，不会叠加两次。
+  private func captureListAnchor() -> ListAnchor? {
+    let collectionView = list.collectionView
+    guard collectionView.window != nil,
+      let first = collectionView.indexPathsForVisibleItems.min(by: { $0.item < $1.item }),
+      let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(at: first)
+    else { return nil }
+    return ListAnchor(
+      index: first.item,
+      screenOffset: attrs.frame.minY - collectionView.contentOffset.y
+    )
+  }
+
+  private func restoreListAnchor(_ anchor: ListAnchor?) {
+    guard let anchor else { return }
+    let collectionView = list.collectionView
+    guard !collectionView.isDragging, !collectionView.isDecelerating,
+      !collectionView.isTracking
+    else { return }
+    collectionView.layoutIfNeeded()
+    guard anchor.index >= 0, collectionView.numberOfItems(inSection: 0) > anchor.index,
+      let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(
+        at: IndexPath(item: anchor.index, section: 0)
+      )
+    else { return }
+    let targetY = attrs.frame.minY - anchor.screenOffset
+    guard abs(collectionView.contentOffset.y - targetY) > 0.5 else { return }
+    list.withoutScrollCallbacks {
+      collectionView.setContentOffset(
+        CGPoint(x: collectionView.contentOffset.x, y: targetY),
+        animated: false
+      )
+    }
+  }
+
+  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] in
       self?.pageRows.map(\.row) ?? []
     }
   }
 
-  /// 吧头像补齐（全站统一缓存；拉到新头像后原位重推行）。
+  /// 吧头像补齐（全站统一缓存；拉到新头像后合并重推，避免每拉一个头像就整表重排）。
   private func ensureAvatars() {
+    let seq = loadSeq
+    let epoch = backfillEpoch
     let pending = TiebaForumAvatarCache.entries(
       from: entries.map { (forumId: $0.forumId, forumName: $0.forumName) }
     )
     guard !pending.isEmpty else { return }
     TiebaForumAvatarCache.shared.ensure(entries: pending) { [weak self] in
-      guard let self, !self.entries.isEmpty else { return }
-      self.rebuildRows()
-      self.publish(fresh: false)
+      guard let self, !self.entries.isEmpty,
+        self.loadSeq == seq, self.backfillEpoch == epoch
+      else { return }
+      self.scheduleCoalescedRepublish()
     }
+  }
+
+  /// 合并重推：回填/头像补齐可能短时间连续完成多行，统一 debounce 成一次 rebuild+publish。
+  private func scheduleCoalescedRepublish() {
+    coalescedRepublishWork?.cancel()
+    let seq = loadSeq
+    let epoch = backfillEpoch
+    let work = DispatchWorkItem { [weak self] in
+      guard let self, self.loadSeq == seq, self.backfillEpoch == epoch, !self.entries.isEmpty
+      else { return }
+      self.coalescedRepublishWork = nil
+      let anchor = self.captureListAnchor()
+      self.rebuildRows()
+      self.publish(fresh: false, onLanded: { [weak self] in
+        guard let self else { return }
+        DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+      })
+    }
+    coalescedRepublishWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+  }
+
+  /// 取消全部回填：离屏 / 刷新 / 换 tab / 新 loadSeq 时调用，旧任务回包按 epoch 丢弃。
+  private func cancelBackfill() {
+    backfillEpoch += 1
+    backfillDebounceTask?.cancel()
+    backfillDebounceTask = nil
+    for task in backfillTasks.values { task.cancel() }
+    backfillTasks.removeAll()
+    backfillPending.removeAll()
+    backfillPendingIds.removeAll()
+    backfillBusy.removeAll()
+    backfillActive = 0
+    coalescedRepublishWork?.cancel()
+    coalescedRepublishWork = nil
   }
 
   // MARK: - 回填（可见区间懒拉 pbPage：作者名/头像/吧名写回 DB，media 只存内存）
 
+  /// 可见区间变化：先停留防抖（滚动中只保留最后一次），再替换未开始的旧队列。
   private func backfillVisible(start: Int, end: Int) {
     let lower = max(start, 0)
     let upper = min(end, pageRows.count - 1)
     guard lower <= upper else { return }
-    for index in lower...upper {
-      guard let entry = pageRows[index].entry, entry.type == "thread", !entry.threadId.isEmpty else {
-        continue
-      }
-      backfill(entry)
+    let candidates = (lower...upper).compactMap { pageRows[$0].entry }
+      .filter { $0.type == "thread" && !$0.threadId.isEmpty }
+    guard !candidates.isEmpty else { return }
+    backfillDebounceTask?.cancel()
+    let seq = loadSeq
+    let epoch = backfillEpoch
+    backfillDebounceTask = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: 280_000_000)
+      guard let self, !Task.isCancelled, self.loadSeq == seq, self.backfillEpoch == epoch
+      else { return }
+      self.enqueueBackfill(candidates)
     }
   }
 
-  private func backfill(_ entry: TiebaHistoryEntry) {
-    let threadId = entry.threadId
-    guard backfillExtra[threadId] == nil, !backfillBusy.contains(threadId) else { return }
+  private func enqueueBackfill(_ candidates: [TiebaHistoryEntry]) {
+    // 新范围替换尚未开始的旧队列（在飞最多 2 个），避免快速滚过几十行积压请求。
+    backfillPending.removeAll()
+    backfillPendingIds.removeAll()
+    let currentIds = Set(entries.map(\.threadId))
     let now = Int(Date().timeIntervalSince1970 * 1000)
-    guard now - (backfillFailedAt[threadId] ?? 0) >= 30_000 else { return }
-    backfillBusy.insert(threadId)
-    Task { @MainActor in
-      defer { backfillBusy.remove(threadId) }
-      do {
-        let page = try await TiebaThreadAPI.page(
-          threadId: threadId, page: 1, postId: nil, seeLz: false, sort: .asc
-        )
-        // 服务端正常响应但数据里没有 thread（被屏蔽/审核中的帖）：**同样写 30 秒退避**。
-        // 改前这里直接 return，不留任何标记 —— 该行每次重新进入可视区间都重发一轮
-        // /c/f/pb/page 整帖首页请求（用户在其附近滚动几秒就是几十次全帖请求，零节流）；
-        // throw 路径本来就有退避，这里与它同待遇。
-        guard let thread = page.thread else {
-          backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
-          return
-        }
-        let images = (page.posts.first?.images ?? []).map { image in
-          TiebaTypedFeedMedia(
-            src: image.src,
-            smallSrc: image.bigSrc,
-            originSrc: image.originSrc,
-            width: Double(image.width),
-            height: Double(image.height)
-          )
-        }
-        backfillExtra[threadId] = HistoryBackfill(mediaList: images, forumAvatar: thread.forumAvatar)
-        backfillFailedAt[threadId] = nil
-        await TiebaVisitHistoryStore.updateAuthorInfo(
-          threadId: threadId,
-          authorName: thread.authorName,
-          authorPortrait: thread.authorPortrait,
-          forumName: thread.forumName
-        )
-        // DB 只补空字段：内存条目同步同一规则（行渲染立刻能看到补上的作者）。
-        entries = entries.map { item in
-          guard item.type == "thread", item.threadId == threadId else { return item }
-          var next = item
-          if next.authorName.isEmpty { next.authorName = thread.authorName }
-          if next.authorPortrait.isEmpty { next.authorPortrait = thread.authorPortrait }
-          if next.forumName.isEmpty { next.forumName = thread.forumName }
-          return next
-        }
-        rebuildRows()
-        publish(fresh: false)
-      } catch {
-        backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
+    for entry in candidates {
+      let threadId = entry.threadId
+      guard entry.type == "thread", !threadId.isEmpty, currentIds.contains(threadId),
+        backfillExtra[threadId] == nil, !backfillBusy.contains(threadId),
+        !backfillPendingIds.contains(threadId),
+        now - (backfillFailedAt[threadId] ?? 0) >= 30_000
+      else { continue }
+      backfillPendingIds.insert(threadId)
+      backfillPending.append(entry)
+    }
+    pumpBackfill()
+  }
+
+  /// 有界并发（最多 2 个）从队列取任务；每个任务收尾再泵下一个。
+  private func pumpBackfill() {
+    while backfillActive < backfillMaxConcurrency, !backfillPending.isEmpty {
+      let entry = backfillPending.removeFirst()
+      let threadId = entry.threadId
+      backfillPendingIds.remove(threadId)
+      guard backfillExtra[threadId] == nil, !backfillBusy.contains(threadId) else { continue }
+      backfillBusy.insert(threadId)
+      backfillActive += 1
+      let seq = loadSeq
+      let epoch = backfillEpoch
+      let task = Task { @MainActor [weak self] in
+        guard let self else { return }
+        await self.runBackfill(entry, seq: seq, epoch: epoch)
+        guard self.backfillEpoch == epoch else { return }
+        self.backfillTasks[threadId] = nil
+        self.backfillBusy.remove(threadId)
+        self.backfillActive = max(0, self.backfillActive - 1)
+        self.pumpBackfill()
       }
+      backfillTasks[threadId] = task
+    }
+  }
+
+  private func runBackfill(_ entry: TiebaHistoryEntry, seq: Int, epoch: Int) async {
+    let threadId = entry.threadId
+    do {
+      let page = try await TiebaThreadAPI.page(
+        threadId: threadId, page: 1, postId: nil, seeLz: false, sort: .asc
+      )
+      guard !Task.isCancelled, loadSeq == seq, backfillEpoch == epoch else { return }
+      // 服务端正常响应但数据里没有 thread（被屏蔽/审核中的帖）：**同样写 30 秒退避**。
+      // 改前这里直接 return，不留任何标记 —— 该行每次重新进入可视区间都重发一轮
+      // /c/f/pb/page 整帖首页请求（用户在其附近滚动几秒就是几十次全帖请求，零节流）；
+      // throw 路径本来就有退避，这里与它同待遇。
+      guard let thread = page.thread else {
+        backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
+        return
+      }
+      let images = (page.posts.first?.images ?? []).map { image in
+        TiebaTypedFeedMedia(
+          src: image.src,
+          smallSrc: image.bigSrc,
+          originSrc: image.originSrc,
+          width: Double(image.width),
+          height: Double(image.height)
+        )
+      }
+      backfillExtra[threadId] = HistoryBackfill(mediaList: images, forumAvatar: thread.forumAvatar)
+      backfillFailedAt[threadId] = nil
+      // DB 只补空字段：内存条目同步同一规则（行渲染立刻能看到补上的作者）。
+      entries = entries.map { item in
+        guard item.type == "thread", item.threadId == threadId else { return item }
+        var next = item
+        if next.authorName.isEmpty { next.authorName = thread.authorName }
+        if next.authorPortrait.isEmpty { next.authorPortrait = thread.authorPortrait }
+        if next.forumName.isEmpty { next.forumName = thread.forumName }
+        return next
+      }
+      // 合并重推（不逐行 rebuildRows+publish），避免多行同时回填 O(n²)。
+      scheduleCoalescedRepublish()
+      await TiebaVisitHistoryStore.updateAuthorInfo(
+        threadId: threadId,
+        authorName: thread.authorName,
+        authorPortrait: thread.authorPortrait,
+        forumName: thread.forumName
+      )
+    } catch {
+      if Task.isCancelled { return }
+      guard loadSeq == seq, backfillEpoch == epoch else { return }
+      backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
     }
   }
 
@@ -489,7 +655,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         publish(fresh: true)
         TiebaSceneHaptics.fire("action-success")
       } catch {
-        showError("删除失败")
+        showError(TiebaErrorCopy.message(for: error))
         reload()
       }
     }
@@ -523,7 +689,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
           self.publish(fresh: true)
           TiebaSceneHaptics.fire("action-success")
         } catch {
-          self.showError("清空失败")
+          self.showError(TiebaErrorCopy.message(for: error))
         }
       }
     })
@@ -547,12 +713,22 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
-    view.backgroundColor = TiebaChromeTheme.current.background
   }
 
   private func applyPalette() {
+    view.backgroundColor = TiebaChromeTheme.current.background
+    view.tintColor = TiebaChromeTheme.current.tint
     list.palette = TiebaChromePalette.listPalette()
     skeletonView.isDark = TiebaChromeTheme.current.dark
   }
 
+}
+
+/// 命中区至少 44×44 的按钮（视觉尺寸不变，透明扩展命中；顶栏行高 44 承接）。
+private final class TiebaHistoryHitButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dx = max(44 - bounds.width, 0) / 2
+    let dy = max(44 - bounds.height, 0) / 2
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  }
 }

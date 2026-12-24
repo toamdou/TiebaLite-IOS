@@ -124,17 +124,24 @@ extension TiebaUserProfileViewController {
     guard value != activeTab else { return }
     TiebaSceneHaptics.fire("toggle")
     activeTab = value
+    isLoadingMore = false
     list.scrollToTop(animated: false)
     syncHeader()
-    // 换 tab = 同一个列表换数据：先清空（空态占位行），避免旧 tab 数据残留。
-    rows = []
-    rowItems = []
-    publish(fresh: true)
+    // 换 tab 不立即清空：旧 tab 内容保留并压暗（或无内容时显示加载占位行），
+    // 只有新 tab 成功返回空结果才显示空态；失败则显示错误占位行，不再假空态。
+    listLoading = true
+    listLoadFailed = false
+    if rowsTab != value { listLoaded = false }
+    if rows.isEmpty {
+      publish(fresh: true)
+    } else {
+      list.alpha = 0.5
+    }
     Task { @MainActor in await loadList(reset: true) }
   }
 
   func loadMore() {
-    guard hasMore, !isLoading, !isLoadingMore else { return }
+    guard hasMore, !isLoading, !isLoadingMore, !listLoading else { return }
     isLoadingMore = true
     list.footerState = .loading
     Task { @MainActor in
@@ -226,16 +233,25 @@ extension TiebaUserProfileViewController {
     let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
+    let generation = (likeGeneration[id] ?? 0) + 1
+    likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
     let postId = item.firstPostId
-    Task { @MainActor in
+    let previous = likeTasks[id]
+    likeTasks[id] = Task { @MainActor [weak self] in
+      if let previous { await previous.value }
+      guard let self, self.likeGeneration[id] == generation else { return }
+      defer {
+        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
+      }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: id,
           postId: postId.isEmpty ? id : postId,
           agree: next
         )
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
@@ -243,15 +259,19 @@ extension TiebaUserProfileViewController {
           TiebaSceneHaptics.fire("action-success")
           return
         }
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
-        likeMirror[id] = latest
-        if let current = rows.firstIndex(where: {
+        self.likeMirror[id] = latest
+        if let current = self.rows.firstIndex(where: {
           if case .feed(let r) = $0 { return r.item.threadId == id }
           return false
         }) {
-          applyLike(current, latest)
+          self.applyLike(current, latest)
         }
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error),
+          style: .error
+        )
       }
     }
   }
@@ -285,7 +305,10 @@ extension TiebaUserProfileViewController {
         isFollowing = !next
         syncHeader()
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: error.localizedDescription, style: .error)
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error),
+          style: .error
+        )
       }
     }
   }

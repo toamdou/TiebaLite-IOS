@@ -32,8 +32,19 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var isLoadingMore = false
   var isUserRefresh = false
   var loadSeq = 0
+  var likeGeneration: [String: Int] = [:]
+  var likeTasks: [String: Task<Void, Never>] = [:]
+  /// 当前 rows/rowItems 所属 tab：切 tab 失败时用于判断能否保留旧内容。
+  var rowsTab = ""
+  /// 列表首屏/切 tab 加载态：仅成功响应后 listLoaded = true，空态只在成功后显示。
+  var listLoading = false
+  var listLoaded = false
+  var listLoadFailed = false
+  var pendingReload = false
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "user-\(uid)")
+  /// Dynamic Type 登记：字号档变化时清缓存并重推列表/页头高度。
+  var contentSizeRegistration: UITraitChangeRegistration?
   var expandedKeys: Set<String> = []
   var likeMirror: [String: Bool] = [:]
   /// 头像补齐后的合并重推任务（见 scheduleAvatarRepublish）。
@@ -78,6 +89,11 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     stateView.isHidden = true
     skeletonView.isHidden = true
     registerBlockedState()
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaUserProfileViewController, _: UITraitCollection) in
+      controller.contentSizeDidChange()
+    }
     for subview in [list, stateView, skeletonView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
