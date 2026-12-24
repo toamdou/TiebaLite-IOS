@@ -477,10 +477,14 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       // [R3-4] 必须走 displayItem(at:)：长按"查看原图"过的页是按原图档展示的，
       // 预取若用原始 items 就取了大图档 —— Nuke 缓存键含 URL，两档永不相等，
       // 下载/解码/占缓存全白做，翻回时 willDisplay 再发一次真实请求。
-      let request = TiebaPhotoBrowserImageLoader.request(
-        displayItem(at: target),
-        pixelSize: pixelSize,
-        containerSize: containerSize
+      // 昂贵链路（蜂窝/热点）下本方法已把窗口缩到 ±1 并显式放行，用 userInfo 标记
+      // 告诉 delegate 不要按「低优预取 = 仅 Wi-Fi」一刀切拒绝（userInfo 不影响缓存键）。
+      let request = TiebaNuke.allowingExpensiveNetworkPrefetch(
+        TiebaPhotoBrowserImageLoader.request(
+          displayItem(at: target),
+          pixelSize: pixelSize,
+          containerSize: containerSize
+        )
       )
       desired[TiebaNuke.pipeline.cache.makeImageCacheKey(for: request)] = request
     }
