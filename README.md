@@ -10,14 +10,6 @@
 ![License](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Stack](https://img.shields.io/badge/Swift%206%20%C2%B7%20UIKit-native-blue)
 
-<!-- ═══════════ 真机演示图 ═══════════
-     截图放 docs/screenshots/，覆盖同名文件即可更新：
-     home.png（关注页）/ explore.png（动态页）/ profile.png（我的页）/ settings.jpg（设置页） -->
-<img src="docs/screenshots/home.png" width="24%" alt="关注页" />
-<img src="docs/screenshots/explore.png" width="24%" alt="动态页" />
-<img src="docs/screenshots/profile.png" width="24%" alt="我的页" />
-<img src="docs/screenshots/settings.jpg" width="24%" alt="设置页" />
-
 </div>
 
 ---
@@ -79,8 +71,7 @@ Sources/TiebaNative/        主模块（唯一 Swift module，按功能分区）
   Features/                   按页面分：Home / Explore / Forum / Thread / Search
                               / Profile / Messages / Settings / Auth / Web
 Vendor/                     源码内嵌的第三方库（Nuke、JXPhotoBrowser、SwiftProtobuf）
-Signing/                    设备签名描述文件（内容不入库，CI 现场生成占位件）
-Tools/                     占位描述文件生成、产物隐私清洗
+Signing/                    签名构建目标（描述文件不入库，CI 现场生成占位件）
 ```
 
 构建入口与标签：`bazel build //:App`，主模块 `//Sources/TiebaNative:TiebaNative`。
@@ -92,7 +83,7 @@ Tools/                     占位描述文件生成、产物隐私清洗
 
 **两种触发方式：**
 
-1. **手动构建**：仓库页 → **Actions** → **Build iOS Unsigned IPA** → **Run workflow**（可选 Release / Debug）→ 一次同时编译 `main` 与 `ios17` 两个分支，在本次运行页面下载两个 Artifact：`TiebaLite-<版本>.ipa`（**iOS 26+**）与 `TiebaLite-<版本>-IOS17.ipa`（**最低 iOS 17**，同一套功能）；
+1. **手动构建**：仓库页 → **Actions** → **Build iOS Unsigned IPA** → **Run workflow**（可选 Release / Debug）→ 在本次运行页面下载 Artifact：`TiebaLite-<版本>.ipa`（最低 iOS 17，同一份二进制在 iOS 26+ 上启用液态玻璃等新特性）；打 `v*` tag 时同时发布 Release。
 
 ## 📱 通过 SideStore / AltStore 安装
 

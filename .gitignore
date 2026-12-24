@@ -36,6 +36,15 @@ Signing/*.mobileprovision
 .DS_Store
 *.local
 
+# 本地文档/审查报告/截图（永不入库）
+/docs/
+/review-reports/
+/screenshots/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
 # 本地开发脚本与产物（含本机路径）
 /scripts/
 
