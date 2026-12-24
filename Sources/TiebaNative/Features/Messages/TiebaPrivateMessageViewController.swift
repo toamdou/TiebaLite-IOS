@@ -345,6 +345,25 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: true)
   }
+
+  func tableView(
+    _ tableView: UITableView,
+    contextMenuConfigurationForRowAt indexPath: IndexPath,
+    point: CGPoint
+  ) -> UIContextMenuConfiguration? {
+    guard messages.indices.contains(indexPath.row) else { return nil }
+    let text = messages[indexPath.row].content
+    guard !text.isEmpty else { return nil }
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+      UIMenu(children: [
+        UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { _ in
+          UIPasteboard.general.string = text
+          TiebaSceneHaptics.fire("action-success")
+          TiebaToast.show("已复制", success: true)
+        }
+      ])
+    }
+  }
 }
 
 extension TiebaPrivateMessageViewController {
