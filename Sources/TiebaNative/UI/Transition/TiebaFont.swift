@@ -115,7 +115,7 @@ public extension TiebaFont {
     ///
     /// `textStyle` 非 nil 时再走 `UIFontMetrics.scaledFont(for:)`（随系统 Dynamic Type 缩放）；
     /// 缺省 nil = 精确字号，与既有调用点逐点一致。
-    public static func monospacedDigit(
+    static func monospacedDigit(
         size: CGFloat,
         weight: UIFont.Weight = .regular,
         textStyle: UIFont.TextStyle? = nil
@@ -131,7 +131,7 @@ public extension TiebaFont {
     /// 与 `monospacedDigit(size:)` 的分工：那个从系统字体造字，给"还没定字体"的入口（如角标）；
     /// 本方法给**已经在用 TiebaSimpleText 可缩放字体**的调用点"只换数字宽度"（表单版本号/
     /// 计数、导航栏时间），不重建字号链，也不重复乘一次 Dynamic Type。
-    public static func tabular(_ font: UIFont) -> UIFont {
+    static func tabular(_ font: UIFont) -> UIFont {
         let descriptor = font.fontDescriptor.addingAttributes([
             UIFontDescriptor.AttributeName.featureSettings: [
                 [UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
@@ -142,7 +142,7 @@ public extension TiebaFont {
     }
 
     /// 清空字体描述符缓存（内存告警回调调用；UIFont 不可变，丢缓存后按需重建即可）。
-    public static func clearCache() {
+    static func clearCache() {
         cache.withLock { $0.removeAll(keepingCapacity: false) }
     }
 }
