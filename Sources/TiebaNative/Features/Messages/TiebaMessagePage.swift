@@ -34,15 +34,28 @@ final class TiebaMessagePageCache<Item> {
     var offsetY: CGFloat?
   }
 
+  private let maxEntries = 12
   private var storage: [String: Entry] = [:]
+  private var order: [String] = []
 
   static func key(uid: String, tab: String) -> String {
     (uid.isEmpty ? "anon" : uid) + "\u{1F}" + tab
   }
 
-  func entry(for key: String) -> Entry? { storage[key] }
+  func entry(for key: String) -> Entry? {
+    guard let entry = storage[key] else { return nil }
+    touch(key)
+    return entry
+  }
 
-  func store(_ entry: Entry, for key: String) { storage[key] = entry }
+  func store(_ entry: Entry, for key: String) {
+    storage[key] = entry
+    touch(key)
+    while storage.count > maxEntries, let oldest = order.first {
+      order.removeFirst()
+      storage.removeValue(forKey: oldest)
+    }
+  }
 
   func updateOffset(_ offsetY: CGFloat, for key: String) {
     guard var entry = storage[key] else { return }
@@ -50,7 +63,15 @@ final class TiebaMessagePageCache<Item> {
     storage[key] = entry
   }
 
-  func removeAll() { storage.removeAll() }
+  func removeAll() {
+    storage.removeAll()
+    order.removeAll()
+  }
+
+  private func touch(_ key: String) {
+    if let index = order.firstIndex(of: key) { order.remove(at: index) }
+    order.append(key)
+  }
 }
 
 @MainActor

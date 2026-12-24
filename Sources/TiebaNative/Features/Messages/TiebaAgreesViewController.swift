@@ -305,12 +305,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     loadMoreTask = Task { @MainActor [weak self] in
       var didFail = false
       defer {
-        if let self {
+        // 首屏换代后旧代翻页任务不得清掉新一代的 isLoadingMore / 页脚（避免并发重复翻页）。
+        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
+        if let self, generation == self.listGeneration {
           self.isLoadingMore = false
-          // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
-          if generation == self.listGeneration {
-            self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
-          }
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
         }
       }
       do {

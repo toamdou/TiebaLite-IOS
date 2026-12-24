@@ -335,13 +335,12 @@ final class TiebaMessageListViewController: UIViewController {
     loadMoreTask = Task { @MainActor [weak self] in
       var didFail = false
       defer {
-        if let self {
+        // 首屏在翻页期间换代（reload/刷新）时，footer 与 isLoadingMore 都归新首屏收尾；
+        // 旧代不得把新一代刚置上的 isLoadingMore 清掉（否则同页可并发再发一次翻页请求）。
+        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
+        if let self, generation == self.listGeneration {
           self.isLoadingMore = false
-          // 首屏在翻页期间换代（reload/刷新）时，footer 归新首屏收尾，旧代不写。
-          // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
-          if generation == self.listGeneration {
-            self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
-          }
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
         }
       }
       do {

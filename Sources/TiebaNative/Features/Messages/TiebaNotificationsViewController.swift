@@ -42,6 +42,8 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   var countsGeneration = 0
   /// 已装载页面数据归属的登录身份（未登录为空串）；UID 变化时重建三页，避免跨账号残留。
   var loadedAccountUID: String?
+  /// 布局趟已把滚动件关联投递到下一轮主队列：连续布局趟合并为一次，避免重复 setContentScrollView。
+  private var scrollAssignmentScheduled = false
 
   isolated deinit {
     countsTask?.cancel()
@@ -150,8 +152,13 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     guard let current else { return }
     // 先解析一次把结果缓存到 current 上（下一行的 async 块还要用）；这里只关心"有没有"。
     guard current.resolvedTrackedScrollView() != nil else { return }
+    // 连续布局趟（转场/字号切换）只保留一次主队列关联，下一轮统一取最新 current。
+    guard !scrollAssignmentScheduled else { return }
+    scrollAssignmentScheduled = true
     DispatchQueue.main.async { [weak self] in
-      guard let self, let scroll = self.current?.resolvedTrackedScrollView() else { return }
+      guard let self else { return }
+      self.scrollAssignmentScheduled = false
+      guard let scroll = self.current?.resolvedTrackedScrollView() else { return }
       // scrollsToTop 唯一名额由导航壳统一收敛（TiebaNavBarChrome.normalizeScrollsToTop），
       // 这里只把当前列表交给系统跟踪，不再直接改写 scrollsToTop 与壳打架。
       self.setContentScrollView(scroll, for: .top)
