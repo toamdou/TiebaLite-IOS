@@ -12,6 +12,9 @@ import UIKit
 @MainActor
 enum TiebaSymbols {
   private static var cache: [String: UIImage] = [:]
+  /// 条目上限：点大小/符号名来自行模型（服务端字段、多页不完全可控），
+  /// 不能假设键空间是有限枚举；超过上限整表丢弃，按需重渲染。
+  private static let maxCacheEntries = 256
 
   /// 取（或渲染并缓存）一个 SF Symbol。名字或配置非法 → nil（调用方按缺图处理）。
   /// 粗细用符号自己的 `UIImage.SymbolWeight`（与 `UIImage.SymbolConfiguration` 同口径，
@@ -29,6 +32,9 @@ enum TiebaSymbols {
       systemName: name,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight)
     )
+    if cache.count >= maxCacheEntries {
+      cache.removeAll(keepingCapacity: true)
+    }
     cache[key] = image
     return image
   }

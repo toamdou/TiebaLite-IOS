@@ -334,6 +334,10 @@ final class TiebaFormRowCell: UITableViewCell {
         y: (size.height - glyph.size.height) / 2
       ))
     }
+    // 键含解析后的颜色（换肤/实时取色可不断产生新组合），按上限兜底防常驻增长。
+    if iconCache.count >= 256 {
+      iconCache.removeAll(keepingCapacity: true)
+    }
     iconCache[key] = image
     return image
   }
