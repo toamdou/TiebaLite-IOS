@@ -93,6 +93,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.isHidden = true
     stateView.onButtonPress = { [weak self] id in
@@ -244,6 +245,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 主题切换：根背景 + 空态深浅色跟着主题走（系统分段控件材质由系统自动适配）。
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
     for page in pages {
       page.screenThemeDidChange()

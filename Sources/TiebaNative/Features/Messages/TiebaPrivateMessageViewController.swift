@@ -62,6 +62,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     // sheet 里外层是普通 UINavigationController，不会走宿主 chrome：就地配标题与关闭。
     navigationItem.title = displayTitle
     navigationItem.rightBarButtonItem = closeBarItem
@@ -190,7 +191,9 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   func screenThemeDidChange() {
     let background = TiebaListAppearance.pageBackground
     view.backgroundColor = background
+    view.tintColor = TiebaChromeTheme.current.tint
     table.backgroundColor = background
+    footerLabel.textColor = tiebaTertiaryLabel
     stateView.isDark = TiebaChromeTheme.current.dark
   }
 
@@ -349,6 +352,10 @@ extension TiebaPrivateMessageViewController {
   static func open(from presenter: UIViewController) {
     let controller = TiebaPrivateMessageViewController()
     let nav = UINavigationController(rootViewController: controller)
+    // 独立 sheet 导航栈不走宿主 chrome：栏按钮与容器底色对齐当前主题。
+    let theme = TiebaChromeTheme.current
+    nav.navigationBar.tintColor = theme.navTint
+    nav.view.backgroundColor = theme.background
     nav.modalPresentationStyle = .pageSheet
     if let sheet = nav.sheetPresentationController {
       sheet.detents = [.medium(), .large()]

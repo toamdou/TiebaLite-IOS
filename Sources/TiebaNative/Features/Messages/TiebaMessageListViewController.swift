@@ -142,6 +142,9 @@ final class TiebaMessageListViewController: UIViewController {
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
+    // 扁平档容器不透明底色是初始化时按旧页面底色烘焙的；自定义主题（暗夜蓝/纯黑）切换
+    // 必须重刷容器与在屏行表面，否则列表仍停在旧底色（纯黑档露出旧暗夜蓝）。
+    list.refreshVisibleRowsSurface()
     stateView.isDark = TiebaChromeTheme.current.dark
     // 行字典里的颜色（卡片底 / @赞图标等）是发布期按当时档解析成 hex 烘进去的，内容指纹
     // 含这些 hex：只重刷列表色板不重推，行内会停在旧档（白卡贴深色页）。同页键重推一次

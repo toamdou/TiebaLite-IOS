@@ -122,6 +122,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   func screenThemeDidChange() {
     applyPalette()
+    // 同消息列表：扁平档容器底色需按最新主题重刷（纯黑/自定义底色切换）。
+    list.refreshVisibleRowsSurface()
     stateView.isDark = TiebaChromeTheme.current.dark
     guard !visibleItems.isEmpty else { return }
     publish(fresh: driver.pageKey.isEmpty) { [weak self] in
