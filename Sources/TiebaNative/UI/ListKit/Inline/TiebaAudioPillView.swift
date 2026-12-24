@@ -511,7 +511,10 @@ final class TiebaAudioPillView: UIView {
   }
 
   static func format(_ seconds: Double) -> String {
-    let total = max(0, Int(seconds.rounded(.down)))
+    guard seconds.isFinite else { return "0:00" }
+    // 有限但超大的时长同样会在 Int(_:) 上溢出陷阱；钳到 Int32 上限内再转。
+    let clamped = min(max(seconds.rounded(.down), 0), Double(Int32.max))
+    let total = Int(clamped)
     return "\(total / 60):\(String(format: "%02d", total % 60))"
   }
 }

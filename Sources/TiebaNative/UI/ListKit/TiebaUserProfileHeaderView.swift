@@ -520,7 +520,7 @@ private final class TiebaProfileStatView: UIControl {
     ]
     // 整串格式化结果按字符切段（"1.2万" 里只有数字位会滚，"万" 是固定段）。
     let segments: [TiebaAnimatedCountLabel.Segment] = [
-      .number(Int(value.rounded()), NSAttributedString(string: formatted, attributes: attributes))
+      .number(Int(exactly: value.rounded()) ?? 0, NSAttributedString(string: formatted, attributes: attributes))
     ]
     let layout = countLabel.update(
       size: CGSize(width: 260, height: ceil(valueFont.lineHeight)),
