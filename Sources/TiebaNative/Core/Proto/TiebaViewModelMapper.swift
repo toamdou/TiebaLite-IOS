@@ -168,8 +168,9 @@ public enum TiebaViewModelMapper {
 
       // poster：显式海报优先，视频缺省时用视频源地址。
       let posterRaw = stringValue(firstNonNil(m["poster"], m["video_poster"], m["videoPoster"], ""))
-      if !posterRaw.isEmpty {
-        out["poster"] = posterRaw
+      let poster = toHttpsImgUrl(posterRaw)
+      if !poster.isEmpty {
+        out["poster"] = poster
       } else if isVideo {
         out["poster"] = src
       }
@@ -450,15 +451,27 @@ public enum TiebaViewModelMapper {
     return map
   }
 
-  /// 图片 URL 归一：http:// 与协议相对 // → https，其余（含本地 URI）原样。
-  /// ⚠️ 大小写敏感：只认小写 "http://" 与 "//"，"HTTP://x" 原样保留。
+  /// 图片 URL 归一：http:// 与协议相对 // → https（scheme 大小写不敏感）；
+  /// 显式非 http(s) scheme（data:/javascript:/file: 等）一律丢弃，避免服务端数据
+  /// 把图片/媒体加载器导到非网络协议或本地文件。
   static func toHttpsImgUrl(_ url: String) -> String {
-    if url.isEmpty { return url }
-    if url.hasPrefix("http://") {
-      return "https://" + url.dropFirst("http://".count)
+    let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    var value = trimmed
+    if value.lowercased().hasPrefix("https://") {
+      value = "https://" + value.dropFirst("https://".count)
+    } else if value.lowercased().hasPrefix("http://") {
+      value = "https://" + value.dropFirst("http://".count)
+    } else if value.hasPrefix("//") {
+      value = "https:" + value
     }
-    if url.hasPrefix("//") { return "https://" + url.dropFirst(2) }
-    return url
+    if let colon = value.firstIndex(of: ":") {
+      let prefix = value[..<colon]
+      if !prefix.contains("/") && !prefix.contains("?") && !prefix.contains("#") {
+        guard prefix.lowercased() == "https" else { return "" }
+      }
+    }
+    return value
   }
 
   // MARK: - 表情
