@@ -219,7 +219,12 @@ final class TiebaInlineVideoView: UIView {
       height: side
     )
     waitSpinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
-    let badgeW: CGFloat = 42, badgeH: CGFloat = 18
+    // 角标随 Dynamic Type 的字号行高撑开：固定 42×18 在 AX 档会把「视频」上下裁掉。
+    let badgeTextSize = badgeLabel.sizeThatFits(
+      CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    )
+    let badgeW = max(42, ceil(badgeTextSize.width) + 16)
+    let badgeH = max(18, ceil(badgeTextSize.height) + 4)
     badgeView.frame = CGRect(x: 8, y: bounds.height - badgeH - 8, width: badgeW, height: badgeH)
     badgeLabel.frame = badgeView.bounds.insetBy(dx: 8, dy: 2)
     // 只在播放器视图仍挂在本行时才跟行大小：AVKit 进全屏会把播放器内容挪进新的全屏 VC

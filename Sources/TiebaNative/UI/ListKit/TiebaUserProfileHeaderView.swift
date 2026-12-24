@@ -122,6 +122,15 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
   private let fansStat = TiebaProfileStatView()
   private let agreeStat = TiebaProfileStatView()
   private let segment = UISegmentedControl()
+  /// 标题行（名字 + 认证徽章）：常规档横排（徽章跟在名字尾巴），AX 档徽章换到
+  /// 名字下方独占一行，名字吃满标题列宽度而不是被徽章挤成逐字换行。
+  private var normalNameConstraints: [NSLayoutConstraint] = []
+  private var axNameConstraints: [NSLayoutConstraint] = []
+  private var badgeSpacingConstraint: NSLayoutConstraint?
+  private var badgeEmptyHeightConstraint: NSLayoutConstraint?
+  private var usesAXNameLayout = false
+  /// 分段条最小高度（跟随标题字体行高；系统固有高 32pt 在 AX 档会裁字）。
+  private var segmentMinHeightConstraint: NSLayoutConstraint?
 
   /// 段：标签给显示、值给回传（数据 tab 名，页头不许把标签当值用）。
   private var tabs: [(label: String, value: String)] = []
@@ -206,6 +215,8 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     badgeRow.translatesAutoresizingMaskIntoConstraints = false
     nameLine.addSubview(nameLabel)
     nameLine.addSubview(badgeRow)
+    let emptyBadgeHeight = badgeRow.heightAnchor.constraint(equalToConstant: 0)
+    badgeEmptyHeightConstraint = emptyBadgeHeight
 
     let pad = ProfileHeaderMetrics.paddingH
     // iPad 可读宽度：内容列（标题/简介/资料/统计/分段）最多 maxContentWidth - 2*pad，
@@ -213,6 +224,29 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     addLayoutGuide(contentGuide)
     let guideFill = contentGuide.widthAnchor.constraint(equalTo: widthAnchor, constant: -pad * 2)
     guideFill.priority = UILayoutPriority(999)
+    let nameWidth = nameLine.widthAnchor.constraint(equalTo: titleColumn.widthAnchor)
+    let nameLeading = nameLabel.leadingAnchor.constraint(equalTo: nameLine.leadingAnchor)
+    let nameTop = nameLabel.topAnchor.constraint(equalTo: nameLine.topAnchor)
+    let badgeTrailing = badgeRow.trailingAnchor.constraint(lessThanOrEqualTo: nameLine.trailingAnchor)
+    let badgeTopAX = badgeRow.topAnchor.constraint(equalTo: nameLabel.bottomAnchor, constant: 6)
+    badgeSpacingConstraint = badgeTopAX
+    // 常规档：名字与徽章同一横行（徽章跟在名字尾巴）。
+    normalNameConstraints = [
+      nameLabel.bottomAnchor.constraint(equalTo: nameLine.bottomAnchor),
+      badgeRow.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 8),
+      badgeRow.topAnchor.constraint(equalTo: nameLine.topAnchor),
+      badgeRow.bottomAnchor.constraint(equalTo: nameLine.bottomAnchor),
+      nameLine.heightAnchor.constraint(greaterThanOrEqualTo: badgeRow.heightAnchor),
+    ]
+    // AX 档：名字独占整行，徽章另起一行挂在名字下方。
+    axNameConstraints = [
+      nameLabel.trailingAnchor.constraint(equalTo: nameLine.trailingAnchor),
+      badgeTopAX,
+      badgeRow.leadingAnchor.constraint(equalTo: nameLine.leadingAnchor),
+      badgeRow.bottomAnchor.constraint(equalTo: nameLine.bottomAnchor),
+    ]
+    let segmentHeight = segment.heightAnchor.constraint(greaterThanOrEqualToConstant: 32)
+    segmentMinHeightConstraint = segmentHeight
     NSLayoutConstraint.activate([
       contentGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
       contentGuide.topAnchor.constraint(equalTo: topAnchor),
@@ -228,17 +262,12 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       titleRow.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
       titleRow.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
 
-      nameLine.widthAnchor.constraint(equalTo: titleColumn.widthAnchor),
-      nameLabel.leadingAnchor.constraint(equalTo: nameLine.leadingAnchor),
+      nameWidth,
+      nameLeading,
       // 行高必须由名字与徽章**共同**决定：原来只挂 centerY，徽章（比 22pt 名字矮）
       // 单独定行高 → 名字上下溢出，底端压到下一行的 @handle（用户实证重合）。
-      nameLabel.topAnchor.constraint(equalTo: nameLine.topAnchor),
-      nameLabel.bottomAnchor.constraint(equalTo: nameLine.bottomAnchor),
-      badgeRow.leadingAnchor.constraint(equalTo: nameLabel.trailingAnchor, constant: 8),
-      badgeRow.trailingAnchor.constraint(lessThanOrEqualTo: nameLine.trailingAnchor),
-      badgeRow.topAnchor.constraint(equalTo: nameLine.topAnchor),
-      badgeRow.bottomAnchor.constraint(equalTo: nameLine.bottomAnchor),
-      nameLine.heightAnchor.constraint(greaterThanOrEqualTo: badgeRow.heightAnchor),
+      nameTop,
+      badgeTrailing,
 
       actionStack.topAnchor.constraint(equalTo: titleRow.bottomAnchor),
       actionStack.leadingAnchor.constraint(equalTo: titleRow.leadingAnchor),
@@ -277,7 +306,9 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       segment.bottomAnchor.constraint(
         equalTo: segmentSlot.bottomAnchor, constant: -ProfileHeaderMetrics.segmentPadV
       ),
+      segmentHeight,
     ])
+    NSLayoutConstraint.activate(normalNameConstraints)
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleAvatarTap))
     headerRow.avatarView.addGestureRecognizer(tap)
@@ -296,6 +327,16 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     let tertiary = palette.base.textTertiary
     let tint = palette.base.primary
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    if ax != usesAXNameLayout {
+      usesAXNameLayout = ax
+      NSLayoutConstraint.deactivate(ax ? normalNameConstraints : axNameConstraints)
+      NSLayoutConstraint.activate(ax ? axNameConstraints : normalNameConstraints)
+    }
+    let segmentFont = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+    let segmentAttributes: [NSAttributedString.Key: Any] = [.font: segmentFont]
+    segment.setTitleTextAttributes(segmentAttributes, for: .normal)
+    segment.setTitleTextAttributes(segmentAttributes, for: .selected)
+    segmentMinHeightConstraint?.constant = max(32, ceil(segmentFont.lineHeight) + 16)
 
     let name = TiebaSimpleRowParser.nonEmpty(spec["name"]) ?? ""
     let nameShow = TiebaSimpleRowParser.nonEmpty(spec["nameShow"]) ?? name
@@ -411,6 +452,10 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     if let god {
       badgeRow.addArrangedSubview(TiebaProfileBadgeView(icon: "rosette", text: god, tint: tint))
     }
+    let hasBadges = !badgeRow.arrangedSubviews.isEmpty
+    badgeRow.isHidden = !hasBadges
+    badgeSpacingConstraint?.constant = hasBadges ? 6 : 0
+    badgeEmptyHeightConstraint?.isActive = usesAXNameLayout && !hasBadges
   }
 
   private func applyMeta(

@@ -90,6 +90,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   /// 进度条填充宽约束（按比例；数据变化时重建）。
   private var levelFillWidth: NSLayoutConstraint?
   private var axMetaWidthConstraint: NSLayoutConstraint?
+  /// 分段控件与分段行最小高度（AX 档随字号行高增长，避免标题被系统 32pt 固有高裁切）。
+  private var segmentHeightConstraint: NSLayoutConstraint?
+  private var segmentRowHeightConstraint: NSLayoutConstraint?
 
   private var avatar: TiebaForumAvatarView { headerRow.avatarView }
   private var titleColumn: UIStackView { headerRow.titleColumn }
@@ -329,12 +332,16 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     segment.translatesAutoresizingMaskIntoConstraints = false
     segmentRow.translatesAutoresizingMaskIntoConstraints = false
     segmentRow.addSubview(segment)
+    let segmentMinHeight = segment.heightAnchor.constraint(greaterThanOrEqualToConstant: 32)
+    segmentHeightConstraint = segmentMinHeight
+    let segmentRowMinHeight = segmentRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    segmentRowHeightConstraint = segmentRowMinHeight
     NSLayoutConstraint.activate([
       segment.leadingAnchor.constraint(equalTo: segmentRow.leadingAnchor, constant: 16),
       segment.trailingAnchor.constraint(equalTo: segmentRow.trailingAnchor, constant: -16),
       segment.centerYAnchor.constraint(equalTo: segmentRow.centerYAnchor),
-      segment.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
-      segmentRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      segmentMinHeight,
+      segmentRowMinHeight,
     ])
     root.addArrangedSubview(segmentRow)
     root.setCustomSpacing(4, after: segmentRow)
@@ -682,10 +689,14 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       button.configuration?.titleTextAttributesTransformer = capsuleTransformer
     }
     // 分段控件本身即可访问（UISegmentedControl 原生支持 VoiceOver），
-    // 这里只刷新随 Dynamic Type 缩放的标题字体。
+    // 这里刷新随 Dynamic Type 缩放的标题字体，并把控件/行最小高一起按行高抬高
+    // （系统固有高固定 32pt；只放大字体不抬高度会在 AX 档把标题上下裁掉）。
     let segmentFont = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
     segment.setTitleTextAttributes([.font: segmentFont], for: .normal)
     segment.setTitleTextAttributes([.font: segmentFont], for: .selected)
+    let segmentMinHeight = max(32, ceil(segmentFont.lineHeight) + 16)
+    segmentHeightConstraint?.constant = segmentMinHeight
+    segmentRowHeightConstraint?.constant = max(44, segmentMinHeight + 12)
     heightCache = nil
     invalidateIntrinsicContentSize()
     setNeedsLayout()
