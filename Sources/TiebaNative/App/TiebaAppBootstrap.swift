@@ -207,12 +207,14 @@ public final class TiebaAppBootstrap {
     return style == .dark
   }
 
-  /// 启动默认页（设置→使用习惯→首页）。首帧前应用：深链/通知冷启动随后压栈，
-  /// 不会被这次切 tab 顶掉（selectTab 在栈深 > 1 时会 popToRoot）。
+  /// 启动默认页（设置→使用习惯→首页）。首帧前应用：冷启动深链已在
+  /// `start(in:)` 返回后同步落地（可能压栈或切了别的 tab），交给 navigator 的
+  /// `applyStartTab` 协调：不会像 selectTab 那样 popToRoot 顶掉深链，也不覆盖
+  /// 深链已经切到的 tab。
   private func applyStartTab() {
     let startTab = TiebaPreferences.string("startTab", default: "index")
     guard let index = TiebaRouteTable.tabNames.firstIndex(of: startTab), index > 0 else { return }
-    TiebaNavigator.shared.selectTab(index)
+    TiebaNavigator.shared.applyStartTab(index)
   }
 
   /// 图片缓存上限（设置→最大缓存大小，默认 400MB）。内存档口径见

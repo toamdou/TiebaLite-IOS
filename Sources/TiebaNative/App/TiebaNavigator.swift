@@ -510,6 +510,31 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     tabBar.selectRoute(index)
   }
 
+  /// 冷启动应用「启动默认页」偏好。
+  ///
+  /// 冷启动 URL/通知深链由 AppDelegate 在 `start(in:)` 返回后同步派发，早于启动偏好
+  /// 异步加载完成（applyBootPreferences → applyStartTab）。这里不能再走 `selectTab`
+  /// 的 popToRoot：手机上二级页压在 shellNav 上，会被直接顶掉。
+  /// · 深链已切到其它 tab（如 notifications/2）→ 保留深链目标；
+  /// · 手机上深链压了二级页 → 只切底下的 tab，不动栈，返回时落到默认页；
+  /// · iPad 上二级页压在当前 tab 自己的栈里 → 换 tab 会把页面藏掉，保留现状。
+  public func applyStartTab(_ index: Int) {
+    guard let tabBar, index >= 0, index < TiebaRouteTable.tabNames.count else { return }
+    guard currentTabIndex == 0 else { return }
+    let isPad = tabBar.traitCollection.userInterfaceIdiom == .pad
+    if isPad {
+      if let nav = currentNav, nav.viewControllers.count > 1 { return }
+      selectTab(index)
+      return
+    }
+    if let shellNav, shellNav.viewControllers.count > 1 {
+      // 二级页仍在栈顶：只换底下选中的 tab，不 popToRoot。
+      tabBar.selectRoute(index)
+      return
+    }
+    selectTab(index)
+  }
+
   /// 让当前这一屏的列表回到顶部（双击顶栏）。
   public func scrollCurrentToTop() {
     let host = currentHost() ?? scrollableTabHost()
@@ -632,8 +657,11 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       switch host {
       case "notifications":
         // tiebalite://notifications/2 → 初始分段交给 tab 根屏（走 tab 分流，不压栈）。
-        let digits = path.split(separator: "/").first.map(String.init) ?? ""
-        return navigateDeepLink(digits.isEmpty ? "notifications" : "notifications?initialTab=\(digits)")
+        // 分段必须是纯数字；非法分段按「未指定」处理，不再原样拼进 query 串。
+        let raw = path.split(separator: "/").first.map(String.init) ?? ""
+        let initialTab = raw.allSatisfy({ $0.isASCII && $0.isNumber }) ? Int(raw) : nil
+        return navigateDeepLink(
+          initialTab.map { "notifications?initialTab=\($0)" } ?? "notifications")
       case "thread":
         // 安全审计 S8：tid 与百度系深链共用同一份校验（纯数字 + 长度上限）。
         guard let rawTid = path.split(separator: "/").first.map(String.init),
