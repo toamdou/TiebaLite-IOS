@@ -109,9 +109,16 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
     func allScenes(_ value: String) -> Bool {
       scenes.allSatisfy { styles[$0.scene] == value }
     }
-    let realtimeValues = Array(realtime.values)
-    if allScenes("off"), realtimeValues.allSatisfy({ $0 == "off" }) { return "off" }
-    if allScenes("light"), realtimeValues.allSatisfy({ $0 == "light" }) { return "gentle" }
+    // 只有三张覆盖表都完整落在同一档才算预设：漏判波形/实时触觉会把
+    // 「自定义」误显示成预设，预设菜单里也就不会再出现「自定义」档。
+    if waveforms.isEmpty {
+      let realtimeEffects = TiebaHapticsCatalog.realtimeEffects
+      func allRealtime(_ value: String) -> Bool {
+        realtimeEffects.allSatisfy { realtime[$0.id] == value }
+      }
+      if allScenes("off"), allRealtime("off") { return "off" }
+      if allScenes("light"), allRealtime("light") { return "gentle" }
+    }
     return "custom"
   }
 
@@ -161,7 +168,8 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
       reportWriteFailure()
       return
     }
-    form.setValue(id: "hapticPreset", value: preset)
+    // 预设菜单选项随 currentPreset 增删「自定义」档，必须重刷 sections 才能更新菜单。
+    reload()
     if preset != "off" { TiebaSceneHaptics.fire("toggle") }
   }
 

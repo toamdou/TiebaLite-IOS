@@ -42,13 +42,26 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   private var styleRegistration: UITraitChangeRegistration?
   /// 字号落库后的延迟重排句柄（见 scheduleTypographyRefresh）。
   private var typographyRefresh: DispatchWorkItem?
+  /// 离开页面时还有未落地的字号重排：下次出现补一次整表重排（含表头/表脚字体）。
+  private var needsTypographyRefreshOnAppear = false
 
   isolated deinit {
     typographyRefresh?.cancel()
   }
 
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    if needsTypographyRefreshOnAppear {
+      needsTypographyRefreshOnAppear = false
+      form.refreshTypography()
+    }
+  }
+
   override func viewWillDisappear(_ animated: Bool) {
     super.viewWillDisappear(animated)
+    if typographyRefresh != nil || pendingSlide != nil {
+      needsTypographyRefreshOnAppear = true
+    }
     // 节流窗口（80ms）内离开页面时把最后一格落库，避免拖完立刻返回丢设置。
     commitPendingSlide()
     typographyRefresh?.cancel()
@@ -466,6 +479,11 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   /// 立刻写，否则只记下最后一格、80ms 后补写——松手前的那一格一定落库。
   /// 示例文字不受影响：它是 cell 自己按滑杆现值现算的，逐帧都跟手。
   private func handleSlide(_ id: String, _ value: Double) {
+    // 单槽待写：切到另一行（如拖完立刻点另一行「重置」）前先落掉上一行的最后一格，
+    // 否则 80ms 节流窗口内会被新行覆盖丢失。
+    if let pending = pendingSlide, pending.id != id {
+      commitPendingSlide()
+    }
     pendingSlide = (id, value)
     let now = CFAbsoluteTimeGetCurrent()
     if now - lastSlideWriteAt >= 0.08 {
@@ -489,7 +507,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     switch pending.id {
     case Self.bodySizeRow:
       let size = TiebaTypography.quantize(pending.value)
-      _ = write(Self.bodySizeRow, number: size)
+      guard write(Self.bodySizeRow, number: size) else { return }
       // 兼容镜像：旧键 fontScale（倍率）同步写回，尚未改造的读取方仍拿到正确字号。
       // 它也是老用户设置的迁移来源（TiebaTypography.readBodySize）。
       _ = TiebaPreferences.set(
@@ -510,6 +528,7 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
     typographyRefresh?.cancel()
     let item = DispatchWorkItem { [weak self] in
       guard let self else { return }
+      self.typographyRefresh = nil
       self.form.refreshTypography()
       // 全仓度量缓存由字号世代失效（TiebaRowDiff 指纹），这里只需让 UI 也重排。
       self.view.setNeedsLayout()

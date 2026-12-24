@@ -318,7 +318,11 @@ final class TiebaAboutViewController: UIViewController {
     unlockTapCount += 1
     guard unlockTapCount >= Self.unlockTapCount else { return }
     resetUnlockTaps()
-    TiebaHiddenFeature.unlock()
+    guard TiebaHiddenFeature.unlock(), TiebaHiddenFeature.isUnlocked else {
+      TiebaSceneHaptics.fire("action-fail")
+      TiebaToast.show("解锁失败，请重试", success: false)
+      return
+    }
     TiebaSceneHaptics.fire("action-success")
     // 解锁偏好变更会经 hiddenFeaturePrefToken 观察者触发一次 reloadSections，
     // 这里不再重复重载整表。

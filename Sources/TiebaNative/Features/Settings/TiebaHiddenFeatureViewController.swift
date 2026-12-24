@@ -29,6 +29,12 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
     applySwitchAccessibility()
   }
 
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    // 表重建/字号切换/复用会生成新的 UISwitch，布局后补挂语义标签。
+    applySwitchAccessibility()
+  }
+
   private func refreshDisplayedValue() {
     form.setValue(
       id: Self.toggleRowID,
