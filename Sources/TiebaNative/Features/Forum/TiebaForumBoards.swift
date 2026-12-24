@@ -5,7 +5,7 @@ import SwiftProtobuf
 
 /// 板块种类。`hot/latest/good` 是回退三档（服务端不下发 navTab 时使用），
 /// `server` 表示服务端下发的板块（携带 tabID/tabType，走 GeneralTabList）。
-enum TiebaForumBoardKind: String, Sendable, Equatable {
+enum TiebaForumBoardKind: String, Sendable, Equatable, Codable {
   case hot
   case latest
   case good
@@ -14,13 +14,13 @@ enum TiebaForumBoardKind: String, Sendable, Equatable {
 
 /// 板块内的二级标签（FrsTabInfo.subTabList）。当前只做数据层保留，
 /// 呈现层仍是「一级板块胶囊 + 该板块列表」，二级标签待后续接（报告已注明）。
-struct TiebaForumSubTab: Sendable, Equatable {
+struct TiebaForumSubTab: Sendable, Equatable, Codable {
   let id: Int32
   let title: String
 }
 
 /// 板块列表的取数通道。
-enum TiebaForumBoardEndpoint: Sendable, Equatable {
+enum TiebaForumBoardEndpoint: Sendable, Equatable, Codable {
   /// 标准列表：走 `/c/f/frs/page`（与改造前完全一致的三档语义）。
   case frsPage(sortType: Int32, isGood: Bool)
   /// 服务端板块：走 `/c/f/frs/generalTabList`（携带 tabID/tabType/isGeneralTab）。
@@ -28,7 +28,7 @@ enum TiebaForumBoardEndpoint: Sendable, Equatable {
 }
 
 /// 吧页一个吸顶板块。
-struct TiebaForumBoard: Sendable, Equatable {
+struct TiebaForumBoard: Sendable, Equatable, Codable {
   /// 稳定身份（切板块时用于定位列表实例、滚动隔离）。
   let id: String
   let title: String
@@ -126,19 +126,36 @@ enum TiebaForumBoards {
       id = "name:\(title)"
     }
 
-    // tabID == 0 且不是通用板块：服务端没有给专用通道，按标题映射回标准三档语义
-    // （frs/page 请求体没有 tab_id 字段，只能靠 sortType/isGood 表达，报告已注明降级）。
-    if tabID == 0 && !isGeneral {
-      let endpoint = standardEndpoint(for: title, sortMenu: tab.sortMenu)
-      return TiebaForumBoard(
-        id: id,
-        title: title,
-        kind: kind(for: endpoint),
-        endpoint: endpoint,
-        isDefault: tab.isDefault == 1,
-        isServerBoard: true,
-        subTabs: subTabs
-      )
+    // 非通用板块（is_general_tab == 0）不能一律按标题压成标准三档：
+    //  - 已识别的标准档（热门/最新/精品…）走 frs/page（这类即使带非 0 tab_id，
+    //    实测「最新」tabID=1/tabType=14 走 generalTabList 也会返回空 general_list）；
+    //  - 未识别但带专用 tab_id 的非通用板块（如「吧主推荐」）保留自己的
+    //    generalTabList 通道，不能因为标题里含「推荐」就误映射成热门；
+    //  - 只有 tab_id == 0 且无法识别标题时才退回标准列表语义（frsPage 没有 tab_id）。
+    if !isGeneral {
+      if let endpoint = standardEndpoint(for: title, sortMenu: tab.sortMenu) {
+        return TiebaForumBoard(
+          id: id,
+          title: title,
+          kind: kind(for: endpoint),
+          endpoint: endpoint,
+          isDefault: tab.isDefault == 1,
+          isServerBoard: true,
+          subTabs: subTabs
+        )
+      }
+      if tabID == 0 {
+        let endpoint = sortMenuEndpoint(tab.sortMenu)
+        return TiebaForumBoard(
+          id: id,
+          title: title,
+          kind: kind(for: endpoint),
+          endpoint: endpoint,
+          isDefault: tab.isDefault == 1,
+          isServerBoard: true,
+          subTabs: subTabs
+        )
+      }
     }
 
     let sortType = tab.sortMenu.first?.sourceID ?? 0
@@ -159,20 +176,30 @@ enum TiebaForumBoards {
     )
   }
 
-  /// 服务端板块标题 → 标准列表语义（热门/最新/精品）。未知标题按默认列表处理。
+  /// 服务端板块标题 → 标准列表语义（热门/最新/精品）。只认明确的标准档标题，
+  /// 未知标题返回 nil（交给调用方决定走 generalTabList 还是 sortMenu 兜底）。
+  /// 注意「吧主推荐」这类带前缀的板块名不能因含「推荐」被误判成热门。
   private static func standardEndpoint(
     for title: String,
     sortMenu: [Tieba_SortButton]
-  ) -> TiebaForumBoardEndpoint {
-    if title.contains("精品") || title.contains("精华") {
+  ) -> TiebaForumBoardEndpoint? {
+    let normalized = title.trimmingCharacters(in: .whitespacesAndNewlines)
+    if normalized.contains("精品") || normalized.contains("精华") {
       return .frsPage(sortType: -1, isGood: true)
     }
-    if title.contains("最新") || title.contains("发帖") {
+    if normalized.contains("最新") || normalized.contains("发帖") {
       return .frsPage(sortType: 0, isGood: false)
     }
-    if title.contains("热门") || title.contains("推荐") || title.contains("默认") {
+    if normalized.hasPrefix("热门") || normalized.hasPrefix("推荐")
+      || normalized.hasPrefix("默认")
+    {
       return .frsPage(sortType: -1, isGood: false)
     }
+    return nil
+  }
+
+  /// 无法识别标题时的标准列表兜底：保留服务端 sort_menu 的 sourceID 语义。
+  private static func sortMenuEndpoint(_ sortMenu: [Tieba_SortButton]) -> TiebaForumBoardEndpoint {
     if let sourceID = sortMenu.first?.sourceID {
       return .frsPage(sortType: sourceID, isGood: false)
     }
@@ -202,11 +229,131 @@ struct TiebaForumBoardBootstrap: Sendable {
   let boards: [TiebaForumBoard]
   let card: TiebaForumCard?
   let classifies: [TiebaForumClassify]
+  /// true = boards 来自服务端 navTabInfo/frsTabInfo（可缓存）；false = 本地回退三档。
+  let serverResolved: Bool
+
+  init(
+    boards: [TiebaForumBoard],
+    card: TiebaForumCard?,
+    classifies: [TiebaForumClassify],
+    serverResolved: Bool = true
+  ) {
+    self.boards = boards
+    self.card = card
+    self.classifies = classifies
+    self.serverResolved = serverResolved
+  }
 }
 
 enum TiebaForumBoardAPI {
+  private static let bootstrapCacheTTL: TimeInterval = 24 * 60 * 60
+
+  private struct CachedBootstrapPayload: Codable, Sendable {
+    var boards: [TiebaForumBoard]
+    var card: TiebaForumCard?
+    var classifies: [TiebaForumClassify]
+  }
+
+  private static func bootstrapCacheScope(for forumName: String) -> TiebaPageCacheScope {
+    let key = "forum-bootstrap-v1\u{1F}" + encodedForumName(forumName)
+    return TiebaPageCache.scope(kind: .forum, pageKey: key)
+  }
+
+  /// 仅知吧名时解析吧 ID：深链子页（吧规/吧务/吧资料/成员）不带 forumId 参数时
+  /// 用吧页同一份 bootstrap（先缓存后网络）取回真实 forum.id，避免「缺少吧 ID」。
+  static func resolveForumId(forumName: String) async -> String {
+    let name = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !name.isEmpty else { return "" }
+    if let cached = await cachedBootstrap(forumName: name),
+      let id = cached.card?.forumId, !id.isEmpty
+    {
+      return id
+    }
+    if let fetched = try? await bootstrap(forumName: name),
+      let id = fetched.card?.forumId, !id.isEmpty
+    {
+      return id
+    }
+    return ""
+  }
+
+  /// 缓存命中：同一账号 + 同一吧 24h 内直接还原板块/吧名片/分类，重进吧页只拉第 1 页。
+  static func cachedBootstrap(forumName: String) async -> TiebaForumBoardBootstrap? {
+    let scope = bootstrapCacheScope(for: forumName)
+    guard TiebaPageCache.isScopeCurrent(scope) else { return nil }
+    let entry = await TiebaPageCache.shared.load(
+      scope: scope,
+      maxStale: bootstrapCacheTTL
+    )
+    guard let entry, TiebaPageCache.isScopeCurrent(scope) else { return nil }
+    let payload = await Task.detached(priority: .utility) { () -> CachedBootstrapPayload? in
+      try? JSONDecoder().decode(CachedBootstrapPayload.self, from: entry.payload)
+    }.value
+    guard let payload, !payload.boards.isEmpty, TiebaPageCache.isScopeCurrent(scope) else {
+      return nil
+    }
+    var card = payload.card
+    // 写接口凭据（tbs）不落缓存、不复用；跨天的签到态也不可信（否则会挡住今天签到）。
+    card?.tbs = ""
+    let fetchedToday = Calendar.current.isDateInToday(
+      Date(timeIntervalSince1970: Double(entry.fetchedAt) / 1000)
+    )
+    if !fetchedToday {
+      card?.isSignIn = false
+      card?.contSignNum = 0
+    }
+    return TiebaForumBoardBootstrap(
+      boards: payload.boards,
+      card: card,
+      classifies: payload.classifies,
+      serverResolved: true
+    )
+  }
+
+  private static func storeBootstrapCache(_ bootstrap: TiebaForumBoardBootstrap, forumName: String) {
+    guard bootstrap.serverResolved, !bootstrap.boards.isEmpty else { return }
+    let scope = bootstrapCacheScope(for: forumName)
+    guard TiebaPageCache.isScopeCurrent(scope) else { return }
+    // 缓存只存板块元数据/名片展示字段：tbs 是写接口凭据，不落盘。
+    var card = bootstrap.card
+    card?.tbs = ""
+    let payload = CachedBootstrapPayload(
+      boards: bootstrap.boards,
+      card: card,
+      classifies: bootstrap.classifies
+    )
+    guard let data = try? JSONEncoder().encode(payload) else { return }
+    TiebaPageCache.shared.storeInBackground(scope: scope, payload: data, ttl: bootstrapCacheTTL)
+  }
+
   /// 吧页首屏：frs/page 拿 nav_tab_info（+吧名片/分类）。`rn` 压到 1 —— 只要 tab 元数据。
-  static func bootstrap(forumName: String) async throws -> TiebaForumBoardBootstrap {
+  /// 带 7s 总超时（withThrowingTaskGroup 竞速，超时取消在途请求），避免弱网把
+  /// 首屏骨架挂到 15s+；失败由调用方静默回退三档。
+  static func bootstrap(
+    forumName: String,
+    timeout: TimeInterval = 7
+  ) async throws -> TiebaForumBoardBootstrap {
+    let result = try await withThrowingTaskGroup(of: TiebaForumBoardBootstrap.self) { group in
+      group.addTask {
+        try await fetchBootstrap(forumName: forumName)
+      }
+      group.addTask {
+        try await Task.sleep(
+          nanoseconds: UInt64(max(timeout, 0.5) * 1_000_000_000)
+        )
+        throw URLError(.timedOut)
+      }
+      defer { group.cancelAll() }
+      guard let first = try await group.next() else {
+        throw TiebaForumAPIError.invalidResponse
+      }
+      return first
+    }
+    storeBootstrapCache(result, forumName: forumName)
+    return result
+  }
+
+  private static func fetchBootstrap(forumName: String) async throws -> TiebaForumBoardBootstrap {
     let encodedKw = encodedForumName(forumName)
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/frs/page",
@@ -240,7 +387,8 @@ enum TiebaForumBoardAPI {
     return TiebaForumBoardBootstrap(
       boards: decoded.boards ?? TiebaForumBoards.fallback,
       card: decoded.page.card,
-      classifies: decoded.page.classifies
+      classifies: decoded.page.classifies,
+      serverResolved: decoded.boards != nil
     )
   }
 
@@ -250,7 +398,9 @@ enum TiebaForumBoardAPI {
     board: TiebaForumBoard,
     forumName: String,
     forumId: String,
-    page: Int
+    page: Int,
+    classifyId: String? = nil,
+    preferCache: Bool = true
   ) async throws -> TiebaForumFeedPage {
     switch board.endpoint {
     case .frsPage(let sortType, let isGood):
@@ -259,10 +409,11 @@ enum TiebaForumBoardAPI {
         page: page,
         sortType: Int(sortType),
         isGood: isGood,
-        classifyId: nil
+        classifyId: classifyId,
+        preferCache: preferCache
       )
     case .generalTab(let tabID, let tabType, let isGeneralTab, let tabName, let sortType):
-      return try await generalTabPage(
+      let result = try await generalTabPage(
         forumName: forumName,
         forumId: forumId,
         tabID: tabID,
@@ -272,6 +423,30 @@ enum TiebaForumBoardAPI {
         sortType: sortType,
         page: page
       )
+      if page == 1 {
+        // 服务端板块偶发返回空 general_list（tab 已下线/协议版本不匹配）：仅首屏退回
+        // 标准列表语义（frs/page），保留 sortType 原义（不把 0 改成 -1），保证吧页首屏
+        // 永远有内容，不至于整屏空白。
+        if result.threads.isEmpty, result.card == nil {
+          return try await TiebaForumFeedAPI.page(
+            forumName: forumName,
+            page: 1,
+            sortType: Int(sortType),
+            isGood: false,
+            classifyId: nil,
+            preferCache: preferCache
+          )
+        }
+        return result
+      }
+      // 翻页绝不回退到 frs/page（分页语义不同，会重复/错位）；空页直接收口
+      // hasMore，避免触底无限循环请求同一页。
+      if result.threads.isEmpty {
+        var stopped = result
+        stopped.hasMore = false
+        return stopped
+      }
+      return result
     }
   }
 
@@ -352,7 +527,8 @@ enum TiebaForumBoardAPI {
 
     var result = TiebaForumFeedPage()
     result.threads = items
-    result.hasMore = payload.hasMore_p > 0
+    // 空页（尤其翻页）不再声称还有更多，防触底循环请求。
+    result.hasMore = payload.hasMore_p > 0 && (page == 1 || !items.isEmpty)
     return result
   }
 

@@ -58,8 +58,12 @@ extension TiebaForumViewController {
   func handleListEvent(_ event: TiebaKindListEvent, boardIndex: Int) {
     if boardIndex != currentTab, boards.indices.contains(boardIndex) {
       currentTab = boardIndex
+      lastWarmupRange = nil
+      rowInputsVersion += 1
+      invalidateLoadMore()
       boardsBar.setSelected(boardIndex, animated: false)
       updateHeader()
+      activateCurrentBoard(boardIndex)
     }
     handleListEvent(event)
   }
@@ -132,9 +136,17 @@ extension TiebaForumViewController {
       rowInputsVersion += 1
       let latestTab = boards.firstIndex { $0.kind == .latest } ?? 1
       guard boards.indices.contains(latestTab) else { return }
+      ensureBoardStorage()
+      guard buckets.indices.contains(latestTab), pages.indices.contains(latestTab),
+            hasMores.indices.contains(latestTab)
+      else { return }
       buckets[latestTab] = []
       pages[latestTab] = 1
       hasMores[latestTab] = true
+      boardLoaded.remove(latestTab)
+      boardErrors.removeValue(forKey: latestTab)
+      boardRevision[latestTab] = (boardRevision[latestTab] ?? 0) + 1
+      invalidateLoadMore()
       updateHeader()
       // 旧排序的在途请求先作废，避免快速切回时旧键挡住新排序请求（审计 B3：取消而非静默丢弃）。
       invalidateInFlight(tab: latestTab)
@@ -519,10 +531,18 @@ extension TiebaForumViewController {
     classifyId = id
     let goodTab = boards.firstIndex { $0.kind == .good } ?? 2
     guard boards.indices.contains(goodTab) else { return }
+    ensureBoardStorage()
+    guard buckets.indices.contains(goodTab), pages.indices.contains(goodTab),
+          hasMores.indices.contains(goodTab)
+    else { return }
     buckets[goodTab] = []
     rowInputsVersion += 1
     pages[goodTab] = 1
     hasMores[goodTab] = true
+    boardLoaded.remove(goodTab)
+    boardErrors.removeValue(forKey: goodTab)
+    boardRevision[goodTab] = (boardRevision[goodTab] ?? 0) + 1
+    invalidateLoadMore()
     updateHeader()
     // 旧分类的在途请求先作废，避免分类来回切时旧键挡住新分类请求（审计 B3：取消而非静默丢弃）。
     invalidateInFlight(tab: goodTab)
@@ -541,15 +561,16 @@ extension TiebaForumViewController {
     switch fabFunction {
     case "back_to_top":
       revealFabIfHidden()
-      boardLists[currentTab]?.scrollToTop(animated: true)
+      scrollBothLayersToTop(animated: true)
     default:
       refreshFromFab()
     }
   }
 
-  /// FAB 刷新：回顶 + 重拉当前分段（原实现还伪造 -60 偏移强拉刷新控件，原生不必）。
+  /// FAB 刷新：主表与当前子列表一起回顶 + 重拉当前分段（原实现还伪造 -60 偏移
+  /// 强拉刷新控件，原生不必）。
   func refreshFromFab() {
-    if lastScrollY > 1 { boardLists[currentTab]?.scrollToTop(animated: true) }
+    scrollBothLayersToTop(animated: true)
     revealFabIfHidden()
     animateRefreshGlyph()
     isUserRefresh = true
@@ -571,8 +592,11 @@ extension TiebaForumViewController {
 
   /// FAB 的按压/回弹与显隐共用一个表示层 transform：先读 presentation 当前值，
 
+  /// 主表与子列表的滚动统一按「两层叠加距离」驱动 FAB 显隐与顶边回弹，
+  /// 避免两套坐标系在交接处互相跳变。
   func handleScroll(_ scrollView: UIScrollView) {
-    let y = scrollView.contentOffset.y
+    guard pagingBuilt else { return }
+    let y = combinedScrollOffsetY()
     lastScrollY = y
     let isAtTop = y <= 1
     if isAtTop {
@@ -590,7 +614,7 @@ extension TiebaForumViewController {
       fabDirectionGate.reset()
       return
     }
-    guard let direction = fabDirectionGate.update(scrollView: scrollView) else { return }
+    guard let direction = fabDirectionGate.update(contentOffsetY: y) else { return }
     switch direction {
     case .forward:
       hideFabIfVisible()

@@ -14,9 +14,21 @@ extension TiebaForumViewController {
 
   func showState(_ state: State) {
     // 分页就绪后不再用全屏状态页盖住吧头/吸顶栏（否则板块切不了）：
-    // 失败落到当前板块页脚的「重试」，空态直接显示空列表。
+    // 每个板块自己的覆盖层显示骨架/空态/错误重试，切板块仍有可见内容。
     if pagingBuilt {
-      if case .error = state { boardLists[currentTab]?.content.footerState = .retry }
+      guard boards.indices.contains(currentTab) else { return }
+      switch state {
+      case .loading:
+        applyBoardState(for: currentTab)
+      case .empty:
+        boardLoaded.insert(currentTab)
+        boardErrors.removeValue(forKey: currentTab)
+        applyBoardState(for: currentTab)
+      case .error(let message):
+        boardErrors[currentTab] = message
+        boardLists[currentTab]?.content.footerState = .retry
+        applyBoardState(for: currentTab)
+      }
       return
     }
     switch state {
@@ -24,7 +36,7 @@ extension TiebaForumViewController {
       stateView.applyListState(.loading)
     case .empty:
       stateView.applyListState(
-        .empty(image: "tray", title: "暂无帖子", subtitle: "这个吧还没有帖子", refresh: false)
+        .empty(image: "tray", title: "暂无帖子", subtitle: "这个吧还没有帖子", refresh: true)
       )
     case .error(let message):
       stateView.applyListState(.error(message))
@@ -64,6 +76,7 @@ extension TiebaForumViewController {
         header.bottomAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       ])
       stateHeader = header
+      headerHeightNeedsUpdate = true
       view.setNeedsLayout()
     }
     stateHeader?.applyPalette(currentPalette)
@@ -129,7 +142,7 @@ extension TiebaForumViewController {
       CATransform3DMakeTranslation(0, translation, 0)
     )
     let key = "tieba.fab.presentation"
-    guard animated, UIAccessibility.isReduceMotionEnabled == false else {
+    guard animated, TiebaReduceMotion.allowsDecorations else {
       fab.layer.removeAnimation(forKey: key)
       fab.layer.transform = target
       return
@@ -165,7 +178,7 @@ extension TiebaForumViewController {
 
   /// 刷新符号转一圈：只在 FAB 刷新入口触发，不改滚动路径；Reduce Motion 下不动。
   func animateRefreshGlyph() {
-    guard UIAccessibility.isReduceMotionEnabled == false, let icon = fab.imageView else { return }
+    guard TiebaReduceMotion.allowsDecorations, let icon = fab.imageView else { return }
     icon.layer.removeAnimation(forKey: "tieba.fab.refresh")
     let animation = CABasicAnimation(keyPath: "transform.rotation.z")
     animation.fromValue = 0
@@ -179,12 +192,13 @@ extension TiebaForumViewController {
   // MARK: - 生命周期（布局 / 外观 / 偏好）
 
   func applyInsets() {
+    lastLayoutSafeAreaInsets = view.safeAreaInsets
     guard pagingBuilt else { return }
-    // 吧页通栏：pagingView 四边贴 view，安全区靠 mainTableView.contentInset 让出；
-    // 吸顶栏用 pinSectionHeaderVerticalOffset 钉在安全区下沿（玻璃导航栏之下）。
-    let top = max(0, view.safeAreaInsets.top)
-    pagingView.mainTableView.contentInset.top = top
-    pagingView.pinSectionHeaderVerticalOffset = Int(top.rounded())
+    // 吧页通栏：pagingView 顶边贴 safeArea 下沿（见 installPaging），内部不再手写
+    // contentInset.top / pinSectionHeaderVerticalOffset —— JXPagingView 会把未吸顶时的
+    // contentInset 清零，手写值只会把页头顶进状态栏/导航栏。
+    pagingView.mainTableView.contentInset.top = 0
+    pagingView.pinSectionHeaderVerticalOffset = 0
     for board in boardLists.values {
       board.content.contentInsetTop = 0
       board.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
@@ -200,14 +214,20 @@ extension TiebaForumViewController {
   func applyPalette() {
     // 去灰：页面/内容面统一回系统背景，主题色只留给可操作控件与小型状态点。
     view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     var palette = TiebaChromePalette.listPalette()
     palette.base.card = TiebaAccessibleColors.elevatedSurface
     palette.base.chip = .secondarySystemFill
     palette.base.onChip = TiebaAccessibleColors.metadata
     currentPalette = palette
-    for board in boardLists.values { board.content.palette = palette }
+    for board in boardLists.values {
+      board.content.palette = palette
+      board.stateView.backgroundColor = TiebaListAppearance.pageBackground
+      board.stateView.isDark = TiebaChromeTheme.current.dark
+    }
     pagingHeader?.applyPalette(palette)
     boardsBar.applyColors(chip: palette.base.chip, onChip: palette.base.onChip)
+    stateView.isDark = TiebaChromeTheme.current.dark
     // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
     // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
     if pagingBuilt {

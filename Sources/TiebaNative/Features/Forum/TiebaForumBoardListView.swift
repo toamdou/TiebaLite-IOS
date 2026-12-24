@@ -21,6 +21,8 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
 
   /// 复用既有列表视图：行渲染/页键/页头/下拉刷新都在里面。
   let content: TiebaKindListContentView
+  /// 该板块自己的骨架/空态/错误重试覆盖层（分页就绪后不再用全屏 stateView）。
+  let stateView = TiebaStateContentView()
 
   /// 列表事件（行点击、菜单、触底、刷新请求……）按板块下标转发。
   var onListEvent: ((Int, TiebaKindListEvent) -> Void)?
@@ -51,6 +53,19 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
     ])
     content.horizontalInset = 0
     content.entranceAnimationEnabled = false
+    stateView.translatesAutoresizingMaskIntoConstraints = false
+    stateView.isHidden = true
+    stateView.backgroundColor = TiebaListAppearance.pageBackground
+    stateView.skeletonVariant = .thread
+    stateView.skeletonCount = 6
+    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
+    addSubview(stateView)
+    NSLayoutConstraint.activate([
+      stateView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
     content.onListEvent = { [weak self] event in
       guard let self else { return }
       self.onListEvent?(self.boardIndex, event)

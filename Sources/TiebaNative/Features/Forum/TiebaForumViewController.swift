@@ -42,8 +42,19 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   let boardsBar = TiebaForumBoardsBarView(frame: .zero)
   /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
   var pagingHeader: TiebaForumHeaderView?
+  /// 页头居中列容器：JXPagingView 把 tableHeaderView 拉满整宽，iPad/宽屏下
+  /// 内部页头按 700pt 有效列宽居中（与列表行同列）。
+  var pagingHeaderContainer: UIView?
+  var pagingHeaderWidthConstraint: NSLayoutConstraint?
   var pagingBuilt = false
   var lastPagingHeaderHeight = 0
+  var lastPinHeaderHeight = 0
+  /// P2-4：布局趟缓存。只有 bounds / safeArea / 列宽变化或页头内容脏了才重算，
+  /// 避免每次 viewDidLayoutSubviews 都全量 applyInsets/updateWidth/测页头。
+  var lastLayoutSize: CGSize = .zero
+  var lastLayoutSafeAreaInsets: UIEdgeInsets = .zero
+  var lastLayoutColumnWidth: CGFloat = 0
+  var headerHeightNeedsUpdate = true
   var boardLists: [Int: TiebaForumBoardListView] = [:]
   var currentPalette = TiebaChromePalette.listPalette()
   lazy var pagingView = JXPagingView(delegate: self, listContainerType: .scrollView)
@@ -67,8 +78,26 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     let classifyId: String?
   }
   var inFlightLoads: Set<LoadKey> = []
+  /// 每个在途 LoadKey 的归属代际：旧请求的 defer 只能摘掉自己仍拥有的键，
+  /// 不能把同键的新请求（或 invalidateInFlight 后重建的集合项）删掉。
+  var inFlightLoadSeqs: [LoadKey: Int] = [:]
   var isUserRefresh = false
-  var loadSeq = 0
+  /// 翻页请求代际：刷新/换板块/换排序时作废旧翻页，defer 只允许当前 token 复位 isLoadingMore。
+  var loadMoreToken = 0
+  /// 每个板块各自的请求代际：切换/刷新某板块只作废该板块在途响应，不能把其它
+  /// 板块的首屏请求一并作废（否则快速切换板块时后到的响应被丢弃、列表永久空白）。
+  var loadSeqs: [Int: Int] = [:]
+  func nextLoadSeq(for tab: Int) -> Int {
+    let next = (loadSeqs[tab] ?? 0) + 1
+    loadSeqs[tab] = next
+    return next
+  }
+  /// 每个板块的内容修订号：SWR 回源通知异步解码后用它确认期间没有新数据落地。
+  var boardRevision: [Int: Int] = [:]
+  /// 板块首次加载失败信息（用于分页就绪后的板块级错误/重试覆盖层）。
+  var boardErrors: [Int: String] = [:]
+  /// 已成功完成过首屏加载的板块（用于区分「加载中」与「空」）。
+  var boardLoaded: Set<Int> = []
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。
   var drivers: [Int: TiebaRowPageDriver] = [:]
   var recordedVisit = false
@@ -113,15 +142,22 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaForumViewController, _: UITraitCollection) in
+      // 必须先失效字体缓存再测页头/吸顶栏：否则 headerSpec 里走 TiebaSimpleText
+      // 的缓存字体仍是旧字号档，页头高度/行宽会按旧字号算错。
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
       controller.applyPalette()
       // headerSpec 里含字号/行高测量，必须随 trait 重建；否则字号放大后
       // 列表头仍用旧高度，会压到导航栏/关注按钮上。
+      controller.rowInputsVersion += 1
+      controller.headerHeightNeedsUpdate = true
       controller.updateHeader()
       controller.stateHeader?.invalidateIntrinsicContentSize()
       controller.stateHeader?.setNeedsLayout()
+      controller.updateBoardsBarMetrics()
       controller.view.setNeedsLayout()
-      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
-      controller.publish(fresh: true)
+      if controller.pagingBuilt {
+        controller.publish(fresh: true)
+      }
     }
     // 偏好广播订阅（设置页改隐藏媒体/显示 IP/图片网格/正文字号/界面字号时本页可能
     // 就在屏或在栈里）：重推列表行与页头，不等到下次 viewWillAppear。
@@ -129,11 +165,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
       "hideMedia", "showIpLocation", "imageGridLayout",
+      "showBothUsername", "timestampStyle",
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
     ]) { [weak self] in
       guard let self else { return }
       // 页头（含空态页头）随界面字号重排；列表行只在分页就绪后才发布。
+      // 行版本缓存键改成数据版本（见 rowVersionString），偏好变化必须 bump 版本。
+      self.rowInputsVersion += 1
+      self.headerHeightNeedsUpdate = true
       self.updateHeader()
+      self.updateBoardsBarMetrics()
       guard self.pagingBuilt else { return }
       self.publish(fresh: true)
     }
@@ -143,7 +184,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     // 吧页骨架：thread 卡片（旧实现同款：6 行、thread 变体）
     stateView.skeletonVariant = .thread
     stateView.skeletonCount = 6
-    stateView.onButtonPress = { [weak self] _ in self?.load(tab: self?.currentTab ?? 0, page: 1) }
+    stateView.onButtonPress = { [weak self] _ in
+      self?.load(tab: self?.currentTab ?? 0, page: 1, forceNetwork: true)
+    }
     // 改前症状：加载态骨架从 view 顶边（y=0）起画，被状态栏+玻璃导航栏压住上沿；
     // 同屏对比的首页/消息页骨架都有 top 8 内白。
     // 改后行为：骨架顶部留 8pt（左右 0，行卡自带 marginH），与 ExploreFeed 同口径。
@@ -179,7 +222,18 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     setupFab()
     applyPreferences()
     showState(.loading)
+    // SWR 回源完成：匹配当前板块/代际时原地更新行数据，不重建列表/不闪骨架。
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handlePageCacheDidRevalidate(_:)),
+      name: TiebaPageCache.didRevalidateNotification,
+      object: nil
+    )
     startBootstrap()
+  }
+
+  isolated deinit {
+    NotificationCenter.default.removeObserver(self)
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -192,31 +246,59 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+    // 深链/冷启直接压栈时，viewWillAppear 阶段导航栏还没参与安全区计算
+    // （safeAreaInsets.top 可能仍是 0），页头会顶到状态栏下、列表内容从屏幕最顶起画。
+    // 等到真正上屏再按最终安全区补一次 inset。
+    applyInsets()
   }
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    applyInsets()
+    let bounds = view.bounds
+    let safeArea = view.safeAreaInsets
+    if safeArea != lastLayoutSafeAreaInsets {
+      applyInsets()
+    }
     // 行宽契约 = 列表宽 − 2×horizontalInset（吧页 horizontalInset=0，即 view 宽）。
-    let columnWidth = view.bounds.width
-    for driver in drivers.values { driver.updateWidth(columnWidth) }
-    if pagingBuilt, columnWidth > 0 {
+    let containerWidth = bounds.width
+    guard containerWidth.isFinite, containerWidth > 0 else { return }
+    let columnWidth = forumColumnWidth(for: containerWidth)
+    guard columnWidth > 0 else { return }
+    let sizeChanged = bounds.size != lastLayoutSize
+    if sizeChanged { lastLayoutSize = bounds.size }
+    let widthChanged = abs(columnWidth - lastLayoutColumnWidth) > 0.5
+    if widthChanged {
+      lastLayoutColumnWidth = columnWidth
+      for driver in drivers.values { driver.updateWidth(columnWidth) }
+      if let pagingHeaderWidthConstraint,
+         abs(pagingHeaderWidthConstraint.constant - columnWidth) > 0.5 {
+        pagingHeaderWidthConstraint.constant = columnWidth
+      }
+    }
+    let needsHeaderMeasure = headerHeightNeedsUpdate || widthChanged || sizeChanged
+    guard needsHeaderMeasure || stateHeader != nil else { return }
+    if pagingBuilt, needsHeaderMeasure || lastPagingHeaderHeight < 0 {
       let height = pagingHeaderHeight(forWidth: columnWidth)
       if lastPagingHeaderHeight != height {
         lastPagingHeaderHeight = height
         pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
       }
     }
-    if let stateHeader, columnWidth > 0 {
+    if let stateHeader {
       if let stateHeaderWidth, abs(stateHeaderWidth.constant - columnWidth) > 0.5 {
         stateHeaderWidth.constant = columnWidth
       }
-      let height = stateHeader.headerHeight(forWidth: columnWidth)
-      if let stateHeaderHeight, abs(stateHeaderHeight.constant - height) > 0.5 {
-        stateHeaderHeight.constant = height
-        view.layoutIfNeeded()
+      if needsHeaderMeasure {
+        let rawHeight = stateHeader.headerHeight(forWidth: columnWidth)
+        let height = rawHeight.isFinite && rawHeight > 0 ? rawHeight : 0
+        if let stateHeaderHeight, abs(stateHeaderHeight.constant - height) > 0.5 {
+          stateHeaderHeight.constant = height
+          // 不在 viewDidLayoutSubviews 内同步 layoutIfNeeded（重入布局）；下一趟生效。
+          view.setNeedsLayout()
+        }
       }
     }
+    headerHeightNeedsUpdate = false
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -336,5 +418,41 @@ enum TiebaForumLink {
     )
     let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name
     return "https://tieba.baidu.com/f?kw=\(encoded)"
+  }
+}
+
+/// 视觉保持紧凑、命中区扩到 ≥44pt 的按钮（用于排序/筛选胶囊、板块胶囊等小控件）。
+final class TiebaForumHitTargetButton: UIButton {
+  var minimumHitSize = CGSize(width: 44, height: 44)
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let widthDelta = max(minimumHitSize.width - bounds.width, 0)
+    let heightDelta = max(minimumHitSize.height - bounds.height, 0)
+    let hitRect = bounds.insetBy(dx: -widthDelta / 2, dy: -heightDelta / 2)
+    return hitRect.contains(point)
+  }
+}
+
+/// 居中可读列约束：窄屏铺满容器（减去可选水平边距），宽屏（iPad）封顶 700pt 并居中。
+@MainActor
+enum TiebaForumReadableColumn {
+  static func constrain(
+    _ view: UIView,
+    in container: UIView,
+    horizontalInset: CGFloat = 0
+  ) {
+    view.translatesAutoresizingMaskIntoConstraints = false
+    let maxWidth = max(TiebaLayout.maxContentWidth - horizontalInset * 2, 1)
+    let fill = view.widthAnchor.constraint(
+      equalTo: container.widthAnchor,
+      constant: -horizontalInset * 2
+    )
+    fill.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      view.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+      view.widthAnchor.constraint(lessThanOrEqualToConstant: maxWidth),
+      fill,
+    ])
   }
 }

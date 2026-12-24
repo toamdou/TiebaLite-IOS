@@ -2,7 +2,7 @@
 // 本类只补数据（TiebaForumAPI.bawuTeam）与行模型（概览卡 / 角色分组 / 成员行）。
 import UIKit
 
-final class TiebaBawuTeamViewController: UIViewController {
+final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
   private let name: String
   private let forumId: String
 
@@ -15,6 +15,7 @@ final class TiebaBawuTeamViewController: UIViewController {
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "bawu-\(forumId)")
   private var isLoading = false
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   init(name: String, forumId: String) {
     self.name = name
@@ -27,9 +28,10 @@ final class TiebaBawuTeamViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemBackground
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     list.translatesAutoresizingMaskIntoConstraints = false
-    list.palette = .default
+    list.palette = TiebaChromePalette.listPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.isHidden = true
     stateView.translatesAutoresizingMaskIntoConstraints = false
@@ -45,7 +47,38 @@ final class TiebaBawuTeamViewController: UIViewController {
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaBawuTeamViewController, _: UITraitCollection) in
+      controller.handleContentSizeChange()
+    }
     reload()
+  }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    list.palette = TiebaChromePalette.listPalette()
+    guard let team else { return }
+    let built = makeRows(team)
+    rows = built.rows
+    rowItems = built.items
+    if !rows.isEmpty {
+      publish(fresh: false)
+    }
+  }
+
+  private func handleContentSizeChange() {
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    list.refreshHeaderForContentSizeChange()
+    guard let team else { return }
+    let built = makeRows(team)
+    rows = built.rows
+    rowItems = built.items
+    if !rows.isEmpty {
+      publish(fresh: true)
+    }
   }
 
   override func viewDidLayoutSubviews() {
@@ -77,21 +110,24 @@ final class TiebaBawuTeamViewController: UIViewController {
       list.endRefreshing()
       return
     }
-    guard !forumId.isEmpty else {
-      list.endRefreshing()
-      showState(.error("缺少吧 ID"))
-      return
-    }
     isLoading = true
     if team == nil { showState(.loading) }
+    let knownId = forumId
+    let name = self.name
     Task { @MainActor in
       defer {
         isLoading = false
         isUserRefresh = false
         list.endRefreshing()
       }
+      let targetId = knownId.isEmpty
+        ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+      guard !targetId.isEmpty else {
+        if team == nil { showState(.error("无法获取吧信息，请稍后重试")) }
+        return
+      }
       do {
-        let result = try await TiebaForumAPI.bawuTeam(forumId: forumId)
+        let result = try await TiebaForumAPI.bawuTeam(forumId: targetId)
         team = result
         guard !result.roles.isEmpty else {
           showState(.empty)

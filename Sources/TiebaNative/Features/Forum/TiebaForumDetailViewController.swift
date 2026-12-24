@@ -45,6 +45,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   private var sections: [Section] = []
   private var detail: TiebaForumDetail?
   private var isLoading = false
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   // F-G：近 7 天活跃/签到趋势（get_statistics，需吧务权限；失败静默隐藏）与
   // 1–18 级头衔表（get_forum_level，高亮当前等级）。
@@ -64,9 +65,8 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemBackground
+    applyTheme()
     table.dataSource = self
-    table.backgroundColor = .systemBackground
     table.delegate = self
     table.register(TiebaForumProfileCell.self, forCellReuseIdentifier: TiebaForumProfileCell.reuseID)
     table.register(TiebaForumStatsCell.self, forCellReuseIdentifier: TiebaForumStatsCell.reuseID)
@@ -74,14 +74,13 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     table.register(TiebaForumTrendCell.self, forCellReuseIdentifier: TiebaForumTrendCell.reuseID)
     table.register(UITableViewCell.self, forCellReuseIdentifier: "default")
     refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
+    refreshControl.tintColor = TiebaChromeTheme.current.tint
     table.refreshControl = refreshControl
-    table.translatesAutoresizingMaskIntoConstraints = false
     stateView.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(table)
     view.addSubview(stateView)
+    TiebaForumReadableColumn.constrain(table, in: view)
     NSLayoutConstraint.activate([
-      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       table.topAnchor.constraint(equalTo: view.topAnchor),
       table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -89,7 +88,30 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaForumDetailViewController, _: UITraitCollection) in
+      controller.handleContentSizeChange()
+    }
     reload()
+  }
+
+  private func applyTheme() {
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    table.backgroundColor = TiebaListAppearance.pageBackground
+    refreshControl.tintColor = TiebaChromeTheme.current.tint
+  }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    applyTheme()
+    table.reloadData()
+  }
+
+  private func handleContentSizeChange() {
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    table.reloadData()
   }
 
   // MARK: - 数据
@@ -110,20 +132,23 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       refreshControl.endRefreshing()
       return
     }
-    guard !forumId.isEmpty else {
-      refreshControl.endRefreshing()
-      showError("缺少吧 ID")
-      return
-    }
     isLoading = true
     if detail == nil { showLoading() }
+    let knownId = forumId
+    let name = self.name
     Task { @MainActor in
       defer {
         isLoading = false
         refreshControl.endRefreshing()
       }
+      let targetId = knownId.isEmpty
+        ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+      guard !targetId.isEmpty else {
+        if detail == nil { showError("无法获取吧信息，请稍后重试") }
+        return
+      }
       do {
-        let result = try await TiebaForumAPI.detail(forumId: forumId)
+        let result = try await TiebaForumAPI.detail(forumId: targetId)
         // 幂等发布：下拉刷新拿到与当前完全一致的内容时不动表格（不重建 cell、不丢滚动
         // 位置）；只有内容真的变化才重建 sections 并一次性 reloadData，取代「每次刷新
         // 都整表重载」。
@@ -242,6 +267,7 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       currentTitle: levelInfo?.levelName ?? ""
     )
     let nav = UINavigationController(rootViewController: table)
+    nav.overrideUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
     nav.modalPresentationStyle = .pageSheet
     if let sheet = nav.sheetPresentationController {
       sheet.detents = [.medium(), .large()]
@@ -470,6 +496,8 @@ private final class TiebaForumProfileCell: UITableViewCell {
   private let sloganLabel = UILabel()
   private let chip = UIStackView()
   private let chipView = UIView()
+  private let chipIcon = UIImageView(image: UIImage(systemName: "checkmark.seal.fill"))
+  private let chipLabel = UILabel()
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -485,17 +513,16 @@ private final class TiebaForumProfileCell: UITableViewCell {
     sloganLabel.numberOfLines = 2
     sloganLabel.adjustsFontForContentSizeCategory = true
 
-    let chipIcon = UIImageView(image: UIImage(systemName: "checkmark.seal.fill"))
     chipIcon.contentMode = .scaleAspectFit
-    let chipLabel = UILabel()
     chipLabel.font = TiebaSimpleText.uiFont(style: .caption1)
+    chipLabel.adjustsFontForContentSizeCategory = true
     chipLabel.text = "已关注"
     chip.axis = .horizontal
     chip.alignment = .center
     chip.spacing = 4
     chip.addArrangedSubview(chipIcon)
     chip.addArrangedSubview(chipLabel)
-    chipView.layer.cornerRadius = 11
+    chipView.layer.cornerRadius = TiebaDesignSystem.Radius.media
     chipView.addSubview(chip)
 
     let stack = UIStackView(arrangedSubviews: [avatarView, nameLabel, sloganLabel, chipView])
@@ -519,15 +546,21 @@ private final class TiebaForumProfileCell: UITableViewCell {
       chipIcon.widthAnchor.constraint(equalToConstant: 12),
       chipIcon.heightAnchor.constraint(equalToConstant: 12),
     ])
-    chipLabel.textColor = TiebaChromeTheme.current.tint
-    chipIcon.tintColor = TiebaChromeTheme.current.tint
-    chipView.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.1)
+    applyTint()
+  }
+
+  private func applyTint() {
+    let tint = TiebaChromeTheme.current.tint
+    chipLabel.textColor = tint
+    chipIcon.tintColor = tint
+    chipView.backgroundColor = tint.withAlphaComponent(0.1)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func configure(name: String, slogan: String, avatar: String, isLike: Bool) {
+    applyTint()
     nameLabel.text = "\(name)吧"
     sloganLabel.text = slogan
     sloganLabel.isHidden = slogan.isEmpty
@@ -591,10 +624,12 @@ private final class TiebaForumTrendCell: UITableViewCell {
     selectionStyle = .none
 
     titleLabel.font = TiebaSimpleText.font(size: 17, weight: .semibold)
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.text = "近 7 天活跃 / 签到"
 
     legendLabel.font = TiebaSimpleText.font(size: 11, weight: .regular)
+    legendLabel.adjustsFontForContentSizeCategory = true
     legendLabel.numberOfLines = 2
 
     chart.translatesAutoresizingMaskIntoConstraints = false
@@ -670,6 +705,7 @@ private final class TiebaForumSparklineView: UIView {
   private var signRate: [CGFloat] = []
   private var lastRebuiltSize: CGSize = .zero
   private let chartInsets = UIEdgeInsets(top: 6, left: 3, bottom: 6, right: 3)
+  private var styleRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -685,6 +721,11 @@ private final class TiebaForumSparklineView: UIView {
       layer.lineWidth = 2
       layer.lineCap = .round
       layer.lineJoin = .round
+    }
+    styleRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+    ]) { (view: TiebaForumSparklineView, _: UITraitCollection) in
+      view.rebuild()
     }
   }
 
@@ -704,13 +745,6 @@ private final class TiebaForumSparklineView: UIView {
     lastRebuiltSize = bounds.size
     gridLayer.lineWidth = 1 / max(traitCollection.displayScale, 1)
     rebuild()
-  }
-
-  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-    super.traitCollectionDidChange(previousTraitCollection)
-    if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
-      rebuild()
-    }
   }
 
   private func rebuild() {
@@ -774,6 +808,7 @@ private final class TiebaForumSparklineView: UIView {
 private final class TiebaForumLevelTableViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private let rows: [TiebaForumStatAPI.ForumLevelRow]
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   init(currentLevel: Int, currentTitle: String) {
     rows = TiebaForumLevelCatalog.rows(currentLevel: currentLevel, currentTitle: currentTitle)
@@ -786,22 +821,29 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemGroupedBackground
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
     navigationItem.leftBarButtonItem = UIBarButtonItem(
       title: "关闭", style: .plain, target: self, action: #selector(closeTapped)
     )
     table.dataSource = self
     table.delegate = self
+    table.backgroundColor = TiebaListAppearance.pageBackground
     table.register(UITableViewCell.self, forCellReuseIdentifier: "level")
-    table.translatesAutoresizingMaskIntoConstraints = false
     table.tableHeaderView = makeHeader()
     view.addSubview(table)
+    TiebaForumReadableColumn.constrain(table, in: view)
     NSLayoutConstraint.activate([
-      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       table.topAnchor.constraint(equalTo: view.topAnchor),
       table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaForumLevelTableViewController, _: UITraitCollection) in
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+      controller.table.tableHeaderView = controller.makeHeader()
+      controller.table.reloadData()
+    }
   }
 
   @objc private func closeTapped() {
@@ -811,10 +853,11 @@ private final class TiebaForumLevelTableViewController: UIViewController, UITabl
   private func makeHeader() -> UIView {
     let label = UILabel()
     label.font = TiebaSimpleText.font(size: 12, weight: .regular)
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = TiebaAccessibleColors.metadata
     label.numberOfLines = 0
     label.text = "等级头衔由各吧自定义；升级经验门槛为累计值（Lv.2 需 5 经验，之后逐级递增）。当前等级已高亮。"
-    let width = max(view.bounds.width, 320)
+    let width = min(max(view.bounds.width, 320), TiebaLayout.maxContentWidth)
     let size = label.sizeThatFits(CGSize(width: width - 48, height: .greatestFiniteMagnitude))
     label.frame = CGRect(x: 20, y: 8, width: width - 40, height: size.height + 12)
     let container = UIView(frame: CGRect(x: 0, y: 0, width: width, height: size.height + 20))

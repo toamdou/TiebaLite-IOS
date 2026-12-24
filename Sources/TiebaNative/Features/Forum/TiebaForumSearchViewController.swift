@@ -16,9 +16,9 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   ///（SDK 原文 "on the trailing edge"），顶栏中间空一大片（真机实证）。
   private let searchBarBox = TiebaSearchFieldBox()
   private var searchBar: UISearchBar { searchBarBox.searchBar }
-  private let toolRow = UIStackView()
-  private let sortButton = UIButton(type: .system)
-  private let filterButton = UIButton(type: .system)
+  private let toolRow = TiebaForumHitAreaStackView()
+  private let sortButton = TiebaForumHitTargetButton(type: .system)
+  private let filterButton = TiebaForumHitTargetButton(type: .system)
   private let historyView = TiebaSearchHistoryView()
   private let list = TiebaKindListContentView()
   /// 整页发布驱动（页键 = forum-search-<seq>）：测量在后台，旧实现后到不覆盖新页。
@@ -38,6 +38,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private var requestSeq = 0
   private var isUserRefresh = false
   private var historyExpanded = true
+  private var searchTask: Task<Void, Never>?
+  private var historyTask: Task<Void, Never>?
+  private var lastLayoutWidth: CGFloat = 0
+  private var lastLayoutInsetBottom: CGFloat = -1
 
   private static let maxHistory = 10
 
@@ -52,7 +56,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    applyTheme()
     setupSearchBar()
     setupToolButtons()
     historyView.onSelect = { [weak self] text in self?.commit(text) }
@@ -80,13 +84,11 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     toolRow.addArrangedSubview(sortButton)
     toolRow.addArrangedSubview(filterButton)
     toolRow.addArrangedSubview(UIView())
+    TiebaForumReadableColumn.constrain(toolRow, in: view, horizontalInset: 16)
+    TiebaForumReadableColumn.constrain(historyView, in: view)
     NSLayoutConstraint.activate([
-      toolRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      toolRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
       toolRow.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 2),
       toolRow.heightAnchor.constraint(equalToConstant: 34),
-      historyView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      historyView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       historyView.topAnchor.constraint(equalTo: toolRow.bottomAnchor),
       historyView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -110,8 +112,40 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
-    driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    let width = list.bounds.width - list.horizontalInset * 2
+    if width.isFinite, width > 0, abs(width - lastLayoutWidth) > 0.5 {
+      lastLayoutWidth = width
+      driver.updateWidth(width)
+    }
+    let insetBottom = view.safeAreaInsets.bottom + 16
+    if abs(insetBottom - lastLayoutInsetBottom) > 0.5 {
+      lastLayoutInsetBottom = insetBottom
+      list.contentInsetBottom = insetBottom
+    }
+  }
+
+  private func applyTheme() {
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    list.palette = TiebaChromePalette.listPalette()
+    stateView.isDark = TiebaChromeTheme.current.dark
+  }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    applyTheme()
+    rebuildMenus()
+    if hasSearched, !hits.isEmpty {
+      driver.publishTypedRows(fresh: false) { [weak self] in self?.makeTypedRows() ?? [] }
+    }
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || isBeingDismissed else { return }
+    searchTask?.cancel()
+    historyTask?.cancel()
   }
 
   // MARK: - 顶部控件
@@ -175,13 +209,26 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   // MARK: - 历史
 
-  private func refreshHistory() {
-    history = TiebaSearchHistory.load(forumId: forumId, limit: Self.maxHistory)
+  private func applyHistory(_ items: [TiebaSearchHistory.Item]) {
+    history = items
     historyView.configure(
       suggestions: [],
-      history: history,
+      history: items,
       expanded: historyExpanded
     )
+  }
+
+  private func refreshHistory() {
+    historyTask?.cancel()
+    let forumId = self.forumId
+    historyTask = Task { @MainActor [weak self] in
+      let items = await TiebaSearchHistory.loadAsync(
+        forumId: forumId,
+        limit: Self.maxHistory
+      )
+      guard !Task.isCancelled, let self else { return }
+      self.applyHistory(items)
+    }
   }
 
   private func confirmDeleteHistory(_ text: String) {
@@ -193,16 +240,30 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     alert.addAction(UIAlertAction(title: "取消", style: .cancel))
     alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
       guard let self else { return }
-      history = TiebaSearchHistory.remove(keyword: text, forumId: forumId, limit: Self.maxHistory)
-      refreshHistory()
+      historyTask?.cancel()
+      let forumId = self.forumId
+      historyTask = Task { @MainActor [weak self] in
+        let items = await TiebaSearchHistory.removeAsync(
+          keyword: text,
+          forumId: forumId,
+          limit: Self.maxHistory
+        )
+        guard !Task.isCancelled, let self else { return }
+        self.applyHistory(items)
+      }
     })
     present(alert, animated: true)
   }
 
   private func clearHistory() {
     TiebaSceneHaptics.fire("press")
-    TiebaSearchHistory.clear(forumId: forumId)
-    refreshHistory()
+    historyTask?.cancel()
+    let forumId = self.forumId
+    historyTask = Task { @MainActor [weak self] in
+      await TiebaSearchHistory.clearAsync(forumId: forumId)
+      guard !Task.isCancelled, let self else { return }
+      self.applyHistory([])
+    }
   }
 
   // MARK: - 搜索
@@ -220,8 +281,15 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
     runSearch(reset: true)
     // 历史写盘（3 条写 + 重读）不在主线程同步跑；回来后只更内存副本。
-    Task { @MainActor in
-      history = await TiebaSearchHistory.append(keyword: trimmed, forumId: forumId, limit: Self.maxHistory)
+    let forumId = self.forumId
+    Task { @MainActor [weak self] in
+      let items = await TiebaSearchHistory.append(
+        keyword: trimmed,
+        forumId: forumId,
+        limit: Self.maxHistory
+      )
+      guard !Task.isCancelled, let self else { return }
+      self.applyHistory(items)
     }
   }
 
@@ -241,23 +309,31 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   private func runSearch(reset: Bool) {
     guard !keyword.isEmpty, !forumName.isEmpty else { return }
+    // 新搜索/切排序筛选/切 tab 都作废旧请求（取消 + 代际双保险），避免旧响应落地。
+    searchTask?.cancel()
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
     if reset { page = 1 }
     requestSeq += 1
     let seq = requestSeq
+    let keyword = self.keyword
+    let forumName = self.forumName
+    let sortType = self.sortType
+    let filterType = self.filterType
+    let userInitiated = isUserRefresh
     isLoading = true
     if reset {
       hits = []
       driver.publishTypedRows(fresh: true, makeRows: { [weak self] in self?.makeTypedRows() ?? [] })
       showState(.loading)
     }
-    Task { @MainActor in
+    let task = Task { @MainActor [weak self] in
+      guard let self else { return }
       defer {
-        if seq == requestSeq {
-          isLoading = false
-          list.endRefreshing()
-          isUserRefresh = false
+        if seq == self.requestSeq {
+          self.isLoading = false
+          self.list.endRefreshing()
+          self.isUserRefresh = false
         }
       }
       do {
@@ -268,38 +344,48 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
           sortType: sortType,
           filterType: filterType
         )
-        guard seq == requestSeq else { return }
+        guard seq == self.requestSeq, !Task.isCancelled else { return }
         if reset {
-          hits = result.hits
+          self.hits = result.hits
         } else {
-          hits.append(contentsOf: result.hits)
+          self.hits.append(contentsOf: result.hits)
         }
-        page = requestPage
-        hasMore = result.hasMore
-        driver.publishTypedRows(fresh: true, makeRows: { [weak self] in self?.makeTypedRows() ?? [] })
-        if hits.isEmpty {
-          showState(.empty(
+        self.page = requestPage
+        self.hasMore = result.hasMore
+        self.driver.publishTypedRows(
+          fresh: true,
+          makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
+        )
+        if self.hits.isEmpty {
+          self.showState(.empty(
             image: "doc.text.magnifyingglass",
             text: "未找到相关内容",
             secondary: "换个关键词试试吧"
           ))
         } else {
-          list.footerState = hasMore ? .more : .none
-          showList()
-          if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
+          self.list.footerState = self.hasMore ? .more : .none
+          self.showList()
+          if userInitiated { TiebaSceneHaptics.fire("toggle") }
         }
       } catch {
-        guard seq == requestSeq else { return }
-        if hits.isEmpty {
-          showState(.error(message: error.localizedDescription))
+        guard seq == self.requestSeq, !Task.isCancelled else { return }
+        let message = TiebaErrorCopy.isOffline(error)
+          ? "网络不可用，请检查连接后重试"
+          : TiebaErrorCopy.message(for: error)
+        if self.hits.isEmpty {
+          self.showState(.error(
+            message: message,
+            image: "exclamationmark.triangle"
+          ))
         } else {
           // 失败也要复位页脚：loadMore 把页脚设成了 .loading，没人复位就会永远
           // 停在转圈上，"加载更多"再也回不来（用户 2026-09-15 报的那个观感）。
-          list.footerState = hasMore ? .more : .none
-          pill.showResult(success: false, text: "加载失败")
+          self.list.footerState = self.hasMore ? .more : .none
+          self.pill.showResult(success: false, text: "加载失败")
         }
       }
     }
+    searchTask = task
   }
 
   private func loadMore() {
@@ -407,5 +493,16 @@ extension TiebaForumSearchViewController: UISearchBarDelegate {
       return
     }
     searchBar.text = ""
+  }
+}
+
+/// 保持 34pt 视觉高度但命中区纵向扩到 44pt 的工具条容器。
+private final class TiebaForumHitAreaStackView: UIStackView {
+  var minimumHitHeight: CGFloat = 44
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let extra = max((minimumHitHeight - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: 0, dy: -extra).contains(point)
   }
 }

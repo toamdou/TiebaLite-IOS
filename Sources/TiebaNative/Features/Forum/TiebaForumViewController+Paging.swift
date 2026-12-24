@@ -7,11 +7,31 @@ import UIKit
 extension TiebaForumViewController {
   // MARK: - F-A：板块分页（吧头 + 吸顶板块栏 + 左右分页）
 
+  /// 板块下标夹取：板块数由服务端决定（可能 1~3），越界下标不崩、落回 0 号板块。
+  func clampedBoardIndex(_ index: Int) -> Int {
+    boards.indices.contains(index) ? index : 0
+  }
+
+  /// P0-1：吧页内容列有效宽度（与 TiebaKindListContentView.itemWidth 同式）：
+  /// 容器宽超出 700pt 时平分左右留白并量化，iPad/宽屏下页头、行宽、驱动测量全部
+  /// 走同一列宽，不再按 raw bounds.width 拉满。
+  func forumColumnWidth(for containerWidth: CGFloat) -> CGFloat {
+    guard containerWidth.isFinite, containerWidth > 0 else { return 0 }
+    let inset = TiebaLayout.columnInset(for: containerWidth, minimum: 0)
+    return TiebaLayout.quantize(max(containerWidth - inset * 2, 0))
+  }
+
   /// 行页驱动：每个板块一份（滚动位置/页键/行缓存互相隔离）。
   func driver(for index: Int) -> TiebaRowPageDriver {
+    // C4：先夹取再查缓存，避免越界 index 先创建孤儿 driver 再落到 0 号板块。
+    let index = clampedBoardIndex(index)
     if let existing = drivers[index] { return existing }
     let list = boardList(at: index).content
     let driver = TiebaRowPageDriver(list: list, keyPrefix: "forum-\(forumName)-\(index)")
+    let columnWidth = forumColumnWidth(for: view.bounds.width)
+    if columnWidth > 0 {
+      driver.updateWidth(columnWidth)
+    }
     drivers[index] = driver
     return driver
   }
@@ -20,12 +40,14 @@ extension TiebaForumViewController {
   /// 列表本体复用 TiebaKindListContentView，这里只做事件与生命周期转发。
   @discardableResult
   func boardList(at index: Int) -> TiebaForumBoardListView {
+    // C4：先夹取再查缓存（越界 index 不能绕过已有 0 号缓存另建一份）。
+    let index = clampedBoardIndex(index)
     if let existing = boardLists[index] { return existing }
-    // 板块数由服务端决定（可能 1~3）：越界下标不崩，落回 0 号板块的空壳。
-    let index = boards.indices.contains(index) ? index : 0
     let view = TiebaForumBoardListView(boardIndex: index)
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
+    view.content.contentInsetTop = 0
+    view.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
     view.content.entranceAnimationEnabled =
       TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
     view.onListEvent = { [weak self] boardIndex, event in
@@ -41,37 +63,80 @@ extension TiebaForumViewController {
     view.onDidAppear = { [weak self] index in
       self?.handleBoardDidAppear(index)
     }
+    view.stateView.onButtonPress = { [weak self] _ in
+      self?.retryBoard(at: index)
+    }
     boardLists[index] = view
+    applyBoardState(for: index)
     return view
   }
 
-  /// 首屏：先拿服务端 navTab（frs/page rn=1），失败静默回退三档，然后安装分页。
+  func retryBoard(at index: Int) {
+    let index = clampedBoardIndex(index)
+    guard boards.indices.contains(index) else { return }
+    boardErrors.removeValue(forKey: index)
+    applyBoardState(for: index)
+    // 空态/错误覆盖层上的显式重试必须绕过新鲜缓存直连网络；否则缓存里的
+    // 空页会立即返回，用户按了刷新却看到同一屏空态。
+    load(tab: index, page: 1, forceNetwork: true)
+  }
+
+  /// 首屏：优先 24h 元数据缓存（重进吧只拉第 1 页）；缓存未命中才拿服务端
+  /// navTab（frs/page rn=1，7s 预算），失败静默回退三档，然后安装分页。
   func startBootstrap() {
     let forumName = self.forumName
-    Task { @MainActor in
-      var resolved: [TiebaForumBoard]?
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      if let cached = await TiebaForumBoardAPI.cachedBootstrap(forumName: forumName) {
+        self.installBootstrap(cached)
+        return
+      }
+      var resolved: TiebaForumBoardBootstrap?
       do {
         let snapshot = try await TiebaForumBoardAPI.bootstrap(forumName: forumName)
         if !snapshot.boards.isEmpty {
-          resolved = snapshot.boards
-          if let card = snapshot.card { self.card = card }
-          if !snapshot.classifies.isEmpty { self.classifies = snapshot.classifies }
+          resolved = snapshot
         }
       } catch {
-        // 无网络/接口异常：回退既有三档；板块列表自己的首屏请求会给出错误态。
+        // 无网络/接口异常/超时：回退既有三档；板块列表自己的首屏请求会给出错误态。
       }
-      self.installBoards(resolved ?? TiebaForumBoards.fallback, serverResolved: resolved != nil)
-      // 先定首屏板块再装分页器：defaultSelectedIndex 与 currentTab 对齐，
-      // 避免 JXPagingView 首次 reloadData 先建 0 号板块、再切默认板块发两次请求。
-      self.currentTab = self.defaultBoardIndex()
-      self.boardsBar.setSelected(self.currentTab, animated: false)
-      self.installPaging()
-      self.loadBoardIfNeeded(self.currentTab)
+      let bootstrap = resolved ?? TiebaForumBoardBootstrap(
+        boards: TiebaForumBoards.fallback,
+        card: nil,
+        classifies: [],
+        serverResolved: false
+      )
+      self.installBootstrap(bootstrap)
     }
+  }
+
+  private func installBootstrap(_ snapshot: TiebaForumBoardBootstrap) {
+    if let card = snapshot.card { self.card = card }
+    if !snapshot.classifies.isEmpty { self.classifies = snapshot.classifies }
+    installBoards(snapshot.boards, serverResolved: snapshot.serverResolved)
+    // 先定首屏板块再装分页器：defaultSelectedIndex 与 currentTab 对齐，
+    // 避免 JXPagingView 首次 reloadData 先建 0 号板块、再切默认板块发两次请求。
+    currentTab = defaultBoardIndex()
+    boardsBar.setSelected(currentTab, animated: false)
+    installPaging()
+    loadBoardIfNeeded(currentTab)
   }
 
   func installBoards(_ newBoards: [TiebaForumBoard], serverResolved: Bool) {
     guard !newBoards.isEmpty else { return }
+    // C1：整批换板时清空全部在途/代际/刷新状态，旧请求的 defer 不得再触碰新板状态。
+    loadSeqs.removeAll()
+    inFlightLoads.removeAll()
+    inFlightLoadSeqs.removeAll()
+    loadingBoards.removeAll()
+    loadMoreToken &+= 1
+    isLoadingMore = false
+    isUserRefresh = false
+    boardRevision.removeAll()
+    boardErrors.removeAll()
+    boardLoaded.removeAll()
+    rowCache = nil
+    rowInputsVersion += 1
     boards = newBoards
     boardsResolved = serverResolved
     buckets = Array(repeating: [], count: newBoards.count)
@@ -95,15 +160,22 @@ extension TiebaForumViewController {
     pagingBuilt = true
     pagingView.translatesAutoresizingMaskIntoConstraints = false
     view.insertSubview(pagingView, belowSubview: fab)
+    // 分页器从安全区下沿开始（系统导航栏之下）：JXPagingView 内部把
+    // contentInsetAdjustmentBehavior 钉成 .never，且会在未吸顶时把 contentInset
+    // 重置为 .zero——手工写 contentInset.top 会被它清掉，页头就顶进状态栏。
+    // 让视图本身从 safeArea.top 开始，页头/吸顶栏天然落在导航栏下方。
     NSLayoutConstraint.activate([
       pagingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       pagingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      pagingView.topAnchor.constraint(equalTo: view.topAnchor),
+      pagingView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       pagingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
     pagingView.backgroundColor = TiebaListAppearance.pageBackground
     pagingView.mainTableView.showsVerticalScrollIndicator = false
+    // 主表只负责页头滚动，状态栏点按回顶/系统跟踪的唯一名额交给当前板块子列表。
+    pagingView.mainTableView.scrollsToTop = false
+    lastPinHeaderHeight = Int(boardsBar.preferredHeight.rounded())
     // 吸顶栏回调：底部胶囊点按 → 程序化切页（与横滑共用同一入口）。
     boardsBar.onSelect = { [weak self] index in
       self?.switchBoard(to: index, animated: true)
@@ -113,9 +185,24 @@ extension TiebaForumViewController {
       self?.handleHeaderAction(action, payload)
     }
     header.applyPalette(currentPalette)
+    // JXPagingView 会把 tableHeaderView 拉满容器宽；外面包一层居中宿主，
+    // 页头本体按有效列宽（iPad 700pt）布局，与列表行同列。
+    let headerContainer = UIView()
+    headerContainer.backgroundColor = .clear
+    header.translatesAutoresizingMaskIntoConstraints = false
+    headerContainer.addSubview(header)
+    let headerWidth = max(forumColumnWidth(for: resolvedHeaderContainerWidth()), 1)
+    let headerWidthConstraint = header.widthAnchor.constraint(equalToConstant: headerWidth)
+    NSLayoutConstraint.activate([
+      header.centerXAnchor.constraint(equalTo: headerContainer.centerXAnchor),
+      header.topAnchor.constraint(equalTo: headerContainer.topAnchor),
+      header.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
+      headerWidthConstraint,
+    ])
     pagingHeader = header
-    let width = max(view.bounds.width, 1)
-    lastPagingHeaderHeight = Int(ceil(header.headerHeight(forWidth: width)))
+    pagingHeaderContainer = headerContainer
+    pagingHeaderWidthConstraint = headerWidthConstraint
+    lastPagingHeaderHeight = pagingHeaderHeight(forWidth: headerWidth)
     pagingView.defaultSelectedIndex = currentTab
     pagingView.reloadData()
     applyInsets()
@@ -124,12 +211,34 @@ extension TiebaForumViewController {
     removeStateHeader()
     pagingView.isHidden = false
     boardsBar.isHidden = false
+    applyBoardState(for: currentTab)
     view.setNeedsLayout()
   }
 
+  /// 入参是**有效列宽**（与 stateHeader.headerHeight 同口径）。
   func pagingHeaderHeight(forWidth width: CGFloat) -> Int {
     guard let pagingHeader else { return 0 }
-    return Int(ceil(pagingHeader.headerHeight(forWidth: width)))
+    let resolved: CGFloat
+    if width.isFinite, width > 1 {
+      resolved = width
+    } else {
+      resolved = max(forumColumnWidth(for: resolvedHeaderContainerWidth()), 1)
+    }
+    let raw = pagingHeader.headerHeight(forWidth: resolved)
+    guard raw.isFinite, raw > 0 else { return 0 }
+    // 夹到有限上界，防异常测量值/NaN 传进 JXPagingView 高度导致布局崩溃或无限高。
+    return Int(ceil(min(raw, 2000)))
+  }
+
+  /// 首屏 installPaging 可能早于视图完成首次布局（bounds 仍为 0），
+  /// 用窗口/场景宽度兜底（不再用已废弃的 UIScreen.main），避免按 1pt 宽测错页头高度。
+  private func resolvedHeaderContainerWidth() -> CGFloat {
+    let candidates = [
+      view.bounds.width,
+      view.window?.bounds.width ?? 0,
+      view.window?.windowScene?.screen.bounds.width ?? 0,
+    ]
+    return max(candidates.first(where: { $0.isFinite && $0 > 1 }) ?? 1, 1)
   }
 
   /// 切板块：同步吸顶栏/页头，程序化横滑到目标子页；已加载过的板块保留数据与滚动位置。
@@ -141,10 +250,11 @@ extension TiebaForumViewController {
       currentTab = index
       lastWarmupRange = nil
       rowInputsVersion += 1
+      invalidateLoadMore()
       _ = boardList(at: index)
       container.didClickSelectedItem(at: index)
       let width = container.scrollView.bounds.width
-      if width > 0 {
+      if width.isFinite, width > 0 {
         container.scrollView.setContentOffset(
           CGPoint(x: CGFloat(index) * width, y: 0),
           animated: animated
@@ -157,7 +267,7 @@ extension TiebaForumViewController {
     } else {
       boardsBar.setSelected(index, animated: false)
     }
-    loadBoardIfNeeded(index)
+    activateCurrentBoard(index)
   }
 
   /// 横滑落位（JXPagingListContainerView 回调 listDidAppear）：同步选中态并补首次加载。
@@ -171,30 +281,137 @@ extension TiebaForumViewController {
       currentTab = index
       lastWarmupRange = nil
       rowInputsVersion += 1
+      invalidateLoadMore()
       _ = boardList(at: index)
       updateHeader()
       boardsBar.setSelected(index, animated: false)
       invalidateInFlight(tab: index)
     }
-    loadBoardIfNeeded(index)
+    activateCurrentBoard(index)
   }
 
   func loadBoardIfNeeded(_ index: Int) {
-    guard boards.indices.contains(index) else { return }
-    guard buckets[index].isEmpty, !loadingBoards.contains(index) else { return }
+    ensureBoardStorage()
+    guard boards.indices.contains(index), buckets.indices.contains(index) else { return }
+    // 已成功加载过的板块（含空结果/过滤后为空）不再自动重拉：空态由覆盖层的
+    // 刷新按钮/下拉刷新显式重试，切回来时保持已加载状态而不是又闪骨架。
+    guard buckets[index].isEmpty, !boardLoaded.contains(index),
+          !loadingBoards.contains(index)
+    else { return }
     load(tab: index, page: 1)
   }
 
   /// 页头已收拢时，列表顶部继续下拉 → 把 mainTableView 同步回拉，恢复吧头。
   /// JXPagingView 原生只处理「列表向下滚到页头收拢」，不处理反向展开。
   func pullBackPagingHeader(from scrollView: UIScrollView, boardIndex: Int) {
-    guard boardIndex == currentTab else { return }
+    guard boardIndex == currentTab, pagingBuilt else { return }
     let main = pagingView.mainTableView
-    let pull = -scrollView.contentOffset.y - scrollView.adjustedContentInset.top
-    guard pull > 1, main.contentOffset.y > 0 else { return }
-    let restored = max(0, main.contentOffset.y - pull)
-    main.contentOffset.y = restored
-    scrollView.contentOffset.y = -scrollView.adjustedContentInset.top
+    let childMinY = -scrollView.adjustedContentInset.top
+    let pull = childMinY - scrollView.contentOffset.y
+    let mainMinY = -main.adjustedContentInset.top
+    guard pull.isFinite, pull > 1, main.contentOffset.y > mainMinY + 0.5 else { return }
+    // 偏移写入统一夹到 mainTableView 可达区间，避免过拉后越界/NaN 写坏 contentOffset。
+    let restored = main.contentOffset.y - pull
+    setMainTableOffsetY(restored)
+    if scrollView.contentOffset.y != childMinY {
+      scrollView.contentOffset.y = childMinY
+    }
+  }
+
+  // MARK: - 双层滚动协调（mainTableView + 当前板块子列表）
+
+  /// mainTableView 静止最小偏移（含 adjustedContentInset）。
+  func mainTableMinOffsetY() -> CGFloat {
+    let main = pagingView.mainTableView
+    return -main.adjustedContentInset.top
+  }
+
+  /// mainTableView 可达最大偏移（夹住异常 contentSize/尚未布局的情况）。
+  func mainTableMaxOffsetY() -> CGFloat {
+    let main = pagingView.mainTableView
+    let minY = -main.adjustedContentInset.top
+    let contentMax = main.contentSize.height - main.bounds.height + main.adjustedContentInset.bottom
+    return max(minY, contentMax.isFinite ? contentMax : minY)
+  }
+
+  func setMainTableOffsetY(_ y: CGFloat) {
+    guard y.isFinite else { return }
+    let main = pagingView.mainTableView
+    let minY = -main.adjustedContentInset.top
+    let clamped = min(max(y, minY), mainTableMaxOffsetY())
+    if abs(main.contentOffset.y - clamped) > 0.01 {
+      main.contentOffset = CGPoint(x: main.contentOffset.x, y: clamped)
+    }
+  }
+
+  /// 两层叠加后的滚动距离：页头未收拢时由 mainTableView 贡献，收拢后由当前
+  /// 子列表贡献；两者交接处连续，供方向门与「是否在顶部」共用。
+  func combinedScrollOffsetY() -> CGFloat {
+    guard pagingBuilt else { return 0 }
+    let main = pagingView.mainTableView
+    let mainRel = max(0, main.contentOffset.y + main.adjustedContentInset.top)
+    var childRel: CGFloat = 0
+    if boards.indices.contains(currentTab), let child = boardLists[currentTab]?.scrollView() {
+      childRel = max(0, child.contentOffset.y + child.adjustedContentInset.top)
+    }
+    return mainRel + childRel
+  }
+
+  /// 当前是否处于整页真正顶部（页头展开且子列表在最小偏移）。
+  func isAtTrueTop() -> Bool {
+    guard pagingBuilt else { return true }
+    return combinedScrollOffsetY() <= 1
+  }
+
+  /// 把 mainTableView 与当前选中板块子列表一起归位到各自最小偏移。
+  func scrollBothLayersToTop(animated: Bool) {
+    guard pagingBuilt else { return }
+    // 程序化回顶不算用户方向翻转；先重置方向门/顶部状态，避免 setContentOffset
+    // 同步触发的 didScroll 被误判成一次触顶回弹或方向翻转。
+    fabDirectionGate.reset()
+    lastScrollY = 0
+    wasAtTop = true
+    let main = pagingView.mainTableView
+    let mainTop = CGPoint(x: main.contentOffset.x, y: -main.adjustedContentInset.top)
+    main.setContentOffset(mainTop, animated: animated)
+    if boards.indices.contains(currentTab) {
+      boardLists[currentTab]?.scrollToTop(animated: animated)
+    }
+  }
+
+  @discardableResult
+  func screenScrollToTop(animated: Bool) -> Bool {
+    guard pagingBuilt else { return false }
+    scrollBothLayersToTop(animated: animated)
+    return true
+  }
+
+  func screenPrimaryScrollView() -> UIScrollView? {
+    guard pagingBuilt else { return nil }
+    if boards.indices.contains(currentTab), let child = boardLists[currentTab]?.scrollView() {
+      return child
+    }
+    return pagingView.mainTableView
+  }
+
+  /// 板块吸顶栏高度随 Dynamic Type 自适应；变化时刷新主表 header 高度并保偏移。
+  func updateBoardsBarMetrics() {
+    boardsBar.refreshForContentSizeChange()
+    guard pagingBuilt else { return }
+    let height = Int(boardsBar.preferredHeight.rounded())
+    guard height != lastPinHeaderHeight else { return }
+    lastPinHeaderHeight = height
+    reloadPagingHeaderMetrics()
+  }
+
+  func reloadPagingHeaderMetrics() {
+    guard pagingBuilt else { return }
+    let table = pagingView.mainTableView
+    let offset = table.contentOffset
+    table.reloadData()
+    if table.contentOffset != offset {
+      table.contentOffset = offset
+    }
   }
 }
 
@@ -202,15 +419,15 @@ extension TiebaForumViewController {
 
 extension TiebaForumViewController: JXPagingViewDelegate {
   func tableHeaderViewHeight(in pagingView: JXPagingView) -> Int {
-    pagingHeaderHeight(forWidth: max(view.bounds.width, 1))
+    pagingHeaderHeight(forWidth: forumColumnWidth(for: resolvedHeaderContainerWidth()))
   }
 
   func tableHeaderView(in pagingView: JXPagingView) -> UIView {
-    pagingHeader ?? UIView()
+    pagingHeaderContainer ?? pagingHeader ?? UIView()
   }
 
   func heightForPinSectionHeader(in pagingView: JXPagingView) -> Int {
-    Int(TiebaForumBoardsBarView.barHeight.rounded())
+    Int(boardsBar.preferredHeight.rounded())
   }
 
   func viewForPinSectionHeader(in pagingView: JXPagingView) -> UIView {
@@ -225,10 +442,12 @@ extension TiebaForumViewController: JXPagingViewDelegate {
   }
 
   func pagingView(_ pagingView: JXPagingView, initListAtIndex index: Int) -> JXPagingViewListViewDelegate {
-    boardList(at: index)
+    // 越界保护：JXPagingView 可能在 boards 更新竞态里按旧快照索引回调。
+    boardList(at: boards.indices.contains(index) ? index : 0)
   }
 
   func pagingView(_ pagingView: JXPagingView, mainTableViewDidScroll scrollView: UIScrollView) {
-    // 页头收拢后主表停在 maxContentOffsetY，FAB 显隐/触顶回弹统一由子列表滚动驱动。
+    // 页头展开/收起阶段只有主表在动：FAB 显隐与顶边状态也必须跟着主表更新。
+    handleScroll(scrollView)
   }
 }

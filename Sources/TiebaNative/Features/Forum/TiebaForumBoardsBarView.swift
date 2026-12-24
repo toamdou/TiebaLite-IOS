@@ -4,6 +4,42 @@ import UIKit
 /// - 外层采用 `UIGlassContainerEffect` 承载，零手工 0.5pt 硬边；
 /// - 选中态由单颗连续滑动的交互式 `UIGlassEffect` 透镜（activeLens）承载，支持 120Hz 真弹簧滑移，
 ///   彻底取代原先每次切板块全量 `collectionView.reloadData()` + 每格新建 `UIGlassEffect` 的重开销写法。
+/// 板块栏内部滚动视图：渐变遮罩必须随自身 bounds 更新。
+/// 外层栏的 layoutSubviews 往往早于嵌套在 UIVisualEffectView.contentView 里的
+/// scrollView 完成首次布局，在栏里写一次 mask.frame 会永久停在 .zero 把整栏内容遮没。
+private final class TiebaForumBoardsScrollView: UIScrollView {
+  let edgeFadeLayer = CAGradientLayer()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    edgeFadeLayer.colors = [
+      UIColor.clear.cgColor,
+      UIColor.black.cgColor,
+      UIColor.black.cgColor,
+      UIColor.clear.cgColor,
+    ]
+    edgeFadeLayer.locations = [0, 0.05, 0.95, 1]
+    edgeFadeLayer.startPoint = CGPoint(x: 0, y: 0.5)
+    edgeFadeLayer.endPoint = CGPoint(x: 1, y: 0.5)
+    layer.mask = edgeFadeLayer
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) {
+    fatalError("init(coder:) has not been implemented")
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if edgeFadeLayer.frame != bounds {
+      edgeFadeLayer.frame = bounds
+    }
+    CATransaction.commit()
+  }
+}
+
 @MainActor
 final class TiebaForumBoardsBarView: UIView {
   var onSelect: ((Int) -> Void)?
@@ -15,21 +51,53 @@ final class TiebaForumBoardsBarView: UIView {
   private var contentSizeRegistration: UITraitChangeRegistration?
   private var styleRegistration: UITraitChangeRegistration?
 
-  /// iOS 27 白底立体悬浮容器（零 120Hz 实时背景模糊，省电且层次更锐利）
+  /// 悬浮胶囊宿主：iOS 26+ 内嵌真实系统交互玻璃；17–25 / 降低透明度走不透明兜底。
   private let glassContainer = UIView()
-  private let scrollView = UIScrollView()
+  private let scrollView = TiebaForumBoardsScrollView()
   /// 单颗 120Hz 弹簧滑移选中胶囊
   private let activeLens = UIView()
+  /// iOS 26+ 真实系统玻璃（makeEffect(clear: interactive: true)）；其它系统为 nil。
+  private var glassEffectView: UIVisualEffectView?
+  /// 选中透镜玻璃（iOS 26+）；与 activeLens 同尺寸，跟随其 frame。
+  private var activeLensGlass: UIVisualEffectView?
+  private let usesSystemGlass: Bool
+  private static let lensShadowAnimationKey = "tieba.forumboards.lens.shadowPath"
   private var buttons: [UIButton] = []
   private var lastLayoutSize: CGSize = .zero
 
+  /// 默认字号档下的栏高（保持既有布局口径）；实际高度随 Dynamic Type 自适应。
   static let barHeight: CGFloat = 46
-  private static let pillHeight: CGFloat = 34
+  private static let minimumPillHeight: CGFloat = 34
   private static let horizontalPadding: CGFloat = 12
   private static let itemSpacing: CGFloat = 6
-  private static let maxPillFontSize: CGFloat = 20
+  /// UIFontMetrics 缩放上限：超过后不再放大字号，由胶囊/栏高自适应承接。
+  private static let maxPillFontSize: CGFloat = 28
+  private static let verticalBarPadding: CGFloat = 12
+
+  /// 当前字体档下的胶囊/栏高（默认字号时 = 34 / 46）。
+  var preferredHeight: CGFloat { currentPillHeight() + Self.verticalBarPadding }
+
+  private func currentPillHeight() -> CGFloat {
+    let font = Self.measureFont(selected: true)
+    return max(Self.minimumPillHeight, ceil(font.lineHeight) + 14)
+  }
 
   override init(frame: CGRect) {
+    // 真实系统交互玻璃仅在 iOS 26+ 且未开启「降低透明度」时启用：
+    // makeEffect 在降低透明度下会返回 effect == nil 的实心兜底，这里据此判定，
+    // 不再在调用方直接读 UIAccessibility（统一收敛到 TiebaGlassContainerView）。
+    let systemGlassView: UIVisualEffectView?
+    if #available(iOS 26.0, *) {
+      let candidate = TiebaGlassContainerView.makeEffect(
+        tint: nil,
+        clear: true,
+        interactive: true
+      )
+      systemGlassView = candidate.effect == nil ? nil : candidate
+    } else {
+      systemGlassView = nil
+    }
+    usesSystemGlass = systemGlassView != nil
     super.init(frame: frame)
     backgroundColor = .clear
     isOpaque = false
@@ -40,36 +108,67 @@ final class TiebaForumBoardsBarView: UIView {
     glassContainer.clipsToBounds = true
     addSubview(glassContainer)
 
+    // 内容承载：真实系统玻璃模式下挂在 effectView.contentView（交互玻璃需触摸
+    // 落在材质视图子树内才会产生系统光学响应）；兜底模式直接挂 glassContainer。
+    let contentHost: UIView
+    if let effectView = systemGlassView {
+      effectView.translatesAutoresizingMaskIntoConstraints = false
+      glassContainer.addSubview(effectView)
+      NSLayoutConstraint.activate([
+        effectView.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
+        effectView.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
+        effectView.topAnchor.constraint(equalTo: glassContainer.topAnchor),
+        effectView.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
+      ])
+      glassEffectView = effectView
+      contentHost = effectView.contentView
+    } else {
+      contentHost = glassContainer
+    }
+
     scrollView.translatesAutoresizingMaskIntoConstraints = false
     scrollView.backgroundColor = .clear
     scrollView.showsHorizontalScrollIndicator = false
     scrollView.alwaysBounceHorizontal = true
     scrollView.contentInsetAdjustmentBehavior = .never
-    glassContainer.addSubview(scrollView)
+    contentHost.addSubview(scrollView)
 
     activeLens.isUserInteractionEnabled = false
-    activeLens.layer.cornerRadius = Self.pillHeight / 2
+    activeLens.layer.cornerRadius = Self.minimumPillHeight / 2
     activeLens.layer.cornerCurve = .continuous
     activeLens.isHidden = true
     scrollView.addSubview(activeLens)
+    if usesSystemGlass, #available(iOS 26.0, *) {
+      let lensGlass = TiebaGlassContainerView.makeEffect(
+        tint: nil,
+        clear: true,
+        interactive: false
+      )
+      lensGlass.isUserInteractionEnabled = false
+      lensGlass.layer.cornerRadius = Self.minimumPillHeight / 2
+      lensGlass.layer.cornerCurve = .continuous
+      lensGlass.clipsToBounds = true
+      lensGlass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      activeLens.addSubview(lensGlass)
+      activeLensGlass = lensGlass
+    }
 
     NSLayoutConstraint.activate([
       glassContainer.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
       glassContainer.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
       glassContainer.topAnchor.constraint(equalTo: topAnchor),
       glassContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-      scrollView.leadingAnchor.constraint(equalTo: glassContainer.leadingAnchor),
-      scrollView.trailingAnchor.constraint(equalTo: glassContainer.trailingAnchor),
-      scrollView.topAnchor.constraint(equalTo: glassContainer.topAnchor),
-      scrollView.bottomAnchor.constraint(equalTo: glassContainer.bottomAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: contentHost.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
     ])
 
     configureGlassEffects()
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
     ]) { (bar: TiebaForumBoardsBarView, _: UITraitCollection) in
-      bar.refreshButtonAppearance()
-      bar.setNeedsLayout()
+      bar.refreshForContentSizeChange()
     }
     styleRegistration = registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
@@ -84,7 +183,14 @@ final class TiebaForumBoardsBarView: UIView {
   }
 
   override var intrinsicContentSize: CGSize {
-    CGSize(width: UIView.noIntrinsicMetric, height: Self.barHeight)
+    CGSize(width: UIView.noIntrinsicMetric, height: preferredHeight)
+  }
+
+  /// 系统字号/应用字号变化后重算字体与自适应高度（宿主同步刷新吸顶栏高度）。
+  func refreshForContentSizeChange() {
+    refreshButtonAppearance()
+    invalidateIntrinsicContentSize()
+    setNeedsLayout()
   }
 
   override func layoutSubviews() {
@@ -94,6 +200,7 @@ final class TiebaForumBoardsBarView: UIView {
       glassContainer.layer.cornerRadius = radius
     }
     layoutButtons(animatedLens: false)
+    scrollSelectedIntoView(animated: false)
     if bounds.size != lastLayoutSize {
       lastLayoutSize = bounds.size
       updateShadow()
@@ -114,7 +221,7 @@ final class TiebaForumBoardsBarView: UIView {
     guard titles.indices.contains(index) else { return }
     let changed = index != selectedIndex
     selectedIndex = index
-    refreshButtonAppearance()
+    if changed { refreshButtonAppearance() }
     moveLens(to: index, animated: animated && changed)
     scrollSelectedIntoView(animated: animated && changed)
   }
@@ -139,25 +246,37 @@ final class TiebaForumBoardsBarView: UIView {
   private func updateSurfaceAppearance() {
     let isDark = traitCollection.userInterfaceStyle == .dark
     let scale = max(traitCollection.displayScale, 1)
-    let trackAlpha: CGFloat = UIAccessibility.isReduceTransparencyEnabled ? 1.0 : (isDark ? 0.90 : 0.92)
-    glassContainer.backgroundColor = isDark
-      ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: trackAlpha)
-      : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: trackAlpha)
-    glassContainer.layer.borderWidth = 1 / scale
-    glassContainer.layer.borderColor = (
-      isDark
-        ? UIColor.white.withAlphaComponent(0.10)
-        : UIColor.black.withAlphaComponent(0.055)
-    ).cgColor
-    activeLens.backgroundColor = isDark
-      ? UIColor(red: 0.21, green: 0.21, blue: 0.24, alpha: 1)
-      : .white
-    activeLens.layer.borderWidth = 1 / scale
-    activeLens.layer.borderColor = (
-      isDark
-        ? UIColor.white.withAlphaComponent(0.14)
-        : UIColor.black.withAlphaComponent(0.04)
-    ).cgColor
+    if glassEffectView != nil {
+      // iOS 26+ 真实系统交互玻璃：材质自带底色/边缘光学，不再叠不透明底与手写描边。
+      glassContainer.backgroundColor = .clear
+      glassContainer.layer.borderWidth = 0
+      glassContainer.layer.borderColor = nil
+      activeLens.backgroundColor = .clear
+      activeLens.layer.borderWidth = 0
+      activeLens.layer.borderColor = nil
+      activeLensGlass?.isHidden = false
+    } else {
+      // iOS 17–25 / 降低透明度：保持不透明瓷白/深灰兜底（恒 alpha 1）。
+      glassContainer.backgroundColor = isDark
+        ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: 1)
+        : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: 1)
+      glassContainer.layer.borderWidth = 1 / scale
+      glassContainer.layer.borderColor = (
+        isDark
+          ? UIColor.white.withAlphaComponent(0.10)
+          : UIColor.black.withAlphaComponent(0.055)
+      ).cgColor
+      activeLens.backgroundColor = isDark
+        ? UIColor(red: 0.21, green: 0.21, blue: 0.24, alpha: 1)
+        : .white
+      activeLens.layer.borderWidth = 1 / scale
+      activeLens.layer.borderColor = (
+        isDark
+          ? UIColor.white.withAlphaComponent(0.14)
+          : UIColor.black.withAlphaComponent(0.04)
+      ).cgColor
+      activeLensGlass?.isHidden = true
+    }
     updateShadow()
   }
 
@@ -187,7 +306,7 @@ final class TiebaForumBoardsBarView: UIView {
     for button in buttons { button.removeFromSuperview() }
     buttons.removeAll(keepingCapacity: true)
     for (index, title) in titles.enumerated() {
-      let button = UIButton(type: .system)
+      let button = TiebaForumHitTargetButton(type: .system)
       button.tag = index
       button.setTitle(title, for: .normal)
       button.addTarget(self, action: #selector(handleButtonTap(_:)), for: .touchUpInside)
@@ -222,13 +341,19 @@ final class TiebaForumBoardsBarView: UIView {
       activeLens.isHidden = true
       return
     }
-    let y = (scrollView.bounds.height - Self.pillHeight) / 2
+    let pillHeight = currentPillHeight()
+    let pillRadius = pillHeight / 2
+    if activeLens.layer.cornerRadius != pillRadius {
+      activeLens.layer.cornerRadius = pillRadius
+      activeLensGlass?.layer.cornerRadius = pillRadius
+    }
+    let y = (scrollView.bounds.height - pillHeight) / 2
     var x = Self.horizontalPadding
     let font = Self.measureFont(selected: true)
     for (index, button) in buttons.enumerated() {
       let title = titles[index] as NSString
       let width = ceil(title.size(withAttributes: [.font: font]).width) + 28
-      button.frame = CGRect(x: x, y: max(y, 0), width: width, height: Self.pillHeight)
+      button.frame = CGRect(x: x, y: max(y, 0), width: width, height: pillHeight)
       x += width + Self.itemSpacing
     }
     let contentWidth = max(x - Self.itemSpacing + Self.horizontalPadding, scrollView.bounds.width)
@@ -241,14 +366,34 @@ final class TiebaForumBoardsBarView: UIView {
     guard buttons.indices.contains(index) else { return }
     let targetFrame = buttons[index].frame
     guard targetFrame.width > 0 else { return }
+    let targetPath = UIBezierPath(
+      roundedRect: CGRect(origin: .zero, size: targetFrame.size),
+      cornerRadius: targetFrame.height / 2
+    ).cgPath
     let apply = {
       self.activeLens.frame = targetFrame
+      self.activeLensGlass?.frame = CGRect(origin: .zero, size: targetFrame.size)
+      self.activeLens.layer.shadowPath = targetPath
     }
     guard animated, !TiebaReduceMotion.isEnabled, window != nil else {
+      activeLens.layer.removeAnimation(forKey: Self.lensShadowAnimationKey)
       apply()
       return
     }
+    let fromPath = activeLens.layer.presentation()?.shadowPath ?? activeLens.layer.shadowPath
+    activeLens.layer.removeAnimation(forKey: Self.lensShadowAnimationKey)
     TiebaMotionSpec.snappy(apply)
+    if let fromPath {
+      // UIView 弹簧不会自动插值 CALayer.shadowPath：显式同拍补一条，避免滑动中
+      // 阴影形状跳变/滞留在旧按钮宽度。
+      let shadowAnimation = CABasicAnimation(keyPath: "shadowPath")
+      shadowAnimation.fromValue = fromPath
+      shadowAnimation.toValue = targetPath
+      shadowAnimation.duration = TiebaMotionSpec.snappyDuration
+      shadowAnimation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      TiebaAnimationFrameRate.align(shadowAnimation, to: activeLens)
+      activeLens.layer.add(shadowAnimation, forKey: Self.lensShadowAnimationKey)
+    }
   }
 
   private func scrollSelectedIntoView(animated: Bool) {
@@ -262,9 +407,14 @@ final class TiebaForumBoardsBarView: UIView {
 
   private static func measureFont(selected: Bool) -> UIFont {
     let weight: UIFont.Weight = selected ? .semibold : .medium
-    let scaled = TiebaSimpleText.font(size: 14, weight: weight)
-    guard scaled.pointSize > maxPillFontSize else { return scaled }
-    return UIFont.systemFont(ofSize: maxPillFontSize, weight: weight)
+    // 应用内界面字号倍率先乘进基准字号，再走 UIFontMetrics + maximumPointSize；
+    // 不再用未缩放的 UIFont.systemFont 硬顶 20pt。
+    let appScaledSize = max(14 * max(TiebaTypography.uiScale(), 0.1), 1)
+    let base = UIFont.systemFont(ofSize: appScaledSize, weight: weight)
+    return UIFontMetrics(forTextStyle: .footnote).scaledFont(
+      for: base,
+      maximumPointSize: max(maxPillFontSize, appScaledSize)
+    )
   }
 
   @objc private func handleButtonTap(_ sender: UIButton) {
