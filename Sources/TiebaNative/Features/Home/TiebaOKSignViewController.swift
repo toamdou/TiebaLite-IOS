@@ -8,7 +8,7 @@
 //     首次进入自动展开一次（记进偏好），之后随时可点。
 import UIKit
 
-final class TiebaOKSignViewController: UIViewController {
+final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
   private let form = TiebaSettingsForm.makeForm()
   private let service = TiebaSignService.shared
   private var observerID: UUID?
@@ -81,6 +81,12 @@ final class TiebaOKSignViewController: UIViewController {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     isScheduled = TiebaBackgroundSync.shared.isAutoSignRegistered()
+    reload()
+  }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    form.applyThemeAppearance()
     reload()
   }
 
