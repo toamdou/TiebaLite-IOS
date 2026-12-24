@@ -131,10 +131,12 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout",
-      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+      "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+      TiebaListAppearance.key,
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     ]) { [weak self] in
       guard let self else { return }
+      self.applyPalette()
       if let detail = self.detail {
         self.list.headerSpec = self.headerSpec(for: detail)
       }
@@ -203,11 +205,10 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   /// 行指纹只含影响测量的偏好（与发现页同款；宽度由 driver 自己看守，不入指纹）。
   private func rowSignature() -> String {
-    let hideMedia = TiebaPreferenceSnapshot.bool("hideMedia", default: false)
-    let showIp = TiebaPreferenceSnapshot.bool("showIpLocation", default: true)
-    // 字号进指纹（两级体系：读正文级当前倍率，不读旧 fontScale 键）。
-    let fontScale = TiebaTypography.snapshot().bodyScale
-    return "\(fontScale)#\(hideMedia)#\(showIp)#\(expandedIds.count)"
+    let options = TiebaTypedFeedRowOptions.current()
+    return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
+      + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)"
+      + "#\(expandedIds.count)#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
   }
 
   /// 同页原地重测（「显示更多」展开长文，不跳滚动位置）。
@@ -220,6 +221,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    applyPalette()
     // 偏好（字号/隐藏图片/IP 显示）嵌在每行字典里、测量与渲染都吃这份快照：本页此前
     // 没有任何复现钩子（发现页有 handleFocus），从设置页改完回来会停在旧档。
     // 指纹变了才整页重测（fresh: true）。

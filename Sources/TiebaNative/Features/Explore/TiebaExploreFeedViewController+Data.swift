@@ -196,6 +196,9 @@ extension TiebaExploreFeedViewController {
     items = []
     expandedIds = []
     likeMirror = [:]
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
+    likeGeneration.removeAll()
     pageTag = ""
     page = 1
     hasMore = false
@@ -242,6 +245,7 @@ extension TiebaExploreFeedViewController {
     return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)#\(expandedIds.count)"
       + "#\(TiebaBlockStore.changeVersion)#\(filterAds)#\(filterDeleted)#\(filterReply)"
+      + "#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
   }
 
   func republishIfPreferencesChanged() {

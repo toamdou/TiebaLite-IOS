@@ -106,8 +106,21 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     applyEntrancePreference()
     // 本页实例常驻（explore 三个子页）：设置页改了值不会重走 viewDidLoad，
     // 订阅偏好广播即时生效（TiebaPreferenceObservation 持有即订阅、释放即注销）。
-    prefToken = TiebaPreferenceChange.observe(key: "entranceAnimation") { [weak self] in
-      MainActor.assumeIsolated { self?.applyEntrancePreference() }
+    prefToken = TiebaPreferenceChange.observe(
+      keys: [
+        "entranceAnimation",
+        "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+        "filterAdThreads", "filterDeletedThreads", "filterReplyFeedCards",
+        TiebaListAppearance.key,
+        TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+      ]
+    ) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.applyEntrancePreference()
+        self.applyPalette()
+        self.republishIfPreferencesChanged()
+      }
     }
     observedSessionLoggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
     observedSessionUid = TiebaBackgroundSnapshot.shared.uid
