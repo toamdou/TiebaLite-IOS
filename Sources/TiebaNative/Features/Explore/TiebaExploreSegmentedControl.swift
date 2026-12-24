@@ -11,7 +11,8 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     static let verticalInset: CGFloat = 4
     static let minimumSegmentWidth: CGFloat = 64
     static let minimumHitHeight: CGFloat = 44
-    static let maximumSegmentPointSize: CGFloat = 22
+    /// 四个双字分段在 402/375pt 屏宽内并排仍不截断的封顶字号（56 + 24 内边距 ≈ 80pt/段）。
+    static let maximumSegmentPointSize: CGFloat = 28
     static let indicatorDampingRatio: CGFloat = 0.82
   }
 
@@ -387,12 +388,11 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   }
 
   private static func segmentFont(weight: UIFont.Weight) -> UIFont {
-    // 跟随系统 Dynamic Type + 应用内界面字号；上限也随系统档位缩放，
-    // 不再把 22pt 写死为最终字号（大字号下允许胶囊高度/宽度自适应）。
+    // 跟随系统 Dynamic Type + 应用内界面字号；封顶 28pt：AX 档仍明显放大，
+    // 但不会把胶囊撑出屏宽导致四段标题尾部截断（大字号下胶囊高度/宽度自适应）。
     let metrics = UIFontMetrics(forTextStyle: .footnote)
     let base = UIFont.systemFont(ofSize: 14 * TiebaTypography.uiScale(), weight: weight)
-    let cap = max(metrics.scaledValue(for: Metrics.maximumSegmentPointSize), 22)
-    return metrics.scaledFont(for: base, maximumPointSize: cap)
+    return metrics.scaledFont(for: base, maximumPointSize: Metrics.maximumSegmentPointSize)
   }
 
   // MARK: - Selection

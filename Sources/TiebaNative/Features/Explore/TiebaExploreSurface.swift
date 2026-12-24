@@ -26,12 +26,13 @@ enum TiebaExploreSurface {
       : UIColor(red: 0.408, green: 0.408, blue: 0.435, alpha: 1)
   }
 
-  /// 图标可用 3:1 档，仍比系统 tertiaryLabel 更深，Increase Contrast 用 label。
+  /// 正文/图标通用第三档：亮底也需 ≥4.5:1（分组底 #F2F2F7 上约 4.7:1），
+  /// Increase Contrast 升到 label。
   static let readableTertiary = UIColor { trait in
     if trait.accessibilityContrast == .high { return .label }
     return trait.userInterfaceStyle == .dark
       ? UIColor(white: 0.60, alpha: 1)
-      : UIColor(red: 0.478, green: 0.478, blue: 0.510, alpha: 1)
+      : UIColor(red: 0.42, green: 0.42, blue: 0.445, alpha: 1)
   }
 
   /// 「精品」等小字号 warning 前缀在亮底也需 ≥4.5:1。

@@ -332,16 +332,14 @@ final class TiebaHotListCell: UICollectionViewCell {
     hotLabel.textColor = palette.warning
     flameIcon.tintColor = palette.warning
 
-    if UIAccessibility.isVoiceOverRunning {
-      accessibilityLabel = [
-        "第\(rank)名", titleLabel.text ?? "", authorLabel.text ?? "",
-        item.forumName.isEmpty ? "" : "\(item.forumName)吧",
-        "回复\(replyLabel.text ?? "")", "赞\(agreeLabel.text ?? "")",
-        "热度\(hotLabel.text ?? "")",
-      ].filter { !$0.isEmpty }.joined(separator: "，")
-    } else {
-      accessibilityLabel = nil
-    }
+    // 始终写入无障碍文案（不按当前 VoiceOver 开关分支）：使用中开启读屏后，
+    // 已在屏上的复用行无需等下一次 configure 才能被正确朗读。
+    accessibilityLabel = [
+      "第\(rank)名", titleLabel.text ?? "", authorLabel.text ?? "",
+      item.forumName.isEmpty ? "" : "\(item.forumName)吧",
+      "回复\(replyLabel.text ?? "")", "赞\(agreeLabel.text ?? "")",
+      "热度\(hotLabel.text ?? "")",
+    ].filter { !$0.isEmpty }.joined(separator: "，")
   }
 
   /// 按压态（旧实现 pressed：opacity 0.9 + scale 0.98）。
@@ -897,19 +895,22 @@ final class TiebaHotFooterView: UICollectionReusableView {
   let retryButton = UIButton(type: .system)
   private(set) var state: TiebaKindFooterState = .none
   private var onRetry: (() -> Void)?
+  private var traitRegistration: UITraitChangeRegistration?
 
-  /// 页脚目标高度：一行标题 + 一行提示（随 Dynamic Type 增高）；重试态留药丸高度。
+  /// 页脚目标高度：一行标题 + 一行提示（随 Dynamic Type 增高）；重试态预留两行药丸高度，
+  /// 字号取实际绘制字体（含应用内界面字号倍率），避免与绘制字号不一致时裁切。
   static func height(for state: TiebaKindFooterState) -> CGFloat {
     switch state {
     case .more, .hidden:
       return 0
     case .retry:
-      return max(52, UIFontMetrics(forTextStyle: .footnote).scaledValue(for: 44))
+      let line = ceil(TiebaHotMetrics.font(13, .semibold, .footnote).lineHeight)
+      return max(52, line * 2 + 16)
     case .loading:
       return max(44, UIFontMetrics(forTextStyle: .footnote).scaledValue(for: 32))
     case .empty, .none:
-      let titleLine = UIFontMetrics(forTextStyle: .footnote).scaledValue(for: 18)
-      let hintLine = UIFontMetrics(forTextStyle: .caption1).scaledValue(for: 15)
+      let titleLine = ceil(TiebaHotMetrics.font(12, .medium, .footnote).lineHeight)
+      let hintLine = ceil(TiebaHotMetrics.font(11, .regular, .caption1).lineHeight)
       return max(44, titleLine + hintLine + 11)
     }
   }
@@ -940,12 +941,16 @@ final class TiebaHotFooterView: UICollectionReusableView {
     }
     config.cornerStyle = .capsule
     config.baseForegroundColor = palette.text
-    var attributedTitle = AttributedString("加载失败，点击重试")
-    attributedTitle.font = TiebaHotMetrics.font(13, .semibold, .footnote)
-    config.attributedTitle = attributedTitle
     config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 28, bottom: 4, trailing: 28)
     retryButton.configuration = config
+    applyRetryAppearance()
     retryButton.addAction(UIAction { [weak self] _ in self?.onRetry?() }, for: .touchUpInside)
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+    ]) { (footer: TiebaHotFooterView, _: UITraitCollection) in
+      footer.refreshTypography()
+    }
 
     for view in [stack, spinner, retryButton] as [UIView] {
       view.translatesAutoresizingMaskIntoConstraints = false
@@ -960,11 +965,36 @@ final class TiebaHotFooterView: UICollectionReusableView {
       spinner.centerYAnchor.constraint(equalTo: centerYAnchor),
       retryButton.centerXAnchor.constraint(equalTo: centerXAnchor),
       retryButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+      retryButton.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+      retryButton.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -16),
     ])
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// 重试药丸：attributedTitle 的字号不会自动跟随 Dynamic Type，须在配置/换档时重设；
+  /// 允许换行避免 AX 下长文案单行溢出。
+  private func applyRetryAppearance() {
+    var config = retryButton.configuration ?? .plain()
+    var attributedTitle = AttributedString("加载失败，点击重试")
+    attributedTitle.font = TiebaHotMetrics.font(13, .semibold, .footnote)
+    config.attributedTitle = attributedTitle
+    config.titleLineBreakMode = .byWordWrapping
+    config.titleAlignment = .center
+    retryButton.configuration = config
+    retryButton.titleLabel?.numberOfLines = 0
+    retryButton.titleLabel?.textAlignment = .center
+    retryButton.accessibilityLabel = "加载失败，点击重试"
+    retryButton.accessibilityHint = "重新加载热榜内容"
+  }
+
+  func refreshTypography() {
+    titleLabel.font = TiebaHotMetrics.font(12, .medium, .footnote)
+    hintLabel.font = TiebaHotMetrics.font(11, .regular, .caption1)
+    applyRetryAppearance()
+    setNeedsLayout()
+  }
 
   func configure(state: TiebaKindFooterState, onRetry: (() -> Void)? = nil) {
     self.state = state
@@ -972,6 +1002,7 @@ final class TiebaHotFooterView: UICollectionReusableView {
     let palette = TiebaHotMetrics.palette
     titleLabel.font = TiebaHotMetrics.font(12, .medium, .footnote)
     hintLabel.font = TiebaHotMetrics.font(11, .regular, .caption1)
+    applyRetryAppearance()
     titleLabel.textColor = palette.textTertiary
     hintLabel.textColor = palette.textTertiary
     spinner.color = TiebaChromeTheme.current.tint
