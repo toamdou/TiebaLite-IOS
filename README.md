@@ -60,7 +60,7 @@
 ## 📁 项目结构
 
 ```
-TiebaLite/                  App 目标：入口、Info.plist、资源、Icon Composer 图标
+TiebaLite/                  App 目标：入口、Info.plist、资源、AppIcon 图标资源
 Extensions/TiebaLiveActivity/ 灵动岛小组件扩展（独立 target）
 Sources/TiebaNative/        主模块（唯一 Swift module，按功能分区）
   App/                        引导、会话、路由与导航壳、深链、更新
@@ -70,11 +70,12 @@ Sources/TiebaNative/        主模块（唯一 Swift module，按功能分区）
   UI/                         Chrome（顶栏/底栏）、通用控件、原生行列表、图片与查看器
   Features/                   按页面分：Home / Explore / Forum / Thread / Search
                               / Profile / Messages / Settings / Auth / Web
-Vendor/                     源码内嵌的第三方库（Nuke、JXPhotoBrowser、SwiftProtobuf）
+Vendor/                     源码内嵌的第三方库（Nuke、JXPhotoBrowser、JXPagingView、SwiftProtobuf）
 Signing/                    签名构建目标（描述文件不入库，CI 现场生成占位件）
 ```
 
 构建入口与标签：`bazel build //:App`，主模块 `//Sources/TiebaNative:TiebaNative`。
+回归测试：`./Tests/run-tests.sh`（Bazel 目标 `//Tests:core_logic_tests`）。
 
 
 ## 🤖 GitHub Actions 自动打包（未签名 IPA）
