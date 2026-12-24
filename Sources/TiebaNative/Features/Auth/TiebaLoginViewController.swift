@@ -62,6 +62,8 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   private let noticeDivider = UIView()
   private let noticeRow = UIStackView()
   private let noticeLabel = UILabel()
+  /// 底部说明的可读宽度列（iPad 居中，最多 700pt）。
+  private let readableGuide = UILayoutGuide()
 
   private var phase: Phase = .loading {
     didSet {
@@ -97,7 +99,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = .systemBackground
+    view.backgroundColor = TiebaChromeTheme.current.pageBackground
     webView.navigationDelegate = self
     webView.uiDelegate = self
     // 旧实现显式 UA（非默认 WKWebView 串）。
@@ -113,6 +115,10 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     }
     view.addSubview(overlay)
     buildNotice()
+    view.addLayoutGuide(readableGuide)
+    let rowFill = noticeRow.widthAnchor.constraint(equalTo: readableGuide.widthAnchor)
+    let guideFill = readableGuide.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -32)
+    guideFill.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
       webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -122,9 +128,18 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       overlay.topAnchor.constraint(equalTo: view.topAnchor),
       overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      noticeRow.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
-      noticeRow.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+      // 底部说明在 iPad 上收进 700pt 可读列并居中，避免一行字拉满全屏。
+      readableGuide.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      readableGuide.topAnchor.constraint(equalTo: view.topAnchor),
+      readableGuide.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      readableGuide.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 16),
+      readableGuide.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16),
+      readableGuide.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      guideFill,
+      noticeRow.leadingAnchor.constraint(equalTo: readableGuide.leadingAnchor),
+      noticeRow.trailingAnchor.constraint(equalTo: readableGuide.trailingAnchor),
       noticeRow.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -20),
+      rowFill,
     ])
     applyPhase()
     startTimeout()
@@ -162,6 +177,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     icon.translatesAutoresizingMaskIntoConstraints = false
     noticeLabel.text = "登录凭据仅保存在本机安全存储（Keychain）与 Cookie 存储中，仅用于请求百度接口。"
     noticeLabel.font = TiebaSimpleText.uiFont(style: .caption1)
+    noticeLabel.adjustsFontForContentSizeCategory = true
     noticeLabel.textColor = .secondaryLabel
     noticeLabel.numberOfLines = 0
     noticeRow.axis = .horizontal
@@ -180,6 +196,15 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       icon.widthAnchor.constraint(equalToConstant: 14),
       icon.heightAnchor.constraint(equalToConstant: 14),
     ])
+  }
+
+  // MARK: - 主题
+
+  /// 应用主题变化（导航壳回调）：刷新底色、状态块深浅与主色重绘。
+  func screenThemeDidChange() {
+    view.backgroundColor = TiebaChromeTheme.current.pageBackground
+    overlay.isDark = TiebaChromeTheme.current.dark
+    applyPhase()
   }
 
   // MARK: - 状态遮罩
@@ -234,7 +259,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
         ]),
         TiebaStateButton(raw: ["id": "close", "title": "返回", "style": "bordered", "large": true, "fullWidth": true]),
       ]
-      overlay.backgroundColor = .systemBackground
+      overlay.backgroundColor = TiebaChromeTheme.current.pageBackground
     case .idle:
       break
     }
