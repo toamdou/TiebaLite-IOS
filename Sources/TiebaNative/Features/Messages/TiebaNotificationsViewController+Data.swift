@@ -8,6 +8,14 @@ extension TiebaNotificationsViewController {
 
   func applyLoginState() {
     let loggedIn = TiebaUserAPI.isLoggedIn
+    let accountUID = loggedIn ? TiebaMessageCaches.currentUID() : ""
+    if let loadedAccountUID {
+      if loadedAccountUID != accountUID {
+        resetMessagePages(for: accountUID)
+      }
+    } else {
+      loadedAccountUID = accountUID
+    }
     stateView.isHidden = loggedIn
     // 分段已进 titleView：未登录时隐藏它（栏中间留空），登录后自动回来。
     segmented.isHidden = !loggedIn
@@ -28,6 +36,8 @@ extension TiebaNotificationsViewController {
         ])
       )
       stateView.buttons = buttons
+      // 登出后右栏私信入口也要撤掉：登录/登出两侧都需要重落地导航壳。
+      (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       return
     }
     if current == nil {
@@ -37,6 +47,27 @@ extension TiebaNotificationsViewController {
     }
     // 登录态会影响右栏（私信入口）→ 让宿主重新落地一次原生屏幕壳。
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  /// 切号/登出：丢弃旧账号的三页实例（数据/游标/滚动位都在实例里），重建后从当前
+  /// 账号缓存与网络重新装载；在途未读计数一并作废，避免旧账号响应写入新账号基线。
+  func resetMessagePages(for accountUID: String) {
+    loadedAccountUID = accountUID
+    countsTask?.cancel()
+    countsTask = nil
+    countsGeneration &+= 1
+    countsInFlight = false
+    countsPending = false
+    structureTransitionInFlight = false
+    pendingShowIndex = nil
+    let fresh = TiebaNotificationsViewController.makeMessagePages()
+    pages = fresh
+    let index = min(max(activeIndex, 0), fresh.count - 1)
+    activeIndex = index
+    current = fresh[index]
+    pager.setViewControllers(
+      [fresh[index]] as [UIViewController], direction: .forward, animated: false)
+    selectSegment(index, animated: false)
   }
 
   /// 分页器给回来的是 UIViewController；区分「是不是同一页实例」而不引入强 cast。
@@ -60,9 +91,12 @@ extension TiebaNotificationsViewController {
     }
     countsInFlight = true
     countsPending = false
+    countsGeneration &+= 1
+    let generation = countsGeneration
+    let requestUID = TiebaMessageCaches.currentUID()
     countsTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
+        if let self, self.countsGeneration == generation {
           self.countsInFlight = false
           if self.countsPending {
             self.countsPending = false
@@ -71,7 +105,9 @@ extension TiebaNotificationsViewController {
         }
       }
       guard let counts = try? await TiebaMessageAPI.counts() else { return }
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, let self, self.countsGeneration == generation,
+        TiebaMessageCaches.currentUID() == requestUID
+      else { return }
       TiebaMessageAPI.markSeen(counts: counts)
     }
   }

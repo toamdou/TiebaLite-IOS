@@ -14,11 +14,14 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// F-G：三个页实例常驻（UIPageViewController 装卸的是视图，VC 与滚动位置都在）。
   /// 前两页 = 回复/提到（页码分页）；第三页 = 收到的赞（get_agrees 游标分页，
   /// TiebaMessageExtraAPI.agrees）。段数保持 3，深链 index 2 语义不变。
-  lazy var pages: [TiebaMessagePage] = [
-    TiebaMessageListViewController(category: .reply),
-    TiebaMessageListViewController(category: .at),
-    TiebaAgreesViewController(),
-  ]
+  static func makeMessagePages() -> [TiebaMessagePage] {
+    [
+      TiebaMessageListViewController(category: .reply),
+      TiebaMessageListViewController(category: .at),
+      TiebaAgreesViewController(),
+    ]
+  }
+  lazy var pages: [TiebaMessagePage] = Self.makeMessagePages()
   /// 横滑分页器：系统滚动手势跟手（原手写 UISwipeGestureRecognizer 是翻页式）。
   lazy var pager = UIPageViewController(
     transitionStyle: .scroll,
@@ -35,6 +38,10 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 计数补拉合并：在途期间再次触发只记一笔，在途收尾后补拉一次。
   var countsPending = false
   var countsTask: Task<Void, Never>?
+  /// 计数请求代际：切号/登出重置页面时递增，旧任务收尾不得覆盖新任务状态或写入新账号基线。
+  var countsGeneration = 0
+  /// 已装载页面数据归属的登录身份（未登录为空串）；UID 变化时重建三页，避免跨账号残留。
+  var loadedAccountUID: String?
 
   isolated deinit {
     countsTask?.cancel()
