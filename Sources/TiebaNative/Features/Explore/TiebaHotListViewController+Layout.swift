@@ -283,6 +283,25 @@ final class TiebaHotListCell: UICollectionViewCell {
 
   func configure(rank: Int, thread: TiebaFeedAPI.Hot.Thread) {
     let palette = TiebaHotMetrics.palette
+    let fonts = TiebaHotMetrics.fonts
+    // 字体在 configure 时按当前字号档/主题重取：cell 会被复用，只在 init 取一次
+    // 会在 Dynamic Type / 换主题后留下旧字号/旧色（行高缓存却按新档算，文字被裁）。
+    rankLabel.font = fonts.rank
+    titleLabel.font = fonts.title
+    authorLabel.font = fonts.author
+    dotLabel.font = fonts.author
+    forumLabel.font = fonts.forum
+    replyLabel.font = fonts.action
+    agreeLabel.font = fonts.action
+    hotLabel.font = fonts.hot
+    titleLabel.textColor = palette.text
+    authorLabel.textColor = palette.textSecondary
+    dotLabel.textColor = palette.textTertiary
+    forumLabel.textColor = palette.textSecondary
+    replyLabel.textColor = palette.textTertiary
+    agreeLabel.textColor = palette.textTertiary
+    replyIcon.tintColor = palette.textTertiary
+    agreeIcon.tintColor = palette.textTertiary
     titleLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
     cardView.backgroundColor = palette.card
     cardView.layer.cornerRadius = 0
@@ -454,6 +473,9 @@ final class TiebaHotHeaderView: UICollectionReusableView {
   private var topicEntries: [(topic: TiebaFeedAPI.Hot.Topic, chip: TiebaHotTopicChip)] = []
   private var tabTitles: [String] = []
   private var lastChipTint: UIColor?
+  private var lastContentSizeCategory: UIContentSizeCategory?
+  private var topicRowHeightConstraint: NSLayoutConstraint?
+  private var tabRowHeightConstraint: NSLayoutConstraint?
   private var onTopicHandler: ((TiebaFeedAPI.Hot.Topic) -> Void)?
   private var onTabHandler: ((String) -> Void)?
 
@@ -496,9 +518,16 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     topicsHeader.addArrangedSubview(topicsTitle)
 
     // 头部压缩（D2-4）：话题/分类胶囊视觉 32pt，但命中行高放到 44pt（HIG 最小命中）。
-    // 胶囊居中绘制，视觉不变，上下多出的透明带归命中区。
-    configureScroll(topicScroll, row: topicRow, spacing: 8, horizontalInset: 14, height: 44)
-    configureScroll(tabScroll, row: tabRow, spacing: 8, horizontalInset: 14, height: 44)
+    // 胶囊居中绘制，视觉不变，上下多出的透明带归命中区。Dynamic Type 大字号下
+    // 胶囊与命中行一起增高（字号撑不下 32pt 死高度）。
+    topicRowHeightConstraint = configureScroll(
+      topicScroll, row: topicRow, spacing: 8, horizontalInset: 16,
+      height: Self.topicRowHeight()
+    )
+    tabRowHeightConstraint = configureScroll(
+      tabScroll, row: tabRow, spacing: 8, horizontalInset: 16,
+      height: Self.tabRowHeight()
+    )
 
     spinnerRow.addSubview(spinner)
     topicsContainer.addSubview(topicsHeader)
@@ -529,7 +558,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       spinner.topAnchor.constraint(equalTo: spinnerRow.topAnchor, constant: 12),
       spinner.bottomAnchor.constraint(equalTo: spinnerRow.bottomAnchor, constant: -12),
 
-      // 热门话题：顶部 8、标题行与横滑带 6、横滑带 44（含 44pt 命中）、底部 2；滚动区 paddingH 14。
+      // 热门话题：顶部 8、标题行与横滑带 6、横滑带 ≥44（含 44pt 命中）、底部 2；滚动区 paddingH 16。
       topicsHeader.leadingAnchor.constraint(equalTo: topicsContainer.leadingAnchor, constant: 16),
       topicsHeader.trailingAnchor.constraint(lessThanOrEqualTo: topicsContainer.trailingAnchor, constant: -16),
       topicsHeader.topAnchor.constraint(equalTo: topicsContainer.topAnchor, constant: 8),
@@ -549,6 +578,14 @@ final class TiebaHotHeaderView: UICollectionReusableView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  static func topicRowHeight() -> CGFloat {
+    max(44, ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight) + 14)
+  }
+
+  static func tabRowHeight() -> CGFloat {
+    max(44, ceil(TiebaSimpleText.font(size: 14, weight: .semibold).lineHeight) + 18)
+  }
+
   func configure(
     topics: [TiebaFeedAPI.Hot.Topic],
     tabs: [TiebaFeedAPI.Hot.Tab],
@@ -558,15 +595,24 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     onTopic: @escaping (TiebaFeedAPI.Hot.Topic) -> Void,
     onTab: @escaping (String) -> Void
   ) {
+    spinner.color = TiebaChromeTheme.current.tint
+    let category = traitCollection.preferredContentSizeCategory
+    let categoryChanged = lastContentSizeCategory != category
+    if categoryChanged {
+      lastContentSizeCategory = category
+      topicRowHeightConstraint?.constant = Self.topicRowHeight()
+      tabRowHeightConstraint?.constant = Self.tabRowHeight()
+    }
     setLoading(isReloading)
     onTopicHandler = onTopic
     onTabHandler = onTab
 
-    // 话题 chip 按名称序列复用：数据未变时不重建视图树（只更新点击闭包里的 topic 引用）。
+    // 话题 chip 按名称序列复用：数据未变时不重建视图树（只更新点击闭包里的 topic 引用）；
+    // 字号档变化时强制重建，让芯片字体/高度按新档重取。
     let visibleTopics = Array(topics.prefix(8))
     topicsContainer.isHidden = visibleTopics.isEmpty
     let topicNames = visibleTopics.map(\.name)
-    if topicNames != topicEntries.map(\.topic.name) {
+    if categoryChanged || topicNames != topicEntries.map(\.topic.name) {
       clear(topicRow)
       topicEntries.removeAll()
       for (index, topic) in visibleTopics.enumerated() {
@@ -584,7 +630,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       }
     }
 
-    // 分类 chip 同理：仅当 code/标题序列或 tint 变化时才重建；切 tab 只改 isSelected。
+    // 分类 chip 同理：仅当 code/标题序列或 tint/字号档变化时才重建；切 tab 只改 isSelected。
     tabsContainer.isHidden = tabs.isEmpty
     let desired: [(code: String, title: String)] = tabs.isEmpty
       ? []
@@ -592,7 +638,9 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     let desiredCodes = desired.map(\.code)
     let desiredTitles = desired.map(\.title)
     let tintChanged = lastChipTint.map { !$0.isEqual(tint) } ?? false
-    if desiredCodes != tabChipCodes.map(\.code) || desiredTitles != tabTitles || tintChanged {
+    if categoryChanged || desiredCodes != tabChipCodes.map(\.code)
+      || desiredTitles != tabTitles || tintChanged
+    {
       clear(tabRow)
       tabChipCodes.removeAll()
       tabTitles = desiredTitles
@@ -634,14 +682,15 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     }
   }
 
-  /// 横向滚动区：内容行贴 contentLayoutGuide，左右内白 + 固定行高 + 间距。
+  /// 横向滚动区：内容行贴 contentLayoutGuide，左右内白 + 行高（随字号档）+ 间距。
+  @discardableResult
   func configureScroll(
     _ scroll: UIScrollView,
     row: UIStackView,
     spacing: CGFloat,
     horizontalInset: CGFloat,
     height: CGFloat
-  ) {
+  ) -> NSLayoutConstraint {
     scroll.translatesAutoresizingMaskIntoConstraints = false
     row.translatesAutoresizingMaskIntoConstraints = false
     scroll.showsHorizontalScrollIndicator = false
@@ -650,14 +699,16 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     row.spacing = spacing
     row.alignment = .center
     scroll.addSubview(row)
+    let heightConstraint = scroll.heightAnchor.constraint(equalToConstant: height)
     NSLayoutConstraint.activate([
-      scroll.heightAnchor.constraint(equalToConstant: height),
+      heightConstraint,
       row.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: horizontalInset),
       row.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -horizontalInset),
       row.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
       row.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
       row.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
     ])
+    return heightConstraint
   }
 
   func clear(_ stack: UIStackView) {
@@ -732,7 +783,7 @@ final class TiebaHotTopicChip: UIControl {
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
     NSLayoutConstraint.activate([
-      heightAnchor.constraint(equalToConstant: 32),
+      heightAnchor.constraint(equalToConstant: max(32, ceil(font.lineHeight) + 10)),
       widthAnchor.constraint(lessThanOrEqualToConstant: 186),
       stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
@@ -871,7 +922,7 @@ final class TiebaHotFooterView: UICollectionReusableView {
     titleLabel.textColor = palette.textTertiary
     hintLabel.font = TiebaHotMetrics.font(11, .regular, .caption1)
     hintLabel.adjustsFontForContentSizeCategory = true
-    hintLabel.textColor = palette.textTertiary.withAlphaComponent(0.8)
+    hintLabel.textColor = palette.textTertiary
     stack.axis = .vertical
     stack.alignment = .center
     stack.spacing = 2
@@ -918,6 +969,12 @@ final class TiebaHotFooterView: UICollectionReusableView {
   func configure(state: TiebaKindFooterState, onRetry: (() -> Void)? = nil) {
     self.state = state
     self.onRetry = onRetry
+    let palette = TiebaHotMetrics.palette
+    titleLabel.font = TiebaHotMetrics.font(12, .medium, .footnote)
+    hintLabel.font = TiebaHotMetrics.font(11, .regular, .caption1)
+    titleLabel.textColor = palette.textTertiary
+    hintLabel.textColor = palette.textTertiary
+    spinner.color = TiebaChromeTheme.current.tint
     let showsText = state == .none || state == .empty
     stack.isHidden = !showsText
     retryButton.isHidden = state != .retry
