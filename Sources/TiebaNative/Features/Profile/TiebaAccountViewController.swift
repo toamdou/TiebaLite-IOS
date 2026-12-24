@@ -6,6 +6,7 @@ final class TiebaAccountViewController: UIViewController {
   private let form = TiebaSettingsForm.makeForm()
   private var accounts: [TiebaAccount] = []
   private var currentUid = ""
+  private var isSwitching = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -113,8 +114,10 @@ final class TiebaAccountViewController: UIViewController {
   }
 
   private func switchAccount(_ account: TiebaAccount) {
-    guard account.uid != currentUid else { return }
-    Task { @MainActor in
+    guard account.uid != currentUid, !isSwitching else { return }
+    isSwitching = true
+    Task { @MainActor [weak self] in
+      defer { self?.isSwitching = false }
       do {
         try await TiebaSession.switchAccount(uid: account.uid)
         TiebaSceneHaptics.fire("action-success")
@@ -122,7 +125,7 @@ final class TiebaAccountViewController: UIViewController {
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
-      reload()
+      self?.reload()
     }
   }
 

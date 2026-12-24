@@ -170,6 +170,10 @@ extension TiebaUserProfileViewController {
     reloadTask = nil
     listLoadTask?.cancel()
     listLoadTask = nil
+    followTask?.cancel()
+    followTask = nil
+    blockTask?.cancel()
+    blockTask = nil
     for task in likeTasks.values { task.cancel() }
     likeTasks.removeAll()
     avatarRepublishWork?.cancel()
@@ -347,18 +351,24 @@ extension TiebaUserProfileViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
+    guard followTask == nil else { return }
     let portrait = detail.portrait
     let next = !isFollowing
     isFollowing = next
     syncHeader()
-    Task { @MainActor in
+    followTask = Task { @MainActor [weak self] in
+      defer { self?.followTask = nil }
       do {
         try await TiebaProfileAPI.follow(portrait: portrait, follow: next)
+        guard !Task.isCancelled else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "已关注" : "已取消关注", style: .success)
       } catch {
-        isFollowing = !next
-        syncHeader()
+        guard let self, !Task.isCancelled else { return }
+        if self.isFollowing == next {
+          self.isFollowing = !next
+          self.syncHeader()
+        }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(
           message: TiebaErrorCopy.message(for: error),
@@ -370,28 +380,34 @@ extension TiebaUserProfileViewController {
 
   func toggleBlock() {
     guard let detail else { return }
+    guard blockTask == nil else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
     let next = !isBlocked
-    Task { @MainActor in
+    let displayName = detail.displayName
+    let targetUid = uid
+    blockTask = Task { @MainActor [weak self] in
+      defer { self?.blockTask = nil }
       do {
-        try await TiebaProfileAPI.setBlack(uid: uid, black: next)
+        try await TiebaProfileAPI.setBlack(uid: targetUid, black: next)
         if next {
           try? TiebaBlockStore.add(user: TiebaBlockedUser(
             id: String(Int(Date().timeIntervalSince1970 * 1000)),
-            uid: uid,
-            username: detail.displayName
+            uid: targetUid,
+            username: displayName
           ))
         } else {
-          try? TiebaBlockStore.removeUser(uid: uid)
+          try? TiebaBlockStore.removeUser(uid: targetUid)
         }
-        isBlocked = next
-        syncHeader()
+        guard let self, !Task.isCancelled else { return }
+        self.isBlocked = next
+        self.syncHeader()
         TiebaSceneHaptics.fire(next ? "action-success" : "toggle")
         TiebaStatusPill.shared.show(message: next ? "已拉黑该用户" : "已取消拉黑", style: .success)
       } catch {
+        guard !Task.isCancelled else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: next ? "拉黑失败" : "取消拉黑失败", style: .error)
       }

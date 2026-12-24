@@ -40,6 +40,10 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
   private var removingUid: String?
   private var dislikeForums: [TiebaSocialAPI.DislikeForum] = []
   private var dislikeState: LoadState = .loading
+  /// 云端列表与解除请求：离屏/出栈时取消，避免旧回包写回已离屏页面。
+  private var blacklistTask: Task<Void, Never>?
+  private var dislikeTask: Task<Void, Never>?
+  private var removeTask: Task<Void, Never>?
 
   /// 本页跟导航壳主题（不是偏好直读），并取壳主题色。
   override var formIsDark: Bool { TiebaChromeTheme.current.dark }
@@ -69,6 +73,25 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
     )
     loadBlacklist()
     loadDislikeForums()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
+    else { return }
+    blacklistTask?.cancel()
+    blacklistTask = nil
+    dislikeTask?.cancel()
+    dislikeTask = nil
+    removeTask?.cancel()
+    removeTask = nil
+    removingUid = nil
+  }
+
+  isolated deinit {
+    blacklistTask?.cancel()
+    dislikeTask?.cancel()
+    removeTask?.cancel()
   }
 
   // MARK: - 行模型
@@ -379,7 +402,7 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
   }
 
   private func promptRemoveBlacklist(uid: String) {
-    guard let user = blacklist.first(where: { $0.uid == uid }) else { return }
+    guard removingUid == nil, let user = blacklist.first(where: { $0.uid == uid }) else { return }
     let alert = UIAlertController(
       title: "解除云端黑名单",
       message: "确定要解除对「\(user.displayName)」的黑名单吗？",
@@ -402,50 +425,68 @@ final class TiebaBlockSettingsViewController: TiebaFormPageController {
   }
 
   private func removeBlacklist(_ uid: String) {
+    guard removingUid == nil else { return }
     TiebaSceneHaptics.fire("destructive")
     removingUid = uid
     reload()
-    Task { @MainActor in
+    removeTask?.cancel()
+    removeTask = Task { @MainActor [weak self] in
       do {
         try await TiebaSocialAPI.removeBlacklist(uid: uid)
-        blacklist.removeAll { $0.uid == uid }
+        guard let self, !Task.isCancelled else { return }
+        self.blacklist.removeAll { $0.uid == uid }
         TiebaSceneHaptics.fire("action-success")
       } catch {
+        guard let self, !Task.isCancelled else { return }
         TiebaSceneHaptics.fire("action-fail")
-        presentAlert("解除失败", message(for: error))
+        self.presentAlert("解除失败", message(for: error))
       }
-      removingUid = nil
-      reload()
+      guard let self else { return }
+      self.removingUid = nil
+      self.removeTask = nil
+      self.reload()
     }
   }
 
   // MARK: - 数据
 
   private func loadBlacklist() {
+    blacklistTask?.cancel()
     blacklistState = .loading
     reload()
-    Task { @MainActor in
+    blacklistTask = Task { @MainActor [weak self] in
       do {
-        blacklist = try await TiebaSocialAPI.blacklist()
-        blacklistState = .loaded
+        let list = try await TiebaSocialAPI.blacklist()
+        guard let self, !Task.isCancelled else { return }
+        self.blacklist = list
+        self.blacklistState = .loaded
       } catch {
-        blacklistState = .failed
+        guard let self, !Task.isCancelled else { return }
+        self.blacklistState = .failed
       }
-      reload()
+      guard let self else { return }
+      self.blacklistTask = nil
+      self.reload()
     }
   }
 
   private func loadDislikeForums() {
+    dislikeTask?.cancel()
     dislikeState = .loading
     reload()
-    Task { @MainActor in
+    dislikeTask = Task { @MainActor [weak self] in
       do {
-        dislikeForums = try await TiebaSocialAPI.dislikeForums(pn: 1, rn: 50)
-        dislikeState = .loaded
+        let list = try await TiebaSocialAPI.dislikeForums(pn: 1, rn: 50)
+        guard let self, !Task.isCancelled else { return }
+        self.dislikeForums = list
+        self.dislikeState = .loaded
       } catch {
-        dislikeState = .failed
+        guard let self, !Task.isCancelled else { return }
+        self.dislikeState = .failed
       }
-      reload()
+      guard let self else { return }
+      self.dislikeTask = nil
+      self.reload()
     }
   }
 

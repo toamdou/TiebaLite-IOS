@@ -39,6 +39,10 @@ final class TiebaEditProfileViewController: UIViewController {
   private var loadTask: Task<Void, Never>?
   private var saveTask: Task<Void, Never>?
   private var uploadTask: Task<Void, Never>?
+  /// 任务代际：取消旧任务后立刻发起新任务（切号）时，旧任务的 defer 不得清掉新任务状态。
+  private var profileLoadSeq = 0
+  private var saveSeq = 0
+  private var uploadSeq = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -100,6 +104,9 @@ final class TiebaEditProfileViewController: UIViewController {
     super.viewDidDisappear(animated)
     guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed
     else { return }
+    profileLoadSeq += 1
+    saveSeq += 1
+    uploadSeq += 1
     loadTask?.cancel()
     loadTask = nil
     saveTask?.cancel()
@@ -128,6 +135,9 @@ final class TiebaEditProfileViewController: UIViewController {
     stateView.isHidden = true
     form.isHidden = false
     if account.uid != uid {
+      profileLoadSeq += 1
+      saveSeq += 1
+      uploadSeq += 1
       loadTask?.cancel()
       loadTask = nil
       saveTask?.cancel()
@@ -154,6 +164,9 @@ final class TiebaEditProfileViewController: UIViewController {
 
   /// 未登录不显示可编辑的空表单：给与其他页一致的登录引导。
   private func showLoggedOutState() {
+    profileLoadSeq += 1
+    saveSeq += 1
+    uploadSeq += 1
     loadTask?.cancel()
     loadTask = nil
     saveTask?.cancel()
@@ -191,18 +204,22 @@ final class TiebaEditProfileViewController: UIViewController {
     loading = true
     reload()
     let target = uid
+    profileLoadSeq += 1
+    let seq = profileLoadSeq
     loadTask?.cancel()
     loadTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        self.loading = false
-        self.fetched = true
-        self.loadTask = nil
-        if self.viewIfLoaded?.window != nil { self.reload() }
+        if self.profileLoadSeq == seq {
+          self.loading = false
+          self.fetched = true
+          self.loadTask = nil
+          if self.viewIfLoaded?.window != nil { self.reload() }
+        }
       }
       do {
         let detail = try await TiebaProfileAPI.profile(uid: target)
-        guard !Task.isCancelled, target == self.uid else { return }
+        guard !Task.isCancelled, target == self.uid, self.profileLoadSeq == seq else { return }
         self.nickName = detail.nameShow.isEmpty ? detail.name : detail.nameShow
         self.intro = detail.intro
         self.sex = detail.sex
@@ -210,7 +227,7 @@ final class TiebaEditProfileViewController: UIViewController {
         self.failedUid = ""
         self.failedProfileReason = ""
       } catch {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self.profileLoadSeq == seq else { return }
         self.failedUid = target
         self.failedProfileReason = TiebaErrorCopy.message(for: error)
       }
@@ -365,20 +382,24 @@ final class TiebaEditProfileViewController: UIViewController {
     let bio = intro.trimmingCharacters(in: .whitespacesAndNewlines)
     let sexValue = sex
     let targetUid = uid
+    saveSeq += 1
+    let seq = saveSeq
     saveTask?.cancel()
     saveTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        self.saving = false
-        self.saveTask = nil
-        if self.viewIfLoaded?.window != nil { self.reload() }
+        if self.saveSeq == seq {
+          self.saving = false
+          self.saveTask = nil
+          if self.viewIfLoaded?.window != nil { self.reload() }
+        }
       }
       do {
         try await TiebaSocialAPI.modifyProfile(intro: bio, sex: sexValue, nickName: nick)
         // 档案缓存立即回填：否则改造过的昵称/简介要到过期或重登才生效
         //（首页、图片水印都读这份缓存）。
         await TiebaSession.refreshProfile(uid: targetUid)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self.saveSeq == seq else { return }
         TiebaSceneHaptics.fire("action-success")
         guard self.viewIfLoaded?.window != nil else { return }
         let alert = UIAlertController(title: "已保存", message: "个人资料已更新", preferredStyle: .alert)
@@ -387,7 +408,7 @@ final class TiebaEditProfileViewController: UIViewController {
         })
         (TiebaTopViewController.find() ?? self).present(alert, animated: true)
       } catch {
-        guard !Task.isCancelled, self.viewIfLoaded?.window != nil else { return }
+        guard !Task.isCancelled, self.saveSeq == seq, self.viewIfLoaded?.window != nil else { return }
         self.presentAlert("保存失败", TiebaErrorCopy.message(for: error))
       }
     }
@@ -409,21 +430,26 @@ final class TiebaEditProfileViewController: UIViewController {
   }
 
   private func uploadPortrait(_ uri: String) {
+    guard !uploading else { return }
     uploading = true
     reload()
     let targetUid = uid
+    uploadSeq += 1
+    let seq = uploadSeq
     uploadTask?.cancel()
     uploadTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        self.uploading = false
-        self.uploadTask = nil
-        if self.viewIfLoaded?.window != nil { self.reload() }
+        if self.uploadSeq == seq {
+          self.uploading = false
+          self.uploadTask = nil
+          if self.viewIfLoaded?.window != nil { self.reload() }
+        }
       }
       do {
         let tbs = try await TiebaSession.requireTbs()
         try await TiebaSocialAPI.uploadPortrait(fileUri: uri, tbs: tbs)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self.uploadSeq == seq, self.uid == targetUid else { return }
         self.portrait = uri
         self.failedPortrait = nil
         // 不把 Caches 临时路径写进会话档案：refreshProfile 是 fire-and-forget 且吞错，
@@ -436,7 +462,7 @@ final class TiebaEditProfileViewController: UIViewController {
         // 服务端最终头像 ID 异步收敛（本地 uri 只作即时预览）。
         Task { await TiebaSession.refreshProfile(uid: targetUid) }
       } catch {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self.uploadSeq == seq, self.uid == targetUid else { return }
         TiebaSceneHaptics.fire("action-fail")
         // 就地可操作：选中的图留在预览位（只写本页 portrait，不写会话/档案），失败原因挂到
         // 「头像」分组的 footer，行内按钮变「重试上传」并追加一行「换一张图」。

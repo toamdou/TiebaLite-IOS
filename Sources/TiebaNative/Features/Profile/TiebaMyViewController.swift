@@ -23,6 +23,9 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   private var isLoadingProfile = false
   private var profileTask: Task<Void, Never>?
   private var profileTaskUid = ""
+  /// 资料请求代际：取消旧任务并立即重发（登出再登录/切号回到同一 uid）时，
+  /// 旧任务迟到的 defer 不得清掉新任务的 loading 状态与刷新控件。
+  private var profileTaskGeneration = 0
   private var loggedIn = false
   /// 会话变化订阅（登录/切号/登出/资料回填）：登录页是上推表单，关闭后宿主页
   /// 不会收到 viewWillAppear，必须靠广播刷新登录卡片/资料/统计/行。
@@ -220,6 +223,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     applyAccount()
     let uid = (account?.uid).flatMap { $0.isEmpty ? nil : $0 } ?? TiebaUserAPI.uid
     guard loggedIn, !uid.isEmpty else {
+      profileTaskGeneration += 1
       profileTask?.cancel()
       profileTask = nil
       profileTaskUid = ""
@@ -239,9 +243,11 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     profileTask?.cancel()
     isLoadingProfile = true
     profileTaskUid = uid
+    profileTaskGeneration += 1
+    let generation = profileTaskGeneration
     profileTask = Task { @MainActor [weak self] in
       defer {
-        if let self, self.profileTaskUid == uid {
+        if let self, self.profileTaskGeneration == generation {
           self.isLoadingProfile = false
           self.profileTask = nil
           self.profileTaskUid = ""
@@ -250,12 +256,16 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       }
       do {
         let result = try await TiebaUserAPI.profile(uid: uid)
-        guard let self, !Task.isCancelled, TiebaUserAPI.uid == uid else { return }
+        guard let self, !Task.isCancelled, self.profileTaskGeneration == generation,
+          TiebaUserAPI.uid == uid
+        else { return }
         self.profile = result
         self.profileUid = uid
         self.applyAccount()
       } catch {
-        guard let self, !Task.isCancelled, TiebaUserAPI.uid == uid else { return }
+        guard let self, !Task.isCancelled, self.profileTaskGeneration == generation,
+          TiebaUserAPI.uid == uid
+        else { return }
         let message = TiebaErrorCopy.message(for: error)
         TiebaStatusPill.shared.show(
           message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,

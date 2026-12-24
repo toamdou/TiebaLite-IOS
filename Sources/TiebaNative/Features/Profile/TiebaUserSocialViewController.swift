@@ -289,10 +289,10 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     guard hasMore, !isLoading, !isLoadingMore else { return }
     isLoadingMore = true
     list.footerState = .loading
-    Task { @MainActor in
-      reload(reset: false)
-      isLoadingMore = false
-    }
+    // reload(reset:) 同步启动 loadTask（isLoading 随之为 true 挡住重复翻页）；
+    // 不额外包一层 Task，避免离屏取消 loadTask 后外层任务又把请求发出去。
+    reload(reset: false)
+    isLoadingMore = false
   }
 
   @objc private func handleSegmentChange() {

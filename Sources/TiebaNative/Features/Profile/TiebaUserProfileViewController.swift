@@ -62,6 +62,9 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var reloadTask: Task<Void, Never>?
   /// 切 tab / 翻页的列表任务：同上取消。
   var listLoadTask: Task<Void, Never>?
+  /// 关注 / 拉黑请求：同一时间只允许一个在途，离屏时取消。
+  var followTask: Task<Void, Never>?
+  var blockTask: Task<Void, Never>?
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
   var rowItems: [ProfileRowItem] = []
@@ -169,6 +172,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   isolated deinit {
     reloadTask?.cancel()
     listLoadTask?.cancel()
+    followTask?.cancel()
+    blockTask?.cancel()
     for task in likeTasks.values { task.cancel() }
   }
 
