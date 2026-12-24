@@ -20,6 +20,7 @@
 //   - 表单染色的「默认主题不染色」规则：从原生 KV 现读 lightTheme/darkTheme，
 //     主题名为 default 时不下发 tint（行图标五彩、按钮走系统蓝）——与
 //     旧实现的表单染色取色逐字同义；主色取导航壳的 themeTint（= colors.primary）。
+import QuartzCore
 import UIKit
 
 final class TiebaAboutViewController: UIViewController {
@@ -40,14 +41,28 @@ final class TiebaAboutViewController: UIViewController {
   private static let appearanceKeys = ["lightTheme", "darkTheme", "customPrimaryColor"]
   /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），页面不再手写 removeObserver。
   private var prefToken: TiebaPreferenceObservation?
+  /// 隐藏功能解锁/开关变更时刷新区块行（含模态返回时行状态同步）。
+  private var hiddenFeaturePrefToken: TiebaPreferenceObservation?
   private var styleRegistration: UITraitChangeRegistration?
 
+  // 隐藏功能解锁：连点「Version x」5 次（相邻两次间隔不超过 2 秒），解锁前无可见提示。
+  private static let unlockTapCount = 5
+  private static let unlockTapMaxInterval: CFTimeInterval = 2.0
+  private var unlockTapCount = 0
+  private var lastUnlockTapTime: CFTimeInterval = 0
 
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .systemGroupedBackground
     form.translatesAutoresizingMaskIntoConstraints = false
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
+    let versionTap = UITapGestureRecognizer(target: self, action: #selector(handleVersionTap(_:)))
+    versionTap.numberOfTapsRequired = 1
+    // 不吞掉正常行点击/滚动；仅在落点位于版本号文字上时由 delegate 放行。
+    versionTap.cancelsTouchesInView = false
+    versionTap.delaysTouchesEnded = false
+    versionTap.delegate = self
+    form.addGestureRecognizer(versionTap)
     view.addSubview(form)
     NSLayoutConstraint.activate([
       form.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -60,6 +75,12 @@ final class TiebaAboutViewController: UIViewController {
     prefToken = TiebaPreferenceChange.observe(keys: Self.appearanceKeys) { [weak self] in
       self?.refreshAppearance()
     }
+    hiddenFeaturePrefToken = TiebaPreferenceChange.observe(
+      keys: [TiebaHiddenFeature.unlockedPreferenceKey, TiebaHiddenFeature.legacyUserPostPreferenceKey]
+    ) { [weak self] in
+      guard let self, self.viewIfLoaded?.window != nil else { return }
+      self.reloadSections()
+    }
     // 跟随系统时深浅由本页显式下发（form.isDark 会锁死表单自身 trait），
     // 系统切档后不重算会停在上一档（导航壳只重刷自己）。
     styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
@@ -67,6 +88,21 @@ final class TiebaAboutViewController: UIViewController {
       controller.refreshAppearance()
     }
   }
+
+  #if DEBUG
+  private var didAutoOpenHidden = false
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    // 无头验证：解锁后自动进入隐藏功能页（DEBUG 专用，不影响正常交互）。
+    if ProcessInfo.processInfo.environment["TIEBA_UI_TEST_OPEN_HIDDEN"] == "1",
+      !didAutoOpenHidden
+    {
+      didAutoOpenHidden = true
+      openHiddenFeature()
+    }
+  }
+  #endif
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
@@ -82,6 +118,7 @@ final class TiebaAboutViewController: UIViewController {
       service.removeObserver(observerToken)
       self.observerToken = nil
     }
+    resetUnlockTaps()
   }
 
   // MARK: - 数据
@@ -161,21 +198,30 @@ final class TiebaAboutViewController: UIViewController {
       ("repoTbclient", "tbclient.protobuf · n0099", "curlybraces"),
     ]
 
+    var heroRows = [
+      TiebaFormRow(
+        id: "hero",
+        kind: .hero,
+        title: "贴吧Lite",
+        subtitle: "Version \(TiebaReleaseAPI.currentVersion())",
+        textStyle: "title",
+        // 随包分发的松散图（原读 expo.icon 里的源图，而 .icon 文档只被 actool 编进
+        // Assets.car、源文件不进包 ⇒ 那条路径一直取不到图，hero 行是空的）。
+        imageName: "AboutIcon.png"
+      )
+    ]
+    if TiebaHiddenFeature.isUnlocked {
+      let legacyOn = TiebaHiddenFeature.legacyUserPostEnabled
+      heroRows.append(TiebaFormRow(
+        id: "hiddenFeature",
+        kind: .link,
+        title: "隐藏功能",
+        subtitle: legacyOn ? "旧版历史动态接口：已开启" : "旧版历史动态接口：已关闭",
+        icon: "clock.arrow.circlepath"
+      ))
+    }
     return [
-      TiebaFormSection(
-        rows: [
-          TiebaFormRow(
-            id: "hero",
-            kind: .hero,
-            title: "贴吧Lite",
-            subtitle: "Version \(TiebaReleaseAPI.currentVersion())",
-            textStyle: "title",
-            // 随包分发的松散图（原读 expo.icon 里的源图，而 .icon 文档只被 actool 编进
-            // Assets.car、源文件不进包 ⇒ 那条路径一直取不到图，hero 行是空的）。
-            imageName: "AboutIcon.png"
-          )
-        ]
-      ),
+      TiebaFormSection(rows: heroRows),
       TiebaFormSection(
         title: "更新",
         footer: Self.updateFooter,
@@ -200,6 +246,8 @@ final class TiebaAboutViewController: UIViewController {
 
   private func handleRowPress(_ id: String) {
     switch id {
+    case "hiddenFeature":
+      openHiddenFeature()
     case "checkUpdate":
       handleCheck()
     case "openRelease":
@@ -236,10 +284,79 @@ final class TiebaAboutViewController: UIViewController {
     TiebaLinkOpener.open(url)
   }
 
+  private func openHiddenFeature() {
+    TiebaSceneHaptics.fire("press")
+    let detail = TiebaHiddenFeatureViewController()
+    if let nav = navigationController {
+      nav.pushViewController(detail, animated: true)
+    } else {
+      present(UINavigationController(rootViewController: detail), animated: true)
+    }
+  }
+
+  // MARK: - 隐藏功能解锁（连点版本号 5 次）
+
+  @objc private func handleVersionTap(_ gesture: UITapGestureRecognizer) {
+    guard !TiebaHiddenFeature.isUnlocked else { return }
+    let now = CACurrentMediaTime()
+    if now - lastUnlockTapTime > Self.unlockTapMaxInterval {
+      unlockTapCount = 0
+    }
+    lastUnlockTapTime = now
+    unlockTapCount += 1
+    guard unlockTapCount >= Self.unlockTapCount else { return }
+    resetUnlockTaps()
+    TiebaHiddenFeature.unlock()
+    TiebaSceneHaptics.fire("action-success")
+    reloadSections()
+    TiebaToast.show("隐藏功能已解锁", success: true)
+  }
+
+  private func resetUnlockTaps() {
+    unlockTapCount = 0
+    lastUnlockTapTime = 0
+  }
+
+  /// 命中区：当前可见的 hero 版本号文字（「Version x」）外扩一点，方便连续点按。
+  private func isVersionLabelHit(_ point: CGPoint) -> Bool {
+    guard let label = versionLabel(in: form) else { return false }
+    let rect = label.convert(label.bounds, to: form).insetBy(dx: -8, dy: -6)
+    return rect.contains(point)
+  }
+
+  private func versionLabel(in view: UIView) -> UILabel? {
+    if let label = view as? UILabel, !label.isHidden, label.window != nil,
+      let text = label.text, text.hasPrefix("Version ")
+    {
+      return label
+    }
+    for subview in view.subviews {
+      if let found = versionLabel(in: subview) { return found }
+    }
+    return nil
+  }
+
   private func presentResultDialog() {
     // 连点两次时第一次的请求仍在飞：第二次的 check() 早退，这里立刻弹
     // 「正在检查更新…」，结果落地时弹窗内部自行刷新（订阅服务状态）。
     guard presentedViewController == nil else { return }
     present(TiebaUpdateDialogViewController(), animated: true)
+  }
+}
+
+extension TiebaAboutViewController: UIGestureRecognizerDelegate {
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
+  ) -> Bool {
+    guard !TiebaHiddenFeature.isUnlocked else { return false }
+    return isVersionLabelHit(touch.location(in: form))
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    // 允许与表格滚动/单元格触摸并存：本手势仅在版本号文字上生效且不取消触摸。
+    true
   }
 }

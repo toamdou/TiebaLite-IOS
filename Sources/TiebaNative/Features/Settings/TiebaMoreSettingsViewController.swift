@@ -19,7 +19,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   /// 旧实现「清除全部数据」点名保留的旧搬运标记；本仓的一次性标记统一由
   /// TiebaKvStore.internalMarkerKeys 提供（clear 内部已强制保留）。
   private static let migrationKey = "@tiebalite:unified_migration_v1"
-  private static let legacyKvDatabase = "ExpoSQLiteStorage"
+  nonisolated private static let legacyKvDatabase = "ExpoSQLiteStorage"
 
 
   /// 本页展示的三个偏好键（行 id 与键逐字同名；在屏时被别处改写要即时回推）。
@@ -30,6 +30,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
   /// 页面不再在 deinit 里手写 removeObserver。
   private var prefToken: TiebaPreferenceObservation?
+  /// 清除/重置类操作进行中：行禁用，防止连点重入。
+  private var isBusy = false
 
 
   override func viewDidLoad() {
@@ -105,6 +107,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             title: "清除图片缓存",
             icon: "trash.fill",
             destructive: true,
+            disabled: isBusy,
             confirmTitle: "清除图片缓存",
             confirmMessage: "图片与吧头像缓存将被清除（可在下次浏览时重新加载）；登录状态和应用设置不会被清除。",
             confirmLabel: "确定清除"
@@ -115,6 +118,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             title: "重置所有设置",
             icon: "arrow.counterclockwise",
             destructive: true,
+            disabled: isBusy,
             confirmTitle: "重置所有设置",
             confirmMessage: "这将恢复默认主题、偏好等，请重启应用以生效。",
             confirmLabel: "确定重置"
@@ -125,6 +129,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             title: "清除全部数据",
             icon: "trash.slash",
             destructive: true,
+            disabled: isBusy,
             confirmTitle: "清除全部数据",
             confirmMessage: "将清除登录状态、设置、历史、屏蔽数据与本地凭据，且不可恢复。",
             confirmLabel: "确定清除"
@@ -140,7 +145,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
             kind: .button,
             title: "系统应用设置",
             icon: "gear",
-            override: TiebaFormColor.resolve("#007AFF")
+            override: TiebaChromeTheme.current.tint
           )
         ]
       ),
@@ -194,6 +199,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   }
 
   private func handleConfirm(_ id: String) {
+    guard !isBusy else { return }
     switch id {
     case "clearCache":
       clearImageCache()
@@ -204,6 +210,11 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     default:
       break
     }
+  }
+
+  private func setBusy(_ busy: Bool) {
+    isBusy = busy
+    reload()
   }
 
   // MARK: - 缓存
@@ -220,88 +231,137 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
 
   private func clearImageCache() {
     TiebaSceneHaptics.fire("destructive")
-    // Nuke 内存+磁盘（唯一图片缓存栈）；历史头像引用按缓存一并擦除（记录本身保留）。
-    TiebaNuke.clearCaches()
-    TiebaNuke.removeLegacyImageCacheDirectory()
-    do {
-      // 吧头像 URL 缓存（全站统一）：唯一手动清理入口。
-      try TiebaKvStore.shared.set(key: "forum_avatars_v1", value: "{}")
-      try clearHistoryPortraits()
-    } catch {
-      TiebaSceneHaptics.fire("action-fail")
-      TiebaStatusPill.shared.show(message: "缓存清理失败，请重试", style: .error)
-      return
+    setBusy(true)
+    Task { @MainActor [weak self] in
+      // Nuke 内存+磁盘（唯一图片缓存栈）；吧头像缓存立即清内存/负缓存，SQLite 表与
+      // 旧 KV 键由 TiebaForumAvatarCache.clearAll() 在后台清理；历史头像引用随后
+      // 在写事务里擦除（记录本身保留），全部不阻塞主线程。
+      TiebaNuke.clearCaches()
+      TiebaForumAvatarCache.clearAll()
+      let legacyRemoval = Task.detached(priority: .utility) {
+        TiebaNuke.removeLegacyImageCacheDirectory()
+      }
+      do {
+        _ = try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+          if let detail = TiebaSQLiteCore.executeScript(
+            db,
+            """
+              UPDATE visit_history SET author_portrait = '' WHERE type = 'thread';
+              UPDATE visit_history SET avatar = '' WHERE type = 'forum';
+              """
+          ) {
+            throw TiebaSQLiteError.statementFailed(detail)
+          }
+        }
+        await legacyRemoval.value
+        guard let self else { return }
+        TiebaSceneHaptics.fire("action-success")
+        TiebaStatusPill.shared.show(message: "图片缓存已清除", style: .success)
+        self.setBusy(false)
+      } catch {
+        await legacyRemoval.value
+        guard let self else { return }
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(
+          message: "缓存清理失败：\(TiebaErrorCopy.message(for: error))",
+          style: .error
+        )
+        self.setBusy(false)
+      }
     }
-    TiebaSceneHaptics.fire("action-success")
-  }
-
-  private func clearHistoryPortraits() throws {
-    let sql = """
-      UPDATE visit_history SET author_portrait = '' WHERE type = 'thread';
-      UPDATE visit_history SET avatar = '' WHERE type = 'forum';
-      """
-    try TiebaSQLite.shared.exec(database: TiebaSQLite.mainDatabase, sql: sql)
   }
 
   // MARK: - 重置 / 清除
 
   private func resetAllSettings() {
     TiebaSceneHaptics.fire("destructive")
-    do {
-      try TiebaPreferences.resetAll()
-      try clearBlockedItems()
-      try removeLegacyStorage()
-      TiebaSceneHaptics.fire("action-success")
-    } catch {
-      TiebaSceneHaptics.fire("action-fail")
-      TiebaStatusPill.shared.show(message: "重置失败，请重试", style: .error)
+    setBusy(true)
+    Task { @MainActor [weak self] in
+      do {
+        try await Task.detached(priority: .userInitiated) {
+          try TiebaPreferences.resetAll()
+          let prefixes = ["@tiebalite:blocked_word:", "@tiebalite:blocked_user:"]
+          let legacyKeys = ["@tiebalite:blocked_words", "@tiebalite:blocked_users"]
+          let keys = TiebaKvStore.shared.allKeys().filter { key in
+            legacyKeys.contains(key) || prefixes.contains { key.hasPrefix($0) }
+          }
+          if !keys.isEmpty {
+            try TiebaKvStore.shared.batchWrite(keys.map { (key: $0, value: nil) })
+          }
+          if TiebaSQLite.shared.databaseExists(named: Self.legacyKvDatabase) {
+            try TiebaSQLite.shared.deleteDatabase(named: Self.legacyKvDatabase)
+          }
+        }.value
+        guard let self else { return }
+        TiebaSceneHaptics.fire("action-success")
+        TiebaStatusPill.shared.show(message: "设置已重置", style: .success)
+      } catch {
+        guard let self else { return }
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(
+          message: "重置失败：\(TiebaErrorCopy.message(for: error))",
+          style: .error
+        )
+      }
+      self?.setBusy(false)
     }
-    reload()
   }
 
   private func clearAllData() {
     TiebaSceneHaptics.fire("destructive")
-    do {
-      try TiebaPreferences.resetAll()
-      // 全清 KV（账号列表/元数据/历史引用/屏蔽项/缓存），保留一次性迁移标记：
-      // 删了标记会让旧 MMKV 在下次启动被重新灌回来、或重跑孤儿登录态清理。
-      try TiebaKvStore.shared.clear(prefix: nil, preserveKeys: [Self.migrationKey])
-      TiebaPreferenceSnapshot.invalidateCache()
-      try TiebaSQLite.shared.exec(
-        database: TiebaSQLite.mainDatabase,
-        sql: "DELETE FROM search_history; DELETE FROM visit_history;"
-      )
-      // 凭据删除不读 KV（走查 D13-1）：上面的 KV 全清已把 account_list 删掉，
-      // 旧实现靠它枚举每账号凭据，恒枚举为空 ⇒ Keychain 残留。现在按 Keychain 自己的
-      // account 名枚举，两行的先后顺序不再影响结果。
-      TiebaSession.clearAllCredentials()
-      TiebaBackgroundSnapshot.shared.clear()
-      TiebaBackgroundSync.shared.cancelAll()
-      TiebaNuke.clearCaches()
-      TiebaNuke.removeLegacyImageCacheDirectory()
-      TiebaNavigator.shared.setTabBadge(index: 2, text: "")
-      TiebaSceneHaptics.fire("action-success")
-    } catch {
-      TiebaSceneHaptics.fire("action-fail")
-      TiebaStatusPill.shared.show(message: "清除失败，请重试", style: .error)
+    setBusy(true)
+    Task { @MainActor [weak self] in
+      do {
+        // 先等在途的反感吧后台写入落盘、收藏图片快照的防抖写清空并收尾，
+        // 避免清 KV 后又被迟到的写复活。
+        await TiebaAccountSyncService.flushPendingWrites()
+        TiebaVisitHistoryStore.clearFavoriteImagesCache()
+        let kv = TiebaKvStore.shared
+        let preserveKeys = [Self.migrationKey]
+        try await Task.detached(priority: .userInitiated) {
+          try TiebaPreferences.resetAll()
+          // 全清 KV（账号列表/元数据/历史引用/屏蔽项/缓存），保留一次性迁移标记：
+          // 删了标记会让旧 MMKV 在下次启动被重新灌回来、或重跑孤儿登录态清理。
+          try kv.clear(prefix: nil, preserveKeys: preserveKeys)
+          TiebaPreferenceSnapshot.invalidateCache()
+        }.value
+        _ = try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
+          if let detail = TiebaSQLiteCore.executeScript(
+            db, "DELETE FROM search_history; DELETE FROM visit_history;"
+          ) {
+            throw TiebaSQLiteError.statementFailed(detail)
+          }
+        }
+        // 凭据删除不读 KV（走查 D13-1）：上面的 KV 全清已把 account_list 删掉，
+        // 旧实现靠它枚举每账号凭据，恒枚举为空 ⇒ Keychain 残留。现在按 Keychain 自己的
+        // account 名枚举，两行的先后顺序不再影响结果。
+        TiebaSession.clearAllCredentials()
+        TiebaBackgroundSnapshot.shared.clear()
+        TiebaBackgroundSync.shared.cancelAll()
+        TiebaNuke.clearCaches()
+        TiebaForumAvatarCache.clearAll()
+        TiebaPageCache.shared.clearDiskCache()
+        TiebaMessageCaches.clearAll()
+        TiebaSquareCaches.clearAll()
+        TiebaVisitHistoryStore.clearFavoriteImagesCache()
+        TiebaAccountSyncService.resetLocalCache()
+        await Task.detached(priority: .utility) {
+          TiebaNuke.removeLegacyImageCacheDirectory()
+        }.value
+        TiebaNavigator.shared.setTabBadge(index: 2, text: "")
+        guard let self else { return }
+        TiebaSceneHaptics.fire("action-success")
+        TiebaStatusPill.shared.show(message: "已清除全部数据", style: .success)
+      } catch {
+        guard let self else { return }
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(
+          message: "清除失败：\(TiebaErrorCopy.message(for: error))",
+          style: .error
+        )
+      }
+      self?.setBusy(false)
     }
-    reload()
-  }
-
-  /// 删除屏蔽词/用户（含旧版聚合键）：与旧实现「删除屏蔽项」的动作范围一致。
-  private func clearBlockedItems() throws {
-    let prefixes = ["@tiebalite:blocked_word:", "@tiebalite:blocked_user:"]
-    let legacyKeys = ["@tiebalite:blocked_words", "@tiebalite:blocked_users"]
-    let keys = TiebaKvStore.shared.allKeys().filter { key in
-      legacyKeys.contains(key) || prefixes.contains { key.hasPrefix($0) }
-    }
-    guard !keys.isEmpty else { return }
-    try TiebaKvStore.shared.batchWrite(keys.map { (key: $0, value: nil) })
-  }
-
-  private func removeLegacyStorage() throws {
-    guard TiebaSQLite.shared.databaseExists(named: Self.legacyKvDatabase) else { return }
-    try TiebaSQLite.shared.deleteDatabase(named: Self.legacyKvDatabase)
   }
 
 }

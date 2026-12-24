@@ -40,7 +40,12 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   private var prefToken: TiebaPreferenceObservation?
   /// 外观档变化登记（registerForTraitChanges；traitCollectionDidChange 已废弃）。
   private var styleRegistration: UITraitChangeRegistration?
+  /// 字号落库后的延迟重排句柄（见 scheduleTypographyRefresh）。
+  private var typographyRefresh: DispatchWorkItem?
 
+  isolated deinit {
+    typographyRefresh?.cancel()
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -438,9 +443,6 @@ final class TiebaThemeSettingsViewController: TiebaFormPageController {
   private var pendingSlide: (id: String, value: Double)?
   private var slideWriteScheduled = false
   private var lastSlideWriteAt: CFAbsoluteTime = 0
-  /// 字号落库后的整表重排（延迟到拖动停下再做，见 scheduleTypographyRefresh）。
-  private var typographyRefresh: DispatchWorkItem?
-
   /// 滑杆每次变化都会到这里（UISlider 连续事件，拖动时每秒几十次）。
   ///
   /// **为什么不能逐次落库**：每次写偏好 = 一次 SQLite upsert + 一次全仓广播，
