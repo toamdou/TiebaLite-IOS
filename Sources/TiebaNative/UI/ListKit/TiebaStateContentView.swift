@@ -131,6 +131,9 @@ final class TiebaStateContentView: UIView {
 
   // MARK: - Private
 
+  /// 大字号（辅助功能档）下状态内容可滚动：普通字号仍垂直居中，超出可视区时
+  /// 不裁切、不与约束打架。滚动区钉在安全区，避免压到导航栏/底栏下面。
+  private let scrollView = UIScrollView()
   private let contentStack = UIStackView()
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let stateContainer = UIView()
@@ -151,11 +154,17 @@ final class TiebaStateContentView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private func setUp() {
+    scrollView.contentInsetAdjustmentBehavior = .never
+    scrollView.showsVerticalScrollIndicator = false
+    scrollView.alwaysBounceVertical = false
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(scrollView)
+
     contentStack.axis = .vertical
     contentStack.alignment = .center
     contentStack.spacing = 12   // loading 态 ProgressView 与文字的原 VStack 间距
     contentStack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(contentStack)
+    scrollView.addSubview(contentStack)
 
     stateView.translatesAutoresizingMaskIntoConstraints = false
     stateContainer.addSubview(stateView)
@@ -173,13 +182,31 @@ final class TiebaStateContentView: UIView {
     skeletonView.isHidden = true
     addSubview(skeletonView)
 
+    // 内容区高度 = max(视口高, 内容高)：常规档按钮/说明不超高 → 仍垂直居中；
+    // AX 档内容超高 → 内容区随内容增高、滚动承接，不裁切。
+    let viewportHeight = scrollView.contentLayoutGuide.heightAnchor.constraint(
+      equalTo: scrollView.frameLayoutGuide.heightAnchor
+    )
+    viewportHeight.priority = .defaultLow
     NSLayoutConstraint.activate([
-      contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-      contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-      contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
-      contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-      contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
-      contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: safeAreaLayoutGuide.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: safeAreaLayoutGuide.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor),
+      scrollView.contentLayoutGuide.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+      scrollView.contentLayoutGuide.heightAnchor.constraint(
+        greaterThanOrEqualTo: scrollView.frameLayoutGuide.heightAnchor
+      ),
+      scrollView.contentLayoutGuide.heightAnchor.constraint(
+        greaterThanOrEqualTo: contentStack.heightAnchor
+      ),
+      viewportHeight,
+
+      contentStack.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
+      contentStack.centerYAnchor.constraint(equalTo: scrollView.contentLayoutGuide.centerYAnchor),
+      contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: scrollView.contentLayoutGuide.leadingAnchor),
+      contentStack.trailingAnchor.constraint(lessThanOrEqualTo: scrollView.contentLayoutGuide.trailingAnchor),
+      contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
 
       // 状态块铺满容器宽度：SwiftUI 的 ContentUnavailableView 在 VStack(maxWidth:
       // 10000) 里同样占满可用宽度（内容自居中）。
@@ -237,6 +264,7 @@ final class TiebaStateContentView: UIView {
     if let skeletonVariant { skeletonView.variant = skeletonVariant }
     skeletonView.isHidden = !showSkeleton
     skeletonView.isSuspended = isHidden || !showSkeleton
+    scrollView.isHidden = showSkeleton
     contentStack.isHidden = showSkeleton
     if showsSpinner && !showSkeleton {
       spinner.startAnimating()
@@ -259,6 +287,7 @@ final class TiebaStateContentView: UIView {
     for item in visibleButtons {
       let button = TiebaStateActionButton(type: .system)
       button.configuration = Self.configuration(for: item)
+      button.titleLabel?.numberOfLines = 0
       button.isEnabled = !item.disabled
       button.addAction(UIAction { [weak self] _ in
         TiebaSceneHaptics.fire("press")
@@ -271,7 +300,9 @@ final class TiebaStateContentView: UIView {
       }
     }
     if visibleButtons.contains(where: { $0.fullWidth }) {
-      let width = buttonsStack.widthAnchor.constraint(equalTo: widthAnchor)
+      let width = buttonsStack.widthAnchor.constraint(
+        equalTo: scrollView.frameLayoutGuide.widthAnchor
+      )
       width.isActive = true
       buttonsWidthConstraint = width
     }
@@ -345,6 +376,8 @@ final class TiebaStateContentView: UIView {
       config = if #available(iOS 26.0, *) { .prominentGlass() } else { .filled() }
     }
     config.title = item.title
+    // 辅助功能字号下长标题换行而不是被截断。
+    config.titleLineBreakMode = .byWordWrapping
     config.image = item.icon.flatMap {
       UIImage(
         systemName: $0,
