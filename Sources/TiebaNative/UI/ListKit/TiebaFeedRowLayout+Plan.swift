@@ -119,17 +119,28 @@ extension TiebaFeedRowLayout {
       0
     )
 
-    let displayNameWidth = min(blocks.displayNameWidth, availableNameWidth)
+    // 元信息（@昵称 + 时间）是**一个** label：宽度 = 两段自然宽 + 段间 4pt（段间空隙
+    // 由模型侧烘进 kern，见 metaAttributed）。只有一段时不含段间空隙。
+    let handleWidth = blocks.handleWidth ?? 0
+    let timeWidth = blocks.timeWidth ?? 0
+    let gapBetween = (blocks.handleWidth != nil && blocks.timeWidth != nil) ? headerTextGap : 0
+    let metaNaturalWidth = handleWidth + gapBetween + timeWidth
+    // 单行头部先给元信息（时间等）预留自然宽，名字只拿剩余宽度并截断：长昵称不能把
+    // 日期/时间挤成省略号（菜单钮的让位已包含在 availableNameWidth 里）。元信息本身
+    // 宽过整行时才会截断。
+    let reservedMetaWidth = (hasMeta && !stacksHeaderForAccessibility)
+      ? min(metaNaturalWidth, availableNameWidth)
+      : 0
+    let reservedForMeta = reservedMetaWidth > 0
+      ? min(reservedMetaWidth + headerTextGap, availableNameWidth)
+      : 0
+    let displayNameWidth = min(blocks.displayNameWidth, max(availableNameWidth - reservedForMeta, 0))
     let displayNameFrame = CGRect(x: nameX, y: nameTop, width: displayNameWidth, height: nameRowHeight)
     // 名字行的硬右界 = nameX + availableNameWidth（让位 × 钮后与旧实现的
     // 名字列宽一致）；handle/time 依次排在 displayName 之后、超宽即截断。
     let nameRowRight = nameX + availableNameWidth
     var nameCursor = displayNameFrame.maxX
-    // 元信息（@昵称 + 时间）是**一个** label：宽度 = 两段自然宽 + 段间 4pt（段间空隙
-    // 由模型侧烘进 kern，见 metaAttributed）。只有一段时不含段间空隙。
     var metaFrame: CGRect?
-    let handleWidth = blocks.handleWidth ?? 0
-    let timeWidth = blocks.timeWidth ?? 0
     if hasMeta {
       if stacksHeaderForAccessibility {
         metaFrame = CGRect(
@@ -141,8 +152,7 @@ extension TiebaFeedRowLayout {
         nameCursor = nameX
       } else {
         let x = nameCursor + headerTextGap
-        let gapBetween = (blocks.handleWidth != nil && blocks.timeWidth != nil) ? headerTextGap : 0
-        let width = max(min(handleWidth + gapBetween + timeWidth, nameRowRight - x), 0)
+        let width = max(min(metaNaturalWidth, nameRowRight - x), 0)
         // 名字（17pt）与元信息（13pt）同框高并排：字号不同 ⇒ 基线差约 1.5pt，
         // 元信息要按基线差值下移，否则「发帖于…」看起来比名字高、中线不齐。
         let metaBaselineShift = max(

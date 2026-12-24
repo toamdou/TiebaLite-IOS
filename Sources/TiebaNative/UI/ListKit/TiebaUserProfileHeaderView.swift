@@ -27,9 +27,6 @@ private enum ProfileHeaderMetrics {
   static let segmentPadH: CGFloat = 10
   static let segmentPadV: CGFloat = 12
   static let segmentMinHeight: CGFloat = 48
-  /// 位置指示条尺寸（宽 2pt = 上游 AnimatedNavigationStripeNode 的固定宽）。
-  static let stripeWidth: CGFloat = 2
-  static let stripeHeight: CGFloat = 24
 }
 
 public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
@@ -122,10 +119,6 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
   private let fansStat = TiebaProfileStatView()
   private let agreeStat = TiebaProfileStatView()
   private let segment = UISegmentedControl()
-  /// 分段位置指示条（2pt 竖条：当前是第几段 / 共几段）。挂在分段控件右侧留白里。
-  private let tabStripe = TiebaAnimatedNavigationStripe(frame: .zero)
-  /// 上一次下发的分段下标：只有真的换段才播条纹动画（重刷色板/重装 spec 不播）。
-  private var lastStripeIndex: Int?
 
   /// 段：标签给显示、值给回传（数据 tab 名，页头不许把标签当值用）。
   private var tabs: [(label: String, value: String)] = []
@@ -186,9 +179,6 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     let segmentSlot = UIView()
     segmentSlot.addSubview(segment)
     segment.translatesAutoresizingMaskIntoConstraints = false
-    tabStripe.isUserInteractionEnabled = false
-    segmentSlot.addSubview(tabStripe)
-    tabStripe.translatesAutoresizingMaskIntoConstraints = false
 
     // 页头在全屏列表顶部：顶部留白由 contentInset.top 承担。这些行是绝对约束到
     // self 锚点的，自身不参与安全区边距，但显式关掉免得将来改成边距式布局时复发
@@ -261,9 +251,8 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       segment.leadingAnchor.constraint(
         equalTo: segmentSlot.leadingAnchor, constant: ProfileHeaderMetrics.segmentPadH
       ),
-      // 右侧比左边多留 8pt：位置指示条就放这段留白里（不给它腾地方就会压在分段控件上）。
       segment.trailingAnchor.constraint(
-        equalTo: segmentSlot.trailingAnchor, constant: -(ProfileHeaderMetrics.segmentPadH + 8)
+        equalTo: segmentSlot.trailingAnchor, constant: -ProfileHeaderMetrics.segmentPadH
       ),
       segment.topAnchor.constraint(
         equalTo: segmentSlot.topAnchor, constant: ProfileHeaderMetrics.segmentPadV
@@ -271,14 +260,6 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       segment.bottomAnchor.constraint(
         equalTo: segmentSlot.bottomAnchor, constant: -ProfileHeaderMetrics.segmentPadV
       ),
-
-      // 位置指示条：2pt 宽，跟分段控件等高，贴在它右边 8pt 处。
-      tabStripe.trailingAnchor.constraint(
-        equalTo: segmentSlot.trailingAnchor, constant: -ProfileHeaderMetrics.segmentPadH
-      ),
-      tabStripe.widthAnchor.constraint(equalToConstant: ProfileHeaderMetrics.stripeWidth),
-      tabStripe.heightAnchor.constraint(equalToConstant: ProfileHeaderMetrics.stripeHeight),
-      tabStripe.centerYAnchor.constraint(equalTo: segment.centerYAnchor),
     ])
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleAvatarTap))
@@ -388,7 +369,6 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       let index = tabs.firstIndex(where: { $0.value == value }) {
       segment.selectedSegmentIndex = index
     }
-    updateTabStripe(tint: tint)
 
     headerRow.avatarView.configure(
       url: portrait.isEmpty ? "" : TiebaSimpleRowParser.avatarURL(portrait)?.absoluteString ?? portrait,
@@ -488,34 +468,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     TiebaSceneHaptics.fire("segment")
     let index = segment.selectedSegmentIndex
     guard index >= 0, index < tabs.count else { return }
-    // 先就地跟手更新指示条，页面回灌 spec 时同一下标不会再播一次。
-    updateTabStripe(tint: palette.base.primary)
     onAction?(.userProfile(.tab(value: tabs[index].value)), [:])
-  }
-
-  /// 位置指示条：index/count 由当前分段推出；只有真的换段才播动画。
-  private func updateTabStripe(tint: UIColor) {
-    let index = max(0, segment.selectedSegmentIndex)
-    let count = tabs.count
-    tabStripe.isHidden = count == 0
-    guard count > 0 else { return }
-    let transition: TiebaNodesTransition =
-      (lastStripeIndex != nil && lastStripeIndex != index) ? .animated(duration: 0.2) : .immediate
-    lastStripeIndex = index
-    tabStripe.update(
-      colors: TiebaAnimatedNavigationStripe.Colors(
-        foreground: tint,
-        background: tint.withAlphaComponent(0.5),
-        // 这一色只作为遮罩的「不透明载体」（遮罩只看 alpha），取系统不透明底色即可。
-        clearBackground: .systemBackground
-      ),
-      configuration: TiebaAnimatedNavigationStripe.Configuration(
-        height: ProfileHeaderMetrics.stripeHeight,
-        index: index,
-        count: count
-      ),
-      transition: transition
-    )
   }
 }
 
