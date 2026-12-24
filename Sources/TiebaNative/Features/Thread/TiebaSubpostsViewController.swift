@@ -420,15 +420,20 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         }
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
+        let message = TiebaErrorCopy.message(for: error)
+        if TiebaErrorAvailability.isPermanent(error) {
+          self.showState(.unavailable(message))
+          return
+        }
         if self.rowPosts.isEmpty, self.parentModel == nil {
-          self.showState(.error(TiebaErrorCopy.message(for: error)))
+          self.showState(.error(message))
         } else {
           if self.rowPosts.isEmpty {
             self.showEmptyConversation()
           }
           self.pill.showResult(
             success: false,
-            text: TiebaErrorCopy.message(for: error)
+            text: message
           )
         }
       }

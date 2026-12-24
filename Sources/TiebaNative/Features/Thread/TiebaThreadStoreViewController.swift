@@ -23,9 +23,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var loadSeq = 0
   private var appeared = false
   private var removed: (item: TiebaTypedFeedItem, index: Int)?
+  private var pendingReload = false
   private var reloadTask: Task<Void, Never>?
   private var loadMoreTask: Task<Void, Never>?
-  private var uncollectTask: Task<Void, Never>?
+  /// 取消收藏串行链：连续左滑多条时不取消前一条（否则前一条可能已发请求却被静默丢弃行）；
+  /// 撤销时等待链尾，保证先完成取消再恢复。
+  private var uncollectChain: Task<Void, Never>?
+  private var uncollectGeneration = 0
   private var undoTask: Task<Void, Never>?
   /// 头像补齐回调合并：N 个回调只触发一次重排 + 重推；新 reload 递增代际丢弃旧回调。
   private var avatarEpoch = 0
@@ -120,8 +124,9 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     reloadTask = nil
     loadMoreTask?.cancel()
     loadMoreTask = nil
-    uncollectTask?.cancel()
-    uncollectTask = nil
+    uncollectGeneration += 1
+    uncollectChain?.cancel()
+    uncollectChain = nil
     undoTask?.cancel()
     undoTask = nil
     avatarEpoch += 1
@@ -129,6 +134,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     coalescedAvatarWork = nil
     isLoading = false
     isLoadingMore = false
+    pendingReload = false
     items = []
     page = 1
     hasMore = false
@@ -162,7 +168,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   isolated deinit {
     reloadTask?.cancel()
     loadMoreTask?.cancel()
-    uncollectTask?.cancel()
+    uncollectChain?.cancel()
     undoTask?.cancel()
     coalescedAvatarWork?.cancel()
   }
@@ -181,10 +187,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       reloadTask = nil
       loadMoreTask?.cancel()
       loadMoreTask = nil
-      uncollectTask?.cancel()
-      uncollectTask = nil
+      uncollectGeneration += 1
+      uncollectChain?.cancel()
+      uncollectChain = nil
       undoTask?.cancel()
       undoTask = nil
+      pendingReload = false
       driver.cancelPendingPublish()
     }
   }
@@ -228,12 +236,14 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       reloadTask = nil
       loadMoreTask?.cancel()
       loadMoreTask = nil
-      uncollectTask?.cancel()
-      uncollectTask = nil
+      uncollectGeneration += 1
+      uncollectChain?.cancel()
+      uncollectChain = nil
       undoTask?.cancel()
       undoTask = nil
       isLoading = false
       isLoadingMore = false
+      pendingReload = false
       items = []
       removed = nil
       undoBar.hide()
@@ -243,10 +253,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       return
     }
     guard !isLoading else {
+      // 在途首屏/刷新期间又来一次刷新（如下拉/返回本页）：登记补拉，结束后重拉最新数据。
+      pendingReload = true
       list.endRefreshing()
       return
     }
     isLoading = true
+    pendingReload = false
     loadSeq += 1
     let seq = loadSeq
     let hadItems = !items.isEmpty
@@ -263,6 +276,10 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
           self.isLoading = false
           self.list.endRefreshing()
           self.reloadTask = nil
+          if self.pendingReload {
+            self.pendingReload = false
+            self.reload()
+          }
         }
       }
       do {
@@ -552,20 +569,36 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     publish(fresh: false)
     removed = (item, index ?? items.count)
     undoBar.show(text: "已取消收藏")
-    uncollectTask?.cancel()
-    uncollectTask = Task { @MainActor [weak self] in
+    uncollectGeneration += 1
+    let generation = uncollectGeneration
+    let previous = uncollectChain
+    let pendingUndo = undoTask
+    uncollectChain = Task { @MainActor [weak self] in
+      defer {
+        if let self, self.uncollectGeneration == generation {
+          self.uncollectChain = nil
+        }
+      }
+      // 连续取消收藏按滑动顺序串行发送；若此前有恢复在途，等恢复落定再删。
+      if let previous { await previous.value }
+      if let pendingUndo { await pendingUndo.value }
       do {
         try await TiebaProfileAPI.removeFavorite(tid: tid)
+        guard !Task.isCancelled else { return }
         TiebaVisitHistoryStore.removeFavoriteImages(tid: tid)
         TiebaSceneHaptics.fire("action-success")
       } catch {
         guard !Task.isCancelled, let self else { return }
-        if !self.items.contains(where: { $0.threadId == tid }) {
-          let target = min(max(self.removed?.index ?? self.items.count, 0), self.items.count)
-          self.items.insert(item, at: target)
-        }
+        // 撤销条已把该行恢复（用户在请求落定前点了撤销）：服务端仍是未取消状态，
+        // 本地 UI 已一致，无需回滚/报错。
+        guard !self.items.contains(where: { $0.threadId == tid }) else { return }
+        let target = min(max(index ?? self.items.count, 0), self.items.count)
+        self.items.insert(item, at: target)
         self.publish(fresh: self.driver.pageKey.isEmpty)
-        self.undoBar.hide()
+        if self.removed?.item.threadId == tid {
+          self.removed = nil
+          self.undoBar.hide()
+        }
         TiebaSceneHaptics.fire("action-fail")
         let detail = TiebaErrorCopy.message(for: error)
         self.pill.showResult(success: false, text: detail.isEmpty ? "取消收藏失败" : detail)
@@ -588,7 +621,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     TiebaSceneHaptics.fire("action-success")
     let postId = pending.item.firstPostId
     let safePostId = postId == tid ? "" : postId
-    let pendingUncollect = uncollectTask
+    let pendingUncollect = uncollectChain
     undoTask?.cancel()
     undoTask = Task { @MainActor [weak self] in
       // 先等在途取消收藏落定再恢复，避免 removeFavorite 后到把刚恢复的收藏又删掉。
@@ -598,6 +631,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: safePostId, store: true)
       } catch {
         guard !Task.isCancelled, let self else { return }
+        // 恢复失败：本地乐观插回的收藏要撤回，避免列表显示已收藏但服务端实际未收藏。
+        if self.items.contains(where: { $0.threadId == tid }) {
+          self.items.removeAll { $0.threadId == tid }
+          self.publish(fresh: true)
+        }
+        TiebaSceneHaptics.fire("action-fail")
         let detail = TiebaErrorCopy.message(for: error)
         self.pill.showResult(success: false, text: detail.isEmpty ? "恢复收藏失败" : detail)
       }

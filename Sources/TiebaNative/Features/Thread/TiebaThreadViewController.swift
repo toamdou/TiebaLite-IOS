@@ -305,10 +305,15 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           return
         }
         self.pendingAnchorRecoveryNotice = false
+        let message = TiebaErrorCopy.message(for: error)
+        if TiebaErrorAvailability.isPermanent(error) {
+          self.showState(.unavailable(message))
+          return
+        }
         if self.posts.isEmpty, self.mainPost == nil {
-          self.showState(.error(TiebaErrorCopy.message(for: error)))
+          self.showState(.error(message))
         } else {
-          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+          TiebaStatusPill.shared.show(message: message, style: .error)
         }
       }
     }
