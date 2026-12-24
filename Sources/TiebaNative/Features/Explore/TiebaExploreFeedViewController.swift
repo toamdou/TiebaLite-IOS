@@ -68,6 +68,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var likeGeneration: [String: Int] = [:]
   var likeTasks: [String: Task<Void, Never>] = [:]
   var isUserRefresh = false
+  /// 页脚 .retry 的来源：true = 整页刷新失败（点重试走 reload），false = 翻页失败（走 loadMore）。
+  var footerRetryNeedsRefresh = false
   var lastLoadedAt = Date.distantPast
   var lastRowSignature = ""
   /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。

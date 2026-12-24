@@ -5,6 +5,7 @@ extension TiebaExploreFeedViewController {
   // MARK: - 数据
 
   func reload() {
+    footerRetryNeedsRefresh = false
     if segment == .concern, !isLoggedIn {
       waitingForLogin = true
       cancelAllLoads()
@@ -59,6 +60,7 @@ extension TiebaExploreFeedViewController {
         self.page = 2
         self.lastLoadedAt = Date()
         self.isLoadingMore = false
+        self.footerRetryNeedsRefresh = false
         TiebaFeedAPI.saveSnapshot(self.items, segment: self.segment.rawValue)
         self.publishFresh()
         if self.items.isEmpty {
@@ -81,7 +83,9 @@ extension TiebaExploreFeedViewController {
           )
         } else {
           // 已有内容：保留列表，仅给可点的重试页脚 + 顶部错误药丸（离线/失败可重试）。
+          // 该页脚由刷新失败产生，点它要重试整页刷新而不是误触发下一页 loadMore。
           self.list.footerState = .retry
+          self.footerRetryNeedsRefresh = true
           self.showList()
           TiebaStatusPill.shared.show(
             message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
@@ -94,6 +98,7 @@ extension TiebaExploreFeedViewController {
   }
 
   func loadMore() {
+    guard !footerRetryNeedsRefresh else { return }
     guard hasMore, !isLoading, !isLoadingMore, page > 1 else { return }
     isLoadingMore = true
     list.footerState = .loading

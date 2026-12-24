@@ -12,8 +12,15 @@ extension TiebaExploreFeedViewController {
       handleMenuAction(index: index, action: action)
     case .mediaAction(let index, _, let action, let url, let originURL):
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
-    case .reachEnd, .footerTap:
+    case .reachEnd:
       loadMore()
+    case .footerTap:
+      if footerRetryNeedsRefresh {
+        footerRetryNeedsRefresh = false
+        reload()
+      } else {
+        loadMore()
+      }
     case .visibleRangeChange(let start, let end, _):
       // 可见区间 end 含端点（ListKit 文档约定）：转半开区间要 +1。
       let lower = max(start, 0)
