@@ -15,7 +15,7 @@
 //   1. 屏幕从**视图**问（`view.window?.screen`），不读 `UIScreen.main`——后者自 iOS 26
 //      废弃，多场景/外接屏下语义错误（本仓 11 处注释同一口径）。
 //      代价：视图还没挂上窗口时问不到屏幕 ⇒ **不写**（返回 false），不猜。
-//   2. `#available(iOS 15)` 闸门不需要（部署底线 iOS 26，见 BUILD.bazel minimum_os_version）。
+//   2. `#available(iOS 15)` 闸门不需要（部署底线 iOS 17，见 BUILD.bazel minimum_os_version）。
 //
 // 上游另在 spring 路径硬写 `CAFrameRateRangeMake(80, 120, 120)`（CAAnimationUtils.swift）。
 // 那条写死 120，且上游文件已随 早期 vendored 的 Display 模块 整目录删除（2026-10-05），上下文
@@ -23,9 +23,9 @@
 //（preferred 就是屏幕上限），在 60Hz 设备上整体不写。
 //
 // 并发：只在主线程调用（读 UIView 窗口、写 CALayer 动画，与 TiebaEntrance 同一纪律）。
-// 标 nonisolated 是为了让 TiebaEntrance.play 这种本身就 nonisolated 的动画入口能直接调：
-// 标 @MainActor 会在那里变成"同步非隔离上下文调主 actor 方法"的**硬错误**（Swift 6 语言
-// 模式，已实测），而本仓动画入口的既有写法是 nonisolated（见 TiebaEntrance）。
+// 入口保持 nonisolated：纯值入口（align(maximumFramesPerSecond:)）无隔离要求，
+// 视图入口内部用 MainActor.assumeIsolated 显式声明主线程前提；主 actor 调用方
+// （TiebaEntrance.play 等）与非隔离代码都能直接调。
 
 import QuartzCore
 import UIKit

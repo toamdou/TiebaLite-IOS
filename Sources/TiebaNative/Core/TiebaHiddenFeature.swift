@@ -19,24 +19,33 @@ enum TiebaHiddenFeature {
   }
 
   /// 解锁隐藏功能（幂等）；返回最终是否已解锁（写盘失败时调用方不应提示成功）。
+  /// 解锁前清理可能残留/被篡改的旧版接口开关，避免解锁瞬间静默启用隐藏协议。
   @discardableResult
   static func unlock() -> Bool {
     if isUnlocked { return true }
+    if TiebaPreferences.bool(legacyUserPostPreferenceKey, default: false),
+      !TiebaPreferences.set(legacyUserPostPreferenceKey, bool: false)
+    {
+      return false
+    }
     return TiebaPreferences.set(unlockedPreferenceKey, bool: true)
   }
 
   /// 写入旧版 userpost 开关；返回是否成功（调用方可据此让开关回弹）。
   /// 同值写幂等：快速连点/状态回放不重复落盘与广播（避免在屏页面无谓重载/重拉）。
+  /// 未解锁时不允许开启隐藏能力。
   @discardableResult
   static func setLegacyUserPostEnabled(_ enabled: Bool) -> Bool {
-    if legacyUserPostEnabled == enabled { return true }
+    if enabled && !isUnlocked { return false }
+    if TiebaPreferences.bool(legacyUserPostPreferenceKey, default: false) == enabled { return true }
     return TiebaPreferences.set(legacyUserPostPreferenceKey, bool: enabled)
   }
 
   /// 是否启用旧版 userpost 客户端版本（`_client_version = "8.0.0"`），默认关闭。
   /// 持久化在偏好层，跨启动保留；可由任意线程读取（网络层组装请求时直接调用）。
+  /// 仅在隐藏功能已解锁时生效，防止未解锁/被篡改的偏好直接触发旧协议。
   static var legacyUserPostEnabled: Bool {
-    get { TiebaPreferences.bool(legacyUserPostPreferenceKey, default: false) }
+    get { isUnlocked && TiebaPreferences.bool(legacyUserPostPreferenceKey, default: false) }
     set { _ = setLegacyUserPostEnabled(newValue) }
   }
 }
