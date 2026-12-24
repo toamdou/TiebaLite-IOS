@@ -95,6 +95,8 @@ final class TiebaOKSignViewController: UIViewController {
         playSignSuccess()
       }
     }
+    // 从其它页面发起的新一轮签到要重新展示结果（旧结果可能已被用户关闭）。
+    if isSigning, !wasSigning { resultDismissed = false }
     wasSigning = isSigning
     if isSigning { didCelebrate = false }
     let autoSign = TiebaPreferences.bool("autoSign", default: false)

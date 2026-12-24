@@ -111,6 +111,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   /// 同一 uid 的在途请求仍只保留一次（沿用原 `guard !isLoading` 的语义）。
   var followedForumsUid = ""
   var followedForumsTask: Task<Void, Never>?
+  /// 关注列表请求代际：切号 A→B→A 时旧 A 任务的 defer/回包不得清掉新 A 任务状态。
+  var followedForumsGeneration = 0
   /// 首屏在飞期间收到的刷新/重按请求：合并为一次补拉（force = 用户主动刷新跳过缓存）。
   var pendingFollowedForumsRefresh = false
   var pendingFollowedForumsForceRefresh = false
@@ -234,9 +236,9 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
       controller.updateTopBarTypography()
       TiebaTypography.invalidateForSystemContentSizeCategoryChange()
       controller.updateHistoryMetricsForContentSize()
-      controller.updateLayoutMetrics()
+      // AX 字号会强制单列：外边距/行距/列宽需一起重算（applyAppearance 内含 updateLayoutMetrics）。
       controller.lastAppliedForumSignatures = [:]
-      controller.applyList()
+      controller.applyAppearance()
       controller.collectionView.collectionViewLayout.invalidateLayout()
     }
   }

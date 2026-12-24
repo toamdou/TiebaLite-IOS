@@ -95,6 +95,8 @@ extension TiebaHomeViewController {
     pendingFollowedForumsRefresh = false
     pendingFollowedForumsForceRefresh = false
     pendingFollowedForumsUserRefresh = false
+    followedForumsGeneration += 1
+    let generation = followedForumsGeneration
     guard isLoggedIn else {
       isLoading = false
       endRefreshingAndRestoreTopIfNeeded()
@@ -107,8 +109,10 @@ extension TiebaHomeViewController {
     followedForumsTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        // 切号后旧请求的收尾不得碰新账号的状态（新请求可能已经在飞）。
-        if self.followedForumsUid == uid {
+        // 切号/重发后旧请求的收尾不得碰新请求的状态（新请求可能已经在飞）。
+        if !Task.isCancelled, self.followedForumsGeneration == generation,
+          self.followedForumsUid == uid
+        {
           self.followedForumsTask = nil
           self.isLoading = false
           self.endRefreshingAndRestoreTopIfNeeded()
@@ -129,7 +133,9 @@ extension TiebaHomeViewController {
       do {
         let list = try await TiebaFollowedForums.fetchAll(force: force)
         // 响应落地前再校验账号：切号后旧账号列表不能覆写新账号的屏（B8）。
-        guard uid == TiebaUserAPI.uid else { return }
+        guard !Task.isCancelled, generation == self.followedForumsGeneration,
+          uid == TiebaUserAPI.uid
+        else { return }
         forums = list
         loadedDay = TiebaFollowedForums.today()
         hasLoadedOnce = true
@@ -148,7 +154,9 @@ extension TiebaHomeViewController {
         }
         if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
-        guard uid == TiebaUserAPI.uid else { return }
+        guard !Task.isCancelled, generation == self.followedForumsGeneration,
+          uid == TiebaUserAPI.uid
+        else { return }
         let message = TiebaErrorCopy.message(for: error)
         if forums.isEmpty {
           showState(compactState(
