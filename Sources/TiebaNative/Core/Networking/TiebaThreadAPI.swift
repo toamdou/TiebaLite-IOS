@@ -1231,16 +1231,28 @@ enum TiebaThreadAPI {
     return ""
   }
 
-  /// 图/视频/音频 URL 归一：协议相对 // 与 http:// 统一升级 https（ATS 禁明文）。
+  /// 图/视频/音频 URL 归一：协议相对 // 与 http:// 统一升级 https（ATS 禁明文）；
+  /// 非 http(s) scheme（data:/javascript:/file: 等）一律丢弃，避免正文内容把媒体
+  /// 加载器导到非网络协议或本地文件。
   private static func mediaURL(_ raw: String) -> String {
     let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
+    var normalized = trimmed
     if trimmed.lowercased().hasPrefix("http://") {
-      return "https://" + trimmed.dropFirst("http://".count)
+      normalized = "https://" + trimmed.dropFirst("http://".count)
+    } else if trimmed.hasPrefix("//") {
+      normalized = "https:" + trimmed
+    } else {
+      normalized = TiebaViewModelMapper.toHttpsImgUrl(trimmed)
     }
-    if trimmed.hasPrefix("//") {
-      return "https:" + trimmed
-    }
-    return TiebaViewModelMapper.toHttpsImgUrl(trimmed)
+    return isAllowedMediaURL(normalized) ? normalized : ""
+  }
+
+  private static func isAllowedMediaURL(_ value: String) -> Bool {
+    guard let colon = value.firstIndex(of: ":") else { return true }
+    let prefix = value[..<colon]
+    if prefix.contains("/") || prefix.contains("?") || prefix.contains("#") { return true }
+    let scheme = prefix.lowercased()
+    return scheme == "https" || scheme == "http"
   }
 }

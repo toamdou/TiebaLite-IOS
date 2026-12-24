@@ -507,8 +507,13 @@ enum TiebaSearchAPI {
         text = text.replacingOccurrences(of: key, with: value, options: .caseInsensitive)
       }
     }
+    text = text.components(separatedBy: hiddenControlCharacters).joined()
     return collapse(text)
   }
+
+  private static let hiddenControlCharacters = CharacterSet(charactersIn:
+    "\u{200B}\u{200C}\u{200D}\u{200E}\u{200F}\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}"
+    + "\u{2060}\u{2061}\u{2062}\u{2063}\u{2064}\u{2066}\u{2067}\u{2068}\u{2069}\u{FEFF}")
 
   /// `&amp;` 必须最后解码：否则 `&amp;lt;` 会被二次解码成 `<`（摘要里直接露出标签）。
   private static let htmlEntities: [(String, String)] = [
@@ -611,6 +616,7 @@ enum TiebaSearchHistory {
   /// 时间戳、只留最近 limit 条的口径全部不变；返回值仍是提交后的最新列表。
   @discardableResult
   static func append(keyword: String, forumId: String?, limit: Int) async -> [Item] {
+    guard limit > 0 else { return [] }
     let trimmed = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return await loadAsync(forumId: forumId, limit: limit) }
     let scope = forumId ?? ""

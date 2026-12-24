@@ -323,7 +323,11 @@ final class TiebaHttpClient: @unchecked Sendable {
   /// 严格入口（TiebaNativeClient 的 form/proto 通道）：非 2xx 抛
   /// TiebaClientError.httpStatus；host 白名单在发送核心里统一执行。
   func sendData(_ request: URLRequest) async throws -> Data {
-    guard let url = request.url, Self.isAllowedHost(url) else {
+    guard let url = request.url,
+      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+      url.user == nil, url.password == nil,
+      Self.isAllowedHost(url)
+    else {
       throw TiebaClientError.disallowedHost
     }
     let response = try await perform(request)

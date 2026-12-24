@@ -232,7 +232,7 @@ enum TiebaForumAPI {
       let title = (content.text.isEmpty ? url : content.text).tiebaWithoutReplacementCharacters
       return .link(url: url, title: title)
     case 3, 20:
-      let src = TiebaViewModelMapper.toHttpsImgUrl(
+      let src = httpsURL(
         firstNonEmpty(content.cdnSrc, content.bigCdnSrc, content.src, content.bigSrc)
       )
       var width = CGFloat(content.width)
@@ -1303,13 +1303,21 @@ extension TiebaForumAPI {
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
     let lower = trimmed.lowercased()
+    var normalized = trimmed
     if lower.hasPrefix("http://") {
-      return "https://" + trimmed.dropFirst("http://".count)
+      normalized = "https://" + trimmed.dropFirst("http://".count)
+    } else if trimmed.hasPrefix("//") {
+      normalized = "https:" + trimmed
     }
-    if trimmed.hasPrefix("//") {
-      return "https:" + trimmed
-    }
-    return trimmed
+    return isAllowedMediaURL(normalized) ? normalized : ""
+  }
+
+  private static func isAllowedMediaURL(_ value: String) -> Bool {
+    guard let colon = value.firstIndex(of: ":") else { return true }
+    let prefix = value[..<colon]
+    if prefix.contains("/") || prefix.contains("?") || prefix.contains("#") { return true }
+    let scheme = prefix.lowercased()
+    return scheme == "https" || scheme == "http"
   }
 
   private static func millisDouble(_ value: Double) -> Double {
