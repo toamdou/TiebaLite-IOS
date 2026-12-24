@@ -139,7 +139,9 @@ extension TiebaGlassContainerView {
     // 仍可能半透（文字对比度不够）。直接给一层实心底色才是 W3C/Apple HIG 的正确回退。
     if UIAccessibility.isReduceTransparencyEnabled {
       let view = UIVisualEffectView(effect: nil)
-      view.contentView.backgroundColor = tint ?? .secondarySystemBackground
+      // tint 是给玻璃用的半透明染色；回退必须去掉 alpha 成实心底色，
+      // 否则仍会透出底层内容（与不降透明时一样的对比度问题）。
+      view.contentView.backgroundColor = tint?.withAlphaComponent(1) ?? .secondarySystemBackground
       return view
     }
     if #available(iOS 26.0, *) {

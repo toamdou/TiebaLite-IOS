@@ -90,7 +90,10 @@ final class TiebaSearchHistoryView: UIView {
       content.topAnchor.constraint(equalTo: contentCanvas.topAnchor, constant: 12),
       content.bottomAnchor.constraint(equalTo: contentCanvas.bottomAnchor, constant: -24),
     ])
-    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+    ]) {
       (view: TiebaSearchHistoryView, _: UITraitCollection) in
       guard view.hasConfigured else { return }
       view.configure(
