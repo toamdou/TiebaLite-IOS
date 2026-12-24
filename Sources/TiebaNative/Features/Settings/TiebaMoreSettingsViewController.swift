@@ -294,6 +294,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
           }
         }.value
         guard let self else { return }
+        TiebaBlockStore.clearMemoryCache()
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "设置已重置", style: .success)
       } catch {
@@ -336,11 +337,14 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         // 凭据删除不读 KV（走查 D13-1）：上面的 KV 全清已把 account_list 删掉，
         // 旧实现靠它枚举每账号凭据，恒枚举为空 ⇒ Keychain 残留。现在按 Keychain 自己的
         // account 名枚举，两行的先后顺序不再影响结果。
+        _ = await TiebaCookieStore.clearAll()
         TiebaSession.clearAllCredentials()
         TiebaBackgroundSnapshot.shared.clear()
+        TiebaFollowedForums.invalidate()
         TiebaBackgroundSync.shared.cancelAll()
         TiebaNuke.clearCaches()
         TiebaForumAvatarCache.clearAll()
+        TiebaBlockStore.clearMemoryCache()
         TiebaPageCache.shared.clearDiskCache()
         TiebaMessageCaches.clearAll()
         TiebaSquareCaches.clearAll()
@@ -350,6 +354,8 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
           TiebaNuke.removeLegacyImageCacheDirectory()
         }.value
         TiebaNavigator.shared.setTabBadge(index: 2, text: "")
+        // 清会话后通知在屏页（关注页/账号页/前台轮询）同步退出登录态并撤下角标基线。
+        NotificationCenter.default.post(name: TiebaSession.didChangeNotification, object: nil)
         guard let self else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已清除全部数据", style: .success)
