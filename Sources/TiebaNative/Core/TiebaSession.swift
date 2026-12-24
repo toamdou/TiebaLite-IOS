@@ -99,6 +99,25 @@ enum TiebaSession {
     activeUidCache.withLock { $0 = nil }
   }
 
+  /// 会话变化通知统一投递主线程：账号页等 selector 观察者在 posting thread 同步执行，
+  /// 而 activate/logout/refreshProfile 是 nonisolated async，恢复执行时不在主线程。
+  private static func postDidChange() {
+    if Thread.isMainThread {
+      NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    } else {
+      DispatchQueue.main.async {
+        NotificationCenter.default.post(name: didChangeNotification, object: nil)
+      }
+    }
+  }
+
+  /// 该 uid 是否当前活跃账号：active_id 优先，缺失时回落快照 uid（与 activeUid 同判据）。
+  private static func isActiveAccount(uid: String) -> Bool {
+    let stored = TiebaKvStore.shared.get(key: activeIdKey) ?? ""
+    if !stored.isEmpty { return stored == uid }
+    return TiebaBackgroundSnapshot.shared.uid == uid
+  }
+
   // MARK: - 账号读取
 
   /// 账号列表（KV 元数据，无凭据字段；顺序即旧实现账号列表键的顺序）。
@@ -243,7 +262,7 @@ enum TiebaSession {
     saveProfileCache(account)
     // 换号清关注吧缓存（内存 + 磁盘，缓存不分账号，不清会短时串号）。
     TiebaFollowedForums.invalidate()
-    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    postDidChange()
     return account
   }
 
@@ -267,7 +286,15 @@ enum TiebaSession {
     TiebaBackgroundSnapshot.shared.clear()
     invalidateActiveUidCache()
     TiebaFollowedForums.invalidate()
-    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    // 彻底清会话：即使 active_id 缺失也要清活跃凭据与档案缓存，避免下次启动/水印
+    // 复用上一个账号的残留（内容缓存键无凭据，靠活跃凭据判断归属）。
+    for field in credentialFields {
+      TiebaKeychain.delete(key: "tiebalite.active.\(field)")
+    }
+    try? TiebaKvStore.shared.remove(key: activeIdKey)
+    try? TiebaKvStore.shared.remove(key: currentMetaKey)
+    try? TiebaKvStore.shared.remove(key: profileCacheKey)
+    postDidChange()
     return nil
   }
 
@@ -278,11 +305,20 @@ enum TiebaSession {
     try await activate(target)
   }
 
-  /// 删除账号（账号页「移除账号」的非当前账号路径）。
+  /// 删除账号（账号页「移除账号」的非当前账号路径；当前账号走 logout）。
+  /// 若调用方直接删当前账号：同步清快照/缓存并清 Cookie，避免留着旧凭据的登录态。
   static func deleteAccount(uid: String) {
     guard !uid.isEmpty else { return }
+    let wasActive = isActiveAccount(uid: uid)
     deleteAccountData(uid: uid)
-    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    if wasActive {
+      TiebaBackgroundSnapshot.shared.clear()
+      invalidateActiveUidCache()
+      TiebaFollowedForums.invalidate()
+      try? TiebaKvStore.shared.remove(key: profileCacheKey)
+      Task { @MainActor in _ = await TiebaCookieStore.clearAll() }
+    }
+    postDidChange()
   }
 
   // MARK: - tbs
@@ -404,7 +440,7 @@ enum TiebaSession {
       return nil
     }
     saveProfileCache(account)
-    NotificationCenter.default.post(name: didChangeNotification, object: nil)
+    postDidChange()
     return account
   }
 
@@ -511,7 +547,7 @@ enum TiebaSession {
       writes.append((accountListKey, text))
     }
     // 删的是当前账号：活跃凭据与 current_meta 一并清（旧实现清空全部登录态）。
-    let isActive = (TiebaKvStore.shared.get(key: activeIdKey) ?? "") == uid
+    let isActive = isActiveAccount(uid: uid)
     if isActive {
       writes.append((activeIdKey, nil))
       writes.append((currentMetaKey, nil))
@@ -602,6 +638,8 @@ enum TiebaSession {
     record["name"] = account.name
     record["nameShow"] = account.nameShow
     record["portrait"] = account.portrait
+    // TiebaUserAPI.cachedAccount 的 24h TTL 判据：缺 ts 会被当成永不过期。
+    record["ts"] = Int(Date().timeIntervalSince1970 * 1000)
     if !account.intro.isEmpty { record["intro"] = account.intro }
     if account.fansNum > 0 { record["fansNum"] = account.fansNum }
     if account.concernNum > 0 { record["concernNum"] = account.concernNum }

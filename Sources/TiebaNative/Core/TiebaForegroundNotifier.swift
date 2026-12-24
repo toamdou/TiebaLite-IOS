@@ -91,10 +91,12 @@ final class TiebaForegroundNotifier {
     let snapshot = TiebaBackgroundSnapshot.shared
     let uid = snapshot.uid
     if uid != lastKnownUid {
-      // 账号切换/登出：旧账号的成功时间不能节流新账号的首次同步。
+      // 账号切换/登出：旧账号的成功时间不能节流新账号的首次同步，角标也先按新账号
+      // 的已存计数重算（没有基线就清空），不能把上一个账号的未读数留在底栏。
       lastKnownUid = uid
       lastSuccessfulSyncAt = 0
       lastAttemptAt = 0
+      refreshTabBadge()
     }
     guard !snapshot.bduss.isEmpty else {
       if !snapshot.hasAttemptedLoad { snapshot.requestLoad() }
@@ -130,9 +132,13 @@ final class TiebaForegroundNotifier {
   /// 消息页自己的 markSeen 也写同一处）。
   private func refreshTabBadge() {
     let uid = TiebaBackgroundSnapshot.shared.uid
+    // 无 uid / 无该账号计数基线 ⇒ 清空角标（否则切号/登出后旧账号未读数会残留）。
     guard !uid.isEmpty,
       let counts = TiebaBackgroundSync.shared.getNotificationCounts(uid: uid)
-    else { return }
+    else {
+      TiebaAppHooks.setTabBadge(index: TiebaTabIndex.notifications, text: "")
+      return
+    }
     let total = counts["total"] as? Int ?? 0
     TiebaAppHooks.setTabBadge(
       index: TiebaTabIndex.notifications,
