@@ -11,7 +11,7 @@ private enum TiebaAudioDownloader {
 
   /// 全 App 共用一条下载会话（连接/TLS 复用），注入贴吧防盗链 Referer。
   /// URLSession 自身线程安全；用 nonisolated(unsafe) 表达「静态共享句柄无并发可变状态」。
-  nonisolated(unsafe) static let session: URLSession = {
+  static let session: URLSession = {
     let configuration = URLSessionConfiguration.default
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData

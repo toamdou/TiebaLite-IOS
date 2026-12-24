@@ -368,7 +368,7 @@ nonisolated enum TiebaFeedRowLayout {
   /// 高亮色：跟随主题强调色（`TiebaChromeTheme.current.tint`）——不硬编码任何 RGB。
   /// 用动态色（解析推迟到画布 bake 时），换肤/深浅档变化由 TiebaFeedRowView 的
   /// refreshDynamicLayerColors() 失效画布缓存后自动重烘，无需重建模型。
-  nonisolated(unsafe) static let highlightColor = UIColor { _ in
+  static let highlightColor = UIColor { _ in
     TiebaChromeTheme.current.tint
   }
 

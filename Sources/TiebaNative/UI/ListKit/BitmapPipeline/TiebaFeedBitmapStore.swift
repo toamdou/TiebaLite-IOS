@@ -31,6 +31,7 @@ private struct TiebaPrewarmCompletion: Sendable {
   let key: TiebaFeedBitmapKey
   let result: TiebaFeedBitmapResult?
   let model: TiebaFeedBitmapModelToken
+  let generation: UInt64
 }
 
 /// 预热完成聚合器：后台烘制线程 append，主线程 drain。只允许一个主线程 flush 在途。
@@ -154,6 +155,8 @@ public final class TiebaFeedBitmapStore {
   private var prewarmEntryCount = 0
   private var insertionsSinceDeadSweep = 0
   private var prewarmInFlight: Set<TiebaFeedBitmapKey> = []
+  /// 缓存作废代次：invalidate() 后仍可能在途的预热产物据此丢弃，避免刚清完内存又被旧任务填回。
+  private var prewarmGeneration: UInt64 = 0
   /// 预热完成回调聚合器（后台线程只碰它，主线程按批 drain）。
   private let prewarmCompletions = TiebaPrewarmCompletionBuffer()
   /// 预算标定缓存（见 budgets()）。nil = 下一次取用重算。
@@ -368,6 +371,10 @@ public final class TiebaFeedBitmapStore {
     cachedTotalBytes = 0
     prewarmTotalBytes = 0
     prewarmEntryCount = 0
+    // 在途预热任务无法逐个取消（epoch 恒 0）：清空去重表并推进代次，
+    // 完成回调落地时凭代次丢弃，既不复占内存也不干扰新一轮预热。
+    prewarmGeneration &+= 1
+    prewarmInFlight.removeAll(keepingCapacity: true)
   }
 
   public func resetStatistics() {
@@ -393,6 +400,7 @@ public final class TiebaFeedBitmapStore {
     else { return }
     prewarmInFlight.insert(job.key)
     let key = job.key
+    let generation = prewarmGeneration
     let token = TiebaFeedBitmapModelToken(model)
     let buffer = self.prewarmCompletions
     TiebaFeedBitmapBaker.shared.submit(
@@ -402,7 +410,9 @@ public final class TiebaFeedBitmapStore {
     ) { [weak self] result in
       // 后台烘制线程：只把完成载荷追加进线程安全 buffer；同一批完成只在**第一条**
       // 时投递一次主线程 flush，避免每个预热项各排一个 Task @MainActor。
-      let item = TiebaPrewarmCompletion(key: key, result: result, model: token)
+      let item = TiebaPrewarmCompletion(
+        key: key, result: result, model: token, generation: generation
+      )
       guard buffer.enqueue(item) else { return }
       Task { @MainActor [weak self] in
         self?.flushPrewarmCompletions()
@@ -414,7 +424,8 @@ public final class TiebaFeedBitmapStore {
   private func flushPrewarmCompletions() {
     let items = prewarmCompletions.drain()
     guard !items.isEmpty else { return }
-    for item in items {
+    let generation = prewarmGeneration
+    for item in items where item.generation == generation {
       prewarmInFlight.remove(item.key)
       if let result = item.result {
         insert(result, model: item.model.model)
