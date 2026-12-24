@@ -23,9 +23,14 @@ final class TiebaSearchHistoryView: UIView {
   var contentInsetTop: CGFloat = 0 {
     didSet {
       guard contentInsetTop != oldValue else { return }
+      let oldInset = max(oldValue, 0)
       let inset = max(contentInsetTop, 0)
+      let wasAtTop = scroll.contentOffset.y <= -oldInset + 0.5
       scroll.contentInset.top = inset
       scroll.verticalScrollIndicatorInsets.top = inset
+      if wasAtTop {
+        scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: -inset)
+      }
     }
   }
   private let content = UIStackView()

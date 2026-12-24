@@ -313,6 +313,8 @@ final class TiebaFormListView: UIView {
   /// （仅行内容/值变化，例如状态刷新）就就地换 model 并 reconfigure 可见行。
   var sections: [TiebaFormSection] = [] {
     didSet {
+      // setValue 同步源数据时静默（由 setValue 自己只重配目标行）。
+      if isSyncingSectionValue { return }
       if Self.sameStructure(oldValue, sections) {
         applyContentOnlyChange()
       } else {
@@ -371,6 +373,8 @@ final class TiebaFormListView: UIView {
   private var hiddenRowIDs: Set<String> = []
   /// 拖动中被推迟的整表重排（见 reloadTableDeferringWhileTracking）。
   private var pendingReload = false
+  /// setValue 同步 sections 时的重入闸门（值变化不该触发整表内容重配）。
+  private var isSyncingSectionValue = false
   /// 主色（nil = 系统默认，见 tintHex）
   private var accent: UIColor?
   /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
@@ -598,6 +602,14 @@ final class TiebaFormListView: UIView {
       guard let rowIndex = model[sectionIndex].firstIndex(where: { $0.id == id }) else { continue }
       guard model[sectionIndex][rowIndex].value != value else { return true }
       model[sectionIndex][rowIndex].value = value
+      // sections 是后续显隐/整表内容重配的事实源：只改 model 会在下次重建时把旧值写回。
+      if let sourceSection = sections.firstIndex(where: { $0.rows.contains { $0.id == id } }),
+        let sourceRow = sections[sourceSection].rows.firstIndex(where: { $0.id == id })
+      {
+        isSyncingSectionValue = true
+        sections[sourceSection].rows[sourceRow].value = value
+        isSyncingSectionValue = false
+      }
       let indexPath = IndexPath(row: rowIndex, section: sectionIndex)
       if tableView.indexPathsForVisibleRows?.contains(indexPath) == true {
         tableView.reconfigureRows(at: [indexPath])
