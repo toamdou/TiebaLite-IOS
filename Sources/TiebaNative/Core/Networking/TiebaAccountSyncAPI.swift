@@ -17,17 +17,28 @@ import SwiftProtobuf
 
 enum TiebaAccountSyncAPIError: LocalizedError {
   case invalidUserID(String)
+  case invalidForumID(Int64)
   case invalidResultFormat
 
   var errorDescription: String? {
     switch self {
     case .invalidUserID(let uid): return "用户 ID 不合法：\(uid)"
+    case .invalidForumID(let fid): return "吧 ID 不合法：\(fid)"
     case .invalidResultFormat: return "云端返回格式异常"
     }
   }
 }
 
 enum TiebaAccountSyncAPI {
+  /// 正数数字用户 ID 规范化（切号/脏输入不得进入请求体）。
+  private static func positiveUserID(_ uid: String) -> Int64? {
+    let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber),
+      let value = Int64(trimmed), value > 0
+    else { return nil }
+    return value
+  }
+
   /// 拉黑权限位（对应服务端 perm_list，1=允许 2=禁止）。
   struct BlacklistPermission: OptionSet, Sendable, Hashable {
     let rawValue: Int
@@ -139,7 +150,7 @@ enum TiebaAccountSyncAPI {
     uid: String,
     permissions: BlacklistPermission = .all
   ) async throws {
-    guard let blackUid = Int64(uid) else { throw TiebaAccountSyncAPIError.invalidUserID(uid) }
+    guard let blackUid = Self.positiveUserID(uid) else { throw TiebaAccountSyncAPIError.invalidUserID(uid) }
     // 写操作不走 protoPost 的只读重试/合并：手工构造请求体后走 no-retry 通道。
     let commonBytes = [UInt8](try TiebaForumAPI.commonRequest().serializedData())
     var permList: [UInt8] = []
@@ -165,9 +176,12 @@ enum TiebaAccountSyncAPI {
 
   /// 取消拉黑（JSON 通道，与现有 TiebaSocialAPI.removeBlacklist 同路径）。
   static func removeBlacklist(uid: String) async throws {
+    guard let blackUid = Self.positiveUserID(uid) else {
+      throw TiebaAccountSyncAPIError.invalidUserID(uid)
+    }
     _ = try await TiebaSocialAPI.signedPost(
       path: "/c/c/user/userMuteDel",
-      fields: ["mute_user": uid]
+      fields: ["mute_user": String(blackUid)]
     )
   }
 
@@ -184,6 +198,7 @@ enum TiebaAccountSyncAPI {
 
   /// 把某个吧加入反感列表（JSON signed，非 aiotieba 的 web 表单通道）。
   static func dislikeForum(forumId: Int64) async throws {
+    guard forumId > 0 else { throw TiebaAccountSyncAPIError.invalidForumID(forumId) }
     let clickTime = Int(Date().timeIntervalSince1970 * 1000)
     let payload: [[String: Any]] = [[
       "tid": 1,

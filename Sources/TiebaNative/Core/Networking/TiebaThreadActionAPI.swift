@@ -143,7 +143,15 @@ enum TiebaThreadActionAPI {
     let snapshot = TiebaBackgroundSnapshot.shared
     let tbs = try await TiebaSession.requireTbs()
     if store {
-      let data = "[{\"tid\":\"\(threadId)\",\"pid\":\"\(firstPostId.isEmpty ? "0" : firstPostId)\",\"status\":1}]"
+      // JSON 序列化避免 tid/pid 里的引号/反斜杠破坏 data 字段（防注入）。
+      let items: [[String: Any]] = [[
+        "tid": threadId,
+        "pid": firstPostId.isEmpty ? "0" : firstPostId,
+        "status": 1,
+      ]]
+      guard let payload = try? JSONSerialization.data(withJSONObject: items),
+        let data = String(data: payload, encoding: .utf8)
+      else { throw TiebaForumAPIError.invalidResponse }
       var fields = ["data": data, "tbs": tbs]
       if !snapshot.stoken.isEmpty { fields["stoken"] = snapshot.stoken }
       _ = try await TiebaSocialAPI.signedPost(path: "/c/c/post/addstore", fields: fields)

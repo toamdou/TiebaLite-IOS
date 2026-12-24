@@ -2,8 +2,6 @@
 // 账号昵称/头像/计数从原生 KV 的档案缓存现读（旧安全凭据存储的
 // 无凭据缓存，与旧版本同一份键），登录态看后台快照的 BDUSS。
 import Foundation
-import SwiftProtobuf
-import UIKit
 
 /// 账号卡片数据（我的页 / 首页顶栏）。
 struct TiebaAccountProfile {

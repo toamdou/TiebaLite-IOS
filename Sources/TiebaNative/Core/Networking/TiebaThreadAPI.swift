@@ -581,7 +581,7 @@ enum TiebaThreadAPI {
         )
       }
       guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
-      return makePage(response.data, threadId: threadId, page: page)
+      return makePage(response.data, page: page)
     }.value
     TiebaPageCache.debugDidDecode(kind: .thread, pageKey: threadId, started: started)
     return result
@@ -632,7 +632,7 @@ enum TiebaThreadAPI {
         )
       }
       guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
-      return makeFloorPage(response.data, threadId: threadId, page: page)
+      return makeFloorPage(response.data, page: page)
     }.value
     TiebaPageCache.debugDidDecode(kind: .thread, pageKey: "floor:\(threadId)", started: started)
     return result
@@ -642,17 +642,16 @@ enum TiebaThreadAPI {
 
   private static func makePage(
     _ data: Tieba_PbPage_PbPageResponseData,
-    threadId: String,
     page: Int
   ) -> TiebaThreadPage {
     var result = TiebaThreadPage()
     let users = userMap(data.userList)
 
 
-    var posts = data.postList.map { post($0, threadId: threadId, users: users) }
+    var posts = data.postList.map { post($0, users: users) }
     // firstFloorPost 恒并入头部（倒序时楼主楼可能只在这里下发）；按 id 去重。
     if data.hasFirstFloorPost, data.firstFloorPost.id != 0 || !data.firstFloorPost.content.isEmpty {
-      let first = post(data.firstFloorPost, threadId: threadId, users: users)
+      let first = post(data.firstFloorPost, users: users)
       if !posts.contains(where: { $0.id == first.id }) {
         posts.insert(first, at: 0)
       }
@@ -734,13 +733,12 @@ enum TiebaThreadAPI {
 
   private static func makeFloorPage(
     _ data: Tieba_PbFloor_PbFloorResponseData,
-    threadId: String,
     page: Int
   ) -> TiebaThreadFloorPage {
     var result = TiebaThreadFloorPage()
     // 楼层本体：用户表不随本响应下发，author 只从内嵌对象取。
     if data.hasPost, data.post.id != 0 || !data.post.content.isEmpty {
-      result.floorPost = post(data.post, threadId: threadId, users: [:])
+      result.floorPost = post(data.post, users: [:])
     }
     result.subPosts = data.subpostList.compactMap(subPost)
     let current = data.page.currentPage > 0 ? Int(data.page.currentPage) : page
@@ -851,7 +849,6 @@ enum TiebaThreadAPI {
 
   private static func post(
     _ raw: Tieba_Post,
-    threadId: String,
     users: [String: Tieba_User]
   ) -> TiebaThreadPost {
     var post = TiebaThreadPost()
@@ -898,7 +895,6 @@ enum TiebaThreadAPI {
       item.authorLevel = Int(subAuthor.levelID)
       item.content = content(sub.content)
       item.createTimeMs = TiebaViewModelMapper.toMillis(Double(sub.time))
-      _ = threadId
       return item
     }
     return post

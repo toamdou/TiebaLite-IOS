@@ -10,8 +10,6 @@ struct TiebaNotificationCounts {
   var at = 0
   var agree = 0
   var total: Int { reply + at + agree }
-
-  static let zero = TiebaNotificationCounts()
 }
 
 enum TiebaMessageTab: String, CaseIterable {

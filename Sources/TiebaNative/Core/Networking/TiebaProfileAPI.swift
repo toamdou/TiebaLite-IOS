@@ -7,7 +7,6 @@
 // TiebaViewModelMapper.mapProtoThread（与信息流/话题页同一份映射）。
 import Foundation
 import SwiftProtobuf
-import os
 
 // MARK: - 视图模型
 
@@ -85,7 +84,7 @@ enum TiebaProfileAPI {
   /// 缓存值是原始 protobuf Data，命中后解析/投影都在 detached task 上执行。
   /// `preferCache: false` 用于用户主动刷新（跳过缓存直接走网络）。
   static func profile(uid: String, preferCache: Bool = true) async throws -> TiebaProfileDetail {
-    guard uid.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
+    guard let uid = validUID(uid) else { throw TiebaForumAPIError.invalidURL }
     let scope = TiebaPageCache.scope(kind: .user, pageKey: uid)
     if preferCache,
        let entry = await TiebaPageCache.shared.load(
@@ -253,7 +252,8 @@ enum TiebaProfileAPI {
     isThread: Bool,
     detail: TiebaProfileDetail?
   ) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
-    guard !uid.isEmpty else { return ([], false) }
+    guard uid.isEmpty == false else { return ([], false) }
+    guard let uid = validUID(uid) else { throw TiebaForumAPIError.invalidURL }
     let selfUid = TiebaBackgroundSnapshot.shared.uid
     let coalescingKey = "profile-posts|\(selfUid)|\(uid)|\(page)|\(isThread ? "thread" : "post")"
     let makeRequest: (Tieba_CommonRequest) -> Tieba_UserPost_UserPostRequest = { common in
@@ -426,7 +426,7 @@ enum TiebaProfileAPI {
   }
 
   static func setBlack(uid: String, black: Bool) async throws {
-    guard !uid.isEmpty else { throw TiebaForumAPIError.invalidURL }
+    guard let uid = validUID(uid) else { throw TiebaForumAPIError.invalidURL }
     let tbs = TiebaBackgroundSnapshot.shared.tbs
     guard !tbs.isEmpty else { throw TiebaProfileError.missingTbs }
     _ = try await TiebaSocialAPI.signedPost(
@@ -436,6 +436,15 @@ enum TiebaProfileAPI {
   }
 
   // MARK: 辅助
+
+  /// 正数数字用户 ID（贴吧 uid 恒为数字；拒绝空串/非数字/非正数，避免回落 uid=0 或拼进缓存键）。
+  private static func validUID(_ uid: String) -> String? {
+    let trimmed = uid.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.allSatisfy(\.isNumber),
+      let value = Int64(trimmed), value > 0
+    else { return nil }
+    return trimmed
+  }
 
   /// 服务端时间戳容错：秒 → 毫秒（旧实现时间戳换算同判据）。
   static func toMillis(_ raw: Double) -> Double {

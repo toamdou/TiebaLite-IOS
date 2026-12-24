@@ -685,13 +685,15 @@ final class TiebaHttpClient: @unchecked Sendable {
 
   /// host 白名单（全仓唯一一份）：url 可能来自外部传入的请求描述，不设门禁
   /// 就能把带 Cookie 的请求改道第三方；白名单外一律 fail closed，仅放行
-  /// *baidu.com 与 loopback 调试地址。
+  /// *baidu.com（loopback 仅 DEBUG 放行，Release 不保留调试后门）。
   private static func isAllowedHost(_ url: URL) -> Bool {
     guard let host = url.host else { return false }
     let lower = host.lowercased()
+    #if DEBUG
     if lower == "localhost" || lower == "127.0.0.1" || lower == "::1" {
       return true
     }
+    #endif
     return lower == "baidu.com" || lower.hasSuffix(".baidu.com")
   }
 
