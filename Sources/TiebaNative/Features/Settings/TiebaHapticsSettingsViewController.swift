@@ -385,7 +385,8 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
         TiebaHapticsCatalog.realtimeLevels.contains(where: { $0.value == value })
       else { return }
       var table = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
-      table[key] = value
+      // 「适中」= 默认档：删键保持「清脆 = 三表全空」的预设识别语义。
+      if value == "medium" { table.removeValue(forKey: key) } else { table[key] = value }
       guard TiebaHapticsCatalog.write("hapticsRealtimeStyles", table) else { reportWriteFailure(); return }
     default:
       return
