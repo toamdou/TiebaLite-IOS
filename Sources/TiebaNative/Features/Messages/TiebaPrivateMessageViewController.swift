@@ -39,7 +39,12 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     loadTask?.cancel()
   }
 
-  var screenTitle: String? { "私信 · 只读" }
+  private var displayTitle: String {
+    let name = peerTitle.isEmpty ? "私信" : peerTitle
+    return "\(name) · 只读"
+  }
+
+  var screenTitle: String? { displayTitle }
 
   var screenRightBarItems: [UIBarButtonItem]? {
     [
@@ -56,7 +61,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
     // sheet 里外层是普通 UINavigationController，不会走宿主 chrome：就地配标题与关闭。
-    navigationItem.title = "私信 · 只读"
+    navigationItem.title = displayTitle
     navigationItem.rightBarButtonItem = UIBarButtonItem(
       title: "关闭",
       image: nil,
@@ -118,7 +123,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       .empty(
         image: "lock.slash",
         title: "私信通道尚未接入",
-        subtitle: "贴吧私信依赖 WebSocket（ws_sec_key）传输层，当前版本只提供只读编解码，不提供发送。",
+        subtitle: "贴吧私信依赖 WebSocket（ws_sec_key）传输层，当前版本尚未接入，暂无法查看或发送私信。",
         refresh: false
       )
     )
@@ -291,6 +296,7 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
   ) -> UITableViewCell {
     let cell = tableView.dequeueReusableCell(withIdentifier: "msg", for: indexPath)
     let message = messages[indexPath.row]
+    let senderName = message.userName.isEmpty ? "贴吧用户" : message.userName
     var content = cell.defaultContentConfiguration()
     content.text = message.content.isEmpty ? "[非文本消息]" : message.content
     content.textProperties.font = TiebaSimpleText.font(
@@ -298,7 +304,8 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
       weight: .regular
     )
     content.textProperties.numberOfLines = 0
-    content.secondaryText = "\(message.userName) · \(TiebaTimeText.label(ms: message.createTime.timeIntervalSince1970 * 1000))"
+    content.textProperties.lineBreakMode = .byWordWrapping
+    content.secondaryText = "\(senderName) · \(TiebaTimeText.label(ms: message.createTime.timeIntervalSince1970 * 1000))"
     content.secondaryTextProperties.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.caption,
       weight: .regular

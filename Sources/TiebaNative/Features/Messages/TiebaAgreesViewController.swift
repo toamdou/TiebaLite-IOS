@@ -397,18 +397,19 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     for item: TiebaMessageExtraAPI.AgreeItem,
     palette: TiebaSimpleRowPalette
   ) -> TiebaTypedSimpleRow {
+    let hasPostText = !item.postText.isEmpty
     let subtitle: String
-    if !item.threadTitle.isEmpty, !item.forumName.isEmpty {
+    if hasPostText, !item.threadTitle.isEmpty, !item.forumName.isEmpty {
       subtitle = "【\(item.objectType.title)】\(item.forumName)吧 · \(item.threadTitle)"
-    } else if !item.threadTitle.isEmpty {
+    } else if hasPostText, !item.threadTitle.isEmpty {
       subtitle = "【\(item.objectType.title)】\(item.threadTitle)"
     } else if !item.forumName.isEmpty {
       subtitle = "【\(item.objectType.title)】\(item.forumName)吧"
     } else {
       subtitle = "【\(item.objectType.title)】"
     }
-    let content = item.postText.isEmpty ? item.threadTitle : item.postText
-    let displayContent = content.isEmpty ? "..." : content
+    let content = hasPostText ? item.postText : item.threadTitle
+    let displayContent = content.isEmpty ? "…" : content
     let card = palette.base.card
     return TiebaTypedSimpleRow(
       variant: .message,
