@@ -51,6 +51,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "history")
   private var isLoadingRows = true
+  /// 离屏取消在途加载后：回来补拉一次，避免列表停在旧数据/刷新控件转圈。
+  private var reloadInterrupted = false
 
   /// 左滑删除（系统 UISwipeActionsConfiguration；视觉 = 原手写版）。
   private static let swipeActions: [[String: Any]] = [[
@@ -113,16 +115,19 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    // 上次离屏把加载任务取消了：仍停在加载态时回来补拉一次。
-    if isLoadingRows, reloadTask == nil {
+    // 上次离屏把加载任务取消了：仍停在加载态/有中断的刷新时回来补拉一次。
+    if (isLoadingRows || reloadInterrupted), reloadTask == nil {
+      reloadInterrupted = false
       reload()
     }
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
+    if reloadTask != nil { reloadInterrupted = true }
     reloadTask?.cancel()
     reloadTask = nil
+    list.endRefreshing()
     cancelBackfill()
   }
 
@@ -220,15 +225,17 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         self.reloadTask = nil
         self.entries = items
         self.isLoadingRows = false
-        // 行还没测量落地时不让位（同吧页/楼中楼）：数据到手 ≠ 行能画。
-        self.list.revealWhenReady { [weak self] in
-          self?.skeletonView.isHidden = true
-          self?.stateView.isHidden = true
-          self?.list.isHidden = false
-        }
         self.list.endRefreshing()
         self.rebuildRows()
-        self.publish(fresh: true)
+        // 新页真正落地后再让位：避免切分段时旧分段残留行先被 reveal 出来。
+        self.publish(fresh: true, onLanded: { [weak self] in
+          guard let self else { return }
+          self.list.revealWhenReady {
+            self.skeletonView.isHidden = true
+            self.stateView.isHidden = true
+            self.list.isHidden = false
+          }
+        })
         self.ensureAvatars()
       } catch {
         guard let self, !Task.isCancelled, seq == self.loadSeq, tab == self.activeTab else { return }
@@ -429,7 +436,10 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       self.rebuildRows()
       self.publish(fresh: false, onLanded: { [weak self] in
         guard let self else { return }
-        DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+        DispatchQueue.main.async {
+          guard self.loadSeq == seq, self.backfillEpoch == epoch else { return }
+          self.restoreListAnchor(anchor)
+        }
       })
     }
     coalescedRepublishWork = work
@@ -646,17 +656,21 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 删除 / 清空 / 分段
 
   private func delete(_ entry: TiebaHistoryEntry) {
-    Task { @MainActor in
+    let seq = loadSeq
+    let tab = activeTab
+    Task { @MainActor [weak self] in
       do {
         try await TiebaVisitHistoryStore.remove(rowIds: [entry.rowId])
-        entries.removeAll { $0.rowId == entry.rowId }
+        guard let self, !Task.isCancelled, self.loadSeq == seq, self.activeTab == tab else { return }
+        self.entries.removeAll { $0.rowId == entry.rowId }
         // 已发布页仍持有被删项 → 必须换页键重推（同页键只重配可见行）。
-        rebuildRows()
-        publish(fresh: true)
+        self.rebuildRows()
+        self.publish(fresh: true)
         TiebaSceneHaptics.fire("action-success")
       } catch {
-        showError(TiebaErrorCopy.message(for: error))
-        reload()
+        guard let self, !Task.isCancelled, self.loadSeq == seq, self.activeTab == tab else { return }
+        self.showError(TiebaErrorCopy.message(for: error))
+        self.reload()
       }
     }
   }
@@ -681,14 +695,22 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     alert.addAction(UIAlertAction(title: "取消", style: .cancel))
     alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
       guard let self else { return }
-      Task { @MainActor in
+      let tab = self.activeTab
+      let seq = self.loadSeq
+      Task { @MainActor [weak self] in
         do {
-          try await TiebaVisitHistoryStore.clear(type: self.activeTab)
+          try await TiebaVisitHistoryStore.clear(type: tab)
+          guard let self, !Task.isCancelled,
+            self.activeTab == tab, self.loadSeq == seq
+          else { return }
           self.entries = []
           self.rebuildRows()
           self.publish(fresh: true)
           TiebaSceneHaptics.fire("action-success")
         } catch {
+          guard let self, !Task.isCancelled,
+            self.activeTab == tab, self.loadSeq == seq
+          else { return }
           self.showError(TiebaErrorCopy.message(for: error))
         }
       }

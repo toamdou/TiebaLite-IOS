@@ -230,7 +230,10 @@ extension TiebaUserProfileViewController {
       self.fillCachedForumAvatars()
       self.publish(fresh: false, onLanded: { [weak self] in
         guard let self else { return }
-        DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+        DispatchQueue.main.async {
+          guard self.loadSeq == seq, self.activeTab == tab else { return }
+          self.restoreListAnchor(anchor)
+        }
       })
     }
     avatarRepublishWork = work
@@ -323,13 +326,18 @@ extension TiebaUserProfileViewController {
   func contentSizeDidChange() {
     guard isViewLoaded else { return }
     let anchor = captureListAnchor()
+    let seq = loadSeq
+    let tab = activeTab
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
     syncHeader()
     list.refreshHeaderForContentSizeChange()
     applyInsets()
     publish(fresh: true, onLanded: { [weak self] in
       guard let self else { return }
-      DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+      DispatchQueue.main.async {
+        guard self.loadSeq == seq, self.activeTab == tab else { return }
+        self.restoreListAnchor(anchor)
+      }
     })
     view.setNeedsLayout()
   }
@@ -422,10 +430,13 @@ extension TiebaUserProfileViewController {
         let collectionView = list.collectionView
         let atTop = collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
         let anchor = atTop ? nil : captureListAnchor()
+        let seq = loadSeq
+        let tab = activeTab
         forumCard = card
         publish(fresh: false, onLanded: { [weak self] in
           guard let self else { return }
           DispatchQueue.main.async {
+            guard self.loadSeq == seq, self.activeTab == tab else { return }
             self.restoreListAnchor(anchor, indexShift: anchor == nil ? 0 : 1)
           }
         })

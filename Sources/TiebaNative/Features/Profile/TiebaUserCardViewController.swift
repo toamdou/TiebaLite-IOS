@@ -359,7 +359,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private func applyHeader() {
     avatarView.configure(url: card?.portrait ?? portrait, initial: displayName)
     nameLabel.text = displayName
-    let name = card?.forumName.isEmpty == false ? card!.forumName : forumName
+    let name = (card?.forumName.isEmpty == false ? card?.forumName : nil) ?? forumName
     subtitleLabel.text = name.isEmpty ? "吧内资料" : "\(name)吧"
     if let role = card?.roleName, !role.isEmpty {
       roleLabel.text = "  \(role)  "

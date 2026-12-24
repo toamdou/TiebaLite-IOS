@@ -34,13 +34,19 @@ extension TiebaUserProfileViewController {
 
   func openForumCard() {
     guard let forumContext else { return }
+    let portrait: String
+    if let card = forumCard, !card.portrait.isEmpty {
+      portrait = card.portrait
+    } else {
+      portrait = detail?.portrait ?? ""
+    }
     TiebaSceneHaptics.fire("press")
     present(
       TiebaUserCardViewController.makeSheet(
         forumId: forumContext.forumId,
         forumName: forumContext.forumName,
         uid: uid,
-        portrait: forumCard?.portrait.isEmpty == false ? forumCard!.portrait : (detail?.portrait ?? "")
+        portrait: portrait
       ),
       animated: true
     )
