@@ -92,9 +92,12 @@ final class TiebaSquareViewController: UIViewController {
   }
 
   /// 主题变化：容器底色 + 分段色 + 两个子页各自重刷。
+  /// 未加载视图时不提前触发 viewDidLoad（Explore 切主题会无条件转发到本容器；
+  /// 否则未进过「广场」就提前挂载子页并发出首屏请求）；加载时自会读取最新主题。
   func screenThemeDidChange() {
+    guard isViewLoaded else { return }
     view.backgroundColor = TiebaListAppearance.pageBackground
-    for page in pages {
+    for page in pages where page.parent === self {
       (page as? TiebaSquareThemeable)?.squareThemeDidChange()
     }
   }
