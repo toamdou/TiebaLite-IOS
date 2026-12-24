@@ -391,7 +391,7 @@ class TiebaPostListPageController: UIViewController {
   /// 程序化回顶（切排序/只看楼主/跳页/父楼落地）会掐掉 didScroll 回调：
   /// 这里显式把遮罩收透明，避免列表已回顶、顶部还留一条色带。
   func scrollListToTop(animated: Bool) {
-    list.scrollToTop(animated: animated)
+    list.scrollToTop(animated: animated && !TiebaReduceMotion.isEnabled)
     topScrim.alpha = 0
   }
 

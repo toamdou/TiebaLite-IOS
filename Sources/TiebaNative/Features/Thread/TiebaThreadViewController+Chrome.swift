@@ -233,6 +233,19 @@ final class TiebaThreadFloatingBar: UIView {
       self.agreeCount.font = TiebaThreadFloatingBar.countFont()
       self.setNeedsLayout()
     }
+    // 控制中心/设置里实时切换「降低透明度」不会触发 trait 变化：
+    // 兜底不透明表面要当场重算（与 TiebaStatusPill 同口径），否则浮条仍停在半透。
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleReduceTransparencyChange),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      object: nil
+    )
+  }
+
+  @objc private func handleReduceTransparencyChange() {
+    appliedSurface = nil
+    applySurfaceIfNeeded()
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
