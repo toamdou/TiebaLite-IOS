@@ -18,8 +18,14 @@ extension TiebaKindListContentView {
     pendingReveal = nil
     reveal()
   }
-  /// 当前页是否已有可画的行（页记录已落地且行数 > 0）。
-  private var hasRows: Bool { itemCount > 0 }
+  /// 当前页是否已有可画的行（页记录已落地且行数 > 0，或有实际高度的滚动头可画）。
+  /// 楼中楼的父楼头在首包落地前高度为 0：不能把它当成可画内容提前撤掉骨架。
+  private var hasRows: Bool {
+    if itemCount > 0 { return true }
+    guard let header = headerContentView else { return false }
+    let width = itemWidth > 0 ? itemWidth : max(collectionView.bounds.width, bounds.width)
+    return header.headerHeight(forWidth: width) > 0
+  }
 
   /// 页记录落地 → 补上被推迟的让位。
   func flushPendingReveal() {
@@ -31,7 +37,7 @@ extension TiebaKindListContentView {
   /// Dynamic Type 改变时 spec 字典通常等值，didSet 会拒绝重建；页头高度/字号却必须
   /// 重测。调用方显式触发一次重建，避免 AX 字号下页头压到导航栏。
   func refreshHeaderForContentSizeChange() {
-    guard headerSpec != nil else { return }
+    guard headerSpec != nil || customHeaderView != nil else { return }
     rebuildHeader()
   }
 
@@ -88,10 +94,11 @@ extension TiebaKindListContentView {
   /// [Alpha 混合] 按当前外观档重设容器底色与不透明声明（幂等，不触发测量）。
   func applyFlatSurface() {
     let flat = TiebaListAppearance.isFlat
+    let background = flat ? TiebaListAppearance.pageBackground : .clear
     isOpaque = flat
-    backgroundColor = flat ? .systemBackground : .clear
+    backgroundColor = background
     collectionView.isOpaque = flat
-    collectionView.backgroundColor = flat ? .systemBackground : .clear
+    collectionView.backgroundColor = background
   }
 
   /// 外观档切换后：重刷容器与在屏行的不透明声明（行视图按 cell 内容层直接查找）。
@@ -137,7 +144,8 @@ extension TiebaKindListContentView {
   /// spec 变化 → 重建页头视图（spec 等值时不会走到这里，见 headerSpec.didSet）。
   func rebuildHeader() {
     headerContentView?.removeFromSuperview()
-    headerContentView = headerSpec.flatMap { TiebaKindListHeaderFactory.make(spec: $0) }
+    headerContentView =
+      customHeaderView ?? headerSpec.flatMap { TiebaKindListHeaderFactory.make(spec: $0) }
     headerContentView?.onAction = { [weak self] action, payload in
       self?.handleHeaderAction(action, payload)
     }

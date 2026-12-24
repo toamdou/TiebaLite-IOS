@@ -41,12 +41,11 @@ struct TiebaStateButton {
   let large: Bool
 
   /// 无 JSON 边界可失败：调用点全是本仓的字面量，缺 id/title 即构造错了。
-  /// （历史上这里是 `init?`，逼得 12 处调用点写 `!`。）用 precondition 大声失败，
-  /// 不做静默兜底。
+  /// 历史上这里是 `init?` 逼调用点写 `!`；改为非可选但不再 precondition，
+  /// 缺字段时按空 id/title 构造，由按钮列渲染前过滤，避免远端配置异常直接崩进程。
   init(raw: [String: Any]) {
     let id = raw["id"] as? String ?? ""
     let title = raw["title"] as? String ?? ""
-    precondition(!id.isEmpty && !title.isEmpty, "TiebaStateButton 缺 id/title：\(raw)")
     self.id = id
     self.title = title
     self.style = raw["style"] as? String ?? "borderedProminent"
@@ -66,7 +65,8 @@ enum TiebaState {
   case loading
   /// 空态；retryTitle 非空 = 追加标准「刷新」按钮（id = "retry"）。
   case empty(image: String, text: String, secondary: String? = nil, retryTitle: String? = nil)
-  case error(message: String, image: String = "wifi.exclamationmark", retryTitle: String = "重试")
+  /// 错误态统一图标 = 三角感叹号（与 TiebaContentUnavailable.error / applyListState 一致）。
+  case error(message: String, image: String = "exclamationmark.triangle", retryTitle: String = "重试")
   /// 未登录引导（图标与登录按钮固定，两处登录空态逐字相同）。
   case login(text: String, secondary: String)
   case custom(image: String?, text: String?, secondary: String?, buttons: [TiebaStateButton])
@@ -139,6 +139,8 @@ final class TiebaStateContentView: UIView {
   private var buttonViews: [String: UIButton] = [:]
   private let stateView = UIContentUnavailableView(configuration: .empty())
   private let skeletonView = TiebaSkeletonList()
+  /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
+  private var traitRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -195,6 +197,13 @@ final class TiebaStateContentView: UIView {
     ])
     rebuild()
     rebuildButtons()
+    // 空/错态的标题/说明字体随 Dynamic Type 档刷新（UIContentUnavailableView 的
+    // 字体写在配置里，不随 trait 自动重解析；档位变化时重新下发配置）。
+    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TiebaStateContentView, _: UITraitCollection) in
+      view.rebuild()
+      view.rebuildButtons()
+    }
   }
 
   private func rebuild() {
@@ -222,6 +231,7 @@ final class TiebaStateContentView: UIView {
     if let secondaryColor { config.secondaryTextProperties.color = secondaryColor }
     stateView.configuration = config
     spinner.color = spinnerColor
+    spinner.accessibilityLabel = secondaryText ?? text ?? "加载中"
     // 骨架变体存在时 loading 态改用骨架（空/错/登录态 showsSpinner=false 不触发）
     let showSkeleton = showsSpinner && skeletonVariant != nil
     if let skeletonVariant { skeletonView.variant = skeletonVariant }
@@ -245,8 +255,9 @@ final class TiebaStateContentView: UIView {
     buttonsWidthConstraint?.isActive = false
     buttonsWidthConstraint = nil
 
-    for item in buttons {
-      let button = UIButton(type: .system)
+    let visibleButtons = buttons.filter { !$0.id.isEmpty && !$0.title.isEmpty }
+    for item in visibleButtons {
+      let button = TiebaStateActionButton(type: .system)
       button.configuration = Self.configuration(for: item)
       button.isEnabled = !item.disabled
       button.addAction(UIAction { [weak self] _ in
@@ -259,7 +270,7 @@ final class TiebaStateContentView: UIView {
         button.widthAnchor.constraint(equalTo: buttonsStack.widthAnchor).isActive = true
       }
     }
-    if buttons.contains(where: { $0.fullWidth }) {
+    if visibleButtons.contains(where: { $0.fullWidth }) {
       let width = buttonsStack.widthAnchor.constraint(equalTo: widthAnchor)
       width.isActive = true
       buttonsWidthConstraint = width
@@ -349,6 +360,7 @@ final class TiebaStateContentView: UIView {
         config.baseForegroundColor = color
       default:
         config.baseBackgroundColor = color
+        config.baseForegroundColor = TiebaChromeTheme.onTint(for: color)
       }
     }
     return config
@@ -380,5 +392,16 @@ final class TiebaStateContentView: UIView {
       .traits: [UIFontDescriptor.TraitKey.weight: value],
     ])
     return UIFont(descriptor: descriptor, size: 0)
+  }
+}
+
+/// 状态按钮命中区外扩到 44pt（视觉尺寸仍由 UIButton.Configuration 决定；
+/// 纵向栈间距 16pt，上下各扩最多 5pt 不会重叠）。
+private final class TiebaStateActionButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let dy = max((44 - bounds.height) / 2, 0)
+    let dx = max((44 - bounds.width) / 2, 0)
+    return bounds.insetBy(dx: -min(dx, 6), dy: -dy).contains(point)
   }
 }

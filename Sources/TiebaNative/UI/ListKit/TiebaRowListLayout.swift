@@ -18,8 +18,11 @@ struct TiebaRowListLayoutInput: Equatable {
   var headerHeight: CGFloat = 0
   var footerHeight: CGFloat = 0
 
-  /// 无内容（行数为 0 或宽度未就位）= 不挂页头页脚（与旧组合布局的空 section 同口径）。
-  var isEmpty: Bool { heights.isEmpty || itemWidth <= 0 || containerWidth <= 0 }
+  /// 无内容（行数为 0 且无页头/页脚，或宽度未就位）= 不挂页头页脚（与旧组合布局的空 section 同口径）。
+  var isEmpty: Bool {
+    (heights.isEmpty && headerHeight <= 0 && footerHeight <= 0)
+      || itemWidth <= 0 || containerWidth <= 0
+  }
 }
 
 /// 拉取式布局。几何来源是闭包（宿主现取）而非快照：UIKit 在取属性前必先

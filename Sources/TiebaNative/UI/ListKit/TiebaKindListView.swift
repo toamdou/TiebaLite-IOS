@@ -65,6 +65,14 @@ public final class TiebaKindListContentView: UIView {
     }
   }
 
+  /// 自定义滚动头（如楼中楼父楼）：优先级高于 headerSpec，随列表内容一起滚动。
+  var customHeaderView: (any TiebaKindListHeaderView)? {
+    didSet {
+      guard (oldValue as AnyObject?) !== (customHeaderView as AnyObject?) else { return }
+      rebuildHeader()
+    }
+  }
+
   public var footerState: TiebaKindFooterState = .hidden {
     didSet {
       guard footerState != oldValue else { return }
@@ -115,6 +123,7 @@ public final class TiebaKindListContentView: UIView {
       // contentOffset 重新锚到新的静止位，否则内容会相对视口上移一段、首条回复
       // 被固定在顶部的父楼盖住。
       let wasAtTop = collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
+      let anchor = wasAtTop ? nil : scrollAnchorSnapshot()
       headerHeightCache = nil
       applyContentInset()
       if wasAtTop {
@@ -124,6 +133,8 @@ public final class TiebaKindListContentView: UIView {
             animated: false
           )
         }
+      } else if let anchor {
+        restoreScrollAnchor(anchor)
       }
       geometryInvalidations.invalidate()
       updateVisibleHeader()

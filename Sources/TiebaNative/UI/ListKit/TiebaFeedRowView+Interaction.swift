@@ -3,27 +3,38 @@ import UIKit
 extension TiebaFeedRowView {
   // MARK: - 动画（入场 / 折叠）
 
-  /// 首屏批次入场（EntranceRow）：opacity 0→1 + translateY 12→0，delay =
-  /// min(index, 9) × 35ms、220ms、EASE_OUT。只由列表在首批页面上屏时调用一次；
-  /// Reduce Motion 时直接静态（与 EntranceRow 的 reduceMotion 分支同语义）。
+  /// 首屏批次入场（EntranceRow）：opacity 0→1 + translateY 8→0，delay =
+  /// min(index, 5) × 22ms、190ms、EASE_OUT（参数唯一真源见 TiebaEntrance）。
+  /// 只由列表在首批页面上屏时调用一次；Reduce Motion 时直接静态。
   public func playEntranceAnimation(index: Int) {
     TiebaEntrance.play(on: self, index: index)
   }
 
-  /// 折叠退场时长（只读暴露，别在两处各写一个 0.28）。删数据现在由
+  /// 折叠退场时长（只读暴露，别在两处各写一个 0.24）。删数据现在由
   /// playCollapseAnimation 的 completion 驱动，不再需要外部约这时长。
   public static var collapseDuration: CFTimeInterval { TiebaFeedRowMotion.collapseDuration }
 
-  /// 不感兴趣折叠：280ms、EASE_OUT、opacity 1→0。
+  /// 不感兴趣折叠：240ms、EASE_OUT、opacity 1→0。
   /// 数据移除仍由 completion 驱动（旧实现动画窗口后 360ms 兜底定时器已删）。
   ///
   /// **视觉高度与布局高度解耦**（TiebaApparentHeight）：动画只收**本视图的高度**
   /// （顶边不动、内容裁剪），列表给的布局高度在动画结束、数据真正移除之后才变。
   /// ⚠️ 改前是 `transform.scale.y`：整层连同**文字**一起被纵向压扁——文字在那个
-  /// 280ms 里被压成半高，是可见的缺陷（同仓查看器的缩放不用在文字上也是这个道理）。
+  /// 240ms 里被压成半高，是可见的缺陷（同仓查看器的缩放不用在文字上也是这个道理）。
   /// Reduce Motion 无动画可等，必须同步回调一次，否则列表永远不删数据。
   public func playCollapseAnimation(completion: (() -> Void)? = nil) {
-    collapseState.setLayoutHeight(max(bounds.height, 0))
+    // 先作废旧折叠并停掉在途 animator：stopAnimation 触发的旧 completion 因代次
+    // 已变会被 finish 的守卫丢弃（既不会在复用期间改 diffable，也不会清掉本轮状态）。
+    collapseGeneration &+= 1
+    let generation = collapseGeneration
+    if let previousAnimator = collapseAnimator {
+      previousAnimator.stopAnimation(true)
+      collapseAnimator = nil
+    }
+    TiebaEntrance.cancel(on: self)
+    let identity = identityKey
+    // 以当前 frame 高度为起点：新行用列表刚给的完整高度；折叠中再次触发则从当前视觉高度续收。
+    collapseState = TiebaApparentHeight(layoutHeight: max(bounds.height, 0))
     collapseState.beginTransition(to: 0)
     isCollapsing = true
     // 收缩期间必须裁剪：内容按完整高度摆好后**不再重排**（见 layoutSubviews 的
@@ -35,13 +46,17 @@ extension TiebaFeedRowView {
         completion?()
         return
       }
+      // 复用/换行或新一轮折叠已开始：旧 completion 一律作废。
+      guard self.collapseGeneration == generation,
+            self.identityKey == identity,
+            self.isCollapsing else { return }
       self.collapseState.finishTransition()
       self.isCollapsing = false
       self.collapseAnimator = nil
       completion?()
     }
 
-    guard !UIAccessibility.isReduceMotionEnabled else {
+    guard !TiebaReduceMotion.isEnabled else {
       collapseState.setApparentHeight(0)
       applyCollapseFrame()
       alpha = 0
@@ -71,14 +86,21 @@ extension TiebaFeedRowView {
   /// 复位行级动画（复用/换行）：动画 key 移除 + 终态归位，防止 transform/alpha
   /// 残留串到下一行（prepareForReuse 与 apply 都会走）。
   public func resetAnimations() {
-    layer.removeAnimation(forKey: "tieba.entrance")
-    layer.removeAnimation(forKey: "tieba.collapse")
-    // 折叠：停掉动画并复位折叠状态（高度由列表下次布局重新给，这里只保证
-    // alpha/裁剪/在途标记不串到下一行）。
+    // 先自增代次再停 animator：stopAnimation 触发的旧 completion 会被代次/身份
+    // 守卫丢弃，不会在 prepareForReuse 期间回调调用方去改 diffable 数据。
+    collapseGeneration &+= 1
+    let wasCollapsing = isCollapsing
+    let restoredHeight = max(max(collapseState.layoutHeight, bounds.height), 0)
     collapseAnimator?.stopAnimation(true)
     collapseAnimator = nil
     isCollapsing = false
     collapseState = TiebaApparentHeight(layoutHeight: max(bounds.height, 0))
+    if wasCollapsing {
+      // 还原动画中途收下去的视觉高度（随后列表 layout 会落新行 frame）。
+      frame = TiebaApparentHeight(layoutHeight: restoredHeight).apparentFrame(from: frame)
+    }
+    TiebaEntrance.cancel(on: self)
+    layer.removeAnimation(forKey: "tieba.collapse")
     clipsToBounds = false
     alpha = 1
     layer.opacity = 1
@@ -239,7 +261,7 @@ extension TiebaFeedRowView {
   /// 点赞 pop：1→1.35（damping 12 / stiffness 380 / mass 0.6）→ 1（MOMENTUM）。
   /// Reduce Motion 直接跳过（旧实现 reduceMotion 分支同语义）。
   private func playLikePop() {
-    guard !UIAccessibility.isReduceMotionEnabled, let layer = likeIconPopLayer else { return }
+    guard !TiebaReduceMotion.isEnabled, let layer = likeIconPopLayer else { return }
     tiebaPlaySpring(
       on: layer,
       host: self,
@@ -271,7 +293,7 @@ extension TiebaFeedRowView {
   /// / mass 0.5，回落用 MOMENTUM）。计数由上层权威模型驱动，原生只在变化时补动画；
   /// Reduce Motion 直接跳过（旧实现同判据）。
   func playLikeCountBump() {
-    guard !UIAccessibility.isReduceMotionEnabled, let layer = likeCountPopLayer else { return }
+    guard !TiebaReduceMotion.isEnabled, let layer = likeCountPopLayer else { return }
     tiebaPlaySpring(
       on: layer,
       host: self,
@@ -340,7 +362,7 @@ extension TiebaFeedRowView: UIContextMenuInteractionDelegate {
     )
   }
 
-  /// 升起锚点 = **整张卡片**（cardView）：卡片区域 + 圆角（Radius.card=20，与
+  /// 升起锚点 = **整张卡片**（cardView）：卡片区域 + 圆角（Radius.card=16，与
   /// cardView.layer 同源）。方法名一个字都不能简写/错位（写成 previewForHighlighting
   /// 这类"几乎匹配"的名字只编译告警、系统永不调用，锚点静默失效）；新旧两个协议名
   /// 都给，两个入口落到同一份实现 —— 与图片/帖子行的既有防御同款。

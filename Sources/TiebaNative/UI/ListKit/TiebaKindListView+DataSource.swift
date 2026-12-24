@@ -106,19 +106,21 @@ extension TiebaKindListContentView {
       }
     }
     var snapshot = NSDiffableDataSourceSnapshot<Int, TiebaKindItem>()
-    if count > 0 {
+    if count > 0 || headerContentView != nil {
       snapshot.appendSections([0])
-      // 内容身份优先；缺省（identities 为空或长度不符）退回位置身份 —— 见 setPage 的参数说明。
-      // useContentIdentity 在外层已算好（同一判据，避免两处漂移）。
-      snapshot.appendItems((0..<count).map { index in
-        TiebaKindItem(
-          pageKey: pageKey,
-          identity: useContentIdentity
-            ? identities[index]
-            : TiebaRowDiff.Entry.Identity(fingerprint: UInt64(index), ordinal: 0),
-          index: index
-        )
-      }, toSection: 0)
+      if count > 0 {
+        // 内容身份优先；缺省（identities 为空或长度不符）退回位置身份 —— 见 setPage 的参数说明。
+        // useContentIdentity 在外层已算好（同一判据，避免两处漂移）。
+        snapshot.appendItems((0..<count).map { index in
+          TiebaKindItem(
+            pageKey: pageKey,
+            identity: useContentIdentity
+              ? identities[index]
+              : TiebaRowDiff.Entry.Identity(fingerprint: UInt64(index), ordinal: 0),
+            index: index
+          )
+        }, toSection: 0)
+      }
     }
     if isSamePage {
       // 同页重推（切排序/切只看楼主/点赞/回填）：先让 diffable 走完增删，再把整页标成
@@ -136,6 +138,40 @@ extension TiebaKindListContentView {
     setNeedsLayout()
     flushPendingReveal()
     // 同上：整页/同页重建都按当前宽度产出，记下这一版宽度。
+    lastReconfiguredWidth = itemWidth
+  }
+
+  /// 单行内容更新（点赞/点踩/投票热路径）：只替换第 index 行的内容身份并重配该行，
+  /// 不重建整页快照、也不重算其余行的身份/高度。调用方应已把新模型写入度量缓存。
+  public func reconfigureRow(
+    pageKey: String,
+    index: Int,
+    identity: TiebaRowDiff.Entry.Identity,
+    rebuildHeights: Bool = true
+  ) {
+    guard pageKey == self.pageKey,
+          index >= 0, index < itemCount,
+          currentIdentities.count == itemCount,
+          currentIdentities[index] != identity
+    else { return }
+    currentIdentities[index] = identity
+    let indexPath = IndexPath(item: index, section: 0)
+    var snapshot = dataSource.snapshot()
+    let items = snapshot.itemIdentifiers
+    guard items.indices.contains(index) else { return }
+    snapshot.reconfigureItems([items[index]])
+    dataSource.apply(snapshot, animatingDifferences: false)
+    if rebuildHeights {
+      if remeasureRowsForPreciseInvalidation(at: [indexPath]) {
+        geometryInvalidations.invalidateAndRebuild(itemsAt: [indexPath])
+      } else {
+        frameHeightCache = nil
+        refreshGeometry()
+      }
+    } else {
+      geometryInvalidations.invalidate(itemsAt: [indexPath])
+    }
+    flushPendingReveal()
     lastReconfiguredWidth = itemWidth
   }
 

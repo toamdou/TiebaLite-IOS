@@ -42,6 +42,8 @@ public final class TiebaRowPageDriver {
   private var publishSeq = 0
   /// 已落地的最大序号：只有更新的发布才允许覆盖状态。
   private var landedSeq = 0
+  /// 最近一次发布对应的异步任务：新发布/宽度重推/页面销毁时取消，避免旧测量继续空跑。
+  private var publishTask: Task<Void, Never>?
 
   #if DEBUG
   /// 复用统计是否已打印（每实例一次；见 TiebaRowLayoutReuseStats）。
@@ -80,6 +82,35 @@ public final class TiebaRowPageDriver {
     list.onPageDataMissing = { [weak self] in
       self?.republishCurrentPage()
     }
+  }
+
+  isolated deinit {
+    publishTask?.cancel()
+  }
+
+  /// 取消在途发布（宿主页面离屏/销毁时可显式调用；deinit 也会取消）。
+  public func cancelPendingPublish() {
+    publishTask?.cancel()
+    publishTask = nil
+  }
+
+  /// 丢弃在途发布并清空已登记的重推闭包/页键：宿主切到空态/加载态时调用，
+  /// 防止晚到的旧发布落地后把状态视图重新盖掉，也避免宽度变化/缺页自愈回放旧内容。
+  public func discardPendingPublish() {
+    publishTask?.cancel()
+    publishTask = nil
+    publishSeq += 1
+    lastMakeTypedInputs = nil
+    lastMakeTypedKindRows = nil
+    lastOnLanded = nil
+    lastPrepared = nil
+    lastTypedIdentities = []
+    pageKey = ""
+  }
+
+  private func cancelPublishTask() {
+    publishTask?.cancel()
+    publishTask = nil
   }
 
   #if DEBUG
@@ -167,6 +198,7 @@ public final class TiebaRowPageDriver {
   ) {
     publishSeq += 1
     let seq = publishSeq
+    cancelPublishTask()
     if fresh, !appendOnly {
       pageSeq += 1
       pageKey = "\(keyPrefix)-\(pageSeq)"
@@ -198,6 +230,7 @@ public final class TiebaRowPageDriver {
     guard !pageKey.isEmpty else { return }
     publishSeq += 1
     let seq = publishSeq
+    cancelPublishTask()
     // 两条发布路径互斥：同页增量也占住"最近一次发布"，避免宽度变化时回放到旧路径。
     lastMakeTypedInputs = nil
     lastMakeTypedKindRows = nil
@@ -216,18 +249,29 @@ public final class TiebaRowPageDriver {
     let offscreen = list.isOffScreen
     // 宽度在进 Task 前取好：Task 里 self 是 weak，读属性要解包。
     let width = lastWidth
-    Task { @MainActor [weak self] in
-      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+    let task = Task { @MainActor [weak self] in
+      // detached 不继承父任务取消：用 cancellation handler 把取消转发给后台测量。
+      let work = Task.detached(priority: offscreen ? .utility : .userInitiated) {
         prepare(key, width)
-      }.value
-      // 与强类型发布通道同一套双守卫：晚到的旧页测量不得覆盖新页。
-      guard let self, self.pageKey == key, seq > self.landedSeq else { return }
+      }
+      await withTaskCancellationHandler {
+        await work.value
+      } onCancel: {
+        work.cancel()
+      }
+      // 与强类型发布通道同一套守卫：晚到的旧页测量不得覆盖新页。
+      guard !Task.isCancelled, let self,
+            seq == self.publishSeq,
+            self.pageKey == key,
+            seq > self.landedSeq
+      else { return }
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
       #endif
       land(key)
     }
+    publishTask = task
   }
 
   /// 纯强类型信息流发布通道：零 [String: Any]、零 @unchecked Sendable 包装、零字典递归哈希。
@@ -238,6 +282,7 @@ public final class TiebaRowPageDriver {
   ) {
     publishSeq += 1
     let seq = publishSeq
+    cancelPublishTask()
     let inputs = makeInputs()
     lastMakeTypedInputs = makeInputs
     lastMakeTypedKindRows = nil
@@ -257,11 +302,16 @@ public final class TiebaRowPageDriver {
     }
     let previous = lastTypedIdentities
     let offscreen = list.isOffScreen
-    Task { @MainActor [weak self] in
-      let identities = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+    let task = Task { @MainActor [weak self] in
+      let identityWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
         TiebaTypedFeedRowInput.identities(for: inputs)
-      }.value
-      guard let self, seq == self.publishSeq else { return }
+      }
+      let identities: [TiebaRowDiff.Entry.Identity] = await withTaskCancellationHandler {
+        await identityWork.value
+      } onCancel: {
+        identityWork.cancel()
+      }
+      guard !Task.isCancelled, let self, seq == self.publishSeq else { return }
       let appendOnly = !previous.isEmpty
         && TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities)
       if fresh, !appendOnly {
@@ -275,15 +325,22 @@ public final class TiebaRowPageDriver {
         self.lastTypedIdentities = identities
         return
       }
-      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+      let prepareWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
         TiebaKindRowPages.shared.prepareTypedFeedBlocking(
           pageKey: key,
           inputs: inputs,
           containerWidth: width,
           identities: identities
         )
-      }.value
-      guard self.pageKey == key, seq > self.landedSeq else { return }
+      }
+      await withTaskCancellationHandler {
+        await prepareWork.value
+      } onCancel: {
+        prepareWork.cancel()
+      }
+      guard !Task.isCancelled, seq == self.publishSeq,
+            self.pageKey == key, seq > self.landedSeq
+      else { return }
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
@@ -292,6 +349,7 @@ public final class TiebaRowPageDriver {
       self.list.setPage(pageKey: key, identities: identities)
       onLanded?()
     }
+    publishTask = task
   }
 
   /// 纯强类型混合行族（.feed + .simple）发布通道：零 [String: Any]、零 @unchecked Sendable 装箱。
@@ -302,6 +360,7 @@ public final class TiebaRowPageDriver {
   ) {
     publishSeq += 1
     let seq = publishSeq
+    cancelPublishTask()
     let rows = makeRows()
     lastMakeTypedKindRows = makeRows
     lastMakeTypedInputs = nil
@@ -321,11 +380,16 @@ public final class TiebaRowPageDriver {
     }
     let previous = lastTypedIdentities
     let offscreen = list.isOffScreen
-    Task { @MainActor [weak self] in
-      let identities = await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+    let task = Task { @MainActor [weak self] in
+      let identityWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
         TiebaTypedKindRow.identities(for: rows)
-      }.value
-      guard let self, seq == self.publishSeq else { return }
+      }
+      let identities: [TiebaRowDiff.Entry.Identity] = await withTaskCancellationHandler {
+        await identityWork.value
+      } onCancel: {
+        identityWork.cancel()
+      }
+      guard !Task.isCancelled, let self, seq == self.publishSeq else { return }
       let appendOnly = !previous.isEmpty
         && TiebaTypedFeedRowInput.isPrefix(left: previous, right: identities)
       if fresh, !appendOnly {
@@ -339,15 +403,22 @@ public final class TiebaRowPageDriver {
         self.lastTypedIdentities = identities
         return
       }
-      await Task.detached(priority: offscreen ? .utility : .userInitiated) {
+      let prepareWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
         TiebaKindRowPages.shared.prepareTypedRowsBlocking(
           pageKey: key,
           rows: rows,
           containerWidth: width,
           identities: identities
         )
-      }.value
-      guard self.pageKey == key, seq > self.landedSeq else { return }
+      }
+      await withTaskCancellationHandler {
+        await prepareWork.value
+      } onCancel: {
+        prepareWork.cancel()
+      }
+      guard !Task.isCancelled, seq == self.publishSeq,
+            self.pageKey == key, seq > self.landedSeq
+      else { return }
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
@@ -356,5 +427,6 @@ public final class TiebaRowPageDriver {
       self.list.setPage(pageKey: key, identities: identities)
       onLanded?()
     }
+    publishTask = task
   }
 }

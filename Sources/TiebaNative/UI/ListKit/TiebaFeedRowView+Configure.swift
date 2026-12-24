@@ -217,7 +217,7 @@ extension TiebaFeedRowView {
     quoteCard.layer.borderColor = UIColor.clear.cgColor
     chipView.backgroundColor = palette.chip
     chipLabel.textColor = palette.onChip
-    menuButton.configure(tint: palette.textTertiary)
+    refreshMenuButtonTint()
     for item in stripItems {
       item.palette = palette
     }
@@ -259,12 +259,19 @@ extension TiebaFeedRowView {
     configuredIdentity != nil && configuredIdentity == identityKey
   }
 
+  /// 菜单钮着色：配置结构体未变时不重写 UIButton.Configuration（避免每次配置都触发按钮重排）。
+  private func refreshMenuButtonTint() {
+    let tint = palette.textTertiary
+    if menuButton.configuration?.baseForegroundColor != tint {
+      menuButton.configure(tint: tint)
+    }
+  }
+
   private func configureCard(with model: TiebaFeedRowModel) {
     cardView.isHidden = false
     menuButton.isHidden = model.menuOptions.isEmpty
     bannerView.isHidden = true
-    menuButton.isHidden = model.menuOptions.isEmpty
-    menuButton.configure(tint: palette.textTertiary)
+    refreshMenuButtonTint()
 
     // 头像：首字色块在下、图片在上（图片命中即盖住首字，无需回调切显隐）。
     avatarInitialLabel.text = String(model.avatarInitial.prefix(2)).uppercased()
@@ -453,8 +460,6 @@ extension TiebaFeedRowView {
   private func configureActions(with model: TiebaFeedRowModel) {
     guard model.showsActions else { return }
     let fonts = model.geometry.fonts.actionText
-    let icons = ["bubble.left", "square.and.arrow.up", model.isLiked ? "heart.fill" : "heart"]
-    let texts = [model.replyText, model.shareText, model.likeText]
     // 计数跳动判据与旧实现 numPop 相同：同一帖（threadId 不变）的数值变化且新值
     // > 0（首帧/换帖不播——旧实现的 prevCountRef 初值即当前值、复用行重新挂载）。
     let sameThread = lastRenderedThreadId != nil && lastRenderedThreadId == model.threadId
@@ -464,10 +469,23 @@ extension TiebaFeedRowView {
       && model.likeCount > 0
     for (index, item) in actionItems.enumerated() {
       item.isHidden = false
+      let icon: String
+      let text: String
+      switch index {
+      case 0:
+        icon = "bubble.left"
+        text = model.replyText
+      case 1:
+        icon = "square.and.arrow.up"
+        text = model.shareText
+      default:
+        icon = model.isLiked ? "heart.fill" : "heart"
+        text = model.likeText
+      }
       let tint = index == 2 && model.isLiked
         ? palette.liked
         : palette.textSecondary
-      item.configure(systemImage: icons[index], text: texts[index], tint: tint, font: fonts)
+      item.configure(systemImage: icon, text: text, tint: tint, font: fonts)
       if index == 2 {
         likeIconPopLayer = item.iconLayer
         likeCountPopLayer = item.labelLayer
@@ -549,6 +567,7 @@ extension TiebaFeedRowView {
     // 直接把动态页与吧页滚动期的预烘命中率打穿为 0%，是 120Hz 滑动卡顿的头号元凶。
     placedToken = nil
     setNeedsLayout()
+    invalidateFeedSurfaceCache()
     cardView.layer.borderColor = UIColor.clear.cgColor
     quoteCard.backgroundColor = .tertiarySystemFill
     quoteCard.layer.borderWidth = 0

@@ -72,28 +72,6 @@ enum TiebaFeedRowInteraction {
     return ("card", nil)
   }
 
-  /// 帖子纯文本（长按卡片菜单「复制帖子内容」的载荷）：标题 + 正文，两段之间一个换行。
-  ///
-  /// 「正文」在信息流/吧页**只有一种形态**：行字典的 `abstract` —— TiebaViewModelMapper
-  /// 把 proto 的 abstract 段逐个取 text 拼成串（普通帖卡 = 主贴摘要，回复卡 = 被推荐
-  /// 的那条回复正文，即卡片上显示的那段）。表情/ @提及/外链在该串里本来就是可读文本
-  /// （表情是 `#(滑稽)` 标记、@ 是 `@昵称`、外链是锚文本），不需要再"还原"；
-  /// 图片（mediaList / 查看器那套）不在其中 —— 需求明确「不包括图片」。
-  /// 标题与正文各自 trim，空段不产生空行；两段都空 = 空串（调用方据此不发剪贴板）。
-  static func postPlainText(_ row: [String: Any]) -> String {
-    let title = (TiebaSimpleRowParser.string(row["title"]) ?? "")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    let body = (TiebaSimpleRowParser.string(row["abstract"]) ?? "")
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    return [title, body].filter { !$0.isEmpty }.joined(separator: "\n")
-  }
-
-  /// 引用卡（转发帖）的原帖 thread id（mapper 从 proto tid 透传；缺失 = 老数据只展示）。
-  static func quotedThreadId(in row: [String: Any]) -> String? {
-    guard let origin = row["originThreadInfo"] as? [String: Any] else { return nil }
-    return TiebaRowDict.nonEmpty(origin["threadId"])
-  }
-
   /// 顶栏上下文标题 = 帖子标题；无标题回落摘要前 30 字（旧查看器同语义）。
   static func browserContextTitle(for row: TiebaFeedRowModel) -> String? {
     let title = row.titleText.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -92,9 +92,11 @@ enum TiebaPostRowText {
     let scale = preferences.fontScaleClamped
     // 长文阅读正文按 iOS 默认 body 语义靠拢：主贴/楼层 17pt/26pt，
     // 楼中楼 14pt/21pt（与 TiebaPostRowPlan 的 subPostLineSpacing 同源，也与
-    // 子回复名字的 14pt 字阶对齐）；应用内正文字号滑杆仍在此基准上独立缩放。
-    let fontSize = (isSubPost ? 14 : 17) * scale
-    let lineHeight = (isSubPost ? 21 : 26) * scale
+    // 子回复名字的 14pt 字阶对齐）；应用内正文字号滑杆 + 系统 Dynamic Type
+    // 都由 TiebaPostRowLayout.bodyFont/bodyLineHeight 统一解析（测量与绘制同源）。
+    let font = TiebaPostRowLayout.bodyFont(scale: scale, isSubPost: isSubPost)
+    let fontSize = font.pointSize
+    let lineHeight = TiebaPostRowLayout.bodyLineHeight(scale: scale, isSubPost: isSubPost)
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight
@@ -102,7 +104,7 @@ enum TiebaPostRowText {
     // 楼层正文按字换行（截断交给行高的最大行数）。
     paragraph.lineBreakMode = isSubPost ? .byTruncatingTail : .byWordWrapping
     let base: [NSAttributedString.Key: Any] = [
-      .font: UIFont.systemFont(ofSize: fontSize, weight: .regular),
+      .font: font,
       .foregroundColor: palette.text,
       .paragraphStyle: paragraph,
     ]
@@ -379,20 +381,6 @@ private final class TiebaEmoticonRunDelegate {
       textStroke: nil,
       customTruncationToken: nil
     )
-  }
-
-  static func measureBody(
-    _ attributed: NSAttributedString,
-    width: CGFloat,
-    maxLines: Int,
-    lineSpacing: CGFloat
-  ) -> CGFloat {
-    measureBodyLayout(
-      attributed,
-      width: width,
-      maxLines: maxLines,
-      lineSpacing: lineSpacing
-    )?.size.height ?? 0
   }
 
   // MARK: 块媒体 / 展示 URL

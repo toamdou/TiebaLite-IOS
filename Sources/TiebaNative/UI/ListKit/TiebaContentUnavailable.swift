@@ -128,41 +128,6 @@ extension TiebaStateContentView {
   }
 }
 
-// MARK: - 空态占位行（simple 行的 summary 变体）
-
-enum TiebaEmptyPlaceholderRow {
-  /// 空 tab 的占位行：列表头仍在、滚动不塌。
-  static func make(
-    a11y: String,
-    icon: String,
-    title: String,
-    subtitle: String,
-    marginH: Double = 10,
-    marginV: Double = 4,
-    colors: [String: Any]? = nil
-  ) -> [String: Any] {
-    var row: [String: Any] = [
-      "variant": "summary",
-      "a11y": a11y,
-      "icon": icon,
-      "iconSize": 20,
-      "iconBox": 40,
-      "iconBoxRadius": 12,
-      "title": title,
-      "titleSize": 16,
-      "titleWeight": 600,
-      "subtitle": subtitle,
-      "subtitleSize": 13,
-      "subtitleWeight": 400,
-      "subtitleMarginTop": 2,
-      "marginH": marginH,
-      "marginV": marginV,
-    ]
-    if let colors { row["colors"] = colors }
-    return row
-  }
-}
-
 // MARK: - 列表色板染色
 
 enum TiebaChromePalette {

@@ -187,6 +187,9 @@ final class TiebaPostRowView: UIView {
   /// 那时取不到宿主会把投票卡与踩按钮隐藏；接入窗口后按当前模型补一次可见性。
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil {
+      cancelImageWorkForOffscreen()
+    }
     guard window != nil, let model else { return }
     let plan = model.plan
     let isHotReply = plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20
@@ -197,6 +200,7 @@ final class TiebaPostRowView: UIView {
       quietActionColor: isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
     )
     layoutPoll(model: model, plan: plan)
+    extendImageLoadWindow(offsetX: imageScrollView.contentOffset.x)
   }
 
   /// 帖子页的 GIF 自动播放：HEAD 探测动图档（big_cdn_src，零流量）命中 → 拉
@@ -210,6 +214,22 @@ final class TiebaPostRowView: UIView {
   /// 回调能通过代次判定，其余格的 GIF 角标不亮、动画不起播。
   /// 改后行为：代次按格（视图）隔离，同格重配才作废旧探测；换行/复用时整表清空。
   var gifProbeGenerations: [ObjectIdentifier: Int] = [:]
+  /// 在途 GIF 探测任务（按格）：复用/换行/离屏时取消，避免迟到 HEAD 回贴旧行。
+  var gifProbeTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+  /// 图片带懒加载窗口记账：已发过请求的下标（幂等；换行/复用/离屏清空）。
+  var loadedImageIndexes: Set<Int> = []
+  /// 当前懒加载窗口（可见 + 2 格）：窗口不变时不再重复扫描/取消。
+  var imageLoadWindow: Range<Int> = 0..<0
+  /// 当前图片懒加载对应的行身份（pageKey#index + 图片几何/档位）；同行重配保留窗口。
+  var imageLoadRowKey = ""
+  /// 表情到达回调的合并代次/待执行标记（一次 runloop 只升级/重排一次）。
+  var emojiCallbackGeneration = 0
+  var emojiUpgradeScheduled = false
+  /// 工具栏排序药丸的箭头图片缓存（颜色不变不重建 UIImage）。
+  var cachedSortChevronTint: UIColor?
+  var cachedSortChevronImage: UIImage?
+  /// 排序菜单缓存（按当前选中档位）：UIMenu/UIAction 不每次更新重建。
+  var cachedSortMenus: [TiebaThreadSort: UIMenu] = [:]
 }
 
 /// 视觉可小于 44 的阅读行控件（头像等）：命中框扩到 44×44，布局帧不变。
@@ -244,7 +264,13 @@ final class TiebaPostPillButton: UIButton {
   /// iOS 27 白底立体药丸（彻底移除滚动楼层 cell 内的实时 UIGlassEffect 背景模糊，大幅降低帖子页 120Hz 滑动 GPU 功耗）。
   private let pill = UIView()
   private let tintOverlay = UIView()
-  private var lastPillSize: CGSize = .zero
+  private struct SurfaceKey: Equatable {
+    let size: CGSize
+    let radius: CGFloat
+    let style: UIUserInterfaceStyle
+    let scale: CGFloat
+  }
+  private var lastSurfaceKey: SurfaceKey?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -283,8 +309,14 @@ final class TiebaPostPillButton: UIButton {
     tintOverlay.frame = pill.bounds
     let radius = visualHeight / 2
     tintOverlay.layer.cornerRadius = radius
-    if nextFrame.size != lastPillSize {
-      lastPillSize = nextFrame.size
+    let key = SurfaceKey(
+      size: nextFrame.size,
+      radius: radius,
+      style: traitCollection.userInterfaceStyle,
+      scale: max(traitCollection.displayScale, 1)
+    )
+    if key != lastSurfaceKey {
+      lastSurfaceKey = key
       TiebaGlassContainerView.applyTactileSurface(
         to: pill,
         cornerRadius: radius,
@@ -337,7 +369,7 @@ final class TiebaPollOptionControl: UIControl {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = TiebaPostRowLayout.badgeRadius + 2
+    layer.cornerRadius = TiebaDesignSystem.Radius.micro
     layer.cornerCurve = .continuous
     clipsToBounds = true
     fillLayer.fillColor = UIColor.clear.cgColor
@@ -383,7 +415,7 @@ final class TiebaPollOptionControl: UIControl {
     detailLabel.frame = CGRect(x: detailX, y: 0, width: detailTextWidth, height: height)
     // 进度条只走 path（layer 内容），不参与 UIView 布局动画。
     let fillWidth = max(0, min(fillRatio, 1)) * width
-    let corner = min(CGFloat(TiebaPostRowLayout.badgeRadius + 2), max(fillWidth / 2, 0))
+    let corner = min(CGFloat(TiebaDesignSystem.Radius.micro), max(fillWidth / 2, 0))
     fillLayer.frame = bounds
     fillLayer.path = UIBezierPath(
       roundedRect: CGRect(x: 0, y: 0, width: fillWidth, height: height),
@@ -401,6 +433,9 @@ final class TiebaPollOptionControl: UIControl {
     optionIndex = option.index
     fillRatio = poll.ratio(of: option)
     isChosen = poll.hasVoted(option.index)
+    // 字体按当前 Dynamic Type 现取（computed 变量有缓存），复用控件跨字号档也能同步。
+    titleLabel.font = TiebaPostRowLayout.pollOptionFont
+    detailLabel.font = TiebaPostRowLayout.pollOptionDetailFont
     titleLabel.text = option.text
     let detail = TiebaPostRowLayout.pollOptionDetailText(poll, option: option)
     detailLabel.text = detail

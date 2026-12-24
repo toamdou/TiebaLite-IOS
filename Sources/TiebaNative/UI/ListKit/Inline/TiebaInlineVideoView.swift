@@ -27,6 +27,7 @@ final class TiebaInlineVideoView: UIView {
   private var userStarted = false
   private var isVisible = true
   private var mediaKey = ""
+  private var mediaToken: TiebaThreadMediaCoordinator.Token?
   /// 自动播放的延迟建播放器任务（等惯性滚动停稳，见 scheduleAutoplayIfNeeded）。
   private var pendingAutoplayWork: DispatchWorkItem?
 
@@ -59,19 +60,39 @@ final class TiebaInlineVideoView: UIView {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  deinit {
-    if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+  isolated deinit {
+    cancelPendingAutoplay()
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+    }
+    teardownPlayer()
   }
 
   func configure(video: TiebaThreadVideo, preferences: TiebaPostPreferences) {
+    let nextKey = "v:\(video.src)"
     // 点赞等原地重发布会用同一模型重配：同一条视频播放中则保持播放（不重挂海报）。
-    if mediaKey == "v:\(video.src)", isPlaying {
+    if mediaKey == nextKey, isPlaying {
       self.video = video
       return
     }
+    if mediaKey != nextKey {
+      // 换成另一条视频：旧播放器/观察者/句柄全部收掉（原实现只换 key，旧播放器还在）。
+      cancelPendingAutoplay()
+      if let mediaToken {
+        TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+        self.mediaToken = nil
+      }
+      teardownPlayer()
+      isPlaying = false
+      userStarted = false
+    } else if let mediaToken {
+      // 同一条视频重新配置：先注销旧句柄再注册，避免同实例残留两个 token。
+      TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+      self.mediaToken = nil
+    }
     self.video = video
     self.autoplay = preferences.videoAutoplay
-    mediaKey = "v:\(video.src)"
+    mediaKey = nextKey
     posterView.alpha = 1
     posterView.isHidden = false
     playIcon.isHidden = false
@@ -81,8 +102,9 @@ final class TiebaInlineVideoView: UIView {
       maxPixel: max(bounds.width, 320) * max(traitCollection.displayScale, 1),
       into: posterView
     )
-    TiebaThreadMediaCoordinator.shared.register(
+    mediaToken = TiebaThreadMediaCoordinator.shared.register(
       key: mediaKey,
+      owner: self,
       pause: { [weak self] in self?.pause() },
       resume: { [weak self] in self?.resumeIfNeeded() }
     )
@@ -96,13 +118,6 @@ final class TiebaInlineVideoView: UIView {
     // 与信息流媒体格同一个圆角常量（style.txt 第 1 条：圆角统一到一套数字）。
     layer.cornerRadius = TiebaFeedRowLayout.cardMediaCornerRadius
     backgroundColor = palette.placeholder
-  }
-
-  /// 列表滚动停稳后调用（onScrollSettled 钩子；不调用也有 0.2s 轮询兜底）。
-  /// 自动播放必须等滑动停稳：滚动中装配 AVPlayerViewController + 起播解码会抢
-  /// 主线程，正是 style/perf 里「内联视频延迟创建」要修的那段掉帧。
-  func activateDeferredPlayback() {
-    scheduleAutoplayIfNeeded()
   }
 
   private func scheduleAutoplayIfNeeded() {
@@ -140,7 +155,10 @@ final class TiebaInlineVideoView: UIView {
 
   func prepareForReuse() {
     cancelPendingAutoplay()
-    if !mediaKey.isEmpty {
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+      self.mediaToken = nil
+    } else if !mediaKey.isEmpty {
       TiebaThreadMediaCoordinator.shared.unregister(key: mediaKey)
     }
     teardownPlayer()
@@ -149,6 +167,7 @@ final class TiebaInlineVideoView: UIView {
     posterView.image = nil
     userStarted = false
     isVisible = true
+    isPlaying = false
   }
 
   override func layoutSubviews() {
@@ -237,7 +256,7 @@ final class TiebaInlineVideoView: UIView {
       playerController = controller
     }
     observeFirstFrame(item)
-    TiebaThreadMediaCoordinator.shared.activate(key: mediaKey)
+    activateMedia()
     player.play()
   }
 
@@ -293,7 +312,7 @@ final class TiebaInlineVideoView: UIView {
     posterView.alpha = 1
     playIcon.isHidden = false
     badgeView.isHidden = false
-    TiebaThreadMediaCoordinator.shared.deactivate(key: mediaKey)
+    deactivateMedia()
   }
 
   /// 行重配后不再显示视频时调用（隐藏不等于暂停）。
@@ -307,6 +326,7 @@ final class TiebaInlineVideoView: UIView {
     player?.pause()
     isPlaying = false
     teardownPlayer()
+    deactivateMedia()
   }
 
   private func resumeIfNeeded() {
@@ -320,7 +340,7 @@ final class TiebaInlineVideoView: UIView {
     // 在全屏里播完：先别 teardown —— 那会把播放器视图从全屏 window 里抽走，用户看到全屏突然空掉。
     // 留着播放器让 AVKit 显示「重播」，等视图被放回行内时再由 didAddSubview 收尾。
     if let controllerView = playerController?.view, controllerView.superview !== self {
-      TiebaThreadMediaCoordinator.shared.deactivate(key: mediaKey)
+      deactivateMedia()
       return
     }
     finishPlayback()
@@ -333,7 +353,23 @@ final class TiebaInlineVideoView: UIView {
     posterView.isHidden = false
     playIcon.isHidden = false
     badgeView.isHidden = false
-    TiebaThreadMediaCoordinator.shared.deactivate(key: mediaKey)
+    deactivateMedia()
+  }
+
+  private func activateMedia() {
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.activate(token: mediaToken)
+    } else {
+      TiebaThreadMediaCoordinator.shared.activate(key: mediaKey)
+    }
+  }
+
+  private func deactivateMedia() {
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.deactivate(token: mediaToken)
+    } else {
+      TiebaThreadMediaCoordinator.shared.deactivate(key: mediaKey)
+    }
   }
 
   private func teardownPlayer() {

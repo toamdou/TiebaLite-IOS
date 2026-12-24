@@ -188,20 +188,6 @@ public nonisolated final class TiebaSimpleRowModel: @unchecked Sendable {
     cardFrame.insetBy(dx: paddingH + borderWidth, dy: paddingV + borderWidth)
   }
 
-  /// 文本列宽（user：头像右侧到箭头左侧；message：头像右侧到卡片右内缘）。
-  var titleColumnWidth: CGFloat {
-    let content = contentFrame
-    switch variant {
-    case .user:
-      let right = showsChevron ? content.maxX - chevronSize - gap : content.maxX
-      return max(right - (content.minX + avatarSize + gap), 0)
-    case .message:
-      return max(content.maxX - (content.minX + avatarSize + gap), 0)
-    default:
-      return max(content.width, 0)
-    }
-  }
-
   /// 变体载荷（H12）：字段按变体收进各自 case，互斥由类型保证。
   /// 下面每个旧字段保留一行只读转发，取值与原「平铺并集 + 未参与变体清零」逐字等价，
   /// 因此消费点无需改动即可编译且显示不变。

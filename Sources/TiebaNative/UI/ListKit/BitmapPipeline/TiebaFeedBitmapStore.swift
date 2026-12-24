@@ -14,9 +14,50 @@
 // 依据：perf.txt P0-2（固定 8MB 把 8.42MB 整卡画布整类拒收 → 0 命中）+ 预热子预算过小
 // 导致预热刚进表就被下一批挤掉。公式与取舍见下方「预算（自适应）」段。
 //
+// 淘汰结构（P1-5）：旧实现每次 insert 都全表扫两遍（死条目 + 预热/总预算逐张线性找最旧），
+// 预算紧张时是 O(N²)。现在维护：
+//   · entriesByKey + 侵入式双向 LRU 链（按 lastUsed 升序，尾 = 最近使用）；
+//   · 预热档另挂一条只含 prewarm 条目的双向链，并增量记录条数/字节；
+//   · 淘汰只看链头（O(1) 每张），死弱引用在走到链头时顺手摘掉，另每 64 次插入做一次
+//     均摊清扫（防死条目长期占预算）；
+//   · 预热完成回调先在后台侧聚合进线程安全 buffer，主线程每批只 hop 一次统一提交。
+//
 // 本文件不依赖 TiebaNative 的其他类型（模型只以 AnyObject 弱引用参与身份判定）。
 
 import UIKit
+
+/// 预热完成回调的跨线程载荷（Sendable：模型放 token 箱）。
+private struct TiebaPrewarmCompletion: Sendable {
+  let key: TiebaFeedBitmapKey
+  let result: TiebaFeedBitmapResult?
+  let model: TiebaFeedBitmapModelToken
+}
+
+/// 预热完成聚合器：后台烘制线程 append，主线程 drain。只允许一个主线程 flush 在途。
+private final class TiebaPrewarmCompletionBuffer: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [TiebaPrewarmCompletion] = []
+  private var flushScheduled = false
+
+  /// - Returns: true = 调用方需要投递一次主线程 flush（从无在途变成有在途）。
+  func enqueue(_ item: TiebaPrewarmCompletion) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    items.append(item)
+    if flushScheduled { return false }
+    flushScheduled = true
+    return true
+  }
+
+  func drain() -> [TiebaPrewarmCompletion] {
+    lock.lock()
+    defer { lock.unlock() }
+    let drained = items
+    items.removeAll(keepingCapacity: true)
+    flushScheduled = false
+    return drained
+  }
+}
 
 @MainActor
 public final class TiebaFeedBitmapStore {
@@ -30,15 +71,34 @@ public final class TiebaFeedBitmapStore {
     init(_ value: AnyObject) { self.value = value }
   }
 
-  /// 一张缓存位图 + 它的精确身份。
-  private struct Entry {
-    let model: ModelRef
+  /// 一张缓存位图 + 它的精确身份。class：作为两条侵入式 LRU 链的节点（不额外分配节点对象）。
+  private final class Entry {
     let key: TiebaFeedBitmapKey
+    let model: ModelRef
     let image: CGImage
     let bytes: Int
-    var lastUsed: UInt64
     /// P0-3：预热档（epoch == 0）。预算紧张时**先淘汰预热**，保护用户正看着的可见行。
     let prewarm: Bool
+    // 全量 LRU 链（头 = 最久未用，尾 = 最近使用）
+    var lruPrev: Entry?
+    var lruNext: Entry?
+    // 预热档子链（只串 prewarm 条目，同样头旧尾新）
+    var prewarmPrev: Entry?
+    var prewarmNext: Entry?
+
+    init(
+      key: TiebaFeedBitmapKey,
+      model: ModelRef,
+      image: CGImage,
+      bytes: Int,
+      prewarm: Bool
+    ) {
+      self.key = key
+      self.model = model
+      self.image = image
+      self.bytes = bytes
+      self.prewarm = prewarm
+    }
   }
 
   // MARK: - 预算（自适应：屏幕 scale/trait + 内容尺寸类别 + 内存告警）
@@ -85,9 +145,17 @@ public final class TiebaFeedBitmapStore {
   public var prewarmByteBudget: Int { budgets().prewarmByteBudget }
 
   private var entriesByKey: [TiebaFeedBitmapKey: Entry] = [:]
+  private var lruHead: Entry?
+  private var lruTail: Entry?
+  private var prewarmHead: Entry?
+  private var prewarmTail: Entry?
   private var cachedTotalBytes = 0
+  private var prewarmTotalBytes = 0
+  private var prewarmEntryCount = 0
+  private var insertionsSinceDeadSweep = 0
   private var prewarmInFlight: Set<TiebaFeedBitmapKey> = []
-  private var useClock: UInt64 = 0
+  /// 预热完成回调聚合器（后台线程只碰它，主线程按批 drain）。
+  private let prewarmCompletions = TiebaPrewarmCompletionBuffer()
   /// 预算标定缓存（见 budgets()）。nil = 下一次取用重算。
   private var cachedBudgets: Budgets?
   /// 内存告警期预算减半标志（30s 后自动恢复，见 handleMemoryPressure）。
@@ -206,19 +274,16 @@ public final class TiebaFeedBitmapStore {
 
   /// O(1) 哈希查找：命中则返回位图并记一次 hit；未命中返回 nil 并记一次 miss。
   public func image(for key: TiebaFeedBitmapKey) -> CGImage? {
-    guard var entry = entriesByKey[key] else {
+    guard let entry = entriesByKey[key] else {
       misses += 1
       return nil
     }
     if entry.model.value == nil {
-      entriesByKey.removeValue(forKey: key)
-      cachedTotalBytes -= entry.bytes
+      removeEntry(entry)
       misses += 1
       return nil
     }
-    useClock &+= 1
-    entry.lastUsed = useClock
-    entriesByKey[key] = entry
+    moveToMRUTail(entry)
     hits += 1
     return entry.image
   }
@@ -227,8 +292,7 @@ public final class TiebaFeedBitmapStore {
   public func isCached(_ key: TiebaFeedBitmapKey) -> Bool {
     guard let entry = entriesByKey[key] else { return false }
     if entry.model.value == nil {
-      entriesByKey.removeValue(forKey: key)
-      cachedTotalBytes -= entry.bytes
+      removeEntry(entry)
       return false
     }
     return true
@@ -270,20 +334,23 @@ public final class TiebaFeedBitmapStore {
     prewarm: Bool
   ) -> Bool {
     guard bytes <= maxEntryBytes else { return false }
-    useClock &+= 1
     let fresh = Entry(
-      model: ModelRef(model),
       key: key,
+      model: ModelRef(model),
       image: image,
       bytes: bytes,
-      lastUsed: useClock,
       prewarm: prewarm
     )
     // 同键重复插入（在途去重漏网 / 预取与画布同时到）：只替换，不叠加。
     // 画布产物比预热产物更可信（预热可能是上一次布局的键，见 invalidate 注释），
     // 已有预热条目被可见产物覆盖时以可见为准。
-    if let old = entriesByKey.updateValue(fresh, forKey: key) {
-      cachedTotalBytes -= old.bytes
+    if let old = entriesByKey[key] {
+      removeEntry(old)
+    }
+    entriesByKey[key] = fresh
+    appendToLRUTail(fresh)
+    if prewarm {
+      appendToPrewarmTail(fresh)
     }
     cachedTotalBytes += fresh.bytes
     evict(protecting: key)
@@ -294,7 +361,13 @@ public final class TiebaFeedBitmapStore {
   /// **不在这里重烘** —— 调用点此刻的属性串可能还是旧色，重烘会把旧色位图存进新键。
   public func invalidate() {
     entriesByKey.removeAll(keepingCapacity: true)
+    lruHead = nil
+    lruTail = nil
+    prewarmHead = nil
+    prewarmTail = nil
     cachedTotalBytes = 0
+    prewarmTotalBytes = 0
+    prewarmEntryCount = 0
   }
 
   public func resetStatistics() {
@@ -321,79 +394,169 @@ public final class TiebaFeedBitmapStore {
     prewarmInFlight.insert(job.key)
     let key = job.key
     let token = TiebaFeedBitmapModelToken(model)
+    let buffer = self.prewarmCompletions
     TiebaFeedBitmapBaker.shared.submit(
       job,
       traits: traits,
       epochProbe: { 0 }
     ) { [weak self] result in
-      Task { @MainActor in
-        self?.prewarmInFlight.remove(key)
-        if let result {
-          self?.insert(result, model: token.model)
-        }
+      // 后台烘制线程：只把完成载荷追加进线程安全 buffer；同一批完成只在**第一条**
+      // 时投递一次主线程 flush，避免每个预热项各排一个 Task @MainActor。
+      let item = TiebaPrewarmCompletion(key: key, result: result, model: token)
+      guard buffer.enqueue(item) else { return }
+      Task { @MainActor [weak self] in
+        self?.flushPrewarmCompletions()
+      }
+    }
+  }
+
+  /// 主线程：一次性提交上一批预热完成（清在途标记 + 进缓存，逐条保持原 insert 语义）。
+  private func flushPrewarmCompletions() {
+    let items = prewarmCompletions.drain()
+    guard !items.isEmpty else { return }
+    for item in items {
+      prewarmInFlight.remove(item.key)
+      if let result = item.result {
+        insert(result, model: item.model.model)
       }
     }
   }
 
   // MARK: - 淘汰
 
-  /// 分层淘汰（P0-3）：**先淘汰预热档**（超自己的小预算/条数就清最久未用的预热），
-  /// 再把总占用压回 byteBudget（整体 LRU，绝不动刚存进来的这张）。
-  private func evict(protecting protectedKey: TiebaFeedBitmapKey) {
-    // 先清理弱引用已失效的条目（零代价回收已出页的旧模型位图）。
-    var deadKeys: [TiebaFeedBitmapKey] = []
-    for (k, entry) in entriesByKey where entry.model.value == nil && k != protectedKey {
-      deadKeys.append(k)
+  /// 把条目挂到两条 LRU 链尾（最近使用端）。
+  private func appendToLRUTail(_ entry: Entry) {
+    entry.lruPrev = lruTail
+    entry.lruNext = nil
+    if let tail = lruTail {
+      tail.lruNext = entry
+    } else {
+      lruHead = entry
     }
-    for k in deadKeys {
-      if let removed = entriesByKey.removeValue(forKey: k) {
-        cachedTotalBytes -= removed.bytes
-      }
+    lruTail = entry
+  }
+
+  private func appendToPrewarmTail(_ entry: Entry) {
+    entry.prewarmPrev = prewarmTail
+    entry.prewarmNext = nil
+    if let tail = prewarmTail {
+      tail.prewarmNext = entry
+    } else {
+      prewarmHead = entry
+    }
+    prewarmTail = entry
+    prewarmTotalBytes += entry.bytes
+    prewarmEntryCount += 1
+  }
+
+  private func unlinkFromLRU(_ entry: Entry) {
+    if let prev = entry.lruPrev {
+      prev.lruNext = entry.lruNext
+    } else if lruHead === entry {
+      lruHead = entry.lruNext
+    }
+    if let next = entry.lruNext {
+      next.lruPrev = entry.lruPrev
+    } else if lruTail === entry {
+      lruTail = entry.lruPrev
+    }
+    entry.lruPrev = nil
+    entry.lruNext = nil
+  }
+
+  private func unlinkFromPrewarm(_ entry: Entry) {
+    if let prev = entry.prewarmPrev {
+      prev.prewarmNext = entry.prewarmNext
+    } else if prewarmHead === entry {
+      prewarmHead = entry.prewarmNext
+    }
+    if let next = entry.prewarmNext {
+      next.prewarmPrev = entry.prewarmPrev
+    } else if prewarmTail === entry {
+      prewarmTail = entry.prewarmPrev
+    }
+    entry.prewarmPrev = nil
+    entry.prewarmNext = nil
+    prewarmTotalBytes -= entry.bytes
+    prewarmEntryCount -= 1
+  }
+
+  /// 从表与两条链摘掉一条（O(1)），同步维护字节/条数计数。
+  private func removeEntry(_ entry: Entry) {
+    if entriesByKey[entry.key] === entry {
+      entriesByKey.removeValue(forKey: entry.key)
+    }
+    unlinkFromLRU(entry)
+    if entry.prewarm {
+      unlinkFromPrewarm(entry)
+    }
+    cachedTotalBytes -= entry.bytes
+  }
+
+  /// 命中：移到全量 LRU 尾（预热条目同时移到预热子链尾）。O(1)。
+  private func moveToMRUTail(_ entry: Entry) {
+    if lruTail !== entry {
+      unlinkFromLRU(entry)
+      appendToLRUTail(entry)
+    }
+    if entry.prewarm, prewarmTail !== entry {
+      unlinkFromPrewarm(entry)
+      appendToPrewarmTail(entry)
+    }
+  }
+
+  /// 均摊清扫：每 64 次插入扫一遍已释放模型的条目（不在每次 insert 的全表扫描）。
+  private func sweepDeadEntries() {
+    var dead: [Entry] = []
+    for entry in entriesByKey.values where entry.model.value == nil {
+      dead.append(entry)
+    }
+    for entry in dead {
+      removeEntry(entry)
+    }
+  }
+
+  /// 分层淘汰（P0-3）：**先淘汰预热档**（超自己的小预算/条数就清最久未用的预热），
+  /// 再把总占用压回 byteBudget（整体 LRU 优先预热，绝不动刚存进来的这张）。
+  /// 全流程只从链头取（O(1)/张），不再全表扫描找最旧。
+  private func evict(protecting protectedKey: TiebaFeedBitmapKey) {
+    insertionsSinceDeadSweep += 1
+    if insertionsSinceDeadSweep >= 64 {
+      insertionsSinceDeadSweep = 0
+      sweepDeadEntries()
     }
 
     // 1. 预热档子预算 / 条数淘汰（保护刚存入的条目）。
     let prewarmCap = prewarmByteBudget
-    while true {
-      var prewarmCount = 0
-      var prewarmBytes = 0
-      var oldestKey: TiebaFeedBitmapKey?
-      var oldestClock = UInt64.max
-      for (k, entry) in entriesByKey where entry.prewarm {
-        prewarmCount += 1
-        prewarmBytes += entry.bytes
-        if k != protectedKey, entry.lastUsed < oldestClock {
-          oldestClock = entry.lastUsed
-          oldestKey = k
-        }
-      }
-      guard (prewarmBytes > prewarmCap || prewarmCount > maxPrewarmEntries),
-            let victim = oldestKey else { break }
-      if let removed = entriesByKey.removeValue(forKey: victim) {
-        cachedTotalBytes -= removed.bytes
-        evictions += 1
-      }
+    while prewarmTotalBytes > prewarmCap || prewarmEntryCount > maxPrewarmEntries {
+      guard let head = prewarmHead, head.key != protectedKey else { break }
+      let dead = head.model.value == nil
+      removeEntry(head)
+      if !dead { evictions += 1 }
     }
 
     // 2. 总预算淘汰：先淘汰预热，再按整体 LRU 淘汰（绝不淘汰刚存入的条目）。
     while cachedTotalBytes > byteBudget, entriesByKey.count > 1 {
-      var victimKey: TiebaFeedBitmapKey?
-      var victimPrewarm = false
-      var victimClock = UInt64.max
-      for (k, entry) in entriesByKey where k != protectedKey {
-        if victimKey == nil
-          || (entry.prewarm && !victimPrewarm)
-          || (entry.prewarm == victimPrewarm && entry.lastUsed < victimClock)
-        {
-          victimKey = k
-          victimPrewarm = entry.prewarm
-          victimClock = entry.lastUsed
-        }
-      }
-      guard let victim = victimKey else { break }
-      if let removed = entriesByKey.removeValue(forKey: victim) {
-        cachedTotalBytes -= removed.bytes
-        evictions += 1
-      }
+      guard let victim = oldestEvictable(protecting: protectedKey) else { break }
+      let dead = victim.model.value == nil
+      removeEntry(victim)
+      if !dead { evictions += 1 }
     }
+  }
+
+  /// 最该淘汰的条目：优先预热子链头（跳过 protected），否则全量 LRU 头（跳过 protected）。
+  private func oldestEvictable(protecting protectedKey: TiebaFeedBitmapKey) -> Entry? {
+    // protected 是刚插入的条目（位于链尾），链头若就是它说明没有更旧的预热可退。
+    if let head = prewarmHead, head.key != protectedKey {
+      return head
+    }
+    var node = lruHead
+    while let entry = node {
+      if entry.key != protectedKey {
+        return entry
+      }
+      node = entry.lruNext
+    }
+    return nil
   }
 }

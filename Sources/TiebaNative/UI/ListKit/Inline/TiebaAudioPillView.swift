@@ -3,6 +3,67 @@
 import AVFoundation
 import UIKit
 
+// MARK: - 语音下载辅助（离主线程、共享带 Referer 的会话、流式落临时文件）
+
+private enum TiebaAudioDownloader {
+  /// 单个语音文件上限：超过即拒绝下载，避免长按菜单被用来拉超大文件拖垮内存/磁盘。
+  static let maxAudioBytes: Int64 = 50 * 1024 * 1024
+
+  /// 全 App 共用一条下载会话（连接/TLS 复用），注入贴吧防盗链 Referer。
+  /// URLSession 自身线程安全；用 nonisolated(unsafe) 表达「静态共享句柄无并发可变状态」。
+  nonisolated(unsafe) static let session: URLSession = {
+    let configuration = URLSessionConfiguration.default
+    configuration.urlCache = nil
+    configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+    configuration.httpAdditionalHeaders = ["Referer": TiebaNuke.referer]
+    configuration.timeoutIntervalForRequest = 30
+    configuration.timeoutIntervalForResource = 120
+    configuration.waitsForConnectivity = false
+    return URLSession(configuration: configuration)
+  }()
+
+  static func isCancellation(_ error: Error) -> Bool {
+    if error is CancellationError { return true }
+    if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+    let nsError = error as NSError
+    return nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled
+  }
+
+  /// 流式下载到 URLSession 临时文件（不在内存里攒整份音频）→ 校验状态码/大小 → 移到目标位置。
+  static func download(from source: URL, to destination: URL) async throws -> URL {
+    try Task.checkCancellation()
+    var request = URLRequest(url: source)
+    request.setValue(TiebaNuke.referer, forHTTPHeaderField: "Referer")
+    request.timeoutInterval = 30
+    let (tempURL, response) = try await session.download(for: request)
+    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+      try? FileManager.default.removeItem(at: tempURL)
+      throw URLError(.badServerResponse)
+    }
+    if http.expectedContentLength > maxAudioBytes {
+      try? FileManager.default.removeItem(at: tempURL)
+      throw URLError(.dataLengthExceedsMaximum)
+    }
+    if let values = try? tempURL.resourceValues(forKeys: [.fileSizeKey]),
+       let size = values.fileSize,
+       Int64(size) > maxAudioBytes {
+      try? FileManager.default.removeItem(at: tempURL)
+      throw URLError(.dataLengthExceedsMaximum)
+    }
+    let fileManager = FileManager.default
+    if fileManager.fileExists(atPath: destination.path) {
+      try? fileManager.removeItem(at: destination)
+    }
+    do {
+      try fileManager.moveItem(at: tempURL, to: destination)
+    } catch {
+      try? fileManager.removeItem(at: tempURL)
+      throw error
+    }
+    return destination
+  }
+}
+
 // MARK: - 语音条（AVPlayer + 静态波形 + 倍速 + 长按下载）
 
 final class TiebaAudioPillView: UIView {
@@ -21,6 +82,9 @@ final class TiebaAudioPillView: UIView {
   private var rate = 1.0
   private(set) var isActive = false
   private var mediaKey = ""
+  private var mediaToken: TiebaThreadMediaCoordinator.Token?
+  /// 长按下载音频的在途任务（视图离屏/复用/释放时取消）。
+  private var downloadTask: Task<Void, Never>?
 
   // 拖动定位（下滑精调）：移植自上游 AudioWaveformComponent.swift:262-301。
   /// 拖动起点（本视图坐标）、起点处进度、横向灵敏度倍率。
@@ -69,9 +133,22 @@ final class TiebaAudioPillView: UIView {
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  deinit {
+  isolated deinit {
+    downloadTask?.cancel()
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+    }
+    if !mediaKey.isEmpty {
+      TiebaAudioSession.unregister(id: mediaKey)
+    }
+    player?.pause()
     if let timeObserver { player?.removeTimeObserver(timeObserver) }
     if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil { cancelDownload() }
   }
 
   func configure(src: String, duration: Double, palette: TiebaFeedRowPalette) {
@@ -81,13 +158,29 @@ final class TiebaAudioPillView: UIView {
       applyPalette(palette)
       return
     }
+    if self.src != src {
+      cancelDownload()
+      if isActive || player != nil {
+        pause()
+        teardown()
+      }
+    }
+    // 重新配置先注销旧实例句柄/音频会话，避免同 key 重复注册或旧 key 残留。
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+      self.mediaToken = nil
+    }
+    if !mediaKey.isEmpty {
+      TiebaAudioSession.unregister(id: mediaKey)
+    }
     self.src = src
     fallbackDuration = duration
     mediaKey = "a:\(src)"
     applyPalette(palette)
     update(time: 0, duration: duration)
-    TiebaThreadMediaCoordinator.shared.register(
+    mediaToken = TiebaThreadMediaCoordinator.shared.register(
       key: mediaKey,
+      owner: self,
       pause: { [weak self] in self?.pause() }
     )
     TiebaAudioSession.register(
@@ -112,7 +205,13 @@ final class TiebaAudioPillView: UIView {
   }
 
   func prepareForReuse() {
-    if !mediaKey.isEmpty { TiebaThreadMediaCoordinator.shared.unregister(key: mediaKey) }
+    cancelDownload()
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
+      self.mediaToken = nil
+    } else if !mediaKey.isEmpty {
+      TiebaThreadMediaCoordinator.shared.unregister(key: mediaKey)
+    }
     TiebaAudioSession.unregister(id: mediaKey)
     teardown()
     src = ""
@@ -299,12 +398,17 @@ final class TiebaAudioPillView: UIView {
     player?.playImmediately(atRate: Float(rate))
     isActive = true
     updatePlayIcon(playing: true)
-    TiebaThreadMediaCoordinator.shared.activate(key: mediaKey)
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.activate(token: mediaToken)
+    } else {
+      TiebaThreadMediaCoordinator.shared.activate(key: mediaKey)
+    }
     setNeedsLayout()
   }
 
   /// 行重配后不再显示语音时调用（隐藏不等于暂停）。
   func stopPlayback() {
+    cancelDownload()
     pause()
   }
 
@@ -312,7 +416,11 @@ final class TiebaAudioPillView: UIView {
     player?.pause()
     isActive = false
     updatePlayIcon(playing: false)
-    TiebaThreadMediaCoordinator.shared.deactivate(key: mediaKey)
+    if let mediaToken {
+      TiebaThreadMediaCoordinator.shared.deactivate(token: mediaToken)
+    } else {
+      TiebaThreadMediaCoordinator.shared.deactivate(key: mediaKey)
+    }
     TiebaAudioSession.deactivateIfIdle()
     setNeedsLayout()
   }
@@ -352,23 +460,48 @@ final class TiebaAudioPillView: UIView {
     setNeedsLayout()
   }
 
+  private func cancelDownload() {
+    downloadTask?.cancel()
+    downloadTask = nil
+  }
+
   private func download() {
-    guard let url = URL(string: src) else { return }
-    Task { @MainActor in
+    guard downloadTask == nil, !src.isEmpty, let rawURL = URL(string: src) else { return }
+    TiebaPhotoLibrary.sweepStaleTemporaryFilesIfNeeded()
+    let source = TiebaNuke.secureURL(rawURL)
+    let destination = FileManager.default.temporaryDirectory
+      .appendingPathComponent("tieba-audio-\(UUID().uuidString).mp3")
+    downloadTask = Task { [weak self] in
       do {
-        let (data, _) = try await URLSession.shared.data(from: url)
-        let temp = FileManager.default.temporaryDirectory
-          .appendingPathComponent("tieba-audio-\(UUID().uuidString).mp3")
-        try data.write(to: temp, options: .atomic)
-        guard let presenter = TiebaViewHosts.viewController(for: self) else { return }
-        TiebaShareSheet.present(
-          fileURL: temp,
+        try Task.checkCancellation()
+        let fileURL = try await TiebaAudioDownloader.download(from: source, to: destination)
+        guard let self, !Task.isCancelled else {
+          try? FileManager.default.removeItem(at: fileURL)
+          return
+        }
+        guard let presenter = TiebaViewHosts.viewController(for: self) else {
+          try? FileManager.default.removeItem(at: fileURL)
+          self.downloadTask = nil
+          return
+        }
+        self.downloadTask = nil
+        let presented = TiebaShareSheet.present(
+          fileURL: fileURL,
           dialogTitle: "保存音频",
           from: presenter,
-          sourceRect: convert(bounds, to: presenter.view)
-        )
-      }
-      catch {
+          sourceRect: self.convert(self.bounds, to: presenter.view)
+        ) {
+          // 分享面板关闭（成功/取消/失败）即清理临时文件。
+          try? FileManager.default.removeItem(at: fileURL)
+        }
+        if !presented {
+          try? FileManager.default.removeItem(at: fileURL)
+        }
+      } catch {
+        try? FileManager.default.removeItem(at: destination)
+        guard let self else { return }
+        if !Task.isCancelled { self.downloadTask = nil }
+        guard !Task.isCancelled, !TiebaAudioDownloader.isCancellation(error) else { return }
         TiebaSceneHaptics.fire("action-fail")
       }
     }

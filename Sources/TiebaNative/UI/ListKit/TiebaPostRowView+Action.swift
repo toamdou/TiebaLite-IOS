@@ -96,7 +96,8 @@ extension TiebaPostRowView {
   @objc func handleImageTap(_ gesture: UITapGestureRecognizer) {
     guard let view = gesture.view as? UIImageView else { return }
     TiebaSceneHaptics.fire("press")
-    emitImageOpen(index: view.tag, rect: view.convert(view.bounds, to: nil))
+    let index = imageViews.firstIndex(where: { $0 === view }) ?? view.tag
+    emitImageOpen(index: index, rect: view.convert(view.bounds, to: nil))
   }
 
   /// 图片打开出口（点图与长按预览提交共用）：rect = 该图当前窗口矩形，宿主收到

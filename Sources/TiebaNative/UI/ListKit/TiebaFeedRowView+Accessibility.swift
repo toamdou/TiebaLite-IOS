@@ -136,10 +136,6 @@ extension TiebaFeedRowView {
     return clipped
   }
 
-  private func optionalFrame(_ frame: CGRect) -> CGRect? {
-    frame.width > 0 && frame.height > 0 ? frame : nil
-  }
-
   private func unionFrame(_ frames: [CGRect?]) -> CGRect? {
     var result: CGRect?
     for frame in frames.compactMap({ $0 }) {

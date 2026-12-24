@@ -83,6 +83,7 @@ extension TiebaPostRowView {
     pollMetaLabel.isHidden = plan.pollMetaFrame == nil
     if let frame = plan.pollMetaFrame {
       pollMetaLabel.frame = frame.offsetBy(dx: offsetX, dy: offsetY)
+      pollMetaLabel.font = TiebaPostRowLayout.pollMetaFont
       pollMetaLabel.text = TiebaPostRowLayout.pollMetaText(poll)
       pollMetaLabel.textColor = TiebaAccessibleColors.metadata
     }
@@ -227,7 +228,7 @@ extension TiebaPostRowView {
     addSubview(selectionNode)
     textSelectionNode = selectionNode
 
-    blockedTipView.layer.cornerRadius = 12
+    blockedTipView.layer.cornerRadius = TiebaDesignSystem.Radius.media
     blockedTipView.layer.cornerCurve = .continuous
     blockedTipIcon.image = UIImage(
       systemName: "eye.slash",
@@ -244,6 +245,7 @@ extension TiebaPostRowView {
 
     imageScrollView.showsHorizontalScrollIndicator = false
     imageScrollView.backgroundColor = .clear
+    imageScrollView.delegate = self
     imageScrollView.isHidden = true
     addSubview(imageScrollView)
     // 改前症状：「+N」角标是 15pt / 黑 45% / 圆角 8，与同图带的 GIF 角标及信息流规范
@@ -253,7 +255,7 @@ extension TiebaPostRowView {
     imageBadge.textAlignment = .center
     imageBadge.textColor = .white
     imageBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-    imageBadge.layer.cornerRadius = 10
+    imageBadge.layer.cornerRadius = TiebaDesignSystem.Radius.media
     imageBadge.layer.cornerCurve = .continuous
     imageBadge.clipsToBounds = true
     // GIF 角标样式（用户口径：无底纯白字 + 阴影，不要胶囊底）已收进 makeGifBadge()，见文件内。
@@ -384,7 +386,17 @@ extension TiebaPostRowView {
     layoutImagePlaceholders(model: model, plan: plan)
     guard let frame = plan.imagesFrame, !model.imagesHidden else {
       imageBadge.isHidden = true
+      cancelImageWorkForOffscreen()
+      imageLoadRowKey = ""
       return
+    }
+    // 行身份（页键 + 下标 + 几何/档位）：同行重配（点赞/表情升级）保留窗口与已加载图，
+    // 换行/复用才清空在途任务与角标。
+    let rowKey = imageLoadRowKey(for: model, plan: plan, frame: frame)
+    if imageLoadRowKey != rowKey {
+      cancelImageWorkForOffscreen()
+      imageLoadRowKey = rowKey
+      removeGifBadges()
     }
     imageScrollView.frame = frame
     // Issue #5：网格模式下这块不再是"横向带"，而是一张固定格子表——必须关掉自身滚动，
@@ -393,9 +405,8 @@ extension TiebaPostRowView {
     imageScrollView.isScrollEnabled = !plan.imagesGrid
     // 网格是不可滚的固定格子表：内容偏移必须归零，否则从横排切过来会带着
     // 上一次的偏移，看着像整块被裁掉一截。
-    if plan.imagesGrid, imageScrollView.contentOffset != .zero {
-      imageScrollView.contentOffset = .zero
-    }
+    // （归零挪到帧循环之后：contentOffset 赋值会同步回调 scrollViewDidScroll，
+    // 提前触发会把新行的图按旧帧尺寸加载。）
     // 挂载上限：网格与固定父楼一样，以**计划里实际排出来的格数**为准
     //（网格自己把上限收到 6，见 TiebaPostRowPlan）。
     let mountedCap = (plan.role == .context || plan.imagesGrid)
@@ -406,10 +417,15 @@ extension TiebaPostRowView {
     // TiebaGIFImageView + UITapGestureRecognizer + UIContextMenuInteraction。
     let poolCap = max(shownCount, TiebaPostRowLayout.maxImages)
     while imageViews.count > poolCap {
+      let removedIndex = imageViews.count - 1
       let view = imageViews.removeLast()
       cancelRequest(for: view)
+      tiebaCancelGifLoad(view)
+      cancelGIFProbe(for: view)
       view.prepareForGIFReuse()
       view.removeFromSuperview()
+      loadedImageIndexes.remove(removedIndex)
+      hideGifBadge(for: view)
     }
     while imageViews.count < shownCount {
       let view = TiebaGIFImageView()
@@ -425,16 +441,19 @@ extension TiebaPostRowView {
       imageScrollView.addSubview(view)
       imageViews.append(view)
     }
-    let scale = max(traitCollection.displayScale, 1)
     let single = model.images.count == 1
     for (index, view) in imageViews.enumerated() {
       guard index < shownCount else {
         view.isHidden = true
         // 在途请求一并取消（复用纪律，见 prepareForReuse）。
         cancelRequest(for: view)
+        tiebaCancelGifLoad(view)
+        cancelGIFProbe(for: view)
         // prepareForGIFReuse() = 停表 + 真释放帧缓存 + 清 image：比老的 stopAnimatingGIF()
         // 多做"释放"这一步，而这里的语义正需要释放（视图要隐藏并换图）。
         view.prepareForGIFReuse()
+        hideGifBadge(for: view)
+        loadedImageIndexes.remove(index)
         continue
       }
       view.isHidden = false
@@ -442,34 +461,20 @@ extension TiebaPostRowView {
         ? CGRect(origin: .zero, size: frame.size)
         : (plan.imageItemFrames.indices.contains(index) ? plan.imageItemFrames[index] : .zero)
       view.tag = index
-      let image = model.images[index]
       view.backgroundColor = model.palette.placeholder
       if model.preferences.imageLoadType == "all_no" {
         // 不加载图片：停表 + 释放帧缓存 + 清图（老的 stopAnimatingGIF 只停表，帧还留着）。
+        cancelRequest(for: view)
+        tiebaCancelGifLoad(view)
+        cancelGIFProbe(for: view)
         view.prepareForGIFReuse()
-      } else {
-        // 只**暂停**：新显示档还没到，先让上一帧留在屏幕上，避免中间空一帧闪一下
-        // （老的 stopAnimatingGIF 也是这个语义：停表但保留当前帧）。帧缓存等到真正换图
-        // （tiebaLoadGifImage / prepareForGIFReuse）时才释放。
-        view.gifPlayer.stop()
-        // 显示档 = 服务端 cdn_src（对 GIF 即 g=0 静态压缩档，真首帧几十 KB）；
-        // 探测到 GIF 再拉 big_cdn_src 动图档起播（见 TiebaNuke「GIF 三档」注）。
-        tiebaPostLoadDisplayImage(
-          model.preferences.displayURL(for: image),
-          targetSize: view.bounds.size,
-          cornerRadius: TiebaPostRowLayout.imageRadius,
-          scale: scale,
-          into: view,
-          transition: true
-        )
-        probeAndPlayGIF(
-          candidates: TiebaPostRowText.gifProbeCandidates(image),
-          naturalPixelSize: CGSize(width: image.width, height: image.height),
-          view: view,
-          model: model
-        )
+        hideGifBadge(for: view)
+        loadedImageIndexes.remove(index)
       }
       view.alpha = model.preferences.isNight && model.preferences.imageDarkenWhenNight ? 0.6 : 1
+    }
+    if plan.imagesGrid, imageScrollView.contentOffset != .zero {
+      imageScrollView.contentOffset = .zero
     }
     imageScrollView.contentSize = plan.imagesGrid
       ? CGSize(width: frame.width, height: frame.height)
@@ -484,8 +489,132 @@ extension TiebaPostRowView {
     } else {
       imageBadge.isHidden = true
     }
-    // GIF 角标由 probeAndPlayGIF 探测到动图后亮起（复用/换行先藏，见下行）。
-    self.hideGifBadges()
+    if model.preferences.imageLoadType != "all_no" {
+      extendImageLoadWindow(offsetX: imageScrollView.contentOffset.x)
+    }
+  }
+
+  private func imageLoadRowKey(
+    for model: TiebaPostRowModel,
+    plan: TiebaPostRowPlan,
+    frame: CGRect
+  ) -> String {
+    let count = min(model.images.count, TiebaPostRowLayout.maxImages)
+    let framesKey = plan.imageItemFrames.prefix(count).map {
+      "\(Int($0.width.rounded()))x\(Int($0.height.rounded()))"
+    }.joined(separator: ",")
+    return "\(model.pageKey)#\(model.index)#\(plan.role == .context ? 1 : 0)#\(plan.imagesGrid ? 1 : 0)#\(model.preferences.imageLoadType)#\(Int(frame.width.rounded()))x\(Int(frame.height.rounded()))#\(framesKey)"
+  }
+
+  /// 图片带懒加载：只给「可见 + 2 格」发显示请求与 GIF 探测（幂等，已发过的下标跳过）。
+  /// 横滑由 scrollViewDidScroll 续窗；滑出窗口的格取消请求/探测并释放帧缓存，滑回再补。
+  /// 网格/单图整块都在视口内，窗口即全部格。
+  func extendImageLoadWindow(offsetX: CGFloat) {
+    guard window != nil else { return }
+    guard let model, let frame = model.plan.imagesFrame, !model.imagesHidden,
+          model.preferences.imageLoadType != "all_no" else { return }
+    let plan = model.plan
+    let mountedCap = (plan.role == .context || plan.imagesGrid)
+      ? max(plan.imageItemFrames.count, 1)
+      : TiebaPostRowLayout.maxImages
+    let shownCount = min(model.images.count, mountedCap)
+    guard shownCount > 0 else { return }
+    let single = model.images.count == 1
+    let frames = plan.imageItemFrames
+    let loadWindow: Range<Int>
+    if plan.imagesGrid || single || frames.count <= 1 {
+      loadWindow = 0..<shownCount
+    } else {
+      let count = min(shownCount, frames.count)
+      let viewportMinX = offsetX
+      let viewportMaxX = offsetX + max(frame.width, 1)
+      var first = count
+      var last = -1
+      for index in 0..<count {
+        let itemFrame = frames[index]
+        if itemFrame.maxX > viewportMinX, itemFrame.minX < viewportMaxX {
+          first = min(first, index)
+          last = max(last, index)
+        }
+      }
+      if last < first {
+        // 偏移越界（极少见）：取离视口中心最近的一格，保证画面不全空。
+        let center = offsetX + max(frame.width, 1) / 2
+        var nearest = 0
+        var best = CGFloat.greatestFiniteMagnitude
+        for index in 0..<count {
+          let distance = abs(frames[index].midX - center)
+          if distance < best {
+            best = distance
+            nearest = index
+          }
+        }
+        first = nearest
+        last = nearest
+      }
+      let margin = 2
+      let lower = max(first - margin, 0)
+      let upper = min(last + margin + 1, shownCount)
+      loadWindow = lower..<max(upper, lower)
+    }
+    guard loadWindow != imageLoadWindow || loadedImageIndexes.isEmpty else { return }
+    imageLoadWindow = loadWindow
+    let stale = loadedImageIndexes.filter { !loadWindow.contains($0) }
+    for index in stale {
+      loadedImageIndexes.remove(index)
+      guard imageViews.indices.contains(index) else { continue }
+      let view = imageViews[index]
+      cancelRequest(for: view)
+      tiebaCancelGifLoad(view)
+      cancelGIFProbe(for: view)
+      view.prepareForGIFReuse()
+      view.backgroundColor = model.palette.placeholder
+      hideGifBadge(for: view)
+    }
+    let scale = max(traitCollection.displayScale, 1)
+    for index in loadWindow where !loadedImageIndexes.contains(index) {
+      guard imageViews.indices.contains(index), model.images.indices.contains(index) else { continue }
+      let view = imageViews[index]
+      let image = model.images[index]
+      loadedImageIndexes.insert(index)
+      // 只暂停：新显示档还没到，先让上一帧留在屏幕上，避免中间空一帧闪一下。
+      view.gifPlayer.stop()
+      // 上一格可能是 GIF（播放期临时开过 clipsToBounds）：换静态档前恢复硬件圆角口径。
+      view.clipsToBounds = false
+      // 显示档 = 服务端 cdn_src（对 GIF 即 g=0 静态压缩档，真首帧几十 KB）；
+      // 探测到 GIF 再拉 big_cdn_src 动图档起播（见 TiebaNuke「GIF 三档」注）。
+      tiebaPostLoadDisplayImage(
+        model.preferences.displayURL(for: image),
+        targetSize: view.bounds.size,
+        cornerRadius: TiebaPostRowLayout.imageRadius,
+        scale: scale,
+        into: view,
+        transition: true
+      )
+      probeAndPlayGIF(
+        candidates: TiebaPostRowText.gifProbeCandidates(image),
+        naturalPixelSize: CGSize(width: image.width, height: image.height),
+        view: view,
+        model: model
+      )
+    }
+  }
+
+  /// 离屏/换行/复用：取消所有在途显示请求、GIF 探测与 GIF 播放，释放帧缓存并清窗口记账。
+  func cancelImageWorkForOffscreen() {
+    for task in gifProbeTasks.values {
+      task.cancel()
+    }
+    gifProbeTasks.removeAll(keepingCapacity: true)
+    gifProbeGenerations.removeAll(keepingCapacity: true)
+    for view in imageViews {
+      cancelRequest(for: view)
+      tiebaCancelGifLoad(view)
+      view.prepareForGIFReuse()
+    }
+    loadedImageIndexes.removeAll(keepingCapacity: true)
+    imageLoadWindow = 0..<0
+    hideGifBadges()
   }
 
   private func layoutImagePlaceholders(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
@@ -530,7 +659,13 @@ extension TiebaPostRowView {
         let attributed = model.subPostTexts.indices.contains(index)
           ? model.subPostTexts[index]
           : nil
-        text.attributedText = attributed
+        let currentAttributed = text.attributedText
+        let sameAttributed = currentAttributed === attributed
+          || (currentAttributed == nil && attributed == nil)
+          || (currentAttributed != nil && attributed != nil && currentAttributed!.isEqual(to: attributed!))
+        if !sameAttributed {
+          text.attributedText = attributed
+        }
         // E1/P0-4：测量期已把每条的 TextNode layout 排好放进 plan，展示期宽度/文本一致
         // 就直接贴结果；只有表情升级（富文本换对象）或宽度变化才同步重排兜底。
         if let layout = plan.subPostLayouts.indices.contains(index)
@@ -619,5 +754,13 @@ extension TiebaPostRowView {
     let visible = rowRect.intersection(viewport)
     guard !visible.isNull, visible.width >= 2, visible.height >= 2 else { return nil }
     return visible
+  }
+}
+
+extension TiebaPostRowView: UIScrollViewDelegate {
+  func scrollViewDidScroll(_ scrollView: UIScrollView) {
+    guard scrollView === imageScrollView else { return }
+    // 横滑把新格带进视口 → 续懒加载窗口（幂等，已发过的不再发）。
+    extendImageLoadWindow(offsetX: scrollView.contentOffset.x)
   }
 }

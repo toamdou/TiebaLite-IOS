@@ -121,7 +121,9 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
 
   private var spec: [String: Any] = [:]
   private var palette: TiebaSimpleRowPalette = .default
-  private var planCache: (width: CGFloat, plan: TiebaTopicHeaderPlan)?
+  private var planCache: (width: CGFloat, category: UIContentSizeCategory, plan: TiebaTopicHeaderPlan)?
+  /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
+  private var traitRegistration: UITraitChangeRegistration?
 
   public init(spec: [String: Any]) {
     self.spec = spec
@@ -137,6 +139,14 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
     addSubview(descLabel)
     addSubview(relateTitleLabel)
     applySpec()
+    // Dynamic Type 换档：标题/统计/简介/胶囊字体与帧计划全要重算（帧是手工布局）。
+    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TiebaTopicHeaderView, _: UITraitCollection) in
+      view.planCache = nil
+      view.applySpec()
+      view.setNeedsLayout()
+      view.superview?.setNeedsLayout()
+    }
   }
 
   required init?(coder: NSCoder) {
@@ -181,11 +191,13 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
     let forums = TiebaTopicHeaderForums.parse(spec["forums"])
 
     // 标题
+    let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     titleLabel.isHidden = title.isEmpty
     titleLabel.text = title
     titleLabel.textAlignment = centered ? .center : .natural
-    titleLabel.numberOfLines = centered ? 1 : 2
+    titleLabel.numberOfLines = centered ? (ax ? 0 : 1) : (ax ? 0 : 2)
     titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.font = centered
       ? TiebaSimpleText.font(size: 20, weight: .bold)
       : TiebaSimpleText.font(size: 24, weight: .heavy)
@@ -202,7 +214,8 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
       )
       statIconView.tintColor = colors.error
       statLabel.text = "\(TiebaForumFormat.count(discuss)) 讨论"
-      statLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+      statLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 13, weight: .medium))
+      statLabel.adjustsFontForContentSizeCategory = true
       statLabel.textColor = colors.textSecondary
     }
 
@@ -211,12 +224,14 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
     descLabel.text = desc
     descLabel.numberOfLines = 0
     descLabel.lineBreakMode = .byTruncatingTail
+    descLabel.adjustsFontForContentSizeCategory = true
     descLabel.font = TiebaSimpleText.font(size: 14, weight: .regular)
     descLabel.textColor = colors.textSecondary
 
     // 相关吧
     relateTitleLabel.isHidden = centered || forums.isEmpty
     relateTitleLabel.text = "相关吧"
+    relateTitleLabel.adjustsFontForContentSizeCategory = true
     relateTitleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
     relateTitleLabel.textColor = colors.textSecondary
 
@@ -319,13 +334,17 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
 
   /// 尺寸计划（测量与绘制共用；纯算术 + 文本测量，不写任何视图 frame）。
   private func makePlan(width: CGFloat) -> TiebaTopicHeaderPlan {
-    if let cache = planCache, cache.width == width { return cache.plan }
+    let category = traitCollection.preferredContentSizeCategory
+    if let cache = planCache, cache.width == width, cache.category == category {
+      return cache.plan
+    }
     let plan = TiebaTopicHeaderLayout.plan(
       width: width,
       spec: spec,
-      scale: max(traitCollection.displayScale, 1)
+      scale: max(traitCollection.displayScale, 1),
+      unlimitedTitle: category.isAccessibilityCategory
     )
-    planCache = (width, plan)
+    planCache = (width, category, plan)
     return plan
   }
 }
@@ -344,7 +363,7 @@ private final class TiebaTopicForumChipView: UIControl {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 12 // RadiusStyle.input
+    layer.cornerRadius = TiebaDesignSystem.Radius.media
     layer.cornerCurve = .continuous
     clipsToBounds = true
 
@@ -359,6 +378,7 @@ private final class TiebaTopicForumChipView: UIControl {
     addSubview(avatarView)
     nameLabel.numberOfLines = 1
     nameLabel.lineBreakMode = .byTruncatingTail
+    nameLabel.adjustsFontForContentSizeCategory = true
     addSubview(nameLabel)
   }
 
@@ -447,7 +467,7 @@ struct TiebaTopicHeaderPlan {
 enum TiebaTopicHeaderLayout {
   static let padding: CGFloat = 16 // Spacing.lg
   static let badgeSize: CGFloat = 40
-  static let badgeRadius: CGFloat = 12 // RadiusStyle.input
+  static let badgeRadius: CGFloat = TiebaDesignSystem.Radius.media // 原 RadiusStyle.input(12)，归一到 token
   static let badgeGap: CGFloat = 12 // Spacing.md
   static let titleToStatGap: CGFloat = 5
   static let statIconSize: CGFloat = 13
@@ -465,7 +485,13 @@ enum TiebaTopicHeaderLayout {
   static let chipMaxWidth: CGFloat = 180
 
   /// scale = 调用视图 trait 的 displayScale（hairline 用；UIScreen.main 自 iOS 26 废弃）。
-  static func plan(width: CGFloat, spec: [String: Any], scale: CGFloat) -> TiebaTopicHeaderPlan {
+  /// unlimitedTitle = 辅助功能字号档（标题不再限 1/2 行，避免被截断）。
+  static func plan(
+    width: CGFloat,
+    spec: [String: Any],
+    scale: CGFloat,
+    unlimitedTitle: Bool = false
+  ) -> TiebaTopicHeaderPlan {
     var plan = TiebaTopicHeaderPlan()
     let centered = TiebaSimpleRowParser.string(spec["kind"]) == "topicCentered"
     let title = TiebaSimpleRowParser.nonEmpty(spec["title"]) ?? ""
@@ -477,7 +503,8 @@ enum TiebaTopicHeaderLayout {
       let attributed = attributed(text: title, size: 20, weight: .bold, lineHeight: nil)
       var y = padding
       if let attributed {
-        let height = TiebaSimpleText.measureHeight(attributed, width: contentWidth, maxLines: 1)
+        let height = TiebaSimpleText.measureHeight(
+          attributed, width: contentWidth, maxLines: unlimitedTitle ? 0 : 1)
         plan.titleFrame = CGRect(x: padding, y: y, width: contentWidth, height: height)
         y += height
       }
@@ -490,12 +517,14 @@ enum TiebaTopicHeaderLayout {
     // ── 首行：徽章 + 标题列 ──
     let titleWidth = max(contentWidth - badgeSize - badgeGap, 0)
     let titleHeight = attributed(text: title, size: 24, weight: .heavy, lineHeight: nil)
-      .map { TiebaSimpleText.measureHeight($0, width: titleWidth, maxLines: 2) } ?? 0
+      .map {
+        TiebaSimpleText.measureHeight(
+          $0, width: titleWidth, maxLines: unlimitedTitle ? 0 : 2)
+      } ?? 0
     let discuss = TiebaSimpleRowParser.double(spec["discuss"])
     let showsStat = discuss != nil && (discuss ?? 0) != 0
-    let statLabelHeight: CGFloat = showsStat
-      ? ceil(UIFont.monospacedDigitSystemFont(ofSize: 13, weight: .medium).lineHeight)
-      : 0
+    let statFont = TiebaFont.tabular(TiebaSimpleText.font(size: 13, weight: .medium))
+    let statLabelHeight: CGFloat = showsStat ? ceil(statFont.lineHeight) : 0
     let statRowHeight = showsStat ? max(statIconSize, statLabelHeight) : 0
     let colHeight = titleHeight + (showsStat ? titleToStatGap + statRowHeight : 0)
     let rowHeight = max(badgeSize, colHeight)

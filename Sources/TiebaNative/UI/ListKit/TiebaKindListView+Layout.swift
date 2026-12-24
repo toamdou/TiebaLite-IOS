@@ -152,7 +152,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// 为什么按下标而不是内容身份：`TiebaRowListLayout` 本身就是按下标算 frame 的，
   /// 补偿量必须与**布局自己**的口径一致；跨页换键时 `pageKey` 已经变了，调用方本来
   /// 也不该走到锚定分支（见 `setPage` 的整页 reload 路径）。
-  private func scrollAnchorSnapshot() -> (index: Int, minY: CGFloat)? {
+  func scrollAnchorSnapshot() -> (index: Int, minY: CGFloat)? {
     guard collectionView.window != nil else { return nil }
     let visible = collectionView.indexPathsForVisibleItems
     guard let first = visible.min(by: { $0.item < $1.item }) else { return nil }
@@ -166,7 +166,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   ///
   /// `contentOffset` 的写入必须包在 `withoutScrollCallbacks` 里：否则会触发一次虚假
   /// `didScroll`，下游（吸合/上拉加载/埋点）会把它当成用户滚动。
-  private func restoreScrollAnchor(_ anchor: (index: Int, minY: CGFloat)) {
+  func restoreScrollAnchor(_ anchor: (index: Int, minY: CGFloat)) {
     guard collectionView.window != nil else { return }
     guard anchor.index < collectionView.numberOfItems(inSection: 0) else { return }
     guard
@@ -179,6 +179,31 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     guard abs(delta) > 0.5 else { return }
     withoutScrollCallbacks {
       collectionView.contentOffset.y += delta
+    }
+  }
+
+  /// 滚动头高度变化（展开父楼 / 换字号 / 主题重建）后：按新高度重建几何，
+  /// 并把首个可见行锚回原屏幕位置，避免内容整体跳动。
+  func invalidateHeaderHeightPreservingAnchor() {
+    headerHeightCache = nil
+    reachEndGateDirty = true
+    let wasAtTop = isAtTop
+    guard let layout = collectionView.collectionViewLayout as? TiebaRowListLayout else {
+      collectionView.collectionViewLayout.invalidateLayout()
+      return
+    }
+    // 顶部展开/收起页头时保持内容顶锚定（页头自然向下生长），不要为了钉住首行把页头顶出屏。
+    let anchor = (isTouchInteractionActive || wasAtTop) ? nil : scrollAnchorSnapshot()
+    layout.invalidateLayout()
+    layout.prepare()
+    if wasAtTop {
+      withoutScrollCallbacks {
+        collectionView.setContentOffset(
+          CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: false
+        )
+      }
+    } else if let anchor {
+      restoreScrollAnchor(anchor)
     }
   }
 
@@ -307,15 +332,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// 纯追加只补尾部；滚动中绝不进主线程 TextKit 补测，并只重测可见窗口里不权威的槽位。
   private func frameHeights(width: CGFloat, count: Int) -> [CGFloat] {
     guard count > 0 else { return [] }
-    let window = syncRemeasureWindow(count: count)
     let allowsSync = !isTouchInteractionActive
-
-    func markNonAuthoritativeVisible(_ authoritative: [Bool]) {
-      guard allowsSync == false else { return }
-      if window.contains(where: { $0 < authoritative.count && authoritative[$0] == false }) {
-        needsPostScrollVisibleRemeasure = true
-      }
-    }
 
     if let cache = frameHeightCache,
        cache.pageKey == pageKey,
@@ -324,9 +341,19 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
        cache.authoritative.count == count
     {
       if allowsSync == false {
-        markNonAuthoritativeVisible(cache.authoritative)
+        // 只有确实存在非权威槽位时才去取可见窗口（indexPathsForVisibleItems 有分配）。
+        if cache.authoritative.contains(false) {
+          let window = syncRemeasureWindow(count: count)
+          if window.contains(where: { $0 < cache.authoritative.count && cache.authoritative[$0] == false }) {
+            needsPostScrollVisibleRemeasure = true
+          }
+        }
         return cache.heights
       }
+      if cache.authoritative.contains(false) == false {
+        return cache.heights
+      }
+      let window = syncRemeasureWindow(count: count)
       if window.allSatisfy({ cache.authoritative[$0] }) {
         return cache.heights
       }
@@ -341,6 +368,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
       return heights
     }
 
+    // 缓存未命中 / 行数追加 / 换宽：此时才需要可见窗口（并据此决定哪些行允许同步补测）。
+    let window = syncRemeasureWindow(count: count)
     var heights: [CGFloat] = []
     var authoritative: [Bool] = []
     var start = 0
@@ -372,7 +401,10 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
       authoritative.append(row.authoritative)
     }
     frameHeightCache = (pageKey, width, heights, authoritative)
-    markNonAuthoritativeVisible(authoritative)
+    if allowsSync == false,
+       window.contains(where: { $0 < authoritative.count && authoritative[$0] == false }) {
+      needsPostScrollVisibleRemeasure = true
+    }
     return heights
   }
 
@@ -398,12 +430,14 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     let width = itemWidth
     let count = currentItemCount
     let containerWidth = collectionView.bounds.width
-    guard count > 0, width > 0, containerWidth > 0 else { return TiebaRowListLayoutInput() }
+    guard width > 0, containerWidth > 0 else { return TiebaRowListLayoutInput() }
     // 行宽来源与 itemWidth / frameHeight 完全同一处（collectionView.bounds.width）
     // ——两边算法必须逐位一致，否则高度查询的宽度闸门拒绝命中：新宽度下查不到行高，
     // 只有可见窗口能当场同步补测，窗口外先沿用上一次的真实高度（不再是假高度）。
     var input = TiebaRowListLayoutInput()
-    input.heights = frameHeights(width: width, count: count)
+    if count > 0 {
+      input.heights = frameHeights(width: width, count: count)
+    }
     input.itemWidth = width
     input.horizontalInset = horizontalInset
     input.containerWidth = containerWidth
@@ -411,6 +445,9 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     // 页头按内容列宽测量（与 TiebaRowListLayout 落帧的宽同源），画的宽度就是量的宽度。
     input.headerHeight = headerTotalHeight(width: width)
     input.footerHeight = TiebaKindFooterView.height(for: footerState)
+    if input.heights.isEmpty, input.headerHeight <= 0, input.footerHeight <= 0 {
+      return TiebaRowListLayoutInput()
+    }
     return input
   }
 

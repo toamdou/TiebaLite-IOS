@@ -37,7 +37,11 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
   private var spec: [String: Any] = [:]
   private var palette: TiebaSimpleRowPalette = .default
-  private var heightCache: (width: CGFloat, height: CGFloat)?
+  private var heightCache: (width: CGFloat, category: UIContentSizeCategory, height: CGFloat)?
+  /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
+  private var traitRegistration: UITraitChangeRegistration?
+  /// iPad 可读宽度列（与列表 maxContentWidth 对齐，最多 700pt 宽，内容左右各留 paddingH）。
+  private let contentGuide = UILayoutGuide()
 
   public init(spec: [String: Any]) {
     self.spec = spec
@@ -46,6 +50,16 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     isOpaque = false
     buildSubviews()
     applySpec()
+    // Dynamic Type 换档：字体、统计数字排版与高度缓存全部失效重算（列表侧
+    // 依赖 headerHeight(forWidth:) 的宿主会在 trait 后重问高度）。
+    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TiebaUserProfileHeaderView, _: UITraitCollection) in
+      view.heightCache = nil
+      view.applySpec()
+      view.invalidateIntrinsicContentSize()
+      view.setNeedsLayout()
+      view.superview?.setNeedsLayout()
+    }
   }
 
   @available(*, unavailable)
@@ -57,12 +71,21 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     applySpec()
   }
 
-  /// 高度 = 内容自适应高（Auto Layout 单次测量，按宽度缓存）。
+  /// 列宽 = 全宽减去左右 16pt，并夹到可读宽度上限内（与 Auto Layout 的 contentGuide 同源）。
+  private static func contentWidth(for width: CGFloat) -> CGFloat {
+    let maxColumn = TiebaLayout.maxContentWidth - ProfileHeaderMetrics.paddingH * 2
+    return max(min(width - ProfileHeaderMetrics.paddingH * 2, maxColumn), 1)
+  }
+
+  /// 高度 = 内容自适应高（Auto Layout 单次测量，按宽度 + Dynamic Type 档缓存）。
   public func headerHeight(forWidth width: CGFloat) -> CGFloat {
-    if let cache = heightCache, cache.width == width { return cache.height }
+    let category = traitCollection.preferredContentSizeCategory
+    if let cache = heightCache, cache.width == width, cache.category == category {
+      return cache.height
+    }
     // 多行简介先钉换行宽度：拟合趟与最终布局趟宽度不一致会差一整行，而宿主会把
     // 差额当空白分给页头里的某一行（与 TiebaForumHeaderView 同款处理）。
-    introLabel.preferredMaxLayoutWidth = max(width - ProfileHeaderMetrics.paddingH * 2, 1)
+    introLabel.preferredMaxLayoutWidth = Self.contentWidth(for: width)
     let target = CGSize(width: max(width, 1), height: UIView.layoutFittingCompressedSize.height)
     let size = systemLayoutSizeFitting(
       target,
@@ -70,7 +93,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       verticalFittingPriority: .fittingSizeLevel
     )
     let height = ceil(size.height)
-    heightCache = (width, height)
+    heightCache = (width, category, height)
     return height
   }
 
@@ -118,12 +141,14 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     nameLabel.numberOfLines = 1
     nameLabel.lineBreakMode = .byTruncatingTail
     nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    nameLabel.adjustsFontForContentSizeCategory = true
     badgeRow.axis = .horizontal
     badgeRow.spacing = 8
     badgeRow.alignment = .center
 
     handleLabel.numberOfLines = 1
     handleLabel.lineBreakMode = .byTruncatingTail
+    handleLabel.adjustsFontForContentSizeCategory = true
 
     titleColumn.addArrangedSubview(nameLine)
     titleColumn.addArrangedSubview(handleLabel)
@@ -140,6 +165,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
     introLabel.numberOfLines = 3
     introLabel.lineBreakMode = .byTruncatingTail
+    introLabel.adjustsFontForContentSizeCategory = true
 
     metaRow.axis = .horizontal
     metaRow.spacing = 14
@@ -179,10 +205,25 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     nameLine.addSubview(badgeRow)
 
     let pad = ProfileHeaderMetrics.paddingH
+    // iPad 可读宽度：内容列（标题/简介/资料/统计/分段）最多 maxContentWidth - 2*pad，
+    // 居中；窄屏（iPhone / Split View）由 999 优先级的 widthFill 撑满原布局。
+    addLayoutGuide(contentGuide)
+    let guideFill = contentGuide.widthAnchor.constraint(equalTo: widthAnchor, constant: -pad * 2)
+    guideFill.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
+      contentGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
+      contentGuide.topAnchor.constraint(equalTo: topAnchor),
+      contentGuide.bottomAnchor.constraint(equalTo: bottomAnchor),
+      contentGuide.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - pad * 2
+      ),
+      contentGuide.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: pad),
+      contentGuide.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -pad),
+      guideFill,
+
       titleRow.topAnchor.constraint(equalTo: topAnchor),
-      titleRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: pad),
-      titleRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -pad),
+      titleRow.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      titleRow.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
 
       nameLine.widthAnchor.constraint(equalTo: titleColumn.widthAnchor),
       nameLabel.leadingAnchor.constraint(equalTo: nameLine.leadingAnchor),
@@ -209,8 +250,8 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       statsRow.trailingAnchor.constraint(lessThanOrEqualTo: titleRow.trailingAnchor),
 
       segmentSlot.topAnchor.constraint(equalTo: statsRow.bottomAnchor),
-      segmentSlot.leadingAnchor.constraint(equalTo: leadingAnchor),
-      segmentSlot.trailingAnchor.constraint(equalTo: trailingAnchor),
+      segmentSlot.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      segmentSlot.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
       segmentSlot.bottomAnchor.constraint(
         equalTo: bottomAnchor, constant: -ProfileHeaderMetrics.paddingBottom
       ),
@@ -245,6 +286,8 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     headerRow.avatarView.isUserInteractionEnabled = true
     headerRow.avatarView.isAccessibilityElement = true
     headerRow.avatarView.accessibilityTraits = .button
+    headerRow.avatarView.accessibilityLabel = "查看头像"
+    headerRow.avatarView.accessibilityHint = "打开头像大图"
   }
 
   // MARK: - 数据
@@ -254,6 +297,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     let secondary = palette.base.textSecondary
     let tertiary = palette.base.textTertiary
     let tint = palette.base.primary
+    let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
 
     let name = TiebaSimpleRowParser.nonEmpty(spec["name"]) ?? ""
     let nameShow = TiebaSimpleRowParser.nonEmpty(spec["nameShow"]) ?? name
@@ -271,10 +315,21 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
     nameLabel.text = nameShow.isEmpty ? "用户" : nameShow
     nameLabel.font = TiebaSimpleText.font(size: 22, weight: .heavy)
+    nameLabel.numberOfLines = ax ? 0 : 1
+    nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     nameLabel.textColor = text
+    headerRow.avatarView.accessibilityLabel = "查看\(nameShow.isEmpty ? "用户" : nameShow)的头像"
     handleLabel.text = name.isEmpty ? "贴吧UID：\(uidText)" : "@\(name)"
     handleLabel.font = TiebaSimpleText.font(size: 15, weight: .regular)
+    handleLabel.numberOfLines = ax ? 0 : 1
+    handleLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     handleLabel.textColor = tertiary
+    metaRow.axis = ax ? .vertical : .horizontal
+    metaRow.alignment = ax ? .leading : .center
+    metaRow.spacing = ax ? 4 : 14
+    statsRow.axis = ax ? .vertical : .horizontal
+    statsRow.alignment = ax ? .leading : .center
+    statsRow.spacing = ax ? 12 : 20
 
     applyBadges(tint: tint)
     applyMeta(
@@ -284,6 +339,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
     introLabel.text = intro
     introLabel.font = TiebaSimpleText.font(size: 15, weight: .regular)
+    introLabel.numberOfLines = ax ? 0 : 3
     introLabel.textColor = secondary
 
     let showActions = isLoggedIn && !isOwn
@@ -474,8 +530,9 @@ private final class TiebaProfileStatView: UIControl {
 
   private let countLabel = TiebaAnimatedCountLabel(frame: .zero)
   private let titleLabel = UILabel()
-  private let valueFont = TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .bold))
-  private let titleFont = TiebaSimpleText.font(size: 13, weight: .medium)
+  /// 随 Dynamic Type 档刷新（configure 里重算并写回 titleLabel）。
+  private var valueFont = TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .bold))
+  private var titleFont = TiebaSimpleText.font(size: 13, weight: .medium)
   private var valueSize = CGSize.zero
 
   override init(frame: CGRect) {
@@ -496,6 +553,10 @@ private final class TiebaProfileStatView: UIControl {
   /// value 是**原始数值**（不是格式化后的字符串）：滚动方向要按大小判。
   /// 同一个数值重复下发不会播动画 —— 段没变，countLabel 自己就不动。
   func configure(value: Double, label: String, valueColor: UIColor, labelColor: UIColor, animated: Bool) {
+    // 字体按当前 Dynamic Type / 界面字号现算：页头 trait 变化后 applySpec 会重调。
+    valueFont = TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .bold))
+    titleFont = TiebaSimpleText.font(size: 13, weight: .medium)
+    titleLabel.font = titleFont
     titleLabel.text = label
     titleLabel.textColor = labelColor
 
@@ -518,7 +579,9 @@ private final class TiebaProfileStatView: UIControl {
       height: max(ceil(layout.size.height), ceil(valueFont.lineHeight))
     )
     isAccessibilityElement = true
-    accessibilityLabel = "\(label) \(formatted)"
+    accessibilityTraits = allTargets.isEmpty ? .staticText : .button
+    accessibilityLabel = label
+    accessibilityValue = formatted
     setNeedsLayout()
     invalidateIntrinsicContentSize()
   }
@@ -561,6 +624,7 @@ private final class TiebaProfileBadgeView: UIView {
     let label = UILabel()
     label.text = text
     label.font = TiebaSimpleText.font(size: 11, weight: .semibold)
+    label.adjustsFontForContentSizeCategory = true
     label.textColor = tint
     label.numberOfLines = 1
     let stack = UIStackView(arrangedSubviews: [iconView, label])
@@ -576,7 +640,7 @@ private final class TiebaProfileBadgeView: UIView {
       stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
     ])
     backgroundColor = tint.withAlphaComponent(0.12)
-    layer.cornerRadius = 8
+    layer.cornerRadius = TiebaDesignSystem.Radius.micro
     layer.cornerCurve = .continuous
     clipsToBounds = true
     isAccessibilityElement = true
@@ -597,6 +661,7 @@ private final class TiebaProfileMetaItem: UIControl {
     iconView.contentMode = .scaleAspectFit
     label.numberOfLines = 1
     label.lineBreakMode = .byTruncatingTail
+    label.adjustsFontForContentSizeCategory = true
     let stack = UIStackView(arrangedSubviews: [iconView, label])
     stack.axis = .horizontal
     stack.spacing = 4
@@ -624,6 +689,18 @@ private final class TiebaProfileMetaItem: UIControl {
     label.text = text
     label.font = TiebaSimpleText.font(size: 13, weight: .medium)
     label.textColor = color
+    isAccessibilityElement = true
+    accessibilityTraits = allTargets.isEmpty ? .staticText : .button
+    accessibilityLabel = text
+  }
+
+  /// 复制 UID 的命中区外扩到 44pt（视觉仍是 13pt 小字行，不改布局）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !allTargets.isEmpty, !isHidden, alpha > 0.01 else {
+      return false
+    }
+    let dy = max((44 - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: -4, dy: -dy).contains(point)
   }
 }
 
@@ -641,8 +718,25 @@ private final class TiebaProfileActionButton: UIButton {
     config.imagePadding = 4
     config.buttonSize = .small
     config.cornerStyle = .capsule
-    if prominent { config.baseBackgroundColor = tint }
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+      return out
+    }
+    if prominent {
+      config.baseBackgroundColor = tint
+      config.baseForegroundColor = TiebaChromeTheme.onTint(for: tint)
+    }
     configuration = config
     accessibilityLabel = title
+  }
+
+  /// 视觉高约 28pt（small 胶囊）：命中区上下外扩到 44pt，左右只小幅外扩
+  /// （相邻按钮间距 6pt，避免互相抢触摸）。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let dx = min(max((44 - bounds.width) / 2, 0), 3)
+    let dy = max((44 - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 }

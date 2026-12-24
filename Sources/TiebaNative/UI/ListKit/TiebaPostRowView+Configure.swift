@@ -19,6 +19,10 @@ extension TiebaPostRowView {
       self.model = nil
       appliedModel = nil
       isHidden = true
+      emojiCallbackGeneration += 1
+      emojiUpgradeScheduled = false
+      cancelImageWorkForOffscreen()
+      imageLoadRowKey = ""
       return
     }
     isHidden = false
@@ -36,6 +40,12 @@ extension TiebaPostRowView {
     let previousDisagreeText = observedDisagreeText
     appliedModel = model
     let oldRole = self.model?.plan.role
+    let rowChanged = self.model?.pageKey != model.pageKey || self.model?.index != model.index
+    if rowChanged {
+      // 换行：作废旧表情到达回调的合并代次，避免上一行的延迟升级贴到新行。
+      emojiCallbackGeneration += 1
+      emojiUpgradeScheduled = false
+    }
     let paletteChanged = self.palette != model.palette
     self.model = model
     if paletteChanged || oldRole != model.plan.role {
@@ -427,7 +437,11 @@ extension TiebaPostRowView {
     cardView.layer.shadowPath = nil
     imageScrollView.contentOffset = .zero
     assignedText = nil
+    emojiCallbackGeneration += 1
+    emojiUpgradeScheduled = false
     gifProbeGenerations.removeAll(keepingCapacity: true)
+    cancelImageWorkForOffscreen()
+    imageLoadRowKey = ""
     titleLabel.attributedText = nil
     textNode.maximumNumberOfLines = 0
     textNode.layer.drawsAsynchronously = true
@@ -461,32 +475,14 @@ extension TiebaPostRowView {
     removeGifBadges()
   }
 
-  /// 首屏入场：hero 与 conversation 回复用同一套 timing/key，但 hero 位移更大、
-  /// 时长更从容；模型值始终是终态，复用复位仍按 TiebaEntrance.animationKey 清理。
+  /// 首屏入场统一收敛到 TiebaEntrance（唯一实现：opacity 0→1 + translateY 8→0、
+  /// 190ms、stagger 22ms、Reduce Motion 直接静态显示）；滚动甩动期装饰动效让位。
   func playEntrance(index: Int) {
     TiebaEntrance.cancel(on: self)
     layer.opacity = 1
     layer.transform = CATransform3DIdentity
-    // M-B ①：入场是装饰性动效——滚动甩动期/Reduce Motion 直接落终态（上面已写好），
-    // 不再创建一次性 CAAnimation。
-    guard TiebaMotionWiring.allowsDecorativeMotion, let model else { return }
-    let isHero = model.plan.role == .hero
-    let opacity = CABasicAnimation(keyPath: "opacity")
-    opacity.fromValue = 0
-    opacity.toValue = 1
-    let translation = CABasicAnimation(keyPath: "transform.translation.y")
-    translation.fromValue = isHero ? 16 : 8
-    translation.toValue = 0
-    let group = CAAnimationGroup()
-    group.animations = [opacity, translation]
-    group.duration = isHero
-      ? TiebaAnimationDuration.largeSlide
-      : TiebaAnimationDuration.tapFeedback
-    group.beginTime = CACurrentMediaTime() + TiebaEntrance.delay(forIndex: index)
-    group.fillMode = .backwards
-    group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    TiebaAnimationFrameRate.align(group, to: self)
-    layer.add(group, forKey: TiebaEntrance.animationKey)
+    guard TiebaMotionWiring.allowsDecorativeMotion else { return }
+    TiebaEntrance.play(on: self, index: index)
   }
 
   /// 只重贴工具栏（翻页页码变化）：正文/图片/行高都没变，走这条就不用重排一次
@@ -511,19 +507,29 @@ extension TiebaPostRowView {
     configurePill(seeLzButton, title: "只看楼主", selected: toolbar.seeLz, palette: palette)
     // 排序药丸：离开默认档（热门）才加亮，箭头表明点开是三档菜单。
     let selected = toolbar.sort != .hot
-    let color = selected ? palette.primary : TiebaAccessibleColors.metadata
-    let chevron = UIImage(
-      systemName: "chevron.down",
-      withConfiguration: TiebaPostRowLayout.pillChevronConfig
-    )?.withTintColor(color, renderingMode: .alwaysOriginal)
-    sortButton.setImage(chevron, for: .normal)
+    let color = (selected ? palette.primary : TiebaAccessibleColors.metadata)
+      .resolvedColor(with: traitCollection)
+    if cachedSortChevronImage == nil || cachedSortChevronTint?.isEqual(color) != true {
+      cachedSortChevronTint = color
+      cachedSortChevronImage = UIImage(
+        systemName: "chevron.down",
+        withConfiguration: TiebaPostRowLayout.pillChevronConfig
+      )?.withTintColor(color, renderingMode: .alwaysOriginal)
+    }
+    sortButton.setImage(cachedSortChevronImage, for: .normal)
     sortButton.semanticContentAttribute = .forceRightToLeft
     configurePill(sortButton, title: toolbar.sort.title, selected: selected, palette: palette)
-    sortButton.menu = UIMenu(children: TiebaThreadSort.allCases.map { option in
-      UIAction(title: option.title, state: option == toolbar.sort ? .on : .off) { [weak self] _ in
-        self?.onEvent?(.selectSort(option))
-      }
-    })
+    if let cachedMenu = cachedSortMenus[toolbar.sort] {
+      sortButton.menu = cachedMenu
+    } else {
+      let menu = UIMenu(children: TiebaThreadSort.allCases.map { option in
+        UIAction(title: option.title, state: option == toolbar.sort ? .on : .off) { [weak self] _ in
+          self?.onEvent?(.selectSort(option))
+        }
+      })
+      cachedSortMenus[toolbar.sort] = menu
+      sortButton.menu = menu
+    }
     seeLzButton.accessibilityLabel = "只看楼主"
     seeLzButton.accessibilityValue = toolbar.seeLz ? "已开启" : "已关闭"
     seeLzButton.accessibilityTraits = toolbar.seeLz ? [.button, .selected] : .button
@@ -565,25 +571,45 @@ extension TiebaPostRowView {
     guard !missing.isEmpty else { return }
     let key = model.pageKey
     let index = model.index
+    let callbackGeneration = emojiCallbackGeneration
     TiebaEmoticonCache.shared.load(missing) { [weak self] in
-      guard let self, let current = self.model, current.pageKey == key, current.index == index else { return }
-      // 一行有 N 个表情就回调 N 次；模型侧缓存过之后拿到的是同一份对象，
-      // 这里按对象身份再挡一次，只重排一次（列表里最贵的一笔就是正文排版）。
-      let texts = current.upgradeTexts()
-      if self.assignedText !== texts.text {
-        self.assignedText = texts.text
-        self.textNode.attributedText = texts.text
-        // 表情是附件（尺寸由 run delegate 定），换图不改行高，但必须重排一次才会重画。
-        if self.textNode.bounds.width > 0 {
-          _ = self.textNode.updateLayout(CGSize(width: self.textNode.bounds.width, height: .greatestFiniteMagnitude))
-        }
-        self.installTextAccessibility()
+      guard let self, self.model?.pageKey == key, self.model?.index == index,
+            self.emojiCallbackGeneration == callbackGeneration else { return }
+      // 一行有 N 个表情就回调 N 次：同一 runloop 内只排一次升级/重排（合并成一次），
+      // 避免每到一个表情就重贴正文 + 重排 TextNode（列表里最贵的一笔）。
+      guard !self.emojiUpgradeScheduled else { return }
+      self.emojiUpgradeScheduled = true
+      // 短去抖（30ms）：同一行多张表情陆续到达时合并成一次升级/重排，而不是每个回调一次。
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+        guard let self, self.emojiCallbackGeneration == callbackGeneration,
+              let current = self.model, current.pageKey == key, current.index == index else { return }
+        self.emojiUpgradeScheduled = false
+        self.upgradeEmojiTexts(for: current)
       }
-      for (idx, node) in self.subPostTextNodes.enumerated() where !node.isHidden {
-        node.attributedText = texts.subs.indices.contains(idx) ? texts.subs[idx] : nil
-        if node.bounds.width > 0 {
-          _ = node.updateLayout(CGSize(width: node.bounds.width, height: .greatestFiniteMagnitude))
-        }
+    }
+  }
+
+  /// 表情图到达后的合并升级：正文按 assignedText 身份挡重复；楼中楼按节点当前
+  /// attributed 身份/相等性挡重复，未变的子楼不重贴也不重排。
+  private func upgradeEmojiTexts(for current: TiebaPostRowModel) {
+    let texts = current.upgradeTexts()
+    if self.assignedText !== texts.text {
+      self.assignedText = texts.text
+      self.textNode.attributedText = texts.text
+      // 表情是附件（尺寸由 run delegate 定），换图不改行高，但必须重排一次才会重画。
+      if self.textNode.bounds.width > 0 {
+        _ = self.textNode.updateLayout(CGSize(width: self.textNode.bounds.width, height: .greatestFiniteMagnitude))
+      }
+      self.installTextAccessibility()
+    }
+    for (idx, node) in subPostTextNodes.enumerated() where !node.isHidden {
+      let next = texts.subs.indices.contains(idx) ? texts.subs[idx] : nil
+      let currentText = node.attributedText
+      if currentText === next || (currentText == nil && next == nil) { continue }
+      if let currentText, let next, currentText.isEqual(to: next) { continue }
+      node.attributedText = next
+      if node.bounds.width > 0 {
+        _ = node.updateLayout(CGSize(width: node.bounds.width, height: .greatestFiniteMagnitude))
       }
     }
   }

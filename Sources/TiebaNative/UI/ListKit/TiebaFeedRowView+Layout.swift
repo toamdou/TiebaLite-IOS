@@ -3,27 +3,69 @@ import UIKit
 extension TiebaFeedRowView {
   // MARK: - 布局（只摆 frame，不测量）
 
+  /// 卡面外观（扁平/卡片 + 阴影/描边）的缓存指纹：只在输入真变时才重设 layer
+  /// 与重建 UIBezierPath shadowPath（跨行复用同一尺寸时直接跳过，零重复路径分配）。
+  private struct FeedSurfaceToken: Equatable {
+    let flat: Bool
+    let cardSize: CGSize
+    let scale: CGFloat
+    let isDark: Bool
+    let cornerRadius: CGFloat
+  }
+
+  private struct FeedSurfaceCacheEntry {
+    weak var view: TiebaFeedRowView?
+    let token: FeedSurfaceToken
+  }
+
+  @MainActor private static var feedSurfaceCache: [ObjectIdentifier: FeedSurfaceCacheEntry] = [:]
+
+  /// 外观档/主题切换等直接改过 layer 颜色的路径调用：强制下一次 update 重新落卡面。
+  func invalidateFeedSurfaceCache() {
+    Self.feedSurfaceCache.removeValue(forKey: ObjectIdentifier(self))
+  }
+
   /// 扁平档 = systemBackground 内容面 + 行底 1 物理像素 hairline；
   /// 卡片档 = palette.card 卡面 + 1 物理像素描边，无 hairline。
   /// 只在布局/主题切换时算一次，不进入滚动逐帧逻辑。
   func updateFeedSurfaceAppearance() {
     let flat = TiebaListAppearance.isFlat
     let scale = max(traitCollection.displayScale, 1)
-    cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
-    if flat {
-      cardView.backgroundColor = .systemBackground
-      cardView.layer.borderWidth = 0
-      cardView.layer.borderColor = nil
-      cardView.layer.shadowOpacity = 0
-      cardView.layer.shadowPath = nil
+    let token = FeedSurfaceToken(
+      flat: flat,
+      cardSize: cardView.bounds.size,
+      scale: scale,
+      isDark: traitCollection.userInterfaceStyle == .dark,
+      cornerRadius: TiebaFeedRowLayout.cardRadius
+    )
+    let key = ObjectIdentifier(self)
+    let needsCardSurface: Bool
+    if let cached = Self.feedSurfaceCache[key], cached.view === self, cached.token == token {
+      needsCardSurface = false
     } else {
-      // iOS 27 卡片档：高质感白底 + 极细描边 + shadowPath 烘焙柔和阴影（仅布局期更新一次，不逐帧重算）。
-      TiebaGlassContainerView.applyTactileSurface(
-        to: cardView,
-        cornerRadius: TiebaFeedRowLayout.cardRadius,
-        elevation: .card,
-        traits: traitCollection
-      )
+      if Self.feedSurfaceCache.count >= 128 {
+        Self.feedSurfaceCache = Self.feedSurfaceCache.filter { $0.value.view != nil }
+      }
+      Self.feedSurfaceCache[key] = FeedSurfaceCacheEntry(view: self, token: token)
+      needsCardSurface = true
+    }
+    if needsCardSurface {
+      cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
+      if flat {
+        cardView.backgroundColor = .systemBackground
+        cardView.layer.borderWidth = 0
+        cardView.layer.borderColor = nil
+        cardView.layer.shadowOpacity = 0
+        cardView.layer.shadowPath = nil
+      } else {
+        // iOS 27 卡片档：高质感白底 + 极细描边 + shadowPath 烘焙柔和阴影（仅布局期更新一次，不逐帧重算）。
+        TiebaGlassContainerView.applyTactileSurface(
+          to: cardView,
+          cornerRadius: TiebaFeedRowLayout.cardRadius,
+          elevation: .card,
+          traits: traitCollection
+        )
+      }
     }
     rowHairline.backgroundColor = palette.separator
     let hairlineVisible = flat && isCollapsing == false && model != nil
@@ -59,10 +101,15 @@ extension TiebaFeedRowView {
     )
     if placedToken == token { return }
     placedToken = token
-    updateFeedSurfaceAppearance()
-    updateAccessibilityElements()
     // 帧计划在测量期已算好（模型不可变），布局期只摆 frame。
     let plan = model.plan
+    // 先落卡片 frame 再更新卡面/阴影：applyTactileSurface 按 cardView.bounds 建 shadowPath，
+    // 旧顺序先建旧 bounds 的 path 再在下面重建一次（每次布局两次 UIBezierPath 分配）。
+    if !model.isTopBanner {
+      cardView.frame = plan.cardFrame
+    }
+    updateFeedSurfaceAppearance()
+    updateAccessibilityElements()
 
     if model.isTopBanner {
       bannerView.frame = plan.cardFrame
@@ -80,13 +127,6 @@ extension TiebaFeedRowView {
       return
     }
 
-    cardView.frame = plan.cardFrame
-    if !TiebaListAppearance.isFlat, cardView.bounds.width > 1, cardView.bounds.height > 1 {
-      cardView.layer.shadowPath = UIBezierPath(
-        roundedRect: cardView.bounds,
-        cornerRadius: TiebaFeedRowLayout.cardRadius
-      ).cgPath
-    }
     // P0-2（perf.txt 第 30 行）：画布**只覆盖文字区**（头像右侧的昵称/元信息/标题/摘要/
     // 引用帖三段），不再铺满整卡。旧实现 `cardView.bounds` 把最高 420pt 的媒体区与底部
     // 操作栏也包进同一张透明位图：390pt 宽 @3x 单卡 8.42MB，直接超过 Store 的 8MB 单条

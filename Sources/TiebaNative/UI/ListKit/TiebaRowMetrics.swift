@@ -19,7 +19,7 @@
 //   - 动态字号档变化（UIContentSizeCategory）→ 内容与索引一起作废，由页面重推恢复。
 //
 // 并发：所有共享状态由 lock 保护；类以 @unchecked Sendable 声明该不变量
-//（仓库既有惯例：TiebaBackgroundSync / TiebaProtoRegistry / TiebaBackgroundSnapshot）。
+//（仓库既有惯例：TiebaBackgroundSync / TiebaBackgroundSnapshot）。
 // NSAttributedString / UIFont / NSLayoutManager 的测量在后台线程使用是安全的
 //（TextKit 自 iOS 7 起线程安全，绘制只在主线程读取缓存结果）。
 //
@@ -99,21 +99,31 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     identities: [TiebaRowDiff.Entry.Identity]? = nil
   ) {
     guard !pageKey.isEmpty, !inputs.isEmpty, containerWidth > 0 else { return }
+    if Task.isCancelled { return }
     let width = TiebaLayout.quantize(containerWidth)
     let ids = (identities?.count == inputs.count ? identities : nil)
       ?? TiebaTypedFeedRowInput.identities(for: inputs)
+    guard ids.count == inputs.count else { return }
     let keys = ids.map { TiebaRowCacheKey(identity: $0, width: width) }
     for (offset, identity) in ids.enumerated() where offset < inputs.count {
+      if Task.isCancelled { return }
       typedRaws.insert(inputs[offset], forKey: identity)
     }
-    _ = rows.resolve(Array(inputs.enumerated()), keys: keys) { pair in
-      TiebaFeedRowModel(
+    // 与 TiebaRowStore.resolve 同语义（内容键命中复用、未命中现测并写入），
+    // 但每行检查取消：切页/新发布取消后不再把剩余楼层全部排版完。
+    for (offset, input) in inputs.enumerated() {
+      if Task.isCancelled { return }
+      let key = keys[offset]
+      if rows.value(forKey: key) != nil { continue }
+      let model = TiebaFeedRowModel(
         pageKey: pageKey,
-        index: pair.offset,
-        typed: pair.element,
+        index: offset,
+        typed: input,
         containerWidth: width
       )
+      rows.insert(model, forKey: key)
     }
+    if Task.isCancelled { return }
     pages.publish(keys, forKey: PageKey(pageKey: pageKey, width: width))
   }
 

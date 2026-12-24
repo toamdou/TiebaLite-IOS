@@ -51,19 +51,48 @@ extension TiebaPostRowView {
     model: TiebaPostRowModel
   ) {
     let probeKey = ObjectIdentifier(view)
+    guard candidates.contains(where: { $0 != nil }) else {
+      cancelGIFProbe(for: view)
+      hideGifBadge(for: view)
+      return
+    }
     let generation = (gifProbeGenerations[probeKey] ?? 0) + 1
     gifProbeGenerations[probeKey] = generation
-    Task { [weak self, weak view] in
-      // E8：探测延后一拍（120ms）。每张图一次 HEAD 太贵：快速滚动中被复用掉的行
-      // 在延时后代次/模型都对不上，直接丢；只有停稳在屏幕上的图才真正发探测。
-      try? await Task.sleep(for: .milliseconds(120))
-      guard let self, self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
-      guard let playURL = await TiebaNuke.firstGIFURL(among: candidates) else { return }
-      // 身份判定用视图**强持有**的 model，不用 appliedModel（weak）：页缓存淘汰/整页重发
-      // 会让 weak 引用变 nil，于是"nil !== model"被误判成"这行已经换内容"，
-      // 探测结果被丢弃 → 角标不亮、动画不起播，且没有任何日志（本轮查到的静默路径之一）。
-      guard self.gifProbeGenerations[probeKey] == generation, self.model === model else { return }
-      guard let view else { return }
+    gifProbeTasks[probeKey]?.cancel()
+    let modelPageKey = model.pageKey
+    let modelIndex = model.index
+    let task = Task { [weak self, weak view] in
+      defer {
+        if let self, self.gifProbeGenerations[probeKey] == generation {
+          self.gifProbeTasks[probeKey] = nil
+        }
+      }
+      // E8 + 防探测风暴：先 dwell ~300ms；快速滚过的行/被复用的格在延时后直接丢，
+      // 只有停稳且真正在屏的图才发 HEAD（并发上限与网络闸门由 TiebaNuke 列表探测兜底）。
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled else { return }
+      // 滚动中继续让位（最多再等 ~600ms）：避免甩动期把一屏 HEAD 排进连接池。
+      var scrollWaits = 0
+      while scrollWaits < 3 {
+        guard let self, !Task.isCancelled else { return }
+        if !TiebaFeedScrollGate.shared.isScrolling(in: self) { break }
+        try? await Task.sleep(for: .milliseconds(200))
+        guard !Task.isCancelled else { return }
+        scrollWaits += 1
+      }
+      guard let self, let view,
+            self.gifProbeGenerations[probeKey] == generation,
+            self.model?.pageKey == modelPageKey,
+            self.model?.index == modelIndex else { return }
+      guard view.window != nil, view.tiebaIsVisibleInWindow, self.tiebaIsVisibleInWindow else { return }
+      guard let playURL = await TiebaNuke.firstGIFURLForList(among: candidates) else { return }
+      // 身份判定用视图**强持有**的 model（按页键+下标比，不用 appliedModel weak）：
+      // 页缓存淘汰/整页重发会让 weak 引用变 nil，于是"nil !== model"被误判成
+      // "这行已经换内容"，探测结果被丢弃 → 角标不亮、动画不起播，且没有任何日志。
+      guard !Task.isCancelled, self.gifProbeGenerations[probeKey] == generation,
+            self.model?.pageKey == modelPageKey,
+            self.model?.index == modelIndex else { return }
+      guard view.window != nil, view.tiebaIsVisibleInWindow else { return }
       self.revealGifBadge(for: view)
       guard self.model?.preferences.imageLoadType != "all_no" else { return }
       let screenScale = view.traitCollection.displayScale > 0 ? view.traitCollection.displayScale : 3
@@ -78,9 +107,29 @@ extension TiebaPostRowView {
         contentMode: .scaleAspectFill,
         frameBufferSize: 8,
         into: view,
-        isStale: { [weak self] in self?.model !== model }
+        isStale: { [weak self, weak view] in
+          guard let self else { return true }
+          if self.model?.pageKey != modelPageKey || self.model?.index != modelIndex { return true }
+          if self.gifProbeGenerations[probeKey] != generation { return true }
+          if let view, view.window == nil || !view.tiebaIsVisibleInWindow { return true }
+          return false
+        }
       )
     }
+    gifProbeTasks[probeKey] = task
+  }
+
+  /// 取消某格的在途 GIF 探测并作废旧代次（离屏/滑出窗口/复用）。
+  func cancelGIFProbe(for view: TiebaGIFImageView) {
+    let probeKey = ObjectIdentifier(view)
+    gifProbeTasks[probeKey]?.cancel()
+    gifProbeTasks.removeValue(forKey: probeKey)
+    gifProbeGenerations[probeKey] = (gifProbeGenerations[probeKey] ?? 0) + 1
+  }
+
+  /// 隐藏某张图自己的 GIF 角标（滑出窗口/取消加载时）。
+  func hideGifBadge(for view: TiebaGIFImageView) {
+    gifBadges[ObjectIdentifier(view)]?.isHidden = true
   }
 
   /// GIF 角标：白字 + 细黑描边，不再使用行内 shadow（本任务只允许 hero/context/chrome 有 elevation）。
@@ -89,7 +138,7 @@ extension TiebaPostRowView {
     badge.attributedText = NSAttributedString(
       string: "GIF",
       attributes: [
-        .font: UIFont.systemFont(ofSize: 11, weight: .semibold),
+        .font: TiebaSimpleText.font(size: 11, weight: .semibold),
         .foregroundColor: UIColor.white,
         .strokeColor: UIColor.black.withAlphaComponent(0.55),
         .strokeWidth: -2,

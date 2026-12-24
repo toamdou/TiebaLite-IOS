@@ -167,6 +167,14 @@ public final class TiebaSimpleRowView: UIView {
 
   private var model: TiebaSimpleRowModel?
 
+  /// 文本着色结果缓存：同一 (attributed 对象身份, label.textColor) 不重新拷贝
+  /// NSMutableAttributedString、不重复写 label.attributedText。resetContent 清空。
+  private struct LabelTextCacheKey {
+    let attributed: NSAttributedString?
+    let color: UIColor?
+  }
+  private var labelTextCache: [ObjectIdentifier: LabelTextCacheKey] = [:]
+
   /// 作者点击命中区（迁移前的行内子交互）：user/message 变体的头像框 + 昵称框。
   /// message 行的两者在旧实现里都包在头像/昵称两个可点容器里（消息行），
   /// 点它们进作者主页、点其余
@@ -187,7 +195,11 @@ public final class TiebaSimpleRowView: UIView {
   }
 
   /// 赋值（列表侧已按宽度查好模型）：复位 → 配置 → 重排。
+  /// 同一个模型实例再次下发（无变动的重配 / 滚动回收前的重复赋值）直接早退：
+  /// 色板变化由 palette.didSet 负责 applyPalette，这里重做只会白取消重发头像、
+  /// 重建文本属性串并触发一次多余布局。
   public func apply(model: TiebaSimpleRowModel?) {
+    if let model, self.model === model { return }
     self.model = model
     resetContent()
     guard let model else {
@@ -358,6 +370,7 @@ public final class TiebaSimpleRowView: UIView {
 
   private func resetContent() {
     cancelRequest(for: avatarView)
+    labelTextCache.removeAll(keepingCapacity: true)
     avatarView.image = nil
     avatarInitialLabel.text = nil
     avatarInitialLabel.isHidden = true
@@ -447,7 +460,6 @@ public final class TiebaSimpleRowView: UIView {
       }
       iconBoxView.isHidden = false
     }
-    setNeedsLayout()
   }
 
   /// 按当前模型贴全部文本（configure 与换主题都走这里；幂等）。
@@ -498,19 +510,30 @@ public final class TiebaSimpleRowView: UIView {
 
   /// 贴文本（attributed 串只有 font/paragraph，颜色在这里按色板补）。
   private func setText(_ label: UILabel, _ block: TiebaSimpleTextBlock?) {
+    let key = ObjectIdentifier(label)
+    let color = label.textColor
+    if let cached = labelTextCache[key],
+       cached.attributed === block?.attributed,
+       cached.color == color
+    {
+      label.isHidden = (block == nil)
+      return
+    }
     guard let block else {
       label.attributedText = nil
       label.isHidden = true
+      labelTextCache[key] = LabelTextCacheKey(attributed: nil, color: color)
       return
     }
     let mutable = NSMutableAttributedString(attributedString: block.attributed)
     mutable.addAttribute(
       .foregroundColor,
-      value: label.textColor ?? palette.base.text,
+      value: color ?? palette.base.text,
       range: NSRange(location: 0, length: mutable.length)
     )
     label.attributedText = mutable
     label.isHidden = false
+    labelTextCache[key] = LabelTextCacheKey(attributed: block.attributed, color: color)
   }
 
   private func symbolWeight(_ weight: UIFont.Weight) -> UIImage.SymbolWeight {

@@ -14,10 +14,10 @@
 //   - 图片走 TiebaNuke.pipeline（Referer + 内存/磁盘缓存 + 同 URL 请求合并），
 //     按目标像素下采样。复用/换行用 cancelRequest(for:) 取消在途任务——任务
 //     关联在视图上，取消后回调不再投递，旧图不会贴到新行。
-//   - 动画只保留三处、全部短时且可打断：首屏批次入场（220ms/35ms
-//     级联）、不感兴趣折叠（280ms）、点赞（heart pop + 计数
+//   - 动画只保留三处、全部短时且可打断：首屏批次入场（TiebaEntrance：190ms / 22ms
+//     级联）、不感兴趣折叠（240ms，视觉高度与布局高度解耦）、点赞（heart pop + 计数
 //     跳动，CASpringAnimation 承载与旧实现同参的弹簧）。全部 gate 在
-//     UIAccessibility.isReduceMotionEnabled；图片仍无淡入。
+//     TiebaReduceMotion（等价原 UIAccessibility.isReduceMotionEnabled）；图片仍无淡入。
 //
 // 交互区域（行内自管交互只有右上角菜单钮与图片长按菜单；其余区域的语义动作
 // 仍由 cell 的整卡点击按 model.plan 命中后上报上层）：
@@ -90,6 +90,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   public var palette: TiebaFeedRowPalette = .default {
     didSet {
       guard palette != oldValue else { return }
+      avatarInitialLabel.textColor = Self.contrastTextColor(for: palette.avatarFallback)
       applyPalette()
     }
   }
@@ -143,6 +144,9 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   /// 折叠退场的视觉高度（TiebaApparentHeight：布局高度不动，只收视觉高度）。
   var collapseState = TiebaApparentHeight(layoutHeight: 0)
   var collapseAnimator: UIViewPropertyAnimator?
+  /// 折叠动画代次：每次开始/复位都自增。旧 animator 的迟到 completion 凭它作废，
+  /// 避免复用后旧回调去改 diffable 数据或清掉新一轮折叠的 animator。
+  var collapseGeneration: UInt64 = 0
   /// 折叠在途：layoutSubviews 期间不重排内容（内容保持完整高度，被裁剪掉下半部分）。
   var isCollapsing = false
   /// 上次摆 frame 的输入指纹（模型身份 + 尺寸）：相同就不必再摆一遍（见 layoutSubviews）。
@@ -244,8 +248,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     avatarInitialLabel.backgroundColor = palette.avatarFallback
     avatarInitialLabel.layer.masksToBounds = true
     avatarInitialLabel.textAlignment = .center
-    avatarInitialLabel.font = .systemFont(ofSize: 44 * 0.38, weight: .semibold)
-    avatarInitialLabel.textColor = .white
+    avatarInitialLabel.textColor = Self.contrastTextColor(for: palette.avatarFallback)
     avatarContainer.addSubview(avatarInitialLabel)
     // 图片层必须真的挂上：首字色块在下、头像图在上（图片命中即盖住首字）。
     // 这一行在"9 个 UILabel 改直接绘制"那轮被误删 ⇒ 头像永远是首字色块、图片不显示。
@@ -254,7 +257,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     avatarContainer.addSubview(avatarView)
     // 转发引用帖：卡片本体（底 + 描边）最先挂，让引用文字压在上面。
     quoteCard.isHidden = true
-    quoteCard.layer.cornerRadius = 12 // Radius.input
+    quoteCard.layer.cornerRadius = TiebaDesignSystem.Radius.media
     quoteCard.layer.cornerCurve = .continuous
     quoteCard.backgroundColor = .tertiarySystemFill
     quoteCard.layer.borderWidth = 0
@@ -284,11 +287,10 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     stripScrollView.contentInsetAdjustmentBehavior = .never
     stripScrollView.delegate = self
     cardView.addSubview(stripScrollView)
-    stripCountLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
     stripCountLabel.textColor = .white
     stripCountLabel.textAlignment = .center
     stripCountLabel.backgroundColor = tiebaBadgeBackground
-    stripCountLabel.layer.cornerRadius = 10
+    stripCountLabel.layer.cornerRadius = TiebaDesignSystem.Radius.media
     stripCountLabel.layer.cornerCurve = .continuous
     stripCountLabel.clipsToBounds = true
     stripCountLabel.isHidden = true
@@ -305,7 +307,6 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     chipAvatarView.contentMode = .scaleAspectFill
     chipAvatarView.clipsToBounds = true
     chipInitialLabel.textAlignment = .center
-    chipInitialLabel.font = .systemFont(ofSize: 20 * 0.38, weight: .semibold)
     chipInitialLabel.textColor = palette.onChip
     chipInitialLabel.layer.masksToBounds = true
     chipView.addSubview(chipInitialLabel)
@@ -346,20 +347,20 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     bannerIconView.contentMode = .scaleAspectFit
     bannerView.addSubview(bannerIconView)
     bannerBadgeLabel.text = "置顶"
-    bannerBadgeLabel.font = .systemFont(ofSize: 12, weight: .bold)
     bannerBadgeLabel.textColor = palette.primary
     bannerBadgeLabel.textAlignment = .center
     bannerBadgeLabel.backgroundColor = palette.primary.withAlphaComponent(0.1)
-    bannerBadgeLabel.layer.cornerRadius = 8
+    bannerBadgeLabel.layer.cornerRadius = TiebaFeedRowLayout.microBadgeCornerRadius
     bannerBadgeLabel.layer.cornerCurve = .continuous
     bannerBadgeLabel.clipsToBounds = true
     bannerView.addSubview(bannerBadgeLabel)
-    bannerTextLabel.font = .systemFont(ofSize: 13, weight: .medium)
     bannerTextLabel.textColor = palette.text
     bannerTextLabel.lineBreakMode = .byWordWrapping
     bannerTextLabel.numberOfLines = 0
     bannerView.addSubview(bannerTextLabel)
     addSubview(bannerView)
+
+    applyScaledRowFonts()
 
     // 扁平档行底 hairline：1 物理像素，压在卡片/横幅之上；卡片档完全隐藏。
     rowHairline.isUserInteractionEnabled = false
@@ -372,9 +373,82 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     styleRegistration = registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
       UITraitAccessibilityContrast.self,
+      UITraitPreferredContentSizeCategory.self,
     ]) { (view: TiebaFeedRowView, _) in
       view.refreshDynamicLayerColors()
       view.updateAccessibilityElements()
+      view.applyScaledRowFonts()
+    }
+  }
+
+  /// 行内固定尺寸小字的缩放字体（Dynamic Type + 应用字号倍率）。
+  /// 固定容器用 maximumPointSize 钳在可容纳字号内，避免大字号档撑破头像/角标 frame；
+  /// 横幅两段与模型 geometry.fonts 同源（bodyScale + 同字标），保证与测量一致。
+  func applyScaledRowFonts() {
+    avatarInitialLabel.font = Self.scaledRowFont(
+      size: 44 * 0.38,
+      weight: .semibold,
+      style: .body,
+      maximumPointSize: TiebaFeedRowLayout.avatarSize * 0.62
+    )
+    stripCountLabel.font = Self.scaledRowFont(
+      size: 11,
+      weight: .semibold,
+      style: .caption2,
+      maximumPointSize: 16,
+      monospacedDigit: true
+    )
+    chipInitialLabel.font = Self.scaledRowFont(
+      size: 20 * 0.38,
+      weight: .semibold,
+      style: .caption2,
+      maximumPointSize: TiebaFeedRowLayout.chipAvatarSize * 0.6
+    )
+    bannerBadgeLabel.font = TiebaSimpleText.scaledFont(
+      size: 11,
+      weight: .semibold,
+      scale: TiebaTypography.bodyScale()
+    )
+    bannerTextLabel.font = TiebaSimpleText.scaledFont(
+      size: 13,
+      weight: .medium,
+      scale: TiebaTypography.bodyScale()
+    )
+  }
+
+  private static func scaledRowFont(
+    size: CGFloat,
+    weight: UIFont.Weight,
+    style: UIFont.TextStyle,
+    maximumPointSize: CGFloat,
+    monospacedDigit: Bool = false
+  ) -> UIFont {
+    let appScaledSize = max(size * max(TiebaTypography.uiScale(), 0.1), 1)
+    let base = monospacedDigit
+      ? UIFont.monospacedDigitSystemFont(ofSize: appScaledSize, weight: weight)
+      : UIFont.systemFont(ofSize: appScaledSize, weight: weight)
+    return UIFontMetrics(forTextStyle: style).scaledFont(
+      for: base,
+      maximumPointSize: max(maximumPointSize, appScaledSize)
+    )
+  }
+
+  /// 头像首字色：按主题下发的 avatarFallback 相对亮度选深/浅字。
+  /// 默认浅灰底不再配白字（对比度不足），深色/彩色底仍保持白字。
+  private static func contrastTextColor(for background: UIColor) -> UIColor {
+    UIColor { traits in
+      let resolved = background.resolvedColor(with: traits)
+      var red: CGFloat = 0
+      var green: CGFloat = 0
+      var blue: CGFloat = 0
+      var alpha: CGFloat = 0
+      guard resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha) else {
+        return UIColor.label
+      }
+      let luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+      return luminance > 0.55
+        ? UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1)
+        : .white
     }
   }
 

@@ -111,7 +111,10 @@ final class TiebaFeedRowTextCanvas: UIView {
     if isOpaque != wantsOpaque {
       isOpaque = wantsOpaque
     }
-    backgroundColor = opaqueBackground ?? .clear
+    let targetBackground = opaqueBackground ?? .clear
+    if backgroundColor != targetBackground {
+      backgroundColor = targetBackground
+    }
     applyBitmap(epoch: epochBox.next(), opaqueBackground: opaqueBackground, lazyRuns: lazyRuns)
   }
 

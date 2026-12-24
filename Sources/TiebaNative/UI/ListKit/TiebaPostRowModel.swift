@@ -146,7 +146,13 @@ final class TiebaPostRowModel: @unchecked Sendable {
 
     upgradeLock.lock()
     defer { upgradeLock.unlock() }
-    if arrived == embeddedEmoticons, let upgraded { return upgraded }
+    // 到达集合与已嵌入集合一致：没有任何新表情可嵌，直接复用（没升级过就走原始
+    // 建模型时的 cachedText/cachedSubTexts，同样不做一次白重建）。只有集合真变了
+    // 才重建正文 + 楼中楼（正文排版是列表里最贵的一笔）。
+    if arrived == embeddedEmoticons {
+      if let upgraded { return upgraded }
+      return (text: cachedText, subs: cachedSubTexts)
+    }
     embeddedEmoticons = arrived
     let built = (text: rebuiltText() ?? cachedText, subs: rebuiltSubTexts())
     upgraded = built

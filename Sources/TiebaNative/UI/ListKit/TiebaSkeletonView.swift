@@ -706,6 +706,7 @@ final class TiebaSkeletonList: UIView {
       UIApplication.didEnterBackgroundNotification,
       UIApplication.willEnterForegroundNotification,
       UIAccessibility.reduceMotionStatusDidChangeNotification,
+      TiebaMotionWiring.decorationGateDidChange,
     ] {
       center.addObserver(self, selector: #selector(handleVisibilitySignal), name: name, object: nil)
     }
@@ -790,8 +791,7 @@ final class TiebaSkeletonList: UIView {
   // MARK: 扫光（可见才跑）
 
   private func updatePulse() {
-    let shouldRun = !UIAccessibility.isReduceMotionEnabled
-      && TiebaDecorationAnimationGate.shouldPlayDecorative
+    let shouldRun = TiebaMotionWiring.allowsDecorativeMotion
       && !isSuspended
       && !isHidden
       && UIApplication.shared.applicationState == .active

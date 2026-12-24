@@ -263,6 +263,8 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     guard pageKey.isEmpty == false, tiebaIsOnScreen, isScrollInteractionActive == false else {
       return
     }
+    // 预取是机会性工作：后台/离线/低数据模式/昂贵链路（蜂窝/热点）一律不发。
+    guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     var selected: [Int] = []
     var seen = Set<Int>()
     for path in collectionView.indexPathsForVisibleItems {
@@ -437,13 +439,40 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
         guard let row = postModel(at: path.item), !row.imagesHidden,
               row.preferences.imageLoadType != "all_no" else { continue }
         append(row.avatarURL, maxPixel: row.plan.avatarFrame.width * scale, mode: .fill)
-        guard let imagesFrame = row.plan.imagesFrame else { continue }
+        guard let imagesFrame = row.plan.imagesFrame, imagesFrame.width > 0 else { continue }
         let single = row.images.count == 1
-        let shown = row.images.prefix(TiebaPostRowLayout.maxImages)
-        for (index, image) in shown.enumerated() {
-          let frame = single || !row.plan.imageItemFrames.indices.contains(index)
-            ? imagesFrame
-            : row.plan.imageItemFrames[index]
+        let mountedCap = (row.plan.role == .context || row.plan.imagesGrid)
+          ? max(row.plan.imageItemFrames.count, 1)
+          : TiebaPostRowLayout.maxImages
+        let shownCount = min(row.images.count, mountedCap)
+        guard shownCount > 0 else { continue }
+        let frames = row.plan.imageItemFrames
+        // 与帖子行懒加载同窗口：只预取初始可见 + 2 格（网格/单图整块都在视口内）。
+        // 展示侧已改为按横滑窗口补图，这里若仍预取整行 9 张等于把省下的解码又做一遍。
+        let indexes: [Int]
+        if single || row.plan.imagesGrid || frames.count <= 1 {
+          indexes = Array(0..<shownCount)
+        } else {
+          let count = min(shownCount, frames.count)
+          var first = count
+          var last = -1
+          for index in 0..<count where frames[index].maxX > 0 && frames[index].minX < imagesFrame.width {
+            first = min(first, index)
+            last = max(last, index)
+          }
+          if last >= first {
+            let margin = 2
+            let lower = max(first - margin, 0)
+            let upper = min(last + margin + 1, shownCount)
+            indexes = Array(lower..<max(upper, lower))
+          } else {
+            indexes = Array(0..<min(3, shownCount))
+          }
+        }
+        for index in indexes {
+          guard row.images.indices.contains(index) else { continue }
+          let image = row.images[index]
+          let frame = single || !frames.indices.contains(index) ? imagesFrame : frames[index]
           guard let url = row.preferences.displayURL(for: image) else {
             continue
           }

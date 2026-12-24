@@ -38,6 +38,8 @@ final class TiebaAudioWaveformBarView: UIView {
   private var bakedInactive: UIColor?
   private var bakedInactiveImage: CGImage?
   private var bakedActiveImage: CGImage?
+  /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
+  private var traitRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -53,6 +55,15 @@ final class TiebaAudioWaveformBarView: UIView {
     }
     activeMask.backgroundColor = UIColor.white.cgColor
     activeLayer.mask = activeMask
+    // 动态色（.systemBlue/.secondaryLabel）在 trait 变后要按新解析值重烘；尺寸没变也要重来。
+    // iOS 17+ 用 registerForTraitChanges 取代已废弃的 traitCollectionDidChange。
+    traitRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+      UITraitDisplayScale.self,
+    ]) { (view: TiebaAudioWaveformBarView, _: UITraitCollection) in
+      view.invalidateBakedImagesForTraitChange()
+    }
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -63,16 +74,14 @@ final class TiebaAudioWaveformBarView: UIView {
     updateProgressMask()
   }
 
-  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-    super.traitCollectionDidChange(previousTraitCollection)
-    // 动态色（.systemBlue/.secondaryLabel）在 trait 变后要按新解析值重烘；尺寸没变也要重来。
-    if previousTraitCollection == nil
-      || traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
-      bakedActiveImage = nil
-      bakedInactiveImage = nil
-      bakeBarImages()
-      setNeedsLayout()
-    }
+  /// trait 变化：把"已烘颜色/位图"输入全部清空，下一趟布局按新 trait 重烘。
+  private func invalidateBakedImagesForTraitChange() {
+    bakedActiveImage = nil
+    bakedInactiveImage = nil
+    bakedActive = nil
+    bakedInactive = nil
+    bakedSize = .zero
+    setNeedsLayout()
   }
 
   // MARK: - 烘柱图（只在尺寸/缩放/颜色变化时）

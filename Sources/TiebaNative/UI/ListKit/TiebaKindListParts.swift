@@ -174,8 +174,8 @@ final class TiebaKindListFeedCell: UICollectionViewCell {
     rowView.playEntranceAnimation(index: index)
   }
 
-  /// 不感兴趣折叠退场（280ms opacity + scaleY，见 TiebaFeedRowView）。
-  /// completion 在动画结束（或动画被复位移除）时回调，列表据此删数据。
+  /// 不感兴趣折叠退场（240ms opacity + 视觉高度收缩，见 TiebaFeedRowView）。
+  /// completion 仅在本次折叠正常结束时回调；动画被复用复位/新一轮折叠取代时作废。
   func playCollapse(completion: (() -> Void)? = nil) {
     rowView.playCollapseAnimation(completion: completion)
   }

@@ -118,7 +118,7 @@ enum TiebaPostRowLayout {
   static var metaFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .regular) }
   static var badgeFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .bold) }
   /// 徽标圆角（micro 档 = 6pt；C 队 Radius.micro 落地后改为引用同一 token）。
-  static let badgeRadius: CGFloat = 6
+  static let badgeRadius: CGFloat = TiebaDesignSystem.Radius.micro
   /// 徽标描边令牌（ROUND2 U2）：等级/楼主/高赞共用 1 物理像素、同色 32% 描边，
   /// 与 badgeRadius 一起构成唯一一套「圆角 + 描边」口径。只在填充色外面**加一条线**，
   /// 不再叠第二层外框（去掉「方框套方框」）。
@@ -151,22 +151,44 @@ enum TiebaPostRowLayout {
   }
   /// 箭头占的宽度（10pt 字形 + 与标题的 4pt 间距）：药丸宽度要算上它。
   static let pillChevronWidth: CGFloat = 14
-  /// 楼中楼名字的字体。**必须与楼中楼正文同一个 pointSize**（14pt × 应用倍率）：
-  /// 名字现在并进同一条富文本，字号不一致时 21pt 行盒里首行基线又会对不上。
+  /// 正文 / 楼中楼实际字体：应用内字号倍率 × 系统 Dynamic Type（UIFontMetrics）。
+  /// 渲染（TiebaPostRowText）与测量（TiebaPostRowPlan）必须共用这两个函数，
+  /// 否则 AX 档位下字变大而行盒没变，多行正文互相压 / 末行被裁。
+  static func bodyFont(scale: CGFloat, isSubPost: Bool) -> UIFont {
+    TiebaSimpleText.scaledFont(
+      size: isSubPost ? 14 : 17,
+      weight: .regular,
+      scale: max(scale, 0.1)
+    )
+  }
+  /// 正文 / 楼中楼目标行盒高度：与 bodyFont 同一级缩放（应用内倍率 × UIFontMetrics）。
+  static func bodyLineHeight(scale: CGFloat, isSubPost: Bool) -> CGFloat {
+    let base: CGFloat = isSubPost ? 21 : 26
+    let style = TiebaSimpleText.textStyle(for: isSubPost ? 14 : 17)
+    return ceil(
+      UIFontMetrics(forTextStyle: style)
+        .scaledValue(for: base * max(scale, 0.1))
+    )
+  }
+  /// 楼中楼名字的字体。**必须与楼中楼正文同一个 pointSize**（14pt × 应用倍率 ×
+  /// Dynamic Type）：名字现在并进同一条富文本，字号不一致时行盒里首行基线又会对不上。
   static func subPostNameFont(_ scale: Double) -> UIFont {
-    UIFont.systemFont(ofSize: 14 * scale, weight: .semibold)
+    TiebaSimpleText.scaledFont(size: 14, weight: .semibold, scale: CGFloat(scale))
   }
   static var replyCountFont: UIFont { TiebaSimpleText.bodyFont(size: 15, weight: .semibold) }
 
-  /// 楼中楼预览的行盒高度（14pt 字 / 21pt 行高，与 plan 的测量目标同值）。
-  static func subPostLineHeight(_ scale: Double) -> CGFloat { ceil(21 * scale) }
+  /// 楼中楼预览的行盒高度（14pt 字 / 21pt 行高，与 plan 的测量目标同值，随 Dynamic Type 缩放）。
+  static func subPostLineHeight(_ scale: Double) -> CGFloat {
+    bodyLineHeight(scale: CGFloat(scale), isSubPost: true)
+  }
 
   /// 名字标签必须与正文文本框共用同一行盒，否则正文首行会掉到名字右下角。
-  /// 统一 21×scale：旧版 20×scale 与正文 23×scale 撕裂，首行会上下错位。
+  /// 统一 21×scale×DynamicType：旧版 20×scale 与正文 23×scale 撕裂，首行会上下错位。
   static func subPostNameParagraph(_ scale: Double) -> NSParagraphStyle {
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = 21 * scale
-    paragraph.maximumLineHeight = 21 * scale
+    let lineHeight = subPostLineHeight(scale)
+    paragraph.minimumLineHeight = lineHeight
+    paragraph.maximumLineHeight = lineHeight
     paragraph.lineBreakMode = .byTruncatingTail
     return paragraph
   }
@@ -200,19 +222,21 @@ enum TiebaPostRowLayout {
   /// 卡片内边距。
   static let pollCardPadding: CGFloat = 12
   /// 卡片圆角（与楼中楼预览框同档，低面积嵌套容器）。
-  static let pollCardRadius: CGFloat = 12
-  /// 选项行高（百分比条与文字同高）与行间距。
-  static let pollOptionHeight: CGFloat = 30
+  static let pollCardRadius: CGFloat = TiebaDesignSystem.Radius.media
+  /// 选项行高（百分比条与文字同高）与行间距：随 Dynamic Type 长高，避免 AX 下文字被裁。
+  static var pollOptionHeight: CGFloat {
+    max(30, ceil(pollOptionFont.lineHeight) + 10)
+  }
   static let pollOptionSpacing: CGFloat = 8
   /// 题目：15pt semibold，最多 2 行。
-  static let pollTitleFont = TiebaSimpleText.font(size: 15, weight: .semibold)
+  static var pollTitleFont: UIFont { TiebaSimpleText.font(size: 15, weight: .semibold) }
   static let pollTitleLineHeight: CGFloat = 20
   static let pollTitleLineLimit = 2
   /// 选项文字：14pt regular；右侧票数/百分比 12pt medium（小字号信息色）。
-  static let pollOptionFont = TiebaSimpleText.font(size: 14, weight: .regular)
-  static let pollOptionDetailFont = TiebaSimpleText.font(size: 12, weight: .medium)
+  static var pollOptionFont: UIFont { TiebaSimpleText.font(size: 14, weight: .regular) }
+  static var pollOptionDetailFont: UIFont { TiebaSimpleText.font(size: 12, weight: .medium) }
   /// 底部元信息（共 N 人参与 · 截止时间 / tips）：11pt，metadata 色。
-  static let pollMetaFont = TiebaSimpleText.font(size: 11, weight: .regular)
+  static var pollMetaFont: UIFont { TiebaSimpleText.font(size: 11, weight: .regular) }
   static let pollMetaLineHeight: CGFloat = 15
   /// 选项文字左侧留白 / 右侧票数留白（进度条铺满行宽，文字叠在上面）。
   static let pollOptionTextInset: CGFloat = 10

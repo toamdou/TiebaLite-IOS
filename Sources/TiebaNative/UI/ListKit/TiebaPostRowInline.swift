@@ -47,7 +47,7 @@ enum TiebaInteractiveMotion {
       let target = CATransform3DMakeScale(0.94, 0.94, 1)
       view.layer.removeAnimation(forKey: pressKey)
       view.layer.transform = target
-      guard UIAccessibility.isReduceMotionEnabled == false else { return }
+      guard !TiebaReduceMotion.isEnabled else { return }
       let animation = CABasicAnimation(keyPath: "transform")
       animation.fromValue = NSValue(caTransform3D: from)
       animation.toValue = NSValue(caTransform3D: target)
@@ -62,7 +62,7 @@ enum TiebaInteractiveMotion {
 
   /// 选中态/点赞态的克制 pop：0.86 → 1 的欠阻尼弹簧，带一点收势但不晃。
   static func pulse(_ view: UIView, from scale: CGFloat = 0.86) {
-    guard UIAccessibility.isReduceMotionEnabled == false else {
+    guard !TiebaReduceMotion.isEnabled else {
       view.layer.removeAnimation(forKey: pulseKey)
       view.layer.transform = CATransform3DIdentity
       return
@@ -82,7 +82,7 @@ enum TiebaInteractiveMotion {
     let from = explicitFrom ?? view.layer.presentation()?.transform ?? view.layer.transform
     view.layer.removeAnimation(forKey: key)
     view.layer.transform = target
-    guard UIAccessibility.isReduceMotionEnabled == false else { return }
+    guard !TiebaReduceMotion.isEnabled else { return }
     let animation = CASpringAnimation(keyPath: "transform")
     animation.mass = TiebaMotionSpec.Spring.closeMass
     animation.stiffness = TiebaMotionSpec.Spring.closeStiffness

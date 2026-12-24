@@ -40,7 +40,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   private var spec: [String: Any] = [:]
   private var palette: TiebaSimpleRowPalette = .default
-  private var heightCache: (width: CGFloat, height: CGFloat)?
+  private var heightCache: (width: CGFloat, category: UIContentSizeCategory, height: CGFloat)?
+  /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
+  private var traitRegistration: UITraitChangeRegistration?
 
   // 吧名片（头像 + 标题列 + 关注/签到按钮行 = 与用户主页共用的行几何）
   private let root = UIStackView()
@@ -100,6 +102,16 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     isOpaque = false
     build()
     applySpec()
+    // Dynamic Type 换档 / 深浅 / 增强对比度：重算字体、布局与随 trait 取色的层。
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (view: TiebaForumHeaderView, _: UITraitCollection) in
+      view.applySpec()
+      view.invalidateIntrinsicContentSize()
+      view.superview?.setNeedsLayout()
+    }
   }
 
   @available(*, unavailable)
@@ -123,9 +135,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     max(width - TiebaForumHeaderMetrics.horizontalInset * 2 - 32, 1)
   }
 
-  /// 页头高 = 该宽度下的自适应内容高（缓存；宽度变化即失效）。
+  /// 页头高 = 该宽度下的自适应内容高（缓存；宽度或 Dynamic Type 档变化即失效）。
   func headerHeight(forWidth width: CGFloat) -> CGFloat {
-    if let cache = heightCache, cache.width == width { return cache.height }
+    let category = traitCollection.preferredContentSizeCategory
+    if let cache = heightCache, cache.width == width, cache.category == category {
+      return cache.height
+    }
     // 多行标签先钉换行宽度再拟合：拟合趟与最终布局趟的换行宽度不一致时会差一整行
     //（全仓不设 preferredMaxLayoutWidth 时这是默认状态），而宿主会把差额当空白
     // 分给页头里的某一行（用户 2026-09-17 报"按钮/进度条上下很多空白"）。
@@ -138,7 +153,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
         verticalFittingPriority: .fittingSizeLevel
       ).height
     )
-    heightCache = (width, height)
+    heightCache = (width, category, height)
     return height
   }
 
@@ -214,7 +229,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     metaLabel.lineBreakMode = .byTruncatingTail
     levelBadge.font = TiebaSimpleText.font(size: 11, weight: .heavy)
     levelBadge.contentInsets = UIEdgeInsets(top: 2, left: 6, bottom: 2, right: 6)
-    levelBadge.layer.cornerRadius = 5
+    levelBadge.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     levelBadge.layer.cornerCurve = .continuous
     levelBadge.clipsToBounds = true
     levelBadge.setContentHuggingPriority(.required, for: .horizontal)
@@ -504,9 +519,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .bold)
     )
     followConfig?.imagePadding = 4
-    // 主操作跟随 Tieba 品牌色；页面大面积仍是系统白，不铺蓝灰。
+    // 主操作跟随 Tieba 品牌色；前景色由相对亮度决定（浅 tint 上白字对比不足时切近黑），
+    // 页面大面积仍是系统白，不铺蓝灰。
     followConfig?.baseBackgroundColor = palette.base.primary
-    followConfig?.baseForegroundColor = .systemBackground
+    followConfig?.baseForegroundColor = TiebaChromeTheme.onTint(for: palette.base.primary)
     followButton.configuration = followConfig
     followButton.accessibilityLabel = "关注\(forumName)吧"
     var followedConfig = followedChip.configuration
@@ -652,6 +668,16 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
         targetStack.addArrangedSubview(button)
       }
     }
+    // 胶囊按钮标题字体随 Dynamic Type / 界面字号刷新（transformer 写进现有配置）。
+    let capsuleFont = TiebaSimpleText.font(size: 13, weight: .semibold)
+    let capsuleTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = capsuleFont
+      return out
+    }
+    for button in [followButton, followedChip, signButton, signedChip, classifyButton] {
+      button.configuration?.titleTextAttributesTransformer = capsuleTransformer
+    }
     // 分段控件本身即可访问（UISegmentedControl 原生支持 VoiceOver），
     // 这里只刷新随 Dynamic Type 缩放的标题字体。
     let segmentFont = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
@@ -666,15 +692,6 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     applyAccessibleLayout()
-  }
-
-  override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
-    super.traitCollectionDidChange(previousTraitCollection)
-    if previousTraitCollection == nil
-      || previousTraitCollection?.preferredContentSizeCategory
-        != traitCollection.preferredContentSizeCategory {
-      applyAccessibleLayout()
-    }
   }
 
   // MARK: - 液态按压反馈（药丸 / 分段）

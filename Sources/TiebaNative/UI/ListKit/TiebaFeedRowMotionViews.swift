@@ -101,14 +101,12 @@ enum TiebaAnimatedProperty {
 }
 
 /// 弹簧播放：模型值立即写终值（动画结束不回跳），presentation 由
-/// CASpringAnimation 从 from 推到 to；fillMode forwards + 保留到完成回调里移除，
+/// CASpringAnimation 从 from 推到 to；fillMode forwards + 完成回调里移除，
 /// 保证回调只触发一次（旧实现 withSequence 语义）。
 ///
-/// @MainActor：CALayer 动画是主线程状态，而且下面 `DispatchQueue.main.async`
-/// 的闭包被编译器按主 actor 闭包检查——非隔离函数里捕获 layer 会被判成
-/// "把 layer 发送给主 actor"（SIL 区域隔离报 sending 'layer'）。所有调用点都在
-/// @MainActor 的 TiebaFeedRowView 内，标 @MainActor 后捕获与闭包同域，不需要
-/// 也没有发生任何跨域发送。
+/// @MainActor：CALayer 动画是主线程状态，所有调用点都在 @MainActor 的
+/// TiebaFeedRowView 内，标 @MainActor 后捕获与闭包同域，不需要也没有发生
+/// 任何跨域发送。
 ///
 /// `host` 只服务帧率对齐（TiebaAnimationFrameRate）：动画挂在 host 子树的层上，而屏幕
 /// 只能从视图问，所以由调用方把宿主传进来，不在这里顺着 superlayer 猜（pop 层是
@@ -149,7 +147,10 @@ func tiebaPlaySpring(
   animation.toValue = to
   animation.duration = animation.settlingDuration
   animation.fillMode = .forwards
-  animation.isRemovedOnCompletion = false
+  // 有 completion 时由事务完成块移除（回调只触发一次）；无 completion 时让 CA
+  // 在动画结束后自行移除。模型值已先写终值，移除不会回跳；不再用下一拍
+  // removeAnimation 提前掐断弹簧（那会让动画瞬间吸附到终值）。
+  animation.isRemovedOnCompletion = completion == nil
   // 帧率对齐：弹簧/缩放是 ProMotion 主场（有运动、可感知），屏幕从宿主视图问。
   TiebaAnimationFrameRate.align(animation, to: host)
   property.apply(to, to: layer)
@@ -163,9 +164,6 @@ func tiebaPlaySpring(
     CATransaction.commit()
   } else {
     layer.add(animation, forKey: key)
-    DispatchQueue.main.async { [weak layer] in
-      layer?.removeAnimation(forKey: key)
-    }
   }
 }
 

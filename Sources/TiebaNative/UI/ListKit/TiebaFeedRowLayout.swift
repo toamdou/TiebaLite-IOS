@@ -135,8 +135,6 @@ nonisolated enum TiebaFeedRowLayout {
   static var cardRadius: CGFloat { TiebaListAppearance.isFlat ? 0 : TiebaDesignSystem.Radius.card }
   /// 扁平档在行底画 1 物理像素 hairline；卡片档靠间距分隔，不画。
   static var drawsRowHairline: Bool { TiebaListAppearance.isFlat }
-  /// 发际线左右缩进：扁平档 1px 分隔线从卡片内边距（16pt）起画，不顶到屏幕边。
-  static let rowHairlineInset: CGFloat = 16
 
   // ── 媒体圆角（style.txt：图片/视频 10pt 圆角；卡片档必须与卡面同心）──
   /// 媒体统一圆角常量（A 队列表预取/下采样也引用这一处，避免两套数字）。
@@ -165,9 +163,8 @@ nonisolated enum TiebaFeedRowLayout {
   /// 段落截断档把正文塌成一行（见 makeAttributed）；修好之后按用户口径「摘要顶多两三行」定在
   /// 5 = 标题 2 + **摘要 3**，折叠态仍是紧凑一张卡，点「加载更多」原地展开全文。
   static let collapseLines = 5
-  /// 标题 / 摘要默认行数上限（style.txt：标题最多 2 行、摘要 2–3 行）。
+  /// 标题默认行数上限（style.txt：标题最多 2 行）。
   static let titleMaxLines = 2
-  static let abstractMaxLines = 3
   /// 折叠候选的字数阈值（weightedTextLength：CJK 记 1、其余记 0.5）= 旧实现原值，
   /// 不再跟着行数上下调：它的唯一作用是「这么长的正文才值得折」，而 5 行 ≈ 95 字 < 120
   /// ⇒ 超过 5 行的帖子必然同时过阈值，按钮不会白长；比 5 行短的帖子本来就整段显示。
@@ -192,7 +189,6 @@ nonisolated enum TiebaFeedRowLayout {
   /// 精 / 置顶微徽章（位图内绘：4pt 微圆角实底，随字号档取行高）。
   static let microBadgeCornerRadius: CGFloat = 4
   static let microBadgePaddingH: CGFloat = 5
-  static let microBadgeTextGap: CGFloat = 3
   static let microBadgeImageScale: CGFloat = 3
   /// 右上角菜单钮（旧实现 closeButton 宽高 26）。
   static let menuButtonSize: CGFloat = 26

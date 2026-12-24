@@ -74,7 +74,7 @@ final class TiebaFeedRowMediaItemView: UIView {
     moreOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.5)
     moreOverlay.isHidden = true
     moreOverlay.layer.masksToBounds = true
-    moreLabel.font = .systemFont(ofSize: 24, weight: .bold)
+    moreLabel.font = TiebaSimpleText.font(size: 24, weight: .bold)
     moreLabel.textColor = .white
     moreLabel.textAlignment = .center
     moreOverlay.addSubview(moreLabel)
@@ -106,6 +106,9 @@ final class TiebaFeedRowMediaItemView: UIView {
   }
 
   func prepareForReuse() {
+    gifProbeGeneration += 1
+    gifProbeTask?.cancel()
+    gifProbeTask = nil
     cancelRequest(for: imageView)
     // 复用必须走 prepareForGIFReuse()：它 = recycle()（停表 + **真释放帧缓存** + 释放 CGImageSource）。
     // 老的 Gifu 只提供 stopAnimatingGIF()，那只暂停 animator、帧缓冲一个都不放，
@@ -167,10 +170,22 @@ final class TiebaFeedRowMediaItemView: UIView {
     longBadge.isHidden = media?.isLong != true
     gifBadge.isHidden = true
     if !longBadge.isHidden { longBadge.sizeToFit() }
+    // 换内容先作废旧探测（即使新内容不需要探测，也不能让迟到 HEAD 回贴角标）。
+    gifProbeGeneration += 1
+    gifProbeTask?.cancel()
+    gifProbeTask = nil
     // GIF 角标：HEAD 探测零流量判定；探测目标是动图档（src_pic），命中即亮标。
     // 卡片只标不播——播放入口在进帖行与大图查看器（见 TiebaNuke「GIF 三档」注）。
     if !isVideoPoster {
-      gifProbeCandidates = [media?.animatedURL, media?.originURL]
+      // 候选归一：有独立动图档只探它；没有才回落原图档（两者对 GIF 同字节，25/25）。
+      // 不再同时挂两档：静图会被探两次 HEAD（动图档判否 → 原图档再判否）。
+      if let animated = media?.animatedURL {
+        gifProbeCandidates = [animated]
+      } else if let origin = media?.originURL {
+        gifProbeCandidates = [origin]
+      } else {
+        gifProbeCandidates = []
+      }
       probeGIFBadge()
     } else {
       gifProbeCandidates = []
@@ -190,6 +205,8 @@ final class TiebaFeedRowMediaItemView: UIView {
 
   /// GIF 探测代次：复用换内容后旧探测结果不再回贴角标。
   private var gifProbeGeneration = 0
+  /// 在途 GIF 探测任务：复用/换内容时取消，避免迟到 HEAD 回贴旧卡。
+  private var gifProbeTask: Task<Void, Never>?
   /// 本卡的 GIF 判定候选链（动图档 src_pic → 原图档 origin_pic）。
   /// [修复 2026-10-06] 原来只探动图档：服务端没下发 src_pic 的卡片（历史/搜索/部分信息流）
   /// 候选为空 → 一次都不探测 → 角标永远不亮。原图档在 GIF 时与动图档同字节（线上 25/25）。
@@ -200,20 +217,35 @@ final class TiebaFeedRowMediaItemView: UIView {
     guard candidates.contains(where: { $0 != nil }) else { return }
     gifProbeGeneration += 1
     let generation = gifProbeGeneration
-    let delayDuringScroll = TiebaFeedScrollGate.shared.isScrolling
-    Task { [weak self] in
-      // 滚动中延迟 140ms 再探测：高速划过的卡片在复用时 generation 已变，直接跳过零开销。
-      if delayDuringScroll {
-        try? await Task.sleep(nanoseconds: 140_000_000)
-        guard let self, self.gifProbeGeneration == generation else { return }
+    gifProbeTask?.cancel()
+    let task = Task { [weak self] in
+      defer {
+        if let self, self.gifProbeGeneration == generation {
+          self.gifProbeTask = nil
+        }
       }
-      guard await TiebaNuke.firstGIFURL(among: candidates) != nil else { return }
-      guard let self, self.gifProbeGeneration == generation,
-            self.gifProbeCandidates == candidates else { return }
+      // dwell ~300ms：高速划过的卡片在复用时 generation 已变，直接跳过零开销；
+      // 滚动中继续让位（最多再等 ~600ms），只有停稳且真正在屏的卡才发 HEAD。
+      try? await Task.sleep(for: .milliseconds(300))
+      guard !Task.isCancelled else { return }
+      var scrollWaits = 0
+      while scrollWaits < 3 {
+        guard let self, !Task.isCancelled else { return }
+        if !TiebaFeedScrollGate.shared.isScrolling(in: self) { break }
+        try? await Task.sleep(for: .milliseconds(200))
+        scrollWaits += 1
+      }
+      guard let self, !Task.isCancelled, self.gifProbeGeneration == generation,
+            self.window != nil, self.tiebaIsVisibleInWindow else { return }
+      guard await TiebaNuke.firstGIFURLForList(among: candidates) != nil else { return }
+      guard !Task.isCancelled, self.gifProbeGeneration == generation,
+            self.gifProbeCandidates == candidates,
+            self.window != nil, self.tiebaIsVisibleInWindow else { return }
       self.gifBadge.isHidden = false
       self.gifBadge.sizeToFit()
       self.setNeedsLayout()
     }
+    gifProbeTask = task
   }
 
   func load(url: URL?, maxPixel: CGFloat) {
