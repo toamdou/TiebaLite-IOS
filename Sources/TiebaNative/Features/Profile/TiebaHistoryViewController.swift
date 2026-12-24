@@ -424,7 +424,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func entryKey(_ entry: TiebaHistoryEntry) -> String {
-    "\(entry.type)-\(entry.threadId.isEmpty ? entry.forumName : entry.threadId)-\(Int(entry.timestamp))"
+    "\(entry.type)-\(entry.threadId.isEmpty ? entry.forumName : entry.threadId)-\(entry.timestamp)"
   }
 
   private struct ListAnchor {
