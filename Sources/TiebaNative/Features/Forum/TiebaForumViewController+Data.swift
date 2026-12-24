@@ -392,6 +392,7 @@ extension TiebaForumViewController {
     sessionEpoch &+= 1
     isFollowActionInFlight = false
     isSignActionInFlight = false
+    isDislikeActionInFlight = false
     for task in likeTasks.values { task.cancel() }
     likeTasks.removeAll()
     likeMirror.removeAll()

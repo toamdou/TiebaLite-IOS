@@ -366,7 +366,12 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   private func commit(_ text: String) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return }
+    guard !trimmed.isEmpty else {
+      // 纯空白提交等同于清空：回历史态，不能留着上一轮关键词的结果和搜索框空白。
+      searchBar.text = ""
+      resetForClearedQuery()
+      return
+    }
     searchBar.text = trimmed
     searchBar.resignFirstResponder()
     keyword = trimmed
@@ -459,11 +464,13 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
           filterType: filterType
         )
         guard seq == self.requestSeq, !Task.isCancelled else { return }
+        let visible = Self.filteredHits(result.hits)
         let merged: [TiebaSearchAPI.PostHit]
         if reset {
-          merged = Self.dedupedHits(result.hits, existing: [])
+          merged = Self.dedupedHits(visible, existing: [])
         } else {
-          merged = Self.dedupedHits(result.hits, existing: self.hits)
+          // 翻页必须保留已加载的前几页，只在尾部追加上去重后的新命中。
+          merged = self.hits + Self.dedupedHits(visible, existing: self.hits)
         }
         let capped = merged.count >= Self.maxHits
         self.hits = capped ? Array(merged.prefix(Self.maxHits)) : merged
@@ -527,6 +534,24 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     guard hasMore, !isLoading, hits.count < Self.maxHits else { return }
     list.footerState = .loading
     runSearch(reset: false)
+  }
+
+  /// 与全站搜索/吧页同一口径：落地前过滤屏蔽词与屏蔽用户，避免搜索结果绕过屏蔽。
+  private static func filteredHits(
+    _ hits: [TiebaSearchAPI.PostHit]
+  ) -> [TiebaSearchAPI.PostHit] {
+    let filter = TiebaPostBlockFilter.load()
+    let hasContentFilter = !filter.isEmpty
+    let hasUserFilter = !filter.users.isEmpty
+    guard hasContentFilter || hasUserFilter else { return hits }
+    return hits.filter { hit in
+      if hasUserFilter, filter.isUserBlocked(uid: "", name: hit.row.name) { return false }
+      if hasContentFilter {
+        let text = "\(hit.row.threadTitle) \(hit.row.content)"
+        if filter.isContentBlocked(text.strippedEmoji) { return false }
+      }
+      return true
+    }
   }
 
   /// 跨页按 (threadId, postId) 去重：搜索翻页偏移漂移时服务端会重复下发同一条。

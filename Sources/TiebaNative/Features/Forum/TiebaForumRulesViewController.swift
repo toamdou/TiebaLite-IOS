@@ -807,7 +807,10 @@ private final class TiebaRuleImageCell: UITableViewCell {
     aspectConstraint = nil
     fallbackHeight?.isActive = false
     fallbackHeight = nil
-    guard !src.isEmpty, let url = URL(string: src) else {
+    guard !src.isEmpty, let url = URL(string: src),
+      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+      url.host?.isEmpty == false
+    else {
       ruleImageView.isHidden = true
       ruleImageView.image = nil
       placeholder.isHidden = false

@@ -246,6 +246,10 @@ extension TiebaForumViewController {
   // MARK: - 行动作
 
   func presentDislikeSheet(_ item: TiebaTypedFeedItem, index: Int) {
+    guard isLoggedIn else {
+      promptLogin("请先登录后再操作")
+      return
+    }
     TiebaSceneHaptics.fire("sheet-present")
     let sheet = TiebaDislikeSheetViewController { [weak self] ids in
       self?.submitDislike(item, index: index, ids: ids)
@@ -256,18 +260,28 @@ extension TiebaForumViewController {
   func submitDislike(_ item: TiebaTypedFeedItem, index: Int, ids: String) {
     let threadId = item.id
     guard !threadId.isEmpty else { return }
+    guard isLoggedIn else {
+      promptLogin("请先登录后再操作")
+      return
+    }
+    guard !isDislikeActionInFlight else { return }
+    isDislikeActionInFlight = true
     let forumId = card?.forumId ?? ""
+    let epoch = sessionEpoch
     Task { @MainActor [weak self] in
+      defer {
+        if let self, self.sessionEpoch == epoch { self.isDislikeActionInFlight = false }
+      }
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: threadId,
           dislikeIds: ids,
           forumId: forumId
         )
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
         self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
-          guard let self else { return }
+          guard let self, self.sessionEpoch == epoch else { return }
           for tab in buckets.indices {
             buckets[tab].removeAll { $0.id == threadId }
             rowInputsVersion += 1
@@ -276,7 +290,7 @@ extension TiebaForumViewController {
           if makeTypedInputs().isEmpty { showState(.empty) }
         }
       } catch {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self?.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
       }
@@ -292,7 +306,9 @@ extension TiebaForumViewController {
   func shareThread(_ item: TiebaTypedFeedItem) {
     guard !item.id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(item.id)"
+    let tid = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
+      .addingPercentEncoding(withAllowedCharacters: .tiebaThreadPathSegmentAllowed) ?? item.id
+    let url = "https://tieba.baidu.com/p/\(tid)"
     TiebaShareSheet.present(
       text: item.title.isEmpty ? url : "\(item.title)\n\(url)",
       from: presenterViewController
@@ -401,6 +417,7 @@ extension TiebaForumViewController {
       TiebaSceneHaptics.fire("action-fail")
       return
     }
+    observedBlockVersion = TiebaBlockStore.changeVersion
     TiebaSceneHaptics.fire("action-success")
     for tab in buckets.indices {
       buckets[tab].removeAll { $0.authorId == uid }
