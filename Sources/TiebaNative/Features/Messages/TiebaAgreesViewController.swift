@@ -109,6 +109,14 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     // 与消息列表同口径：全屏出血容器从屏幕顶开始，顶部让位 = 安全区 + 6。
     list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    // 列表用 contentInsetAdjustmentBehavior = .never：滚动条内白需与内容内白同步，
+    // 否则滚动条压在导航栏 / Home Indicator 区域。
+    let indicatorInsets = UIEdgeInsets(
+      top: list.contentInsetTop, left: 0, bottom: list.contentInsetBottom, right: 0
+    )
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
   }
 

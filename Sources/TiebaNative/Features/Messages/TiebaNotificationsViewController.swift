@@ -206,6 +206,13 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     }
   }
 
+  /// 宿主主滚动视图 = 当前页列表（分页器内部横向滚动件不应抢走底栏收纳 /
+  /// 顶栏边缘 / 状态栏点按回顶的跟踪名额）。
+  func screenPrimaryScrollView() -> UIScrollView? {
+    guard isViewLoaded, !container.isHidden else { return nil }
+    return current?.resolvedTrackedScrollView()
+  }
+
   /// 状态栏点按/双击顶栏回顶：当前页若自带回顶语义则委托，否则滚当前列表回顶。
   @discardableResult
   func screenScrollToTop(animated: Bool) -> Bool {

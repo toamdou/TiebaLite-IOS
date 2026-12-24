@@ -127,6 +127,14 @@ final class TiebaMessageListViewController: UIViewController {
     // viewSafeAreaInsetsDidChange 会重算，不会叠两遍。
     list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
+    // 列表用 contentInsetAdjustmentBehavior = .never：滚动条内白需与内容内白同步，
+    // 否则滚动条压在导航栏 / Home Indicator 区域。
+    let indicatorInsets = UIEdgeInsets(
+      top: list.contentInsetTop, left: 0, bottom: list.contentInsetBottom, right: 0
+    )
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
     // stateView 已贴在安全区内：骨架顶部只留 8pt（与列表 contentInsetTop +6 对齐）。
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
   }
