@@ -34,6 +34,8 @@ final class TiebaSignRankViewController: UIViewController {
 
   private var items: [TiebaSquareAPI.RankForum] = []
   private var likedForums: Set<String> = []
+  /// 当前列表/高亮归属的 UID：切号或登出后清掉旧账号的关注高亮并重拉。
+  private var loadedAccountUID: String?
   private var catalogIndex = 0
   private var type: TiebaSquareAPI.RankType = .weekly
   private var page = 1
@@ -87,6 +89,11 @@ final class TiebaSignRankViewController: UIViewController {
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
     ])
     selectCatalog(index: 0, force: true)
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    reloadIfAccountChanged()
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -249,8 +256,25 @@ final class TiebaSignRankViewController: UIViewController {
   // MARK: - 数据
 
   func squareReloadIfNeeded() {
+    reloadIfAccountChanged()
     guard !loaded, !isLoading else { return }
     reload(resetHighlight: true)
+  }
+
+  /// 切号/登出后回到榜单：清掉旧账号的「我关注」高亮与在途任务，按新 UID 重拉。
+  private func reloadIfAccountChanged() {
+    let currentUID = TiebaSquareCaches.currentUID()
+    guard let loadedAccountUID, loadedAccountUID != currentUID else { return }
+    self.loadedAccountUID = currentUID
+    likedTask?.cancel()
+    likedTask = nil
+    likedForums = []
+    items = []
+    page = 1
+    hasMore = false
+    loaded = false
+    pendingScrollToTop = true
+    reload(resetHighlight: true, switching: true)
   }
 
   private func reload(resetHighlight: Bool = false, switching: Bool = false) {
@@ -261,6 +285,7 @@ final class TiebaSignRankViewController: UIViewController {
     let keyword = Self.catalogs[catalogIndex].keyword
     let targetType = type
     let requestUID = TiebaSquareCaches.currentUID()
+    loadedAccountUID = requestUID
     let key = TiebaSquareCaches.key(
       uid: requestUID, scope: "rank|\(keyword)|\(targetType.rawValue)")
     isLoading = true

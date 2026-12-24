@@ -38,6 +38,8 @@ final class TiebaSquareForumListViewController: UIViewController {
   /// 每个吧的关注请求串行链：同一吧的连续点按按顺序发出，避免乱序响应把状态拨回。
   private var followTasks: [Int64: Task<Void, Never>] = [:]
   private var className = ""
+  /// 当前列表/关注态归属的 UID：切号或登出后清掉账号相关的关注覆盖与在途请求。
+  private var loadedAccountUID: String?
   private var page = 1
   private var hasMore = false
   private var isLoading = false
@@ -101,6 +103,11 @@ final class TiebaSquareForumListViewController: UIViewController {
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
     ])
     selectChip(index: 0)
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    reloadIfAccountChanged()
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -228,8 +235,27 @@ final class TiebaSquareForumListViewController: UIViewController {
   // MARK: - 数据
 
   func squareReloadIfNeeded() {
+    reloadIfAccountChanged()
     guard !loaded, !isLoading else { return }
     reload()
+  }
+
+  /// 切号/登出后回到广场：旧账号的关注覆盖、回滚基线与串行任务全部作废，
+  /// 否则新账号会沿用旧账号的「已关注」状态并基于错误基线回滚。
+  private func reloadIfAccountChanged() {
+    let currentUID = TiebaSquareCaches.currentUID()
+    guard let loadedAccountUID, loadedAccountUID != currentUID else { return }
+    self.loadedAccountUID = currentUID
+    for task in followTasks.values { task.cancel() }
+    followTasks.removeAll()
+    followedOverride.removeAll()
+    serverLiked.removeAll()
+    items = []
+    page = 1
+    hasMore = false
+    loaded = false
+    pendingScrollToTop = true
+    reload(switching: true)
   }
 
   private func reload(switching: Bool = false) {
@@ -240,6 +266,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     isLoading = true
     let targetClass = className
     let requestUID = TiebaSquareCaches.currentUID()
+    loadedAccountUID = requestUID
     let key = TiebaSquareCaches.key(uid: requestUID, scope: "forums|\(targetClass)")
     let cached = TiebaSquareCaches.forums.entry(for: key)
     if let cached, !cached.items.isEmpty {

@@ -64,6 +64,7 @@ final class TiebaSquareViewController: UIViewController {
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    applyChromeInset()
     show(0)
   }
 
@@ -74,6 +75,9 @@ final class TiebaSquareViewController: UIViewController {
 
   /// 外层头部高度（相对安全区顶）= chromeTopInset − safeAreaInsets.top，夹到 ≥0。
   private func applyChromeInset() {
+    // `chromeTopInset` 在 Explore 装配阶段就会下发：未加载视图时只记值，
+    // 否则读 `view` 会提前触发 viewDidLoad / 首屏请求，破坏广场懒挂载。
+    guard isViewLoaded else { return }
     let extra = max(chromeTopInset - view.safeAreaInsets.top, 0)
     segmentedTopConstraint?.constant = TiebaExploreSurface.pageTopInset + extra
   }
