@@ -92,10 +92,11 @@ enum TiebaUserCardAPI {
     else {
       throw TiebaUserCardAPIError.invalidTiebaUid(tiebaUid)
     }
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let data = try await TiebaProtoChannel.post(
       path: "/c/u/user/getUserByTiebaUid",
       cmd: "309702",
-      coalescingKey: "tieba-uid-\(trimmed)"
+      coalescingKey: "tieba-uid|\(uid)|\(trimmed)"
     ) { common in
       var body: [UInt8] = []
       body += TiebaProtoWire.fieldString(2, trimmed)
@@ -150,12 +151,15 @@ enum TiebaUserCardAPI {
     guard !cleanPortrait.isEmpty else {
       throw TiebaUserCardAPIError.invalidResultFormat
     }
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/f/forum/getUserForumLevelInfo",
       fields: [
         "forum_id": String(forumId),
         "friend_portrait": cleanPortrait,
-      ]
+      ],
+      coalescingKey: "usercard-forum|\(uid)|\(forumId)|\(cleanPortrait)",
+      retryRead: true
     )
     guard let data = body["data"] as? [String: Any] else {
       throw TiebaUserCardAPIError.invalidResultFormat

@@ -37,13 +37,13 @@ enum TiebaThreadWarmup {
     guard !wanted.isEmpty else { return }
     pending = Array(wanted.prefix(maxPerRound))
     debounce?.cancel()
-    debounce = Task { @MainActor in
+    debounce = Task(priority: .utility) { @MainActor in
       try? await Task.sleep(nanoseconds: debounceNanoseconds)
       guard !Task.isCancelled else { return }
       let batch = pending
       pending = []
       let valid = batch.filter { !Task.isCancelled && !warmed.contains($0) && !inFlight.contains($0) }
-      guard !valid.isEmpty else { return }
+      guard !valid.isEmpty, shouldWarmupOnCurrentNetwork() else { return }
       for id in valid { inFlight.insert(id) }
 
       var succeeded: [String] = []
@@ -51,14 +51,14 @@ enum TiebaThreadWarmup {
         var iterator = valid.makeIterator()
         var running = 0
         while running < maxConcurrent, let id = iterator.next() {
-          group.addTask { (id, await warmOne(id)) }
+          group.addTask(priority: .utility) { (id, await warmOne(id)) }
           running += 1
         }
         while let result = await group.next() {
           if result.ok { succeeded.append(result.id) }
           // 取消后不再补充新任务；已发出的让 withTaskGroup 收尾（子任务继承取消）。
-          if !Task.isCancelled, let id = iterator.next() {
-            group.addTask { (id, await warmOne(id)) }
+          if !Task.isCancelled, shouldWarmupOnCurrentNetwork(), let id = iterator.next() {
+            group.addTask(priority: .utility) { (id, await warmOne(id)) }
           }
         }
       }
@@ -72,19 +72,39 @@ enum TiebaThreadWarmup {
     }
   }
 
+  /// 只在网络良好且非按流量计费/低数据模式时预热：弱网/蜂窝/热点下预热会和
+  /// 用户正在看的页面抢带宽，直接跳过（不记 warmed，网络变好后可重试）。
+  private static func shouldWarmupOnCurrentNetwork() -> Bool {
+    let snapshot = TiebaNetworkMonitor.shared.snapshot()
+    return snapshot.isConnected && !snapshot.isExpensive && !snapshot.isConstrained
+  }
+
   /// 单条预热：成功返回 true；失败/取消返回 false 且静默。
   private static func warmOne(_ id: String) async -> Bool {
-    guard !Task.isCancelled else { return false }
+    guard !Task.isCancelled, shouldWarmupOnCurrentNetwork() else { return false }
+    let sort = defaultSort()
+    // 已有新鲜缓存就不必再发网络：直接算作已预热，避免每次滚动重复拉同一帖。
+    if await TiebaThreadAPI.hasFreshCachedPage(
+      threadId: id,
+      page: 1,
+      postId: nil,
+      seeLz: false,
+      sort: sort
+    ) {
+      return true
+    }
     do {
       let page = try await TiebaThreadAPI.page(
         threadId: id,
         page: 1,
         postId: nil,
         seeLz: false,
-        sort: defaultSort(),
+        sort: sort,
         // false = 真发一次网络（true 会命中缓存直接返回，等于不预热）。
         // 成功路径会同步写 L1 内存、后台落盘（见 TiebaThreadAPI.page）。
-        preferCache: false
+        // 预热是后台可丢弃任务：跳过只读重试，失败就静默等下一轮。
+        preferCache: false,
+        retryRead: false
       )
       guard !Task.isCancelled else { return false }
       return page.thread != nil || page.posts.isEmpty == false

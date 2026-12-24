@@ -29,7 +29,13 @@ enum TiebaSocialAPI {
   // MARK: - 云端黑名单
 
   static func blacklist() async throws -> [BlacklistUser] {
-    let body = try await signedPost(path: "/c/u/user/userBlackPage", fields: [:])
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let body = try await signedPost(
+      path: "/c/u/user/userBlackPage",
+      fields: [:],
+      coalescingKey: "social-blacklist|\(uid)",
+      retryRead: true
+    )
     let data = (body["data"] as? [String: Any]) ?? body
     let list = TiebaJSON.list(data, ["user_list", "black_list", "list"])
     return list.map { raw in
@@ -173,9 +179,12 @@ enum TiebaSocialAPI {
     {
       return proto.items
     }
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let body = try await signedPost(
       path: "/c/u/user/getDislikeList",
-      fields: ["pn": String(pn), "rn": String(rn)]
+      fields: ["pn": String(pn), "rn": String(rn)],
+      coalescingKey: "social-dislike-json|\(uid)|\(pn)|\(rn)",
+      retryRead: true
     )
     let data = (body["data"] as? [String: Any]) ?? body
     return TiebaJSON.list(data, ["forum_list", "dislike_list", "list"]).map { raw in
@@ -192,8 +201,13 @@ enum TiebaSocialAPI {
     pn: Int,
     rn: Int
   ) async throws -> (items: [DislikeForum], hasMore: Bool, curPage: Int) {
-    let uid = Int64(TiebaBackgroundSnapshot.shared.uid) ?? 0
-    let data = try await TiebaForumAPI.protoPost(path: "/c/u/user/getDislikeList", cmd: "309692") { common in
+    let uidString = TiebaBackgroundSnapshot.shared.uid
+    let uid = Int64(uidString) ?? 0
+    let data = try await TiebaForumAPI.protoPost(
+      path: "/c/u/user/getDislikeList",
+      cmd: "309692",
+      coalescingKey: "social-dislike-proto|\(uidString)|\(pn)|\(rn)"
+    ) { common in
       var request = Tieba_GetDislikeList_GetDislikeListRequestData()
       request.common = common
       request.userID = uid
@@ -223,7 +237,15 @@ enum TiebaSocialAPI {
 
   /// 签名 JSON 通道（tiebac）。非 private：TiebaFeedAPI 的不感兴趣上报复用同一份
   /// common params / sign / st 参数（签名链与表单通道同值）。
-  static func signedPost(path: String, fields: [String: String]) async throws -> [String: Any] {
+  ///
+  /// 只读调用可传 `coalescingKey` + `retryRead: true`；写调用（点赞/关注/签到/
+  /// 拉黑等）保持默认（不合并、不重试）。
+  static func signedPost(
+    path: String,
+    fields: [String: String],
+    coalescingKey: String? = nil,
+    retryRead: Bool = false
+  ) async throws -> [String: Any] {
     var params = commonParams()
     params.merge(stParams()) { _, new in new }
     params.merge(fields) { _, new in new }
@@ -239,22 +261,45 @@ enum TiebaSocialAPI {
       "Content-Type": "application/x-www-form-urlencoded",
       "force_login": "true",
     ]
+    if let coalescingKey, !coalescingKey.isEmpty {
+      headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
+    }
     if !snapshot.uid.isEmpty { headers["client_user_token"] = snapshot.uid }
     var cookies: [String] = []
     if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
     if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
     if !cookies.isEmpty { headers["Cookie"] = cookies.joined(separator: "; ") }
 
-    let response = try await TiebaHttpClient.shared.send(
-      urlString: "https://tiebac.baidu.com\(path)",
-      method: "POST",
-      headers: headers,
-      body: body,
-      formParts: [],
-      requestId: "native-social-\(UUID().uuidString)",
-      timeoutMs: 15000
-    )
-    guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
+    let urlString = "https://tiebac.baidu.com\(path)"
+    let response: TiebaHttpRawResponse
+    if retryRead {
+      response = try await TiebaHttpClient.retryRead {
+        let result = try await TiebaHttpClient.shared.send(
+          urlString: urlString,
+          method: "POST",
+          headers: headers,
+          body: body,
+          formParts: [],
+          requestId: "native-social-\(UUID().uuidString)",
+          timeoutMs: 15000
+        )
+        guard (200..<300).contains(result.status) else {
+          throw TiebaForumAPIError.http(result.status)
+        }
+        return result
+      }
+    } else {
+      response = try await TiebaHttpClient.shared.send(
+        urlString: urlString,
+        method: "POST",
+        headers: headers,
+        body: body,
+        formParts: [],
+        requestId: "native-social-\(UUID().uuidString)",
+        timeoutMs: 15000
+      )
+      guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
+    }
     guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
     else { throw TiebaForumAPIError.invalidResponse }
     try assertNoError(object)

@@ -95,12 +95,15 @@ enum TiebaMessageExtraAPI {
     page: Int = 1
   ) async throws -> AgreesPage {
     let safeCount = min(max(count, 1), 50)
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/u/feed/agreeme",
       fields: [
         "id": String(lastAgreeId),
         "rn": String(safeCount),
-      ]
+      ],
+      coalescingKey: "msg-agrees|\(lastAgreeId)|\(safeCount)|\(uid)",
+      retryRead: true
     )
     let list = (body["agree_list"] as? [[String: Any]]) ?? []
     let items = list.compactMap(parseAgreeItem)

@@ -1,6 +1,7 @@
 // 吧详情 / 吧规 / 吧务团队的数据访问。
 // proto 解码走生成类型（不经描述符注册表），Cookie 与公共参数从原生
 // 快照/KV 现读（与客户端身份参数同值）。
+import CoreFoundation
 import Foundation
 import SwiftProtobuf
 
@@ -418,12 +419,18 @@ enum TiebaForumAPI {
   /// v12 proto：multipart（stoken + data 部件，无签名字段），解成生成类型。
   /// 非 private：TiebaSocialAPI 的 proto 通道（cmd=309692）复用同一条传输。
   /// extraHeaders：逐请求附加头（如 frsPage 的 forum_name）。
+  /// - Parameter allowsRetry: 只读请求默认 true（有限重试传输错误/5xx）；写接口可传
+  ///   false 走单次尝试。默认值保持既有调用方行为不变。
+  /// - Parameter retryBudget: 含重试在内的总耗时预算（秒），防止弱网下 2 次退避 +
+  ///   多次 15s 超时把等待拉长到 45~85s。
   static func protoPost<R: SwiftProtobuf.Message>(
     path: String,
     cmd: String,
     extraHeaders: [String: String] = [:],
     clientVersion: String = clientVersion,
     coalescingKey: String? = nil,
+    allowsRetry: Bool = true,
+    retryBudget: TimeInterval = 20,
     makeRequest: (Tieba_CommonRequest) -> R
   ) async throws -> Data {
     let snapshot = TiebaBackgroundSnapshot.shared
@@ -457,11 +464,22 @@ enum TiebaForumAPI {
     let protoData = try makeRequest(commonRequest(clientVersion: clientVersion)).serializedData()
     // 只读通道的有限重试（本文件调用点全是读：frsPage/pbPage/个人主页/信息流/
     // 吧详情/吧规/吧务/成员/黑名单）：切网瞬间、地铁里的一次抖动不再直接把页面
-    // 打成"加载失败"。写接口走 postForm + 签名，**绝不能**重试（非幂等）。
+    // 打成"加载失败"。写接口走 postForm + 签名，**绝不能**重试（非幂等），
+    // 需要时显式传 allowsRetry: false。
     // 只重试"没到服务端"与"服务端 5xx"两类；4xx/业务错误立即上抛。
+    // 取消必须原样传播（不能 try? 吞掉 sleep 的 CancellationError 后继续重试）；
+    // 总预算 retryBudget 限制最坏等待（首次 15s + 剩余预算内至多一次短超时重试）。
+    let started = DispatchTime.now().uptimeNanoseconds
+    func elapsedSeconds() -> TimeInterval {
+      Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+    }
     var attempt = 0
     while true {
+      try Task.checkCancellation()
       do {
+        let elapsed = elapsedSeconds()
+        let remaining = retryBudget - elapsed
+        let timeout = attempt == 0 ? 15 : max(1, min(15, remaining))
         return try await TiebaNativeClient.shared.postProto(
           urlString: url.absoluteString,
           headers: headers,
@@ -469,14 +487,25 @@ enum TiebaForumAPI {
           protoData: protoData,
           skipSign: true,
           requestId: "native-forum-\(UUID().uuidString)",
-          timeout: 15
+          timeout: timeout
         )
       } catch {
+        if error is CancellationError { throw error }
+        if let clientError = error as? TiebaClientError, case .cancelled = clientError {
+          throw CancellationError()
+        }
+        if Task.isCancelled { throw CancellationError() }
         attempt += 1
-        guard attempt <= 2, shouldRetryRead(error) else { throw error }
+        guard allowsRetry, attempt <= 2, shouldRetryRead(error) else { throw error }
+        let remaining = retryBudget - elapsedSeconds()
+        guard remaining > 0 else { throw error }
         // 300ms、900ms + 抖动：多页面同时重试不会叠成一个尖峰。
         let base = attempt == 1 ? 0.3 : 0.9
-        try? await Task.sleep(nanoseconds: UInt64((base + Double.random(in: 0...0.25)) * 1e9))
+        let delay = base + Double.random(in: 0...0.25)
+        guard delay < remaining else { throw error }
+        try Task.checkCancellation()
+        try await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
+        try Task.checkCancellation()
       }
     }
   }
@@ -490,8 +519,11 @@ enum TiebaForumAPI {
   /// - `notConnectedToInternet` 重试只会在退避里空等（没网时第二次一样失败），
   ///   剔除以快速失败、把"无网络"直接交给上层展示。
   private static func shouldRetryRead(_ error: Error) -> Bool {
-    if let clientError = error as? TiebaClientError, case .httpStatus(let status) = clientError {
-      return status >= 500
+    if error is CancellationError { return false }
+    if let clientError = error as? TiebaClientError {
+      if case .httpStatus(let status) = clientError { return status >= 500 }
+      if case .cancelled = clientError { return false }
+      return false
     }
     if let apiError = error as? TiebaForumAPIError, case .http(let status) = apiError {
       return status >= 500
@@ -536,7 +568,19 @@ enum TiebaForumAPI {
       timeoutMs: 15000
     )
     guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
-    return response.body
+    return decodeWebText(response.bodyData)
+  }
+
+  /// 贴吧网页兜底页（成员/排行）并不总是按请求里的 ie=utf-8 返回：常见 GBK/GB18030。
+  /// 直接按 UTF-8 硬解会把昵称变成一堆 U+FFFD（界面显示为「?????」），这里按
+  /// UTF-8 → GB18030 → 替换字符 的顺序解码。
+  private static func decodeWebText(_ data: Data) -> String {
+    if let text = String(data: data, encoding: .utf8) { return text }
+    let gb18030 = String.Encoding(
+      rawValue: CFStringConvertEncodingToNSStringEncoding(
+        CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+    if let text = String(data: data, encoding: gb18030) { return text }
+    return String(decoding: data, as: UTF8.self)
   }
 
   private static func assertSuccess(_ error: Tieba_Error?) throws {
@@ -567,6 +611,9 @@ enum TiebaForumAPI {
     let now = Int64(Date().timeIntervalSince1970 * 1000)
     let clientId = clientIdValue()
     let cuid = cuidValue()
+    // 凭据必须来自同一份快照：两次单字段读取之间若发生切号，会发出
+    // 「新 BDUSS + 旧 STOKEN」的半切换请求。commonParams() 内部一次锁内取整份 State。
+    let snapshotParams = TiebaBackgroundSnapshot.shared.commonParams()
     var common = Tieba_CommonRequest()
     common.clientType = 2
     common.clientVersion = version
@@ -575,13 +622,13 @@ enum TiebaForumAPI {
     common.cuid = cuid
     common.timestamp = now
     common.model = deviceModel
-    common.bduss = TiebaBackgroundSnapshot.shared.bduss
+    common.bduss = snapshotParams["BDUSS"] ?? ""
     common.netType = 1
     common.pversion = "1.0.3"
     common.osVersion = "31"
     common.brand = "samsung"
     common.legoLibVersion = "3.0.0"
-    common.stoken = TiebaBackgroundSnapshot.shared.stoken
+    common.stoken = snapshotParams["stoken"] ?? ""
     common.cuidGalaxy2 = cuid
     common.cuidGid = ""
     common.oaid = ""
@@ -692,7 +739,41 @@ extension TiebaForumAPI {
     var page: TiebaForumFeedPage
     var rawIsLike: Bool?
     var rawUserLevel: Int?
+    /// 服务端是否下发了 sign_in_info.user_info（已知时不再用关注缓存兜底签到态）。
+    var rawSignIn: Bool?
     var boards: [TiebaForumBoard]?
+  }
+
+  /// SWR 回源轻量校验：只扫描顶层外壳的 error(1) / data(2) 字段，不解码
+  /// thread_list/user_list（避免后台回源把整页 protobuf 再解一遍）。
+  static func validateFrsPageEnvelope(_ data: Data) throws {
+    var reader = TiebaProtoReader(data)
+    var hasData = false
+    var errorCode: Int32 = 0
+    var errorMessage = ""
+    while let field = try reader.nextField() {
+      switch field.field {
+      case 1 where field.wire == 2:
+        var errorReader = TiebaProtoReader(try reader.readBytes())
+        while let errorField = try errorReader.nextField() {
+          switch errorField.field {
+          case 1: errorCode = try errorReader.readInt32()
+          case 2: errorMessage = try errorReader.readString()
+          case 3: _ = try errorReader.readString()
+          default: try errorReader.skip(wire: errorField.wire)
+          }
+        }
+      case 2 where field.wire == 2:
+        hasData = true
+        try reader.skip(wire: field.wire)
+      default:
+        try reader.skip(wire: field.wire)
+      }
+    }
+    if errorCode != 0 {
+      throw TiebaViewModelError(code: Double(errorCode), message: errorMessage)
+    }
+    guard hasData else { throw TiebaForumAPIError.invalidResponse }
   }
 
   /// 纯强类型直解：`Tieba_FrsPage_FrsPageResponse` → `FrsPageDecoded`（`[TiebaTypedFeedItem]` + `TiebaForumCard` + `[TiebaForumClassify]` + `[TiebaForumBoard]`）。
@@ -737,6 +818,7 @@ extension TiebaForumAPI {
     var card: TiebaForumCard?
     var rawIsLike: Bool?
     var rawUserLevel: Int?
+    var rawSignIn: Bool?
     if let forum, page == 1 {
       var c = TiebaForumCard()
       c.forumId = String(forum.id)
@@ -755,6 +837,7 @@ extension TiebaForumAPI {
         let user = forum.signInInfo.userInfo
         c.isSignIn = user.isSignIn == 1
         c.contSignNum = Int(user.contSignNum)
+        rawSignIn = user.isSignIn == 1
       }
       card = c
       if forum.isLike != 0 { rawIsLike = forum.isLike == 1 }
@@ -782,6 +865,7 @@ extension TiebaForumAPI {
       page: feedPage,
       rawIsLike: rawIsLike,
       rawUserLevel: rawUserLevel,
+      rawSignIn: rawSignIn,
       boards: boards
     )
   }

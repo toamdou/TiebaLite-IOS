@@ -185,7 +185,6 @@ final class TiebaPageCache: @unchecked Sendable {
       case .api, .invalidURL: return false
       }
     }
-    if error is TiebaProtoError { return true }
     if let error = error as? URLError {
       switch error.code {
       case .timedOut, .cannotConnectToHost, .networkConnectionLost, .notConnectedToInternet,
@@ -386,6 +385,13 @@ final class TiebaPageCache: @unchecked Sendable {
         throw TiebaSQLiteError.statementFailed(TiebaSQLiteCore.errorMessage(db))
       }
     }
+  }
+
+  /// L1 代际：清空/删除时 +1。异步读回填前比对，避免"请求发出后缓存被清，
+  /// 旧 payload 又被回填进 L1"；调用方（如 ThreadAPI 的已解码 L1）也用它
+  /// 判断是否需要丢弃自己的派生缓存。
+  var memoryGeneration: Int {
+    memory.withLock { $0.generation }
   }
 
   /// 内存告警时只清 L1（SQLite 页缓存由系统在 Caches 目录回收时处理）。

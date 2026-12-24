@@ -109,7 +109,13 @@ enum TiebaAccountSyncAPI {
   /// 现有 `TiebaSocialAPI.blacklist()` 读的是 user_list/black_list/list，而线上响应键是
   /// `user_perm_list`，且没解析 perm_list；此实现按真实响应修复，并保留旧键名兜底。
   static func blacklist() async throws -> [BlacklistEntry] {
-    let body = try await TiebaSocialAPI.signedPost(path: "/c/u/user/userBlackPage", fields: [:])
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let body = try await TiebaSocialAPI.signedPost(
+      path: "/c/u/user/userBlackPage",
+      fields: [:],
+      coalescingKey: "account-blacklist|\(uid)",
+      retryRead: true
+    )
     let data = (body["data"] as? [String: Any]) ?? body
     let list = TiebaJSON.list(data, ["user_perm_list", "user_list", "black_list", "list"])
     return list.compactMap { item -> BlacklistEntry? in
@@ -134,21 +140,21 @@ enum TiebaAccountSyncAPI {
     permissions: BlacklistPermission = .all
   ) async throws {
     guard let blackUid = Int64(uid) else { throw TiebaAccountSyncAPIError.invalidUserID(uid) }
-    let data = try await TiebaProtoChannel.post(
+    // 写操作不走 protoPost 的只读重试/合并：手工构造请求体后走 no-retry 通道。
+    let commonBytes = [UInt8](try TiebaForumAPI.commonRequest().serializedData())
+    var permList: [UInt8] = []
+    permList += TiebaProtoWire.fieldVarint(1, Int64(permissions.contains(.follow) ? 1 : 2))
+    permList += TiebaProtoWire.fieldVarint(2, Int64(permissions.contains(.interact) ? 1 : 2))
+    permList += TiebaProtoWire.fieldVarint(3, Int64(permissions.contains(.chat) ? 1 : 2))
+    var body: [UInt8] = []
+    body += TiebaProtoWire.fieldVarint(2, blackUid)
+    body += TiebaProtoWire.fieldMessage(3, permList)
+    let payload = TiebaProtoWire.requestEnvelope(common: commonBytes, body: body)
+    let data = try await TiebaNativeClient.shared.postV12ProtoNoRetry(
       path: "/c/c/user/setUserBlack",
       cmd: "309697",
-      coalescingKey: nil
-    ) { common in
-      // PermissionList：1=允许、2=禁止（aiotieba：btype 含该位则允许）。
-      var permList: [UInt8] = []
-      permList += TiebaProtoWire.fieldVarint(1, Int64(permissions.contains(.follow) ? 1 : 2))
-      permList += TiebaProtoWire.fieldVarint(2, Int64(permissions.contains(.interact) ? 1 : 2))
-      permList += TiebaProtoWire.fieldVarint(3, Int64(permissions.contains(.chat) ? 1 : 2))
-      var body: [UInt8] = []
-      body += TiebaProtoWire.fieldVarint(2, blackUid)
-      body += TiebaProtoWire.fieldMessage(3, permList)
-      return TiebaProtoWire.requestEnvelope(common: common, body: body)
-    }
+      protoData: Data(payload)
+    )
     try TiebaProtoChannel.throwIfError(inResponse: data)
   }
 

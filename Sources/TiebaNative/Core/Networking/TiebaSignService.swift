@@ -59,6 +59,11 @@ final class TiebaSignService {
   /// 进度观察者（onStateChange/onFinished 是单消费者，设置页另走这一路）。
   private var progressObservers: [UUID: () -> Void] = [:]
   private var cancelRequested = false
+  /// Live Activity 更新合并：同一时刻最多一条 update 在飞，期间只保留最新状态，
+  /// 避免每批/每吧都 spawn 一个 Task 与 ActivityKit IPC 抢跑。
+  private var liveActivityUpdateTask: Task<Void, Never>?
+  private var liveActivityPendingUpdate: (id: String, state: TiebaLiveActivityKitAttributes.ContentState)?
+  private var liveActivityUpdateGeneration = 0
 
   /// 请求取消：当前吧结束后停止（旧页「取消签到」同语义）。
   func cancel() { cancelRequested = true }
@@ -120,6 +125,7 @@ final class TiebaSignService {
     progressExp = 0
     notifyProgress()
     onStateChange?()
+    let signingUid = snapshot.uid
 
     // 展示位只有灵动岛（liveActivitySignEnabled 关掉就后台静默完成）。
     let islandMode = TiebaPreferenceSnapshot.bool("liveActivitySignEnabled", default: true)
@@ -131,7 +137,14 @@ final class TiebaSignService {
       var exp = 0
       var signedIds: [String] = []
       do {
-        let forums = try await TiebaFollowedForums.fetchAll(force: true)
+        // 关注列表 5 分钟内仍新鲜时直接复用快照，不再强制全量 forumGuide 重拉；
+        // 快照过期走 fetchAll(force: false)（内存→磁盘→网络按需回落）。
+        let forums: [TiebaForumInfo]
+        if let fresh = TiebaFollowedForums.freshSnapshot() {
+          forums = fresh
+        } else {
+          forums = try await TiebaFollowedForums.fetchAll(force: false)
+        }
         let targets = forums.filter { !$0.isSign }
         guard !targets.isEmpty else {
           // 成长签到（F-C）：吧签与成长任务互相独立，即使全部吧都已签也补一次；
@@ -155,9 +168,9 @@ final class TiebaSignService {
           && !TiebaPreferenceSnapshot.bool("slowSignMode", default: false)
         var remaining = targets
         if official {
-          // 官方 msign 原来一次提交全部吧：服务端一次返回，进度只能"从准备中直接跳
-          // 完成"（用户实证"没有实时同步进度"）。按每批 5 个切块，每批回来就推进度。
-          let chunkSize = 5
+          // 官方 msign 原来一次提交全部吧，或按 5 个一批切块会打出大量请求/Live
+          // Activity 更新；适度放大到 20 个一批，兼顾进度可见性与服务端压力。
+          let chunkSize = 20
           var handled = Set<String>()
           var offset = 0
           while offset < targets.count, !cancelRequested {
@@ -231,7 +244,7 @@ final class TiebaSignService {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
           }
         }
-        TiebaFollowedForums.markSigned(signedIds)
+        TiebaFollowedForums.markSigned(signedIds, uid: signingUid)
         // 成长签到（F-C）：普通签到成功后再补 sign_growth；失败静默、不回滚已签结果。
         let growthDone = success > 0 ? await performGrowthSign() : false
         finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
@@ -329,10 +342,30 @@ final class TiebaSignService {
 
   private func updateActivity(_ id: String?, done: Int, total: Int, name: String, success: Int, fail: Int, exp: Int) {
     guard let id else { return }
-    let state = activityState(
-      done: done, total: total, name: name, success: success, fail: fail, exp: exp, signing: true
+    let state = TiebaLiveActivityKitAttributes.ContentState(
+      raw: activityState(
+        done: done, total: total, name: name, success: success, fail: fail, exp: exp, signing: true
+      )
     )
-    Task { await TiebaLiveActivityManager.shared.update(activityId: id, state: TiebaLiveActivityKitAttributes.ContentState(raw: state)) }
+    if liveActivityUpdateTask != nil {
+      liveActivityPendingUpdate = (id, state)
+      return
+    }
+    let generation = liveActivityUpdateGeneration
+    liveActivityUpdateTask = Task { @MainActor [weak self] in
+      await TiebaLiveActivityManager.shared.update(activityId: id, state: state)
+      guard let self else { return }
+      while let pending = self.liveActivityPendingUpdate {
+        self.liveActivityPendingUpdate = nil
+        await TiebaLiveActivityManager.shared.update(
+          activityId: pending.id,
+          state: pending.state
+        )
+      }
+      if self.liveActivityUpdateGeneration == generation {
+        self.liveActivityUpdateTask = nil
+      }
+    }
   }
 
   /// 收尾：先把灵动岛改成完成态并**弹一条通知**（用户要的"签到完成提醒"），
@@ -375,7 +408,13 @@ final class TiebaSignService {
         )
       }
     }
-    Task {
+    liveActivityUpdateGeneration &+= 1
+    let previousUpdate = liveActivityUpdateTask
+    liveActivityUpdateTask = nil
+    liveActivityPendingUpdate = nil
+    Task { @MainActor in
+      // 等在飞的进度更新结束再 end，避免旧 update 在 end 之后回写 Activity。
+      await previousUpdate?.value
       await TiebaLiveActivityManager.shared.end(
         activityId: activityId,
         state: TiebaLiveActivityKitAttributes.ContentState(raw: state),

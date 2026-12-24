@@ -89,7 +89,12 @@ enum TiebaFeedAPI {
   // MARK: - 推荐 / 关注
 
   static func personalized(loadType: Int, page: Int) async throws -> FeedPage {
-    let data = try await TiebaForumAPI.protoPost(path: "/c/f/excellent/personalized", cmd: "309264") { common in
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let data = try await TiebaForumAPI.protoPost(
+      path: "/c/f/excellent/personalized",
+      cmd: "309264",
+      coalescingKey: "feed-personalized|\(uid)|\(loadType)|\(page)"
+    ) { common in
       var body = Tieba_PersonalizedRequestData()
       body.common = common
       body.loadType = UInt32(clamping: loadType)
@@ -118,7 +123,12 @@ enum TiebaFeedAPI {
 
   static func userLike(pageTag: String, loadType: Int) async throws -> UserLikePage {
     let unix = currentUserLikeUnix()
-    let data = try await TiebaForumAPI.protoPost(path: "/c/f/concern/userlike", cmd: "309474") { common in
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let data = try await TiebaForumAPI.protoPost(
+      path: "/c/f/concern/userlike",
+      cmd: "309474",
+      coalescingKey: "feed-userlike|\(uid)|\(pageTag.utf8.count):\(pageTag)|\(loadType)|\(unix)"
+    ) { common in
       var body = Tieba_UserLike_UserLikeRequestData()
       body.common = common
       body.pageTag = pageTag
@@ -143,7 +153,12 @@ enum TiebaFeedAPI {
   // MARK: - 热榜
 
   static func hotThreadList(tabCode: String) async throws -> Hot {
-    let data = try await TiebaForumAPI.protoPost(path: "/c/f/forum/hotThreadList", cmd: "309661") { common in
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let data = try await TiebaForumAPI.protoPost(
+      path: "/c/f/forum/hotThreadList",
+      cmd: "309661",
+      coalescingKey: "feed-hot|\(uid)|\(tabCode.utf8.count):\(tabCode)"
+    ) { common in
       var body = Tieba_HotThreadList_HotThreadListRequestData()
       body.common = common
       body.tabID = "1"
@@ -206,9 +221,11 @@ enum TiebaFeedAPI {
     guard let raw = TiebaKvStore.shared.get(key: key),
       let data = raw.data(using: .utf8),
       let snapshot = try? JSONDecoder().decode(TypedSnapshot.self, from: data),
-      snapshot.ts > 0,
-      TiebaMonotonicTime.now * 1000 - snapshot.ts <= snapshotMaxAge * 1000
+      snapshot.ts > 0
     else { return [] }
+    // 下界防未来时间戳/时钟回拨：ts 晚于当前时间（负数 age）同样视为不可信。
+    let age = TiebaMonotonicTime.now * 1000 - snapshot.ts
+    guard age >= 0, age <= snapshotMaxAge * 1000 else { return [] }
     let visible = snapshot.items.filter { !$0.id.isEmpty }
     let imageURLs = firstImageURLs(in: visible, limit: 6)
     if !imageURLs.isEmpty {
@@ -226,7 +243,6 @@ enum TiebaFeedAPI {
     let nowMs = TiebaMonotonicTime.now * 1000
     let key = snapshotKey(segment: segment, uid: TiebaBackgroundSnapshot.shared.uid)
     let legacyKey = snapshotKey
-    let cacheScope = TiebaPageCache.scope(kind: .feed, pageKey: segment)
     Task.detached(priority: .utility) {
       let snapshot = TypedSnapshot(ts: nowMs, items: slice)
       guard let data = try? JSONEncoder().encode(snapshot),
@@ -235,11 +251,6 @@ enum TiebaFeedAPI {
       let firstImageURLs = Self.firstImageURLs(in: slice, limit: 6)
       try? TiebaKvStore.shared.set(key: key, value: text)
       try? TiebaKvStore.shared.remove(key: legacyKey)
-      TiebaPageCache.shared.store(
-        scope: cacheScope,
-        payload: data,
-        ttl: TiebaPageCacheKind.feed.freshTTL
-      )
       TiebaNuke.prefetchFirstImageData(urls: firstImageURLs)
     }
   }

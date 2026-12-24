@@ -207,7 +207,23 @@ final class TiebaUpdateService {
 
   private var observers: [UUID: () -> Void] = [:]
 
+  /// 自动检测更新的持久化节流键/窗口（每 24h 最多一次，避免每次冷启动都打 GitHub）。
+  private static let lastAutoCheckDefaultsKey = "tiebalite.native.last_auto_update_check_at"
+  private static let autoCheckInterval: TimeInterval = 24 * 60 * 60
+
   private init() {}
+
+  /// 启动自动检测入口：24h 节流（UserDefaults 持久化，跨启动生效）；手动
+  /// 「检查更新」仍直接调用 check()，不受节流影响。
+  func autoCheckIfNeeded() async {
+    let defaults = UserDefaults.standard
+    let now = Date().timeIntervalSince1970
+    let last = defaults.double(forKey: Self.lastAutoCheckDefaultsKey)
+    if last > 0, now >= last, now - last < Self.autoCheckInterval { return }
+    // 记录尝试时刻（即使网络失败也节流 24h，避免离线时每次启动都重试）。
+    defaults.set(now, forKey: Self.lastAutoCheckDefaultsKey)
+    await check()
+  }
 
   /// 订阅状态变化（关于页与结果弹窗各一份）。
   func addObserver(_ block: @escaping () -> Void) -> UUID {

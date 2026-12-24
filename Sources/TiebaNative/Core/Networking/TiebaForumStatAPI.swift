@@ -73,9 +73,12 @@ enum TiebaForumStatAPI {
 
   /// 拉取吧务后台统计（需要吧务权限；普通吧友调用会返回错误码）。
   static func statistics(forumId: Int64) async throws -> ForumStatistics {
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/f/forum/getforumdata",
-      fields: ["forum_id": String(forumId)]
+      fields: ["forum_id": String(forumId)],
+      coalescingKey: "forum-stat|\(uid)|\(forumId)",
+      retryRead: true
     )
     guard let data = body["data"] as? [[String: Any]] else {
       throw TiebaForumStatAPIError.invalidResultFormat
@@ -109,10 +112,11 @@ enum TiebaForumStatAPI {
 
   /// 当前用户在该吧的等级/头衔。
   static func forumLevel(forumId: Int64) async throws -> ForumLevelInfo {
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let data = try await TiebaProtoChannel.post(
       path: "/c/f/forum/getLevelInfo",
       cmd: "301005",
-      coalescingKey: "forum-level-\(forumId)"
+      coalescingKey: "forum-level|\(uid)|\(forumId)"
     ) { common in
       var body: [UInt8] = []
       body += TiebaProtoWire.fieldVarint(1, forumId)

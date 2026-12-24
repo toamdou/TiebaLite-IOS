@@ -104,10 +104,11 @@ enum TiebaSquareAPI {
   ) async throws -> SquareForumsPage {
     let safePage = max(page, 1)
     let safeCount = min(max(count, 1), 50)
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let data = try await TiebaProtoChannel.post(
       path: "/c/f/forum/getForumSquare",
       cmd: "309653",
-      coalescingKey: "square-forums-\(className)-\(safePage)-\(safeCount)"
+      coalescingKey: "square-forums|\(uid)|\(className.utf8.count):\(className)|\(safePage)|\(safeCount)"
     ) { common in
       var body: [UInt8] = []
       body += TiebaProtoWire.fieldString(2, className)
@@ -224,17 +225,23 @@ enum TiebaSquareAPI {
     if !cookies.isEmpty {
       headers["Cookie"] = cookies.joined(separator: "; ")
     }
-    let response = try await TiebaHttpClient.shared.send(
-      urlString: url,
-      method: "GET",
-      headers: headers,
-      body: nil,
-      formParts: [],
-      requestId: "native-square-rank-\(UUID().uuidString)",
-      timeoutMs: 15000
-    )
-    guard (200..<300).contains(response.status) else {
-      throw TiebaSquareAPIError.http(response.status)
+    headers[TiebaHttpClient.coalescingKeyHeader] =
+      "square-rank|\(snapshot.uid)|\(keyword.utf8.count):\(keyword)|\(type.rawValue)|\(safePage)"
+    let urlString = url
+    let response = try await TiebaHttpClient.retryRead {
+      let result = try await TiebaHttpClient.shared.send(
+        urlString: urlString,
+        method: "GET",
+        headers: headers,
+        body: nil,
+        formParts: [],
+        requestId: "native-square-rank-\(UUID().uuidString)",
+        timeoutMs: 15000
+      )
+      guard (200..<300).contains(result.status) else {
+        throw TiebaSquareAPIError.http(result.status)
+      }
+      return result
     }
     guard let html = decodeHTML(response.bodyData) else {
       throw TiebaSquareAPIError.invalidTextEncoding

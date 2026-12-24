@@ -49,11 +49,14 @@ enum TiebaUserAPI {
 
   static var uid: String { TiebaBackgroundSnapshot.shared.uid }
 
-  /// 冷启动快照由启动引导写入（同步落 Keychain）——原生页先到时补读一次，
-  /// 否则首屏会闪"未登录"（后台任务路径同样在开跑前 load，见 TiebaBackgroundSync）。
+  /// 冷启动快照由启动引导在后台任务里异步装载（Keychain IPC/解压/解码均不在
+  /// 主线程）——原生页先到时只触发一次后台单飞，不阻塞主线程；装载成功会广播
+  /// TiebaSession.didChangeNotification 让在屏页面刷新。已尝试过（含确证未登录）
+  /// 后直接 no-op，避免每次 tab 出现都重复 Keychain IPC。
   static func refreshLoginSnapshot() {
-    guard TiebaBackgroundSnapshot.shared.bduss.isEmpty else { return }
-    TiebaBackgroundSnapshot.shared.load()
+    let snapshot = TiebaBackgroundSnapshot.shared
+    guard snapshot.bduss.isEmpty, !snapshot.hasAttemptedLoad else { return }
+    snapshot.requestLoad()
   }
 
   /// 档案缓存 TTL：昵称/头像/简介可能被改（本机编辑资料、或别的设备改），

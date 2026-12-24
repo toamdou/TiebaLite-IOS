@@ -4,7 +4,7 @@
 import Foundation
 
 /// 吧名片数据（forum 字典 → 类型化）。
-struct TiebaForumCard: Sendable {
+struct TiebaForumCard: Sendable, Codable {
   var forumId = ""
   var name = ""
   var avatar = ""
@@ -22,7 +22,7 @@ struct TiebaForumCard: Sendable {
   var tbs = ""
 }
 
-struct TiebaForumClassify: Sendable {
+struct TiebaForumClassify: Sendable, Codable {
   var id = ""
   var name = ""
 }
@@ -62,7 +62,8 @@ enum TiebaForumFeedAPI {
     page: Int,
     sortType: Int,
     isGood: Bool,
-    classifyId: String?
+    classifyId: String?,
+    preferCache: Bool = true
   ) async throws -> TiebaForumFeedPage {
     let scope = cacheScope(
       forumName: forumName,
@@ -71,7 +72,11 @@ enum TiebaForumFeedAPI {
       isGood: isGood,
       classifyId: classifyId
     )
-    if TiebaPageCache.shared.takeInitialSeed(scope: scope),
+    // 与 TiebaThreadAPI.page 同口径：默认每次进吧/翻页都先给缓存（SWR），
+    // 只有用户主动下拉/FAB 刷新才传 preferCache: false 直连网络。
+    // 旧实现用 takeInitialSeed 进程级一次性闸门，退出再进同一吧时第二次反而
+    // 不能秒开（与帖子页修过的同款问题）。
+    if preferCache,
        let entry = await TiebaPageCache.shared.load(
          scope: scope,
          maxStale: TiebaPageCacheKind.forum.maxStale
@@ -122,7 +127,7 @@ enum TiebaForumFeedAPI {
     }
   }
 
-  private static func cacheScope(
+  static func cacheScope(
     forumName: String,
     page: Int,
     sortType: Int,
@@ -165,8 +170,14 @@ enum TiebaForumFeedAPI {
         isGood: isGood,
         classifyId: classifyId
       ) else { return }
-      guard TiebaPageCache.isScopeCurrent(scope),
-            (try? await decodePageData(data, page: page, forumName: forumName)) != nil else { return }
+      guard TiebaPageCache.isScopeCurrent(scope) else { return }
+      // SWR 回源只校验响应外壳（error + hasData），不做整页 protobuf 解码：
+      // 真正消费通知的一方按需解码一次；旧实现在这里完整解码 + 订阅方再解码 = 双倍开销。
+      do {
+        try TiebaForumAPI.validateFrsPageEnvelope(data)
+      } catch {
+        return
+      }
       TiebaPageCache.shared.store(
         scope: scope,
         payload: data,
@@ -246,7 +257,8 @@ enum TiebaForumFeedAPI {
         applyFollowedCacheFallback(
           to: &card,
           rawIsLike: decoded.rawIsLike,
-          rawUserLevel: decoded.rawUserLevel
+          rawUserLevel: decoded.rawUserLevel,
+          rawSignInKnown: decoded.rawSignIn != nil
         )
         decoded.page.card = card
       }
@@ -346,43 +358,95 @@ enum TiebaForumFeedAPI {
 
   // MARK: - 已关注吧缓存兜底
 
-  /// 关注列表写进同一 KV 表（followed_forums_cache_v1，TTL 24h）。
+  /// 关注列表缓存（与 TiebaFollowedForums 同口径：按登录 uid 隔离的
+  /// `followed_forums_cache_v2_<uid>`，TTL 24h）。旧版 v1 不分账号且已停写/清理，
+  /// 这里不再读取，避免跨账号串数据。
   /// 只补服务端没下发的字段：is_like 缺失 → 视为已关注；等级缺失 → 补等级；
-  /// 签到态取并集。绝不覆盖服务端明确给出的 0。
+  /// 签到态取并集。绝不覆盖服务端明确给出的字段（rawIsLike/rawUserLevel/rawSignIn 已知即跳过）。
+  private struct FollowedForumEntry: Sendable {
+    let levelId: Int
+    let levelName: String
+    let isSign: Bool
+    let signCount: Int
+  }
+
+  private struct FollowedCacheSnapshot: Sendable {
+    let key: String
+    let raw: String
+    let expiresAtMs: Double
+    let day: String
+    let forums: [String: FollowedForumEntry]
+  }
+
+  /// 按原始 KV 字符串 memoize 解析结果：decodePageData 在后台任务里每页调用，
+  /// 旧实现每次都整段 JSONSerialization 解析关注列表（可能上百个吧）。
+  private static let followedCacheMemo = TiebaMutex<FollowedCacheSnapshot?>(nil)
+
+  private static func followedCacheSnapshot() -> FollowedCacheSnapshot? {
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let key = "followed_forums_cache_v2_" + (uid.isEmpty ? "anon" : uid)
+    guard let raw = TiebaKvStore.shared.get(key: key), !raw.isEmpty else {
+      return nil
+    }
+    if let memo = followedCacheMemo.withLock({ $0 }), memo.key == key, memo.raw == raw {
+      return memo
+    }
+    guard let data = raw.data(using: .utf8),
+          let cache = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let forums = cache["forums"] as? [[String: Any]]
+    else { return nil }
+    if let storedUid = cache["uid"] as? String, storedUid != uid { return nil }
+    let expiresAt = TiebaSimpleRowParser.double(cache["expiresAt"]) ?? 0
+    let day = TiebaSimpleRowParser.string(cache["day"]) ?? ""
+    var map: [String: FollowedForumEntry] = [:]
+    map.reserveCapacity(forums.count)
+    for entry in forums {
+      guard let forumId = TiebaSimpleRowParser.string(entry["forumId"]), !forumId.isEmpty else { continue }
+      map[forumId] = FollowedForumEntry(
+        levelId: Int(TiebaSimpleRowParser.double(entry["levelId"]) ?? 0),
+        levelName: TiebaSimpleRowParser.string(entry["levelName"]) ?? "",
+        isSign: TiebaSimpleRowParser.bool(entry["isSign"]) == true,
+        signCount: Int(TiebaSimpleRowParser.double(entry["signCount"]) ?? 0)
+      )
+    }
+    let snapshot = FollowedCacheSnapshot(
+      key: key,
+      raw: raw,
+      expiresAtMs: expiresAt,
+      day: day,
+      forums: map
+    )
+    followedCacheMemo.withLock { $0 = snapshot }
+    return snapshot
+  }
+
   private static func applyFollowedCacheFallback(
     to card: inout TiebaForumCard,
     rawIsLike: Bool?,
-    rawUserLevel: Int?
+    rawUserLevel: Int?,
+    rawSignInKnown: Bool
   ) {
     guard !card.forumId.isEmpty,
-      let raw = TiebaKvStore.shared.get(key: "followed_forums_cache_v1"),
-      let data = raw.data(using: .utf8),
-      let cache = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      let forums = cache["forums"] as? [[String: Any]]
+          let snapshot = followedCacheSnapshot(),
+          snapshot.expiresAtMs > Date().timeIntervalSince1970 * 1000
     else { return }
-    let expiresAt = TiebaSimpleRowParser.double(cache["expiresAt"]) ?? 0
-    guard expiresAt > Date().timeIntervalSince1970 * 1000 else { return }
     // 签到态只信当天：缓存里的 isSign 属于被缓存的那一天，跨天兜底会把吧页头钉在
     // 「今天已经签到过了」并拦掉签到按钮（用户 2026-09-15 报）。等级/关注兜底照旧。
-    let signFallbackTrusted =
-      (TiebaSimpleRowParser.string(cache["day"]) ?? "") == TiebaFollowedForums.today()
-    guard let entry = forums.first(where: {
-      TiebaSimpleRowParser.string($0["forumId"]) == card.forumId
-    }) else { return }
+    let signFallbackTrusted = snapshot.day == TiebaFollowedForums.today()
+    guard let entry = snapshot.forums[card.forumId] else { return }
 
     let isLikeKnown = rawIsLike != nil
     let levelKnown = rawUserLevel != nil
     if !isLikeKnown, !card.isLike { card.isLike = true }
-    let entryLevel = Int(TiebaSimpleRowParser.double(entry["levelId"]) ?? 0)
-    if !levelKnown, card.levelId == 0, entryLevel > 0 {
-      card.levelId = entryLevel
+    if !levelKnown, card.levelId == 0, entry.levelId > 0 {
+      card.levelId = entry.levelId
       if card.levelName.isEmpty {
-        card.levelName = TiebaSimpleRowParser.string(entry["levelName"]) ?? ""
+        card.levelName = entry.levelName
       }
     }
-    if signFallbackTrusted, !card.isSignIn, TiebaSimpleRowParser.bool(entry["isSign"]) == true {
+    if !rawSignInKnown, signFallbackTrusted, !card.isSignIn, entry.isSign {
       card.isSignIn = true
-      card.contSignNum = Int(TiebaSimpleRowParser.double(entry["signCount"]) ?? 0)
+      card.contSignNum = entry.signCount
     }
   }
 

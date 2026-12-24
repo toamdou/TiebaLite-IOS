@@ -36,8 +36,11 @@ enum TiebaSearchAPI {
   static func suggest(word: String) async throws -> [String] {
     let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let data = try await TiebaForumAPI.protoPost(
-      path: "/c/s/searchSug", cmd: "309438&format=protobuf"
+      path: "/c/s/searchSug",
+      cmd: "309438&format=protobuf",
+      coalescingKey: "search-sug|\(uid)|\(trimmed)"
     ) { common in
       var body = Tieba_SearchSug_SearchSugRequestData()
       body.common = common
@@ -424,28 +427,40 @@ enum TiebaSearchAPI {
     cookies.append("mo_originid=2")
     if !snapshot.zid.isEmpty { cookies.append("BAIDUZID=\(snapshot.zid)") }
 
+    // Referer 去掉了毫秒时间戳 `_webview_time`：它是服务端可选的跟踪参数，保留会让
+    // 同一搜索请求每次 headers 都不同、显式 coalescingKey 也无法复用。
     let refererValue = referer
       ?? "https://tieba.baidu.com/mo/q/hybrid/search?keyword=\(escape(keyword))"
-        + "&_webview_time=\(Int(Date().timeIntervalSince1970 * 1000))"
-    let response = try await TiebaHttpClient.shared.send(
-      urlString: url.absoluteString,
-      method: "GET",
-      headers: [
-        "User-Agent": "tieba/12.35.1.0 skin/default",
-        "Pragma": "no-cache",
-        "Cache-Control": "no-cache",
-        "Accept": "application/json, text/plain, */*",
-        "Accept-Language": "zh-CN,zh;q=0.9",
-        "X-Requested-With": "com.baidu.tieba",
-        "Referer": refererValue,
-        "Cookie": cookies.joined(separator: "; "),
-      ],
-      body: nil,
-      formParts: [],
-      requestId: "native-search-\(UUID().uuidString)",
-      timeoutMs: 15000
-    )
-    guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
+    let queryKey = query.keys.sorted().map { key -> String in
+      let value = query[key] ?? ""
+      return "\(key.utf8.count):\(key)=\(value.utf8.count):\(value)"
+    }.joined(separator: "\u{1F}")
+    let coalescingKey = "search|\(snapshot.uid)|\(path)|\(queryKey)"
+    let headers: [String: String] = [
+      "User-Agent": "tieba/12.35.1.0 skin/default",
+      "Pragma": "no-cache",
+      "Cache-Control": "no-cache",
+      "Accept": "application/json, text/plain, */*",
+      "Accept-Language": "zh-CN,zh;q=0.9",
+      "X-Requested-With": "com.baidu.tieba",
+      "Referer": refererValue,
+      "Cookie": cookies.joined(separator: "; "),
+      TiebaHttpClient.coalescingKeyHeader: coalescingKey,
+    ]
+    let urlString = url.absoluteString
+    let response = try await TiebaHttpClient.retryRead {
+      let result = try await TiebaHttpClient.shared.send(
+        urlString: urlString,
+        method: "GET",
+        headers: headers,
+        body: nil,
+        formParts: [],
+        requestId: "native-search-\(UUID().uuidString)",
+        timeoutMs: 15000
+      )
+      guard (200..<300).contains(result.status) else { throw TiebaForumAPIError.http(result.status) }
+      return result
+    }
     captureBaiduId(response.setCookies)
     guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
     else { throw TiebaForumAPIError.invalidResponse }
@@ -453,12 +468,15 @@ enum TiebaSearchAPI {
   }
 
   /// 搜索通道的唯一副作用：服务端回吐 BAIDUID 时落 KV（首次请求不带）。
+  /// KV 写放到后台 detached，避免请求完成回调线程（可能主线程）被 SQLite 写阻塞。
   private static func captureBaiduId(_ setCookies: [String]) {
     for cookie in setCookies {
       guard let range = cookie.range(of: "BAIDUID=", options: .caseInsensitive) else { continue }
-      let value = cookie[range.upperBound...].prefix { $0 != ";" }
+      let value = String(cookie[range.upperBound...].prefix { $0 != ";" })
       guard !value.isEmpty else { continue }
-      try? TiebaKvStore.shared.set(key: baiduIdKey, value: String(value))
+      Task.detached(priority: .utility) {
+        try? TiebaKvStore.shared.set(key: baiduIdKey, value: value)
+      }
       return
     }
   }
@@ -478,29 +496,48 @@ enum TiebaSearchAPI {
   /// 搜索摘要里的 HTML 去标签：块级标签留空格 + 实体解码。
   static func htmlToText(_ html: String) -> String {
     guard html.contains("<") else { return collapse(html) }
-    var text = html
-    for raw in ["script", "style"] {
-      text = text.replacingOccurrences(
-        of: "<\(raw)[^>]*>[\\s\\S]*?</\(raw)>",
-        with: " ",
-        options: [.regularExpression, .caseInsensitive]
-      )
-    }
-    text = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-    let entities = [
-      "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"",
-      "&#39;": "'", "&apos;": "'", "&hellip;": "…", "&mdash;": "—", "&ldquo;": "“",
-      "&rdquo;": "”", "&middot;": "·", "&copy;": "©",
-    ]
-    for (key, value) in entities {
-      text = text.replacingOccurrences(of: key, with: value, options: .caseInsensitive)
+    var text = replaceMatches(scriptStyleRegex, in: html, with: " ")
+    text = replaceMatches(tagRegex, in: text, with: " ")
+    if text.contains("&") {
+      for (key, value) in htmlEntities {
+        text = text.replacingOccurrences(of: key, with: value, options: .caseInsensitive)
+      }
     }
     return collapse(text)
   }
 
+  nonisolated(unsafe) private static let htmlEntities: [(String, String)] = [
+    ("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+    ("&#39;", "'"), ("&apos;", "'"), ("&hellip;", "…"), ("&mdash;", "—"), ("&ldquo;", "“"),
+    ("&rdquo;", "”"), ("&middot;", "·"), ("&copy;", "©"),
+  ]
+
+  // NSRegularExpression 不可变、匹配线程安全；预编译避免每次摘要解析重新编译正则。
+  nonisolated(unsafe) private static let scriptStyleRegex = try! NSRegularExpression(
+    pattern: "<(script|style)[^>]*>[\\s\\S]*?</\\1>",
+    options: [.caseInsensitive]
+  )
+  nonisolated(unsafe) private static let tagRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+  nonisolated(unsafe) private static let whitespaceRegex = try! NSRegularExpression(pattern: "\\s+")
+
+  private static func replaceMatches(
+    _ regex: NSRegularExpression,
+    in text: String,
+    with replacement: String
+  ) -> String {
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: replacement)
+  }
+
   private static func collapse(_ text: String) -> String {
-    text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    let collapsed = whitespaceRegex.stringByReplacingMatches(
+      in: text,
+      options: [],
+      range: range,
+      withTemplate: " "
+    )
+    return collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 }
 
@@ -525,14 +562,19 @@ enum TiebaSearchHistory {
 
   /// 同步读：`load` 仅保留给非主线程的旧调用点（见 `loadAsync` 的迁移说明）。
   static func load(forumId: String?, limit: Int) -> [Item] {
+    let safeLimit = max(limit, 1)
+    guard limit > 0 else { return [] }
     guard let rows = try? TiebaSQLite.shared.query(
       database: database,
       sql: "SELECT keyword, timestamp FROM search_history WHERE forum_id = ?"
-        + " ORDER BY timestamp DESC, id DESC",
-      params: [["v": forumId ?? ""]]
+        + " ORDER BY timestamp DESC, id DESC LIMIT ?",
+      params: [["v": forumId ?? ""], ["v": safeLimit]]
     ) else {
-      // 表尚未建（历史迁移未跑过）：补建，不改动已有数据。
-      try? TiebaSQLite.shared.exec(database: database, sql: schema)
+      // 表尚未建（历史迁移未跑过）：补建放到串行 IO 队列（不在主线程同步 DDL），
+      // 本次仍返回 []，与旧语义一致。
+      TiebaSQLite.shared.enqueue(database: database) { db in
+        _ = TiebaSQLiteCore.executeScript(db, schema)
+      }
       return []
     }
     var seen = Set<String>()
@@ -544,7 +586,7 @@ enum TiebaSearchHistory {
         keyword: keyword,
         timestamp: TiebaSimpleRowParser.double(row["timestamp"]) ?? 0
       ))
-      if items.count >= limit { break }
+      if items.count >= safeLimit { break }
     }
     return items
   }
@@ -646,14 +688,16 @@ enum TiebaSearchHistory {
   /// 事务内/队列上的读：`SELECT keyword, timestamp` + 小写关键词去重 + limit。
   /// 与 `load(forumId:limit:)` 的过滤/去重/截断逐条等价，只是直接用句柄执行。
   private static func historyItems(_ db: OpaquePointer, scope: String, limit: Int) -> [Item] {
+    guard limit > 0 else { return [] }
     guard let prepared = TiebaSQLiteCore.prepareCached(
       db,
       "SELECT keyword, timestamp FROM search_history WHERE forum_id = ?"
-        + " ORDER BY timestamp DESC, id DESC"
+        + " ORDER BY timestamp DESC, id DESC LIMIT ?"
     ) else { return [] }
     defer { prepared.recycle() }
     let statement = prepared.statement
     TiebaSQLiteCore.bind(statement, 1, scope)
+    TiebaSQLiteCore.bind(statement, 2, limit)
     var seen = Set<String>()
     var items: [Item] = []
     while sqlite3_step(statement) == SQLITE_ROW {

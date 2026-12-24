@@ -2,6 +2,7 @@
 // （同一份 common params + st 参数 + sign + 头；op_type 与 UI 语义相反：
 // UI 1=赞 → 服务端 0）。
 import Foundation
+import SwiftProtobuf
 
 enum TiebaThreadActionAPI {
   /// 点赞/取消（obj_type=3 帖级，post_id 用首楼 id；obj_type=1 楼级，post_id 用楼层 id）。
@@ -69,28 +70,27 @@ enum TiebaThreadActionAPI {
   /// 响应 `AddPollResIdl { error = 1 }`（Error{errorno=1, errmsg=2}）；Android 客户端
   /// 的手写 pb 把错误放在 data=1 的 error_code/error_msg，两个位置都解一次兜底。
   ///
-  /// 注意：protoPost 是只读通道（5xx 有限重试）。投票虽然不是幂等写，但重试只会把
-  /// 同一组 options 重发一次（服务端按"当前票集=提交集"结算），可接受；若后续发现
-  /// 会重复计票，应把本接口换成 postProto + skipSign:true 的 no-retry 通道。
+  /// 写操作：走 no-retry 的 v12 proto 通道，避免服务端已处理请求但回 5xx 时重复投票。
   static func votePoll(threadId: String, optionIndexes: [Int]) async throws {
     guard let threadIdValue = UInt64(threadId), !optionIndexes.isEmpty else {
       throw TiebaForumAPIError.invalidResponse
     }
     let options = optionIndexes.sorted().map(String.init).joined(separator: ",")
-    let data = try await TiebaProtoChannel.post(
+    // 写操作不走 protoPost 的只读重试/合并：手工构造请求体后走 no-retry 通道。
+    let commonBytes = [UInt8](try TiebaForumAPI.commonRequest().serializedData())
+    var body: [UInt8] = []
+    body += TiebaProtoWire.fieldVarint(1, threadIdValue) // thread_id
+    body += TiebaProtoWire.fieldString(2, options) // options "1,2"
+    // forum_id：aiotieba pack_proto 恒发常量 6（不是吧 id）；服务端疑似只校验
+    // "存在"，语义未确认，按参考实现原样照发。
+    body += TiebaProtoWire.fieldVarint(4, UInt64(6))
+    // AddPoll 的 common 在 DataReq 的 3 号位（不是多数接口的 1/2 号位）。
+    let payload = TiebaProtoWire.requestEnvelope(common: commonBytes, body: body, commonField: 3)
+    let data = try await TiebaNativeClient.shared.postV12ProtoNoRetry(
       path: "/c/c/post/addPollPost",
       cmd: "309006&format=protobuf",
-      coalescingKey: nil
-    ) { common in
-      var body: [UInt8] = []
-      body += TiebaProtoWire.fieldVarint(1, threadIdValue) // thread_id
-      body += TiebaProtoWire.fieldString(2, options) // options "1,2"
-      // forum_id：aiotieba pack_proto 恒发常量 6（不是吧 id）；服务端疑似只校验
-      // "存在"，语义未确认，按参考实现原样照发。
-      body += TiebaProtoWire.fieldVarint(4, UInt64(6))
-      // AddPoll 的 common 在 DataReq 的 3 号位（不是多数接口的 1/2 号位）。
-      return TiebaProtoWire.requestEnvelope(common: common, body: body, commonField: 3)
-    }
+      protoData: Data(payload)
+    )
     try TiebaProtoChannel.throwIfError(inResponse: data, errorField: 1)
     // Android 手写 pb 口径：AddPollPostReponse { data(=1){error_code,error_msg}, error(=2) }。
     try TiebaProtoChannel.throwIfError(inResponse: data, errorField: 2)

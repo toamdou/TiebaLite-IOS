@@ -74,13 +74,16 @@ enum TiebaMessageAPI {
   /// 未读计数：POST /c/s/msg（bookmark=1）。计数在顶层 message 对象
   /// （replyme/atme/agreeme），兼容 data 包装与平铺三种形状。
   static func counts() async throws -> TiebaNotificationCounts {
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let response = try await TiebaNativeClient.shared.postForm(
       urlString: "https://c.tieba.baidu.com/c/s/msg",
       fields: ["bookmark": "1"],
       includeCommon: true,
       includeSign: true,
       requestId: "native-msg-\(UUID().uuidString)",
-      timeout: 15
+      timeout: 15,
+      coalescingKey: "msg-counts|\(uid)",
+      retryRead: true
     )
     let raw = (response["message"] as? [String: Any])
       ?? (response["data"] as? [String: Any])
@@ -97,13 +100,17 @@ enum TiebaMessageAPI {
 
   /// 分类列表：pn 从 0 起（hasMore 只反映当前分类）。
   static func list(tab: TiebaMessageTab, pn: Int) async throws -> (items: [TiebaMessageItem], hasMore: Bool) {
+    let safePn = max(pn, 0)
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let response = try await TiebaNativeClient.shared.postForm(
       urlString: "https://c.tieba.baidu.com\(tab.path)",
-      fields: ["pn": String(max(pn, 0))],
+      fields: ["pn": String(safePn)],
       includeCommon: true,
       includeSign: true,
       requestId: "native-msg-\(tab.rawValue)-\(UUID().uuidString)",
-      timeout: 15
+      timeout: 15,
+      coalescingKey: "msg-list|\(tab.rawValue)|\(safePn)|\(uid)",
+      retryRead: true
     )
     let data = (response["data"] as? [String: Any]) ?? response
     let key = tab == .reply ? "reply_list" : (tab == .at ? "at_list" : "agree_list")

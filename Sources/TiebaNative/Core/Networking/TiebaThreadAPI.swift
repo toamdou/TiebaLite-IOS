@@ -247,7 +247,8 @@ enum TiebaThreadAPI {
     postId: String?,
     seeLz: Bool,
     sort: TiebaThreadSort,
-    preferCache: Bool = true
+    preferCache: Bool = true,
+    retryRead: Bool = true
   ) async throws -> TiebaThreadPage {
     guard threadId.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
     let scope = cacheScope(
@@ -263,7 +264,12 @@ enum TiebaThreadAPI {
          maxStale: TiebaPageCacheKind.thread.maxStale
        ),
        TiebaPageCache.isScopeCurrent(scope),
-       let cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+       let cached = try? await decodeCachedPage(
+         entry: entry,
+         scope: scope,
+         threadId: threadId,
+         page: page
+       ) {
       if entry.isFresh() == false {
         scheduleRevalidate(
           scope: scope,
@@ -283,7 +289,8 @@ enum TiebaThreadAPI {
         page: page,
         postId: postId,
         seeLz: seeLz,
-        sort: sort
+        sort: sort,
+        retryRead: retryRead
       )
       let result = try await decodePageData(data, threadId: threadId, page: page)
       if TiebaPageCache.isScopeCurrent(scope) {
@@ -301,11 +308,123 @@ enum TiebaThreadAPI {
            scope: scope,
            maxStale: TiebaPageCacheKind.thread.maxStale
          ),
-         let cached = try? await decodePageData(entry.payload, threadId: threadId, page: page) {
+         let cached = try? await decodeCachedPage(
+           entry: entry,
+           scope: scope,
+           threadId: threadId,
+           page: page
+         ) {
         return cached
       }
       throw error
     }
+  }
+
+  // MARK: - 已解码 L1（按 payload 身份缓存，避免重复反序列化）
+
+  private struct DecodedPageCacheState {
+    var generation = -1
+    var entries: [String: TiebaThreadPage] = [:]
+    var order: [String] = []
+  }
+
+  private static let decodedPageCapacity = 16
+  private static let decodedPageCache = TiebaMutex<DecodedPageCacheState>(DecodedPageCacheState())
+
+  private static func decodedCacheKey(
+    scope: TiebaPageCacheScope,
+    entry: TiebaPageCacheEntry
+  ) -> String {
+    // 轻量 FNV-1a：只用于区分 payload 内容，不做安全用途；与 storageKey + fetchedAt
+    // 一起保证同一页的新旧数据不会误命中。
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    entry.payload.withUnsafeBytes { raw in
+      for byte in raw {
+        hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
+      }
+    }
+    return "\(scope.storageKey)\u{1F}\(entry.fetchedAt)\u{1F}\(entry.payload.count)\u{1F}\(String(hash, radix: 16))"
+  }
+
+  private static func cachedDecodedPage(for key: String, generation: Int) -> TiebaThreadPage? {
+    decodedPageCache.withLock { state in
+      if state.generation != generation {
+        state.generation = generation
+        state.entries.removeAll(keepingCapacity: true)
+        state.order.removeAll(keepingCapacity: true)
+        return nil
+      }
+      guard let page = state.entries[key] else { return nil }
+      state.order.removeAll { $0 == key }
+      state.order.append(key)
+      return page
+    }
+  }
+
+  private static func storeDecodedPage(
+    _ page: TiebaThreadPage,
+    for key: String,
+    generation: Int
+  ) {
+    decodedPageCache.withLock { state in
+      if state.generation != generation {
+        // 只允许向更新的代际迁移；捕获到旧代际的异步解码结果直接丢弃。
+        guard generation > state.generation else { return }
+        state.generation = generation
+        state.entries.removeAll(keepingCapacity: true)
+        state.order.removeAll(keepingCapacity: true)
+      }
+      state.entries[key] = page
+      state.order.removeAll { $0 == key }
+      state.order.append(key)
+      while state.order.count > decodedPageCapacity {
+        let evicted = state.order.removeFirst()
+        state.entries.removeValue(forKey: evicted)
+      }
+    }
+  }
+
+  private static func decodeCachedPage(
+    entry: TiebaPageCacheEntry,
+    scope: TiebaPageCacheScope,
+    threadId: String,
+    page: Int
+  ) async throws -> TiebaThreadPage {
+    let generation = TiebaPageCache.shared.memoryGeneration
+    let key = decodedCacheKey(scope: scope, entry: entry)
+    if let cached = cachedDecodedPage(for: key, generation: generation) {
+      return cached
+    }
+    let decoded = try await decodePageData(entry.payload, threadId: threadId, page: page)
+    // 解码期间缓存被清/删除（代际变化）则不回填，避免旧数据进入派生 L1。
+    if TiebaPageCache.shared.memoryGeneration == generation {
+      storeDecodedPage(decoded, for: key, generation: generation)
+    }
+    return decoded
+  }
+
+  /// 进帖预热用：该页是否已有**未过期**缓存（不触发网络/不更新 LRU）。
+  static func hasFreshCachedPage(
+    threadId: String,
+    page: Int = 1,
+    postId: String? = nil,
+    seeLz: Bool = false,
+    sort: TiebaThreadSort
+  ) async -> Bool {
+    guard !threadId.isEmpty else { return false }
+    let scope = cacheScope(
+      threadId: threadId,
+      page: page,
+      postId: postId,
+      seeLz: seeLz,
+      sort: sort
+    )
+    guard let entry = await TiebaPageCache.shared.load(
+      scope: scope,
+      maxStale: TiebaPageCacheKind.thread.maxStale,
+      touch: false
+    ) else { return false }
+    return entry.isFresh() && TiebaPageCache.isScopeCurrent(scope)
   }
 
   private static func cacheScope(
@@ -353,7 +472,7 @@ enum TiebaThreadAPI {
         sort: sort
       ) else { return }
       guard TiebaPageCache.isScopeCurrent(scope),
-            (try? await decodePageData(data, threadId: threadId, page: page)) != nil else { return }
+            (try? await validatePageData(data)) != nil else { return }
       // L1 内存 + 后台落盘：用户等这页时直接内存命中。
       TiebaPageCache.shared.storeInBackground(
         scope: scope,
@@ -373,16 +492,14 @@ enum TiebaThreadAPI {
     page: Int,
     postId: String?,
     seeLz: Bool,
-    sort: TiebaThreadSort
+    sort: TiebaThreadSort,
+    retryRead: Bool = true
   ) async throws -> Data {
     // 业务语义合并键：预热、SWR 回源与用户进帖拉的是同一页时必须合并在途
     // （commonRequest 的毫秒时间戳让 body 哈希必不同，不传键合并率恒 0）。
-    let coalescingKey = "threadpage|\(threadId)|\(page)|\(postId ?? "")|\(seeLz ? "lz" : "all")|\(sort.rawValue)"
-    return try await TiebaForumAPI.protoPost(
-      path: "/c/f/pb/page",
-      cmd: "302001&format=protobuf",
-      coalescingKey: coalescingKey
-    ) { common in
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let coalescingKey = "threadpage|\(uid)|\(threadId)|\(page)|\(postId ?? "")|\(seeLz ? "lz" : "all")|\(sort.rawValue)"
+    let makeRequest: (Tieba_CommonRequest) -> Tieba_PbPage_PbPageRequest = { common in
       var request = Tieba_PbPage_PbPageRequestData()
       request.common = common
       request.kz = Int64(threadId) ?? 0
@@ -409,6 +526,43 @@ enum TiebaThreadAPI {
       wrapper.data = request
       return wrapper
     }
+    if retryRead {
+      return try await TiebaForumAPI.protoPost(
+        path: "/c/f/pb/page",
+        cmd: "302001&format=protobuf",
+        coalescingKey: coalescingKey,
+        makeRequest: makeRequest
+      )
+    }
+    // 预热等后台只读路径可显式关闭重试：一次失败就静默返回，不额外占用网络。
+    let protoData = try makeRequest(TiebaForumAPI.commonRequest()).serializedData()
+    return try await TiebaNativeClient.shared.postV12ProtoNoRetry(
+      path: "/c/f/pb/page",
+      cmd: "302001&format=protobuf",
+      protoData: protoData,
+      coalescingKey: coalescingKey
+    )
+  }
+
+  /// SWR 回源校验：只扫描顶层错误信封与 data 字段是否存在，不完整解码响应
+  /// 也不构造整页视图模型（避免后台刷新为了“验证一下”白跑一遍 protobuf 解码/映射）。
+  private static func validatePageData(_ data: Data) async throws {
+    try await Task.detached(priority: .utility) {
+      var reader = TiebaProtoReader(data)
+      var hasData = false
+      while let field = try reader.nextField() {
+        switch field.field {
+        case 1 where field.wire == 2:
+          try TiebaProtoChannel.throwIfError(try reader.readBytes())
+        case 2 where field.wire == 2:
+          hasData = true
+          try reader.skip(wire: field.wire)
+        default:
+          try reader.skip(wire: field.wire)
+        }
+      }
+      guard hasData else { throw TiebaForumAPIError.invalidResponse }
+    }.value
   }
 
   private static func decodePageData(
@@ -441,7 +595,8 @@ enum TiebaThreadAPI {
     page: Int
   ) async throws -> TiebaThreadFloorPage {
     guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidURL }
-    let coalescingKey = "threadfloor|\(threadId)|\(postId)|\(forumId)|\(page)"
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    let coalescingKey = "threadfloor|\(uid)|\(threadId)|\(postId)|\(forumId)|\(page)"
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/pb/floor",
       cmd: "302002&format=protobuf",

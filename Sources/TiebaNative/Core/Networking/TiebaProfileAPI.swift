@@ -81,12 +81,13 @@ enum TiebaProfileAPI {
 
   // MARK: 资料卡
 
-  /// 用户资料：首次进入优先持久缓存，过期后台刷新；网络失败回退最近缓存。
+  /// 用户资料：默认优先持久缓存（过期后台刷新）；网络失败回退最近缓存。
   /// 缓存值是原始 protobuf Data，命中后解析/投影都在 detached task 上执行。
-  static func profile(uid: String) async throws -> TiebaProfileDetail {
+  /// `preferCache: false` 用于用户主动刷新（跳过缓存直接走网络）。
+  static func profile(uid: String, preferCache: Bool = true) async throws -> TiebaProfileDetail {
     guard uid.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
     let scope = TiebaPageCache.scope(kind: .user, pageKey: uid)
-    if TiebaPageCache.shared.takeInitialSeed(scope: scope),
+    if preferCache,
        let entry = await TiebaPageCache.shared.load(
          scope: scope,
          maxStale: TiebaPageCacheKind.user.maxStale
@@ -128,14 +129,26 @@ enum TiebaProfileAPI {
     guard TiebaPageCache.shared.beginRevalidation(scope: scope) else { return }
     Task.detached(priority: .utility) {
       defer { TiebaPageCache.shared.endRevalidation(scope: scope) }
+      guard TiebaPageCache.isScopeCurrent(scope) else { return }
+      // SWR 二次发布：记住旧 payload（touch:false 不扰动 LRU），回源成功后比较字节，
+      // 只有内容真的变了才广播（与 ThreadAPI / ForumFeedAPI 同一约定）。
+      let previousPayload = await TiebaPageCache.shared.load(
+        scope: scope,
+        maxStale: TiebaPageCacheKind.user.maxStale,
+        touch: false
+      )?.payload
       guard TiebaPageCache.isScopeCurrent(scope),
             let data = try? await fetchRawProfileData(uid: uid),
-            (try? await decodeProfileData(data, uid: uid)) != nil else { return }
+            (try? await validateProfileData(data)) != nil else { return }
+      guard TiebaPageCache.isScopeCurrent(scope) else { return }
       TiebaPageCache.shared.store(
         scope: scope,
         payload: data,
         ttl: TiebaPageCacheKind.user.freshTTL
       )
+      if let previousPayload, previousPayload != data {
+        TiebaPageCache.postDidRevalidate(scope: scope)
+      }
     }
   }
 
@@ -144,7 +157,8 @@ enum TiebaProfileAPI {
     let isSelf = selfUid.isEmpty || selfUid == uid
     return try await TiebaForumAPI.protoPost(
       path: "/c/u/user/profile",
-      cmd: "303012&format=protobuf"
+      cmd: "303012&format=protobuf",
+      coalescingKey: "profile|\(selfUid)|\(uid)"
     ) { common in
       var body = Tieba_Profile_ProfileRequestData()
       body.common = common
@@ -166,6 +180,27 @@ enum TiebaProfileAPI {
       wrapper.data = body
       return wrapper
     }
+  }
+
+  /// SWR 回源校验：只扫描顶层错误信封与 data 字段是否存在，不完整解码响应
+  /// （避免后台刷新为了“验证一下”白跑一遍映射）。
+  private static func validateProfileData(_ data: Data) async throws {
+    try await Task.detached(priority: .utility) {
+      var reader = TiebaProtoReader(data)
+      var hasData = false
+      while let field = try reader.nextField() {
+        switch field.field {
+        case 1 where field.wire == 2:
+          try TiebaProtoChannel.throwIfError(try reader.readBytes())
+        case 2 where field.wire == 2:
+          hasData = true
+          try reader.skip(wire: field.wire)
+        default:
+          try reader.skip(wire: field.wire)
+        }
+      }
+      guard hasData else { throw TiebaForumAPIError.invalidResponse }
+    }.value
   }
 
   private static func decodeProfileData(_ data: Data, uid: String) async throws -> TiebaProfileDetail {
@@ -219,10 +254,9 @@ enum TiebaProfileAPI {
     detail: TiebaProfileDetail?
   ) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
     guard !uid.isEmpty else { return ([], false) }
-    let data = try await TiebaForumAPI.protoPost(
-      path: "/c/u/feed/userpost",
-      cmd: "303002&format=protobuf"
-    ) { common in
+    let selfUid = TiebaBackgroundSnapshot.shared.uid
+    let coalescingKey = "profile-posts|\(selfUid)|\(uid)|\(page)|\(isThread ? "thread" : "post")"
+    let makeRequest: (Tieba_CommonRequest) -> Tieba_UserPost_UserPostRequest = { common in
       var body = Tieba_UserPost_UserPostRequestData()
       body.common = common
       body.uid = Int64(uid) ?? 0
@@ -240,17 +274,36 @@ enum TiebaProfileAPI {
       wrapper.data = body
       return wrapper
     }
-    let response = try Tieba_UserPost_UserPostResponse(serializedBytes: data)
-    if response.hasError, response.error.errorCode != 0 {
-      throw TiebaViewModelError(
-        code: Double(response.error.errorCode),
-        message: response.error.errorMsg
+    let data: Data
+    if TiebaHiddenFeature.legacyUserPostEnabled {
+      data = try await TiebaForumAPI.protoPost(
+        path: "/c/u/feed/userpost",
+        cmd: "303002&format=protobuf",
+        clientVersion: "8.0.0",
+        coalescingKey: coalescingKey,
+        makeRequest: makeRequest
+      )
+    } else {
+      data = try await TiebaForumAPI.protoPost(
+        path: "/c/u/feed/userpost",
+        cmd: "303002&format=protobuf",
+        coalescingKey: coalescingKey,
+        makeRequest: makeRequest
       )
     }
-    guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
-    let list = response.data.postList
-    let items = list.compactMap { typedPost($0, uid: uid, detail: detail) }
-    return (items, list.count >= postPageSize)
+    return try await Task.detached(priority: .userInitiated) {
+      let response = try Tieba_UserPost_UserPostResponse(serializedBytes: data)
+      if response.hasError, response.error.errorCode != 0 {
+        throw TiebaViewModelError(
+          code: Double(response.error.errorCode),
+          message: response.error.errorMsg
+        )
+      }
+      guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
+      let list = response.data.postList
+      let items = list.compactMap { typedPost($0, uid: uid, detail: detail) }
+      return (items: items, hasMore: list.count >= postPageSize)
+    }.value
   }
 
   // MARK: 关注的吧
@@ -269,7 +322,12 @@ enum TiebaProfileAPI {
     }
     let body: [String: Any]
     do {
-      body = try await TiebaSocialAPI.signedPost(path: "/c/f/forum/like", fields: fields)
+      body = try await TiebaSocialAPI.signedPost(
+        path: "/c/f/forum/like",
+        fields: fields,
+        coalescingKey: "profile-liked-forums|\(myUid)|\(uid)|\(page)",
+        retryRead: true
+      )
     } catch TiebaForumAPIError.api(let code, _) where code == 110001 {
       // 服务端对「未登录」与「对方隐私设置」都回 110001：按登录态给可读提示。
       throw TiebaProfileError.message(
@@ -298,10 +356,13 @@ enum TiebaProfileAPI {
     fans: Bool,
     page: Int
   ) async throws -> (items: [TiebaProfileSocialUser], hasMore: Bool) {
-    let target = uid.isEmpty ? TiebaBackgroundSnapshot.shared.uid : uid
+    let myUid = TiebaBackgroundSnapshot.shared.uid
+    let target = uid.isEmpty ? myUid : uid
     let body = try await TiebaSocialAPI.signedPost(
       path: fans ? "/c/u/fans/page" : "/c/u/follow/followList",
-      fields: ["pn": String(page), "uid": target]
+      fields: ["pn": String(page), "uid": target],
+      coalescingKey: "profile-social|\(myUid)|\(target)|\(fans ? "fans" : "follow")|\(page)",
+      retryRead: true
     )
     let data = (body["data"] as? [String: Any]) ?? body
     let list = (data["user_list"] as? [[String: Any]])
@@ -323,13 +384,16 @@ enum TiebaProfileAPI {
 
   static func favorites(page: Int) async throws -> (items: [TiebaTypedFeedItem], hasMore: Bool) {
     let offset = max(0, page - 1) * favoritePageSize
+    let uid = TiebaBackgroundSnapshot.shared.uid
     let body = try await TiebaSocialAPI.signedPost(
       path: "/c/f/post/threadstore",
       fields: [
         "rn": String(favoritePageSize),
         "offset": String(offset),
-        "user_id": TiebaBackgroundSnapshot.shared.uid,
-      ]
+        "user_id": uid,
+      ],
+      coalescingKey: "profile-favorites|\(uid)|\(page)",
+      retryRead: true
     )
     let data = (body["data"] as? [String: Any]) ?? body
     let list = (data["store_list"] as? [[String: Any]])

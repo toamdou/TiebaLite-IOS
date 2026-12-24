@@ -121,15 +121,20 @@ final class TiebaNativeClient: Sendable {
     includeCommon: Bool,
     includeSign: Bool,
     requestId _: String,
-    timeout: Double
+    timeout: Double,
+    coalescingKey: String? = nil,
+    retryRead: Bool = false
   ) async throws -> [String: Any] {
-    let headers = [
+    var headers = [
       "User-Agent": "tieba/12.41.7.1",
       "Accept-Language": "zh-CN,zh;q=0.9",
       "Accept": "application/json",
       "Charset": "UTF-8",
       "Content-Type": "application/x-www-form-urlencoded"
     ]
+    if let coalescingKey, !coalescingKey.isEmpty {
+      headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
+    }
     var body = fields
     if includeCommon {
       body = TiebaBackgroundSnapshot.shared.commonParams().merging(body) { _, new in new }
@@ -149,13 +154,67 @@ final class TiebaNativeClient: Sendable {
     apply(headers, to: &request)
     request.setValue(buildCookieHeader(), forHTTPHeaderField: "Cookie")
 
-    let responseData = try await TiebaHttpClient.shared.sendData(request)
+    let responseData: Data
+    if retryRead {
+      responseData = try await TiebaHttpClient.retryRead {
+        try await TiebaHttpClient.shared.sendData(request)
+      }
+    } else {
+      responseData = try await TiebaHttpClient.shared.sendData(request)
+    }
     guard
       let object = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
     else {
       throw TiebaClientError.invalidResponse
     }
     return object
+  }
+
+  /// 写接口专用 v12 proto 通道：与 TiebaForumAPI.protoPost 的请求头 / Cookie /
+  /// stoken 表单字段一致，但**不重试、不合并**（点赞/投票/拉黑等写操作非幂等）。
+  /// 读接口仍走 TiebaForumAPI.protoPost（带有限重试与 coalescingKey）。
+  func postV12ProtoNoRetry(
+    path: String,
+    cmd: String,
+    protoData: Data,
+    coalescingKey: String? = nil,
+    timeout: Double = 15
+  ) async throws -> Data {
+    guard let url = URL(string: "https://tiebac.baidu.com\(path)?cmd=\(cmd)") else {
+      throw TiebaClientError.invalidUrl
+    }
+    let snapshot = TiebaBackgroundSnapshot.shared
+    let cuid = TiebaForumAPI.cuidValue()
+    var formFields: [[String]] = []
+    if !snapshot.stoken.isEmpty {
+      formFields.append(["stoken", snapshot.stoken])
+    }
+    var headers: [String: String] = [
+      "User-Agent": "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/135.0.0.0 Mobile Safari/537.36 tieba/12.64.1.1",
+      "Accept-Language": "zh-CN,zh;q=0.9",
+      "x_bd_data_type": "protobuf",
+      "Charset": "UTF-8",
+      "client_user_token": snapshot.uid,
+      "Cookie": "ka=open; CUID=\(cuid); TBBRAND=SM-G9910",
+      "cuid": cuid,
+      "cuid_galaxy2": cuid,
+      "cuid_gid": "",
+      "cuid_galaxy3": cuid,
+      "c3_aid": cuid,
+      "client_type": "2",
+    ]
+    if let coalescingKey, !coalescingKey.isEmpty {
+      headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
+    }
+    return try await postProto(
+      urlString: url.absoluteString,
+      headers: headers,
+      formFields: formFields,
+      protoData: protoData,
+      skipSign: true,
+      requestId: "native-write-\(UUID().uuidString)",
+      timeout: timeout
+    )
   }
 
   /// requestId：同 postForm（历史参数，无行为）。
