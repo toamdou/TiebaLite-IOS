@@ -518,6 +518,9 @@ public final class TiebaRouteHostViewController: UIViewController {
         animated: false
       )
     }
+    // 每次回到屏上都重新核对主滚动视图：pop 回来、tab 切换或子页换列表后，
+    // 把 scrollsToTop 唯一名额收回本屏并保证系统跟踪的是当前列表。
+    syncContentScrollView(forceNormalize: true)
   }
 
   /// 转场落定后再校一次（同一职责放在动画结束后，避免在转场中触发栏内 item 重建）。
@@ -525,6 +528,7 @@ public final class TiebaRouteHostViewController: UIViewController {
   public override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     syncNativeScreenChrome()
+    syncContentScrollView(forceNormalize: true)
   }
 
   private func applyRouteChrome() {
@@ -670,8 +674,8 @@ public final class TiebaRouteHostViewController: UIViewController {
   func scrollViewForSystem() -> UIScrollView? {
     if let custom = nativeScreen?.screenPrimaryScrollView() { return custom }
     if let cached = cachedPrimaryScrollView,
-      cached.window != nil,
-      resolvedEpoch == TiebaChrome.structuralEpoch
+      resolvedEpoch == TiebaChrome.structuralEpoch,
+      isUsablePrimaryScrollView(cached)
     {
       return cached
     }
@@ -679,6 +683,64 @@ public final class TiebaRouteHostViewController: UIViewController {
     cachedPrimaryScrollView = resolved
     resolvedEpoch = TiebaChrome.structuralEpoch
     return resolved
+  }
+
+  /// 系统查询「本屏跟踪哪个滚动视图」时总是返回当前主滚动视图：吧页换板块、
+  /// 列表从骨架/空态显形并不一定伴随宿主 viewDidLayoutSubviews；只依赖上次
+  /// setContentScrollView 会继续跟踪旧实例（顶栏边缘效果/底栏收纳/状态栏回顶失灵）。
+  public override func contentScrollView(for edge: NSDirectionalRectEdge) -> UIScrollView? {
+    guard isViewLoaded else { return super.contentScrollView(for: edge) }
+    guard let scrollView = scrollViewForSystem() else {
+      return super.contentScrollView(for: edge)
+    }
+    if scrollView !== trackedContentScrollView, !contentScrollSyncScheduled {
+      contentScrollSyncScheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.contentScrollSyncScheduled = false
+        self.syncContentScrollView()
+      }
+    }
+    return scrollView
+  }
+
+  /// 缓存实例是否仍是「屏上可见的主滚动视图」：旧页被分页器移出视口、祖先隐藏
+  /// 或离窗都视为失效，下次查询重新解析（缓存仍只在结构纪元变化/实例失效时失效，
+  /// 不会每帧全树 DFS）。
+  private func isUsablePrimaryScrollView(_ scrollView: UIScrollView) -> Bool {
+    guard let window = scrollView.window, !scrollView.isHidden, scrollView.alpha > 0.01,
+      scrollView.bounds.width > 1, scrollView.bounds.height > 1
+    else { return false }
+    var ancestor: UIView? = scrollView.superview
+    while let current = ancestor {
+      if current.isHidden || current.alpha <= 0.01 { return false }
+      ancestor = current.superview
+    }
+    let frame = scrollView.convert(scrollView.bounds, to: window)
+    return frame.width > 1 && frame.height > 1 && frame.intersects(window.bounds)
+  }
+
+  /// 当前是否是本屏链路上真正可见的栈顶宿主：离屏/被 push 盖住/被模态盖住时
+  /// 不参与 scrollsToTop 收敛，避免转场期间把在屏页的唯一名额抢走。
+  private var isActiveTopHost: Bool {
+    guard let window = viewIfLoaded?.window, !view.isHidden, view.alpha > 0.01 else {
+      return false
+    }
+    var ancestor: UIView? = view
+    while let current = ancestor {
+      if current.isHidden || current.alpha <= 0.01 { return false }
+      ancestor = current.superview
+    }
+    if let nav = navigationController {
+      guard nav.topViewController === self, nav.presentedViewController == nil else {
+        return false
+      }
+    }
+    guard presentedViewController == nil,
+      window.rootViewController?.presentedViewController == nil
+    else { return false }
+    let frame = view.convert(view.bounds, to: window)
+    return frame.width > 1 && frame.height > 1 && frame.intersects(window.bounds)
   }
 
   /// 回到顶部：优先让屏内自己处理（JXPaging 需同时归位主表与子列表），否则滚动主滚动视图。
@@ -705,15 +767,16 @@ public final class TiebaRouteHostViewController: UIViewController {
   /// ⚠️ 必须反复同步而不是挂载时设一次：滚动容器会随页面状态重建（如列表从
   /// 骨架换成真列表），首次布局时目标实例可能还不存在。所以放在
   /// viewDidLayoutSubviews 里按实例比对。
-  private func syncContentScrollView() {
+  private func syncContentScrollView(forceNormalize: Bool = false) {
     guard let sv = scrollViewForSystem() else { return }
+    let active = isActiveTopHost
     if sv !== trackedContentScrollView {
       trackedContentScrollView = sv
       // Swift 侧名字是 setContentScrollView(_:for:)（ObjC 选择子是
       // setContentScrollView:forEdge:，SDK 做了 NS_SWIFT_NAME 重命名）。
       setContentScrollView(sv, for: .top)
       setContentScrollView(sv, for: .bottom)
-      normalizeScrollsToTop(primary: sv)
+      if active { normalizeScrollsToTop(primary: sv) }
       // 主滚动视图换人 = chrome 相关结构变化（骨架 → 列表、加载完成换数据）：
       // 标脏让重扫把顶/底边效果挂到新列表上。放在这里而不是靠滚动件挂载事件，
       // 是因为挂载事件只认"页面级"滚动视图（见 TiebaNavBarChrome 的收紧）。
@@ -729,7 +792,7 @@ public final class TiebaRouteHostViewController: UIViewController {
         TiebaChrome.markChromeDirty()
         TiebaChrome.scheduleChromeTick()
       }
-    } else if !sv.scrollsToTop {
+    } else if active, forceNormalize || !sv.scrollsToTop {
       // 唯一名额被后压的屏抢走后本屏重新可见（pop 回来）：收回给自己。
       normalizeScrollsToTop(primary: sv)
     }
@@ -751,6 +814,7 @@ public final class TiebaRouteHostViewController: UIViewController {
   private weak var trackedContentScrollView: UIScrollView?
   private weak var cachedPrimaryScrollView: UIScrollView?
   private var resolvedEpoch = -1
+  private var contentScrollSyncScheduled = false
 
   public override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
