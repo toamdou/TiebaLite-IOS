@@ -20,7 +20,7 @@ nonisolated enum TiebaSimpleText {
 
   /// fontWeight 数值 → UIFont.Weight（旧实现 100…900 → ultralight…black 映射）。
   static func weight(_ raw: Double) -> UIFont.Weight {
-    switch Int(raw.rounded()) {
+    switch Int(exactly: raw.rounded()) ?? 400 {
     case ...199: return .ultraLight
     case 200...299: return .thin
     case 300...399: return .light
