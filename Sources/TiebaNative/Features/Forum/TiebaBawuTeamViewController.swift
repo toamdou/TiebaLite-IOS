@@ -236,7 +236,9 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
       items.append(nil)
 
       for member in role.members {
-        let subtitle = member.levelName.isEmpty ? member.roleName : "\(member.roleName) · \(member.levelName)"
+        let subtitle = [member.roleName, member.levelName]
+          .filter { !$0.isEmpty }
+          .joined(separator: " · ")
         let badge = member.userLevel > 0 ? "Lv.\(member.userLevel)" : ""
         let spoken = [member.displayName, subtitle, badge]
           .filter { !$0.isEmpty }
