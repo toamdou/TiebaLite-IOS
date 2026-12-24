@@ -395,13 +395,15 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       guard !uid.isEmpty else { return }
       TiebaNavigator.shared.navigate(.user(uid: uid))
     case .toggleSeeLz:
+      let previous = seeLz
       seeLz.toggle()
-      reloadReplies()
+      reloadReplies(rollbackSeeLz: previous)
     case .selectSort(let next):
       guard next != sort else { return }
+      let previous = sort
       sort = next
       TiebaSceneHaptics.fire("toggle")
-      reloadReplies()
+      reloadReplies(rollbackSort: previous)
     }
   }
 }

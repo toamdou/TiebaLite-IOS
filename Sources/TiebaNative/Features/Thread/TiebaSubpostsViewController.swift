@@ -371,9 +371,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     isLoadingMore = false
     reloadTask = Task { @MainActor [weak self] in
       defer {
-        self?.isLoading = false
-        self?.isUserRefresh = false
-        self?.list.endRefreshing()
+        if let self, generation == self.loadGeneration {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+        }
       }
       do {
         let page = try await TiebaThreadAPI.floor(
@@ -413,12 +415,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
+        if let self, generation == self.loadGeneration {
           self.isLoadingMore = false
           // 代际不符 = 期间已整页替换：footer 交给新代际的 apply。
-          if generation == self.loadGeneration {
-            self.list.footerState = self.hasMore ? .more : .none
-          }
+          self.list.footerState = self.hasMore ? .more : .none
         }
       }
       do {
@@ -437,20 +437,30 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     }
   }
 
+  private func dedupedSubPosts(_ posts: [TiebaThreadPost]) -> [TiebaThreadPost] {
+    var seen = Set<String>()
+    return posts.filter { post in
+      post.id.isEmpty || seen.insert(post.id).inserted
+    }
+  }
+
   private func apply(_ page: TiebaThreadFloorPage, replacing: Bool, generation: Int) {
     guard generation == loadGeneration else { return }
     if replacing {
       floorPost = page.floorPost
-      subPosts = page.subPosts
+      subPosts = dedupedSubPosts(page.subPosts)
       if displayFloor.isEmpty, let floor = page.floorPost?.floor, floor > 0 {
         displayFloor = String(floor)
         if let host = parent as? TiebaRouteHostViewController { host.syncNativeScreenChrome() }
       }
     } else {
-      // 服务端每页会回吐楼层本体：仅在本页缺父楼时补上（按 id 去重回复）。
+      // 服务端每页会回吐楼层本体：仅在本页缺父楼时补上（跨页与页内都按 id 去重回复）。
       if floorPost == nil { floorPost = page.floorPost }
-      let existing = Set(subPosts.map(\.id))
-      subPosts.append(contentsOf: page.subPosts.filter { existing.contains($0.id) == false })
+      var seen = Set(subPosts.map(\.id))
+      let fresh = dedupedSubPosts(page.subPosts).filter { post in
+        post.id.isEmpty || seen.insert(post.id).inserted
+      }
+      subPosts.append(contentsOf: fresh)
     }
     currentPage = page.current
     hasMore = page.hasMore

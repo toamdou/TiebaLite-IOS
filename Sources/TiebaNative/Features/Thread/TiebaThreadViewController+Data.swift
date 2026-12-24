@@ -10,7 +10,7 @@ extension TiebaThreadViewController {
 
   /// 只看楼主 / 排序：只重取回复（主贴卡与工具栏整块不动，也不出现骨架）。
   /// 与 reload() 的区别只有两点：keepMain（不覆盖钉住的主贴）与不换页键。
-  func reloadReplies() {
+  func reloadReplies(rollbackSeeLz: Bool? = nil, rollbackSort: TiebaThreadSort? = nil) {
     // 点了就换：作废在飞的旧请求（代际自增）而不是被 isLoading 挡回去——挡回去的话
     // 药丸已显示新档位、列表还是上一次的内容（用户实证"残留切换前的内容"）。
     loadGeneration += 1
@@ -23,6 +23,8 @@ extension TiebaThreadViewController {
     let threadId = self.threadId
     let seeLz = self.seeLz
     let sort = self.sort
+    let restoreSeeLz = rollbackSeeLz
+    let restoreSort = rollbackSort
     cancelLoadTasks()
     reloadTask = Task { @MainActor [weak self] in
       defer {
@@ -47,6 +49,9 @@ extension TiebaThreadViewController {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.pendingScrollRepliesToTop = false
         self.pill.hide()
+        // 失败时列表仍是旧档位内容：把筛选态一并回滚，避免 UI 档位与实际内容错位。
+        if let restoreSeeLz { self.seeLz = restoreSeeLz }
+        if let restoreSort { self.sort = restoreSort }
         TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
     }
@@ -107,12 +112,21 @@ extension TiebaThreadViewController {
       {
         mainPost = op
       }
-      posts = page.posts.filter { $0.id != mainPost?.id }
+      var seen = Set<String>()
+      if let mainId = mainPost?.id, !mainId.isEmpty { seen.insert(mainId) }
+      posts = page.posts.filter { post in
+        post.id.isEmpty || seen.insert(post.id).inserted
+      }
     } else {
       thread = page.thread ?? thread
       // 服务端每页都会回吐楼主楼层：按 id 去重（主贴单独钉着，不进回复数组）。
-      let existing = Set(posts.map(\.id))
-      posts.append(contentsOf: page.posts.filter { !existing.contains($0.id) && $0.id != mainPost?.id })
+      // 页内/跨页都去重，避免服务端重复下发同楼造成重复行。
+      var seen = Set(posts.map(\.id))
+      if let mainId = mainPost?.id, !mainId.isEmpty { seen.insert(mainId) }
+      let incoming = page.posts.filter { post in
+        post.id.isEmpty || seen.insert(post.id).inserted
+      }
+      posts.append(contentsOf: incoming)
       if posts.count > Self.maxPosts {
         posts = Array(posts.suffix(Self.maxPosts))
         // 裁尾丢头会整体前移既有行下标，而快照标识是位置身份 (pageKey#index)：必须视同

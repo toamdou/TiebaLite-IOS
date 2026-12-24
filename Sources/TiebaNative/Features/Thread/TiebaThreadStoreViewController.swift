@@ -129,7 +129,23 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     coalescedAvatarWork?.cancel()
     coalescedAvatarWork = nil
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
+      // 退出登录/未登录：作废在途请求与旧代际，防止旧账号回包晚到把登录态顶回列表。
+      loadSeq += 1
+      reloadTask?.cancel()
+      reloadTask = nil
+      loadMoreTask?.cancel()
+      loadMoreTask = nil
+      uncollectTask?.cancel()
+      uncollectTask = nil
+      undoTask?.cancel()
+      undoTask = nil
+      isLoading = false
+      isLoadingMore = false
       items = []
+      removed = nil
+      undoBar.hide()
+      driver.cancelPendingPublish()
+      list.endRefreshing()
       showLoginState()
       return
     }
@@ -149,8 +165,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     isLoadingMore = false
     reloadTask = Task { @MainActor [weak self] in
       defer {
-        self?.isLoading = false
-        self?.list.endRefreshing()
+        // 仅当前代际收尾：旧请求被登出/重载取消后不得清掉新请求的 loading/刷新态。
+        if let self, !Task.isCancelled, seq == self.loadSeq {
+          self.isLoading = false
+          self.list.endRefreshing()
+          self.reloadTask = nil
+        }
       }
       do {
         let result = try await TiebaProfileAPI.favorites(page: 1)
@@ -158,16 +178,16 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         self.items = self.decorate(result.items)
         self.page = 1
         self.hasMore = result.hasMore
-        // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
-        self.list.revealWhenReady { [weak self] in
-          self?.stateView.isHidden = true
-          self?.skeletonView.isHidden = true
-          self?.list.isHidden = false
-        }
         self.list.footerState = self.hasMore ? .more : .none
-        // 已有列表内容时同页键重推：保留滚动位置/页键，不整页 reload 换键。
+        // 新页真正落到列表后再让位（避免旧账号/旧页残留行先露出来），随后保留滚动位。
         self.publish(fresh: !hadItems || self.driver.pageKey.isEmpty) { [weak self] in
-          guard let self, hadItems, offsetBefore > 0,
+          guard let self else { return }
+          self.list.revealWhenReady {
+            self.stateView.isHidden = true
+            self.skeletonView.isHidden = true
+            self.list.isHidden = false
+          }
+          guard hadItems, offsetBefore > 0,
             abs(self.list.collectionView.contentOffset.y - offsetBefore) < 1
           else { return }
           self.list.withoutScrollCallbacks {
@@ -457,8 +477,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     TiebaSceneHaptics.fire("action-success")
     let postId = pending.item.firstPostId
     let safePostId = postId == tid ? "" : postId
+    let pendingUncollect = uncollectTask
     undoTask?.cancel()
     undoTask = Task { @MainActor [weak self] in
+      // 先等在途取消收藏落定再恢复，避免 removeFavorite 后到把刚恢复的收藏又删掉。
+      if let pendingUncollect { await pendingUncollect.value }
+      guard !Task.isCancelled else { return }
       do {
         try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: safePostId, store: true)
       } catch {

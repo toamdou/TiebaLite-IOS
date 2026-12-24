@@ -37,14 +37,16 @@ extension TiebaThreadViewController {
   func handleMoreAction(_ action: TiebaThreadMoreSignal.Action) {
     switch action {
     case .seeLz:
+      let previous = seeLz
       seeLz.toggle()
       TiebaSceneHaptics.fire("toggle")
-      reloadReplies()
+      reloadReplies(rollbackSeeLz: previous)
     case .selectSort(let next):
       guard next != sort else { return }
+      let previous = sort
       sort = next
       TiebaSceneHaptics.fire("toggle")
-      reloadReplies()
+      reloadReplies(rollbackSort: previous)
     case .jump:
       presentJumpDialog()
     case .share:
@@ -76,9 +78,16 @@ extension TiebaThreadViewController {
     applyCollectedState(next)
     TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
     let targetThreadId = threadId
-    let targetFirstPostId = firstFloorPostId
+    let knownFirstPostId = firstFloorPostId
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("collect") }
+      var targetFirstPostId = knownFirstPostId
+      if targetFirstPostId.isEmpty {
+        targetFirstPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+          threadId: targetThreadId,
+          known: ""
+        ) ?? ""
+      }
       do {
         try await TiebaThreadActionAPI.setStore(
           threadId: targetThreadId,
@@ -170,10 +179,26 @@ extension TiebaThreadViewController {
     let next = !(thread?.hasAgree ?? post.isAgree)
     applyAgreeState(next, toMainPostId: post.id)
     let targetThreadId = threadId
-    let targetPostId = firstFloorPostId.isEmpty ? threadId : firstFloorPostId
+    let knownFirstPostId = firstFloorPostId
     let mainPostId = post.id
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("threadAgree") }
+      let resolvedPostId: String?
+      if knownFirstPostId.isEmpty {
+        resolvedPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+          threadId: targetThreadId,
+          known: ""
+        )
+      } else {
+        resolvedPostId = knownFirstPostId
+      }
+      guard let self else { return }
+      guard let targetPostId = resolvedPostId else {
+        self.applyAgreeState(!next, toMainPostId: mainPostId)
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        return
+      }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: targetThreadId,
@@ -184,7 +209,6 @@ extension TiebaThreadViewController {
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
-        guard let self else { return }
         // 「已经点过赞了」= 目标态已达成（幂等翻转）：保持乐观态不回滚。
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
@@ -271,17 +295,31 @@ extension TiebaThreadViewController {
     self.thread = updated
     syncFloatingBar()
     let targetThreadId = threadId
-    let targetPostId = firstFloorPostId.isEmpty ? threadId : firstFloorPostId
+    let knownFirstPostId = firstFloorPostId
     // 行内容不读 thread.hasAgree/zanNum（浮条是唯一显示面，已在上面 configure），
     // 此前这里的 publish 会触发整页重发布：可见行逐行重贴 attributedText（每个
     // UITextView 一次全文排版，主线程 10-30ms 一卡）——两处 publish 全删。
     Task { @MainActor [weak self] in
       defer { self?.finishOnce("threadAgree") }
+      let resolvedPostId: String?
+      if knownFirstPostId.isEmpty {
+        resolvedPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+          threadId: targetThreadId,
+          known: ""
+        )
+      } else {
+        resolvedPostId = knownFirstPostId
+      }
+      guard let self else { return }
+      guard let targetPostId = resolvedPostId else {
+        self.rollbackThreadAgree(next: next)
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        return
+      }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: targetThreadId,
-          // 拿不到首楼 id 时退回帖子 id（旧实现同判据「首楼 id 缺省回落帖子 id」；帖子页
-          // 几乎恒有 mainPost，这条只是兜底）。
           postId: targetPostId,
           agree: next,
           objType: 3
@@ -295,16 +333,19 @@ extension TiebaThreadViewController {
           TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
-        guard let self else { return }
-        guard var rollback = self.thread else { return }
-        rollback.hasAgree = !next
-        rollback.zanNum = max(0, rollback.zanNum + (next ? -1 : 1))
-        self.thread = rollback
-        self.syncFloatingBar()
+        self.rollbackThreadAgree(next: next)
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
       }
     }
+  }
+
+  private func rollbackThreadAgree(next: Bool) {
+    guard var rollback = thread else { return }
+    rollback.hasAgree = !next
+    rollback.zanNum = max(0, rollback.zanNum + (next ? -1 : 1))
+    thread = rollback
+    syncFloatingBar()
   }
 
   /// 按 id 取当前楼：主贴钉在 mainPost、回复在 posts。
