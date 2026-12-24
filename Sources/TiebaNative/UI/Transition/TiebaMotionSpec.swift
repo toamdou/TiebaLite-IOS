@@ -2,7 +2,7 @@
 //
 // 📚 与 TiebaAnimationDuration 的分工（两份合起来才是完整的手感手册）：
 //   · TiebaAnimationDuration（UI/Transition/TiebaAnimation.swift）管**时长档位**：
-//     0.12 / 0.15 / 0.18 / 0.2 / 0.25 / 0.3 / 0.35 / 0.4 / 0.5；
+//     0.12 / 0.15 / 0.18 / 0.2 / 0.22 / 0.28 / 0.42（见该表注释）；
 //   · 本表管**物理量与阈值**：弹簧四参数、减速率、起手延时、转场判据 —— 这些数字动一点，手感就换一种，
 //     而时长表只管"多久走完"。
 //
@@ -19,7 +19,6 @@
 // 【按上游调参：哪些已落地、哪些本仓无场景】
 //   已落地（每个都有生产消费者，见各成员注释末尾的「调用方」）：
 //     · iOS 26 系统弹簧 1 / 555.027 / 47.118（UIKitUtils.m:70-72）—— 引擎的 .spring 曲线 + 查看器 chrome；
-//     · 系统签名时长 0.3832（CAAnimationUtils.swift:120-121 等三处互证）—— .spring 请求的特判；
 //     · 弹簧阻尼 88 通用回弹（CAAnimationUtils.swift:312, 338-340）—— 文本选择手柄；
 //     · 弹簧阻尼 124 带初速的关闭（ResizableSheetComponent.swift:641 等）—— 查看器拖拽收尾；
 //     · 交互式转场完成判据 速度 > 1000 或进度 > 0.2（NavigationContainer.swift:285）
@@ -82,17 +81,6 @@ enum TiebaMotionSpec {
         /// 关闭档的 mass / stiffness（上游 :88-89 固定 5 / 900，只有 damping 分档）。
         static let closeMass: CGFloat = 5.0
         static let closeStiffness: CGFloat = 900.0
-
-        /// **系统签名时长 0.3832s** —— iOS 26 系统级转场（键盘收起 / 系统 sheet）的时长。
-        ///
-        /// 上游三处互证：`Display/Source/CAAnimationUtils.swift:120-121`（特判这个数就改用 iOS 26 弹簧）、
-        /// `Display/Source/WindowContent.swift:1381-1388`、`UIKitRuntimeUtils/.../UIViewController+Navigation.m:254`
-        /// （导航栏插件也认这个数）。
-        ///
-        /// 手感：凡是"要和系统动画同拍"的地方，用别的时长都会有一帧的错位感 —— 系统那条曲线已经在跑了，
-        /// 我们只是搭上同一班车。0.3832 就是这班车的发车时刻。
-        /// 调用方：UI/Components/TiebaCAAnimationUtils.swift:189（duration 落在这个数上 → 换 iOS 26 弹簧）。
-        nonisolated static let signatureDuration: TimeInterval = 0.3832
     }
 
     /// 滑动 / 滚动。
@@ -121,24 +109,6 @@ enum TiebaMotionSpec {
 
     /// 手势阈值（长度单位 pt，时长单位 s）。
     enum Gesture {
-        /// 长按起手延时：**0.12s**。
-        ///
-        /// 上游：`submodules/Display/Source/ContextGesture.swift:77` 的 `beginDelay`。
-        ///
-        /// 手感：比系统长按（0.5s）短得多 —— 因为菜单**不是到点就弹**：0.12s 之后还要再走
-        /// `longPressActivation`(0.2s) 把进度推到 1，合计约 0.32s。既让"轻点"来得及取消，又不至于像系统菜单那样"要等"。
-        /// 改了会怎样：调大 → 更像系统长按、更"钝"；调到 0.2 以上，连续进度的"长出来"就来不及看清。
-        static let longPressBeginDelay: TimeInterval = 0.12
-
-        /// 长按激活 / 取消的补间时长：**0.2s**。
-        ///
-        /// 上游：`ContextGesture.swift:143`（进度 0→1 的 `DisplayLinkAnimator(duration: 0.2)`）
-        /// 与 `ContextControllerSourceNode` 抬手时"0.2s easeOut 补回恒等" —— **同值、两个角色**。
-        ///
-        /// 手感：进度在 0.2s 内连续推到 1，所以预览是"长出来"而不是"跳出来"；抬手也是 0.2s 缩回去。
-        /// 改了会怎样：调大 → 更"绵"但菜单响应显得慢；调小 → 变成布尔跳变，失去连续进度的意义。
-        static let longPressActivation: TimeInterval = 0.2
-
         /// 屏幕**左缘让位**宽度：落点在 x < 8.0 的长按一律失败，把这一段留给系统返回手势。
         ///
         /// 上游：`submodules/Display/Source/ContextGesture.swift:131`。
@@ -200,11 +170,11 @@ enum TiebaMotionSpec {
 //
 // 四档弹簧（`springDuration/bounce` 是 SwiftUI `Spring(duration:bounce:)` 口径；
 //   `1/555.027/47.118` 这类是 CASpringAnimation 物理口径，两者可互转，见 SpringParameters）：
-//   · `.snappy`  —— 0.20s / bounce 0.0：点按反馈、数字跳动、小面板入场（"快到看不见时长"）；
+//   · `.snappy`  —— 0.18s / bounce 0.0：点按反馈、数字跳动、小面板入场（"快到看不见时长"）；
 //   · `.fluid`   —— iOS 26 系统弹簧 1 / 555.027 / 47.118（ζ=1 临界）：页面级入场、顶部状态胶囊；
-//   · `.playful` —— 0.34s / bounce 0.24：收藏成功、空态插画这类"值得高兴一下"的强调；
-//   · Press 档   —— liftOn 1.36 / 568 / 39.7、liftOff 2.0 / 460 / 21.8：玻璃"被捏"的形变
-//     （动的是 sublayerTransform，入口 TiebaLiquidAnimation，故不放进 SpringTier）。
+//   · `.playful` —— 0.32s / bounce 0.18：收藏成功、空态插画这类"值得高兴一下"的强调；
+//   · Press 档   —— liftOn 1.0 / 620 / 42、liftOff 1.0 / 520 / 36：玻璃"被捏"的形变
+//     （动的是 layer.transform，入口 TiebaLiquidAnimation，故不放进 SpringTier）。
 //
 // 一行调用（Reduce Motion **自动**兜底：位移/缩放立即落定，只剩 0.15s 纯淡入淡出）：
 //   TiebaMotionSpec.snappy { card.transform = .identity; card.alpha = 1 }
@@ -256,9 +226,6 @@ extension TiebaMotionSpec {
         /// 阻尼比 ζ：<1 会过冲（弹），=1 临界（刚好不过冲），>1 过阻尼（重而稳）。
         var dampingRatio: CGFloat { damping / (2 * (stiffness * mass).squareRoot()) }
 
-        /// 固有频率 ω0（rad/s）：越大越快。
-        var naturalFrequency: CGFloat { (stiffness / mass).squareRoot() }
-
         /// 这颗弹簧自己走完（到肉眼静止）需要的时长 —— CA 的 duration 必须用它：
         /// 随便填一个时长会让整段弹簧变快/变慢（归一化速度系数 ≠ 1，见 Spring 注释）。
         var settlingDuration: TimeInterval {
@@ -285,8 +252,9 @@ extension TiebaMotionSpec {
 
     // MARK: 参数表（唯一取值来源）
 
-    /// Snappy：`springDuration 0.20 / bounce 0` —— 对照 SwiftUI `.snappy`（response 0.2、dampingFraction 1）。
-    /// 手感："按下去就到"；0.2 是"看得见但几乎感觉不到时长"的那一档，比微反馈档 0.12 略从容。
+    /// Snappy：`0.18 / bounce 0` —— 对照 SwiftUI `.snappy`（response 0.2、dampingFraction 1），
+    /// 本仓收敛到 0.18s。
+    /// 手感："按下去就到"；0.18 是"看得见但几乎感觉不到时长"的那一档，比微反馈档 0.12 略从容。
     /// 调用方：UI/Components/TiebaAnimatedCountLabel.swift（数字滚轮）、UI/Components/TiebaStatusPill.swift（收起）。
     static let snappyDuration: TimeInterval = 0.18
     static let snappyBounce: CGFloat = 0.0
@@ -310,10 +278,9 @@ extension TiebaMotionSpec {
     static let playfulSpring = SpringParameters.from(duration: playfulDuration, bounce: playfulBounce)
 
     /// LiquidPress 按下（liftOn）/ 回弹（liftOff）—— 玻璃"被捏"的形变参数。
-    /// 上游：UI/Gestures/TiebaGlassTouchEffect.Parameters.liftOn / liftOff（1.36/568/39.7、2.0/460/21.8）。
-    /// 手感：按下 ζ ≈ 0.71（按得动、回弹轻）；回弹 ζ ≈ 0.36 且 ω0 更大 —— 松手那一下"弹回来"更明显。
-    /// 注意：这一档动的是 sublayerTransform（形变），不是 view.transform —— 入口在 TiebaLiquidAnimation。
-    /// iOS 27 旗舰级按压手感：按下 ζ≈0.84（干脆利落），松手 ζ≈0.79（~0.28s 干净收势，彻底消除旧版 ζ=0.36 长达 0.95s 的橡皮筋余震）。
+    /// 手感：按下 ζ ≈ 0.84（1.0 / 620 / 42，干脆利落）；松手 ζ ≈ 0.79（1.0 / 520 / 36，
+    /// ~0.28s 干净收势，彻底消除旧版 ζ=0.36 长达 0.95s 的橡皮筋余震）。
+    /// 注意：这一档动的是 layer.transform（形变），不是 sublayerTransform / view.transform —— 入口在 TiebaLiquidAnimation。
     static let liquidPressLiftOn = SpringParameters(mass: 1.0, stiffness: 620.0, damping: 42.0)
     static let liquidPressLiftOff = SpringParameters(mass: 1.0, stiffness: 520.0, damping: 36.0)
 

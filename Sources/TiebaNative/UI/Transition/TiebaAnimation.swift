@@ -52,7 +52,7 @@ enum TiebaAnimationCurve {
 ///
 /// 📚 学习价值：同一个 App 里「同样是切换」却各写各的时长，会让节奏显得廉价；把档位收成一张表，
 ///   调一次节奏就是改一个数字（这也是 TiebaAnimation 这个统一入口存在的理由）。
-/// 语义分档：状态切换最轻（0.18–0.2）→ 浮层出现 0.25 → 消失 0.3 → 整块滑入 0.35–0.5；
+/// 语义分档：微动效 0.12 / 高亮余韵 0.15 → 状态切换 0.18–0.2 → 浮层出现/消失 0.22 → 整块滑入 0.28 → 弹簧块 0.42；
 /// 「有质量感」的动作一律走弹簧（见 TiebaMotionSpec.Spring / 系统弹簧），不占这里的档位。
 /// 只收录**现网已在用**的档位，数值与既有调用点逐字一致（引入它不改变任何观感）。
 ///
@@ -89,8 +89,6 @@ enum TiebaAnimationDuration {
     static let overlayDismiss: TimeInterval = 0.22
     /// 整块滑入（跨屏位移的面板）。
     static let largeSlide: TimeInterval = 0.28
-    /// 模态出现（action sheet / 大面板进场）。
-    static let modalAppear: TimeInterval = 0.32
     /// 有质量的弹入（配合弹簧曲线的整块动作）。
     static let springMass: TimeInterval = 0.42
 
