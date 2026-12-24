@@ -23,8 +23,8 @@ enum TiebaReduceMotion {
     /// 当前是否开启「减弱动态效果」。
     ///
     /// 读的是 UIAccessibility（随设置实时变化，不需要缓存/监听）：每次调用开销是读一个进程内状态位，可忽略。
-    /// nonisolated：nonisolated 的动画入口（TiebaEntrance.play / TiebaSystemUI 等）
-    /// 也要走同一口径，不再直接读 UIAccessibility。UIAccessibility 状态位本身是
+    /// nonisolated：动画入口（TiebaEntrance.play / TiebaSystemUI 等）与
+    /// nonisolated 调用方都要走同一口径，不再直接读 UIAccessibility。UIAccessibility 状态位本身是
     /// @MainActor：所有调用方都在主线程，用 assumeIsolated 显式声明该前提
     /// （若真被后台线程误用应当 crash，而不是静默读到错值）。
     nonisolated static var isEnabled: Bool {
