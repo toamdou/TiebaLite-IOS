@@ -508,7 +508,6 @@ enum TiebaThreadAPI {
       request.kz = Int64(threadId) ?? 0
       if let postId, let pid = Int64(postId) { request.pid = pid }
       request.pn = Int32(clamping: max(page, 1))
-      if let postId, let pid = Int64(postId) { request.pid = pid }
       // r = 排序档位（热门 2 / 正序 0 / 倒序 1），服务端自己在 pb_sort_info 里列的
       // 就是这三档（实测：热门档回的是按热度重排、不带楼层的列表）。
       request.r = Int32(sort.rawValue)

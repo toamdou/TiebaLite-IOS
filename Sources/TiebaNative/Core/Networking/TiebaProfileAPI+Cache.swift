@@ -391,11 +391,13 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     let finishedAt = ProcessInfo.processInfo.systemUptime
     lock.withLock {
       guard epoch == self.epoch else { return }
-      for (key, avatar) in found {
+      // 查询期间 ensure/commit 可能已写入更新的头像：不覆盖已有内存值，
+      // 也不对已有内存值的 key 落负缓存。
+      for (key, avatar) in found where memory[key] == nil {
         memory[key] = avatar
         negative.removeValue(forKey: key)
       }
-      for key in missing where found[key] == nil {
+      for key in missing where found[key] == nil && memory[key] == nil {
         markNegativeLocked(key, ttl: Self.lookupNegativeTTL, now: finishedAt)
       }
       trimMemoryLocked()
