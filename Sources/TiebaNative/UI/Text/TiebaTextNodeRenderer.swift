@@ -207,7 +207,7 @@ public enum TiebaTextNode {
             var underlines: [TiebaTextNodeStrikethrough] = []
             var attachments: [TiebaTextNodeAttachment] = []
             
-            var lineConstrainedWidth = constrainedSize.width
+            let lineConstrainedWidth = constrainedSize.width
             var lineOriginY = tiebaTextFloorToScreenPixels(layoutSize.height + fontAscent)
             if !first {
                 lineOriginY += fontLineSpacing

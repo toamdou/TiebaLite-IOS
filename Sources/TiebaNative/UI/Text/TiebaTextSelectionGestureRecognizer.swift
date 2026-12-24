@@ -25,6 +25,7 @@ enum TiebaTextSelectionKnob {
 
 /// 逐级向上找最近的可滚动祖先：拖手柄到屏幕边缘时要用它把选择滚进可视区。
 /// （上游与选择节点同文件故为 private；本仓拆成两个文件，改为模块内可见。）
+@MainActor
 func tiebaTextSelectionFindScrollView(view: UIView?) -> UIScrollView? {
     if let view {
         if let scrollView = view as? UIScrollView {
@@ -36,6 +37,7 @@ func tiebaTextSelectionFindScrollView(view: UIView?) -> UIScrollView? {
 }
 
 /// 压掉外层 scrollView 正在进行的 pan：手柄拖动期间列表不能再跟着滚（上游同款）。
+@MainActor
 func tiebaTextSelectionCancelScrollViewGestures(view: UIView?) {
     if let view {
         if let gestureRecognizers = view.gestureRecognizers {
