@@ -160,7 +160,7 @@ enum TiebaForumAPI {
     let data = try await protoPost(
       path: "/c/f/forum/getforumdetail",
       cmd: "303021&format=protobuf",
-      coalescingKey: "forumdetail|\(forumId)"
+      coalescingKey: "forumdetail|\(TiebaPageCache.currentAccountKey())|\(forumId)"
     ) { common in
       var request = Tieba_GetForumDetail_GetForumDetailRequestData()
       request.common = common
@@ -187,7 +187,7 @@ enum TiebaForumAPI {
     let data = try await protoPost(
       path: "/c/f/forum/forumRuleDetail",
       cmd: "309690",
-      coalescingKey: "forumrules|\(forumId)"
+      coalescingKey: "forumrules|\(TiebaPageCache.currentAccountKey())|\(forumId)"
     ) { common in
       var request = Tieba_ForumRuleDetail_ForumRuleDetailRequestData()
       request.forumID = Int64(forumId) ?? 0
@@ -271,7 +271,7 @@ enum TiebaForumAPI {
     let data = try await protoPost(
       path: "/c/f/forum/getBawuInfo",
       cmd: "301007",
-      coalescingKey: "bawu|\(forumId)"
+      coalescingKey: "bawu|\(TiebaPageCache.currentAccountKey())|\(forumId)"
     ) { common in
       var request = Tieba_GetBawuInfo_GetBawuInfoRequestData()
       request.common = common
@@ -386,7 +386,7 @@ enum TiebaForumAPI {
     let data = try await protoPost(
       path: "/c/f/forum/getMemberInfo",
       cmd: "301004",
-      coalescingKey: "members|\(forumId)"
+      coalescingKey: "members|\(TiebaPageCache.currentAccountKey())|\(forumId)"
     ) { common in
       var request = Tieba_GetMemberInfo_GetMemberInfoRequestData()
       request.common = common

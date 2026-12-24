@@ -420,8 +420,8 @@ enum TiebaProfileAPI {
   static func follow(portrait: String, follow: Bool) async throws {
     let portrait = TiebaSimpleRowParser.cleanPortrait(portrait)
     guard !portrait.isEmpty else { throw TiebaForumAPIError.invalidURL }
-    let tbs = TiebaBackgroundSnapshot.shared.tbs
-    guard !tbs.isEmpty else { throw TiebaProfileError.missingTbs }
+    // 冷启动/登录态刚恢复时快照 tbs 可能为空：与其它写接口一致先续期，不能直接失败。
+    let tbs = try await TiebaSession.requireTbs()
     var fields = [
       "portrait": portrait, "tbs": tbs,
       "from_type": "2", "in_live": "0", "authsid": "null",
@@ -435,8 +435,8 @@ enum TiebaProfileAPI {
 
   static func setBlack(uid: String, black: Bool) async throws {
     guard let uid = validUID(uid) else { throw TiebaForumAPIError.invalidURL }
-    let tbs = TiebaBackgroundSnapshot.shared.tbs
-    guard !tbs.isEmpty else { throw TiebaProfileError.missingTbs }
+    // 同 follow：快照 tbs 缺失时走 /c/s/login 续期。
+    let tbs = try await TiebaSession.requireTbs()
     _ = try await TiebaSocialAPI.signedPost(
       path: "/c/c/user/setUserBlack",
       fields: ["black_uid": uid, "tbs": tbs, "perm_list": black ? "1,2,3" : ""]

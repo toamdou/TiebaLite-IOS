@@ -125,6 +125,8 @@ enum TiebaThreadWarmup {
   /// 预热会和用户正在看的页面抢带宽或白耗电，直接跳过（不记 warmed，网络变好后可重试）。
   private static func shouldWarmupOnCurrentNetwork() -> Bool {
     guard UIApplication.shared.applicationState == .active else { return false }
+    // 低电量模式：投机预热应让位于省电（不记 warmed，退出低电量后滚动可重试）。
+    guard ProcessInfo.processInfo.isLowPowerModeEnabled == false else { return false }
     let snapshot = TiebaNetworkMonitor.shared.snapshot()
     return snapshot.isConnected && !snapshot.isExpensive && !snapshot.isConstrained
   }

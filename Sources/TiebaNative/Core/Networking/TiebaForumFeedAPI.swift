@@ -204,7 +204,10 @@ enum TiebaForumFeedAPI {
     let encodedKw = urlEncoded(forumName)
     // 业务语义合并键：首屏/翻页/SWR 回源/预热拉同一吧同一页时合并在途，
     // 不受 commonRequest 毫秒时间戳影响（否则 body 哈希必不同、合并率 0）。
-    let coalescingKey = "forumpage|\(encodedKw)|\(page)|\(sortType)|\(isGood ? "good" : "all")|\(classifyId ?? "")"
+    // 必须带账号：吧名片关注/签到/等级与帖子已赞态随账号不同，切号后在途的
+    // 旧账号请求绝不能被新账号请求合并复用。
+    let account = TiebaPageCache.currentAccountKey()
+    let coalescingKey = "forumpage|\(account)|\(encodedKw)|\(page)|\(sortType)|\(isGood ? "good" : "all")|\(classifyId ?? "")"
     return try await TiebaForumAPI.protoPost(
       path: "/c/f/frs/page",
       cmd: "301001&format=protobuf",
