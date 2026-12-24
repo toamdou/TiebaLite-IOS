@@ -278,6 +278,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
         primaryError = TiebaForumAPIError.invalidResponse
       }
       guard !Task.isCancelled, let self else { return }
+      var didFail = false
       if let loaded {
         self.myInfo = loaded.myInfo
         self.groups = loaded.groups
@@ -301,10 +302,12 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
             self.myInfo = previousMyInfo
             self.groups = previousGroups
             self.membersState = .content
+            didFail = true
             TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
           } else if let error = primaryError {
             // 主接口失败且 web 兜底也无数据：首屏仍应按错误展示（可重试），
             // 不能把失败误报成「暂无成员信息」。
+            didFail = true
             let message = self.message(for: error)
             self.membersState = TiebaErrorAvailability.isPermanent(error)
               ? .unavailable(message) : .error(message)
@@ -313,6 +316,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
           }
         } catch {
           guard !Task.isCancelled else { return }
+          didFail = true
           if hadContent {
             self.myInfo = previousMyInfo
             self.groups = previousGroups
@@ -327,6 +331,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       } else {
         // 已有内容时刷新失败被保留：必须给出错误提示，不能静默当作成功。
         if hadContent, let error = primaryError {
+          didFail = true
           TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
         }
         self.membersState = .content
@@ -335,7 +340,8 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       self.render()
       if wasRefreshing {
         self.refreshControl.endRefreshing()
-        TiebaSceneHaptics.fire("toggle")
+        // 下拉刷新失败不再响成功触觉（与吧规/吧务/吧详情页同口径）。
+        if !didFail { TiebaSceneHaptics.fire("toggle") }
       }
     }
   }
@@ -391,7 +397,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       self.render()
       if wasRefreshing {
         self.refreshControl.endRefreshing()
-        TiebaSceneHaptics.fire("toggle")
+        if !didFail { TiebaSceneHaptics.fire("toggle") }
       } else if !didFail {
         // 失败后 contentHeight 短于一屏时立即再自动翻页会形成死循环；留给用户点“加载更多”。
         self.loadMoreIfNeeded()

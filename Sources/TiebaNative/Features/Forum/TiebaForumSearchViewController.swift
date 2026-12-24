@@ -324,17 +324,45 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func clearHistory() {
-    TiebaSceneHaptics.fire("press")
+    TiebaSceneHaptics.fire("destructive")
     historyTask?.cancel()
     let forumId = self.forumId
     historyTask = Task { @MainActor [weak self] in
       await TiebaSearchHistory.clearAsync(forumId: forumId)
       guard !Task.isCancelled, let self else { return }
-      self.applyHistory([])
+      // 以落库后的真实列表为准：写盘失败时不能假装已清空（与全站搜索页同口径）。
+      let items = await TiebaSearchHistory.loadAsync(forumId: forumId, limit: Self.maxHistory)
+      guard !Task.isCancelled else { return }
+      self.applyHistory(items)
+      if items.isEmpty {
+        UIAccessibility.post(notification: .announcement, argument: "搜索历史已清空")
+      } else {
+        self.pill.showResult(success: false, text: "清空搜索历史失败，请重试")
+      }
     }
   }
 
   // MARK: - 搜索
+
+  /// 清空输入/取消搜索：取消在途搜索并回到历史态，旧结果不再残留。
+  private func resetForClearedQuery() {
+    searchTask?.cancel()
+    searchTask = nil
+    requestSeq += 1
+    isLoading = false
+    isUserRefresh = false
+    list.endRefreshing()
+    keyword = ""
+    hasSearched = false
+    hits = []
+    hasMore = false
+    page = 1
+    list.footerState = .none
+    list.isHidden = true
+    stateView.isHidden = true
+    historyView.isHidden = false
+    applyHistory(history)
+  }
 
   private func commit(_ text: String) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -446,18 +474,27 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
           fresh: true,
           makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
         )
+        // 编辑中（用户重新聚焦搜索框）：结果先留在后台，别把历史区顶成列表/空态，
+        // 结束编辑后由 searchBarTextDidEndEditing 统一呈现。
+        let editing = self.searchBar.isFirstResponder
         if self.hits.isEmpty {
-          self.showState(.empty(
-            image: "doc.text.magnifyingglass",
-            text: "未找到相关内容",
-            secondary: "换个关键词试试吧"
-          ))
-          if reset {
-            UIAccessibility.post(notification: .announcement, argument: "未找到相关内容")
+          if !editing {
+            self.showState(.empty(
+              image: "doc.text.magnifyingglass",
+              text: "未找到相关内容",
+              secondary: "换个关键词试试吧"
+            ))
+            if reset {
+              UIAccessibility.post(notification: .announcement, argument: "未找到相关内容")
+            }
           }
         } else {
           self.list.footerState = self.hasMore ? .more : .none
-          self.showList()
+          if editing {
+            self.historyView.isHidden = false
+          } else {
+            self.showList()
+          }
           if userInitiated { TiebaSceneHaptics.fire("toggle") }
           if reset {
             UIAccessibility.post(
@@ -564,6 +601,14 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 // MARK: - UISearchBarDelegate
 
 extension TiebaForumSearchViewController: UISearchBarDelegate {
+  func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+    // 系统清空钮/删光文本 = 回到历史态；否则旧结果会挂在空搜索框下，且关键词仍可被重发。
+    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+       hasSearched || !keyword.isEmpty {
+      resetForClearedQuery()
+    }
+  }
+
   func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
     // 取消按钮：与全站搜索页同口径（裸 UISearchBar 默认不显示），否则下面
     // searchBarCancelButtonClicked 的「空文本返回 / 清空」两个分支永远不可达。
@@ -600,12 +645,15 @@ extension TiebaForumSearchViewController: UISearchBarDelegate {
   }
 
   func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-    searchBar.resignFirstResponder()
     if (searchBar.text ?? "").isEmpty {
+      searchBar.resignFirstResponder()
       TiebaNavigator.shared.goBack()
       return
     }
     searchBar.text = ""
+    // 先清搜索态再收键盘：resign 触发的 didEndEditing 不会再拿旧结果把列表顶回来。
+    resetForClearedQuery()
+    searchBar.resignFirstResponder()
   }
 }
 

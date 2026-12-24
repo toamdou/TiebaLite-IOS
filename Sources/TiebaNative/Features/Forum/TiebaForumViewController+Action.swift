@@ -490,7 +490,8 @@ extension TiebaForumViewController {
     guard !isSignActionInFlight else { return }
     isSignActionInFlight = true
     let epoch = sessionEpoch
-    TiebaSceneHaptics.fire("action-success")
+    // 按下给一记轻反馈；成功/失败触觉等真实回包再发，不能未请求先报成功。
+    TiebaSceneHaptics.fire("press")
     let forumId = card.forumId
     let forumName = self.forumName
     let cardTbs = card.tbs
@@ -509,14 +510,17 @@ extension TiebaForumViewController {
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         if result.isSuccess {
           self.markSigned(exp: result.exp)
+          TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(
             message: result.exp > 0 ? "签到成功，经验+\(result.exp)" : "签到成功",
             style: .success
           )
         } else if result.errorCode == 1101 {
           self.markSigned(exp: result.exp)
+          TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         } else {
+          TiebaSceneHaptics.fire("action-fail")
           TiebaStatusPill.shared.show(
             message: result.errorMessage.isEmpty ? "签到失败，请稍后重试" : result.errorMessage,
             style: .error
@@ -524,6 +528,7 @@ extension TiebaForumViewController {
         }
       } catch {
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
+        TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "签到失败，请稍后重试", style: .error)
       }
     }
@@ -587,7 +592,7 @@ extension TiebaForumViewController {
 
   func setClassify(_ id: String?) {
     guard id != classifyId else { return }
-    TiebaSceneHaptics.fire("toggle")
+    // 触觉由入口发（分类 sheet 选中发 toggle / 页头清除分类发 press），此处不再重复发。
     classifyId = id
     let goodTab = boards.firstIndex { $0.kind == .good } ?? 2
     guard boards.indices.contains(goodTab) else { return }
