@@ -48,6 +48,7 @@
 import Foundation
 import Nuke
 import NukeExtensions
+import UIKit
 #if DEBUG
 import os
 private let tiebaNukePerfLog = Logger(subsystem: "com.tiebalite.app", category: "image-prefetch")
@@ -75,6 +76,7 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
 
   public init(dataLoader: DataLoader) {
     self.dataLoader = dataLoader
+    TiebaNuke.installLifecycleObservers()
   }
 
   /// 便捷构造：默认 Referer + 可选附加头（如需要 User-Agent 时）。
@@ -98,13 +100,29 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
   ) async throws -> URLRequest {
     var urlRequest = urlRequest
     let network = TiebaNetworkMonitor.shared.snapshot()
-    let baseTimeout = urlRequest.timeoutInterval > 0
-      ? urlRequest.timeoutInterval
-      : (network.isExpensive || network.isConstrained ? 30 : 20)
-    urlRequest.timeoutInterval = TiebaNetworkMonitor.shared.adjustedTimeout(
+    let constrained = network.isExpensive || network.isConstrained || !network.isConnected
+    // Nuke 默认 URLRequest.timeoutInterval 是 60s；以前 `> 0 ? 原值 : fallback` 让
+    // fallback 永远不生效，弱网/离线要挂满 60s。这里按优先级显式封顶：
+    // 预取 15s，查看器/高优 30s，普通展示 20s（昂贵/受限/离线放宽到 30s）。
+    let cap: TimeInterval
+    if request.priority <= .low {
+      cap = 15
+    } else if request.priority >= .high {
+      cap = 30
+    } else {
+      cap = constrained ? 30 : 20
+    }
+    let rawTimeout = urlRequest.timeoutInterval
+    let baseTimeout = rawTimeout > 0 ? min(rawTimeout, cap) : cap
+    let adjusted = TiebaNetworkMonitor.shared.adjustedTimeout(
       base: baseTimeout,
-      maximum: 90
+      maximum: cap
     )
+    urlRequest.timeoutInterval = max(1, min(adjusted, cap))
+    // 预取/低优任务在受限、昂贵或离线网络下直接失败，别让系统排队挂着浪费资源。
+    if request.priority <= .low, !TiebaNuke.allowsOpportunisticNetworkWork {
+      throw URLError(.dataNotAllowed)
+    }
     switch request.priority {
     case .veryHigh, .high, .normal:
       urlRequest.networkServiceType = .responsiveData
@@ -116,6 +134,27 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
     return urlRequest
   }
 
+  /// 列表缩略图不做渐进解码；只有查看器大图请求（userInfo 带标记）才允许
+  /// 渐进预览，避免滚动期每张缩略图都跑增量解码。
+  public func previewPolicy(
+    for context: ImageDecodingContext,
+    pipeline: ImagePipeline
+  ) -> ImagePipeline.PreviewPolicy {
+    guard TiebaNuke.isProgressiveRequest(context.request) else { return .disabled }
+    return ImagePipeline.PreviewPolicy.default(for: context.data)
+  }
+
+  /// 非渐进请求在下载中途不创建解码器（少一次增量解码尝试与 decoder 对象分配）。
+  public func imageDecoder(
+    for context: ImageDecodingContext,
+    pipeline: ImagePipeline
+  ) -> (any ImageDecoding)? {
+    if !context.isCompleted, !TiebaNuke.isProgressiveRequest(context.request) {
+      return nil
+    }
+    return pipeline.configuration.makeImageDecoder(context)
+  }
+
   /// 预取失败退避只作用于 low/veryLow 任务；展示侧 normal 以上的失败不在这里
   /// 重试，避免与页面自己的错误态/重试按钮重复请求。键取自 Nuke 的 data cache
   /// key（URL + 处理器），不覆盖 cacheKey，也不会改变处理器参数。
@@ -124,30 +163,65 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
     didReceiveEvent event: ImageTask.Event,
     pipeline: ImagePipeline
   ) {
-    guard task.request.priority <= .low else { return }
     let key = pipeline.cache.makeDataCacheKey(for: task.request)
+    let isRetryRequest = Self.isPrefetchRetryRequest(task.request)
+    if task.request.priority > .low {
+      // 可见展示请求开始/成功会取代同键的预取退避重试。
+      switch event {
+      case .started:
+        Self.cancelPendingPrefetchRetry(for: key)
+        Self.clearPrefetchRetryState(for: key)
+      case .finished(.success):
+        Self.cancelPendingPrefetchRetry(for: key)
+        Self.clearPrefetchRetryState(for: key)
+      default:
+        break
+      }
+      return
+    }
     switch event {
+    case .started:
+      // 重试自己发出的请求不能取消自己（否则一启动就被取消）。
+      if !isRetryRequest {
+        Self.cancelPendingPrefetchRetry(for: key)
+      }
     case .finished(.success):
+      if !isRetryRequest {
+        Self.cancelPendingPrefetchRetry(for: key)
+      }
       Self.clearPrefetchRetryState(for: key)
     case .finished(.failure(let error)):
       if case .cancelled = error {
         Self.clearPrefetchRetryState(for: key)
         return
       }
+      // 受限/昂贵/离线/后台时不退避重试；预取不值得在弱网下反复打点。
+      guard TiebaNuke.allowsOpportunisticNetworkWork else {
+        Self.clearPrefetchRetryState(for: key)
+        return
+      }
       guard let delay = Self.nextPrefetchRetryDelay(for: key) else { return }
       let request = task.request
       let pipeline = pipeline
+      let token = Self.nextPrefetchRetryToken()
 #if DEBUG
       tiebaNukePerfLog.debug(
         "prefetch retry scheduled path=\(request.url?.path ?? "", privacy: .public)"
       )
 #endif
-      Task.detached(priority: .utility) {
-        try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-        guard Task.isCancelled == false else { return }
-        let retry = pipeline.imageTask(with: request)
+      let retryTask = Task.detached(priority: .utility) {
+        defer { Self.removePendingPrefetchRetry(for: key, token: token) }
+        let nanos = UInt64(max(delay, 0.05) * 1_000_000_000)
+        try? await Task.sleep(nanoseconds: nanos)
+        guard !Task.isCancelled else { return }
+        guard TiebaNuke.allowsOpportunisticNetworkWork else {
+          Self.clearPrefetchRetryState(for: key)
+          return
+        }
+        let retry = pipeline.imageTask(with: Self.markedRetryRequest(request))
         _ = try? await retry.response
       }
+      Self.storePendingPrefetchRetry(retryTask, for: key, token: token)
     default:
       break
     }
@@ -158,8 +232,76 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
     var nextAttemptAt: TimeInterval
   }
 
+  /// 重试请求的 userInfo 标记：让 delegate 能识别「这是退避重试自己发出的请求」，
+  /// 不把它当成新的预取/展示请求而取消自己。userInfo 不参与任何缓存/任务键。
+  private static let prefetchRetryKey = ImageRequest.UserInfoKey("com.tiebalite.prefetch-retry")
+
+  private static func isPrefetchRetryRequest(_ request: ImageRequest) -> Bool {
+    (request.userInfo[prefetchRetryKey] as? Bool) == true
+  }
+
+  private static func markedRetryRequest(_ request: ImageRequest) -> ImageRequest {
+    var copy = request
+    var info = request.userInfo
+    info[prefetchRetryKey] = true
+    copy.userInfo = info
+    return copy
+  }
+
+  private struct PendingPrefetchRetry: Sendable {
+    let token: UInt64
+    let task: Task<Void, Never>
+  }
+
   private static let prefetchRetryStates = TiebaMutex<[String: PrefetchRetryState]>([:])
-  private static let prefetchRetryDelays: [TimeInterval] = [0.75, 2.0, 5.0]
+  private static let pendingPrefetchRetries = TiebaMutex<[String: PendingPrefetchRetry]>([:])
+  private static let prefetchRetryToken = TiebaMutex<UInt64>(0)
+  private static let prefetchRetryDelays: [TimeInterval] = [0.75, 2.0, 4.0]
+
+  private static func nextPrefetchRetryToken() -> UInt64 {
+    prefetchRetryToken.withLock { token in
+      token &+= 1
+      return token
+    }
+  }
+
+  private static func storePendingPrefetchRetry(
+    _ task: Task<Void, Never>,
+    for key: String,
+    token: UInt64
+  ) {
+    let previous = pendingPrefetchRetries.withLock { pending -> Task<Void, Never>? in
+      let old = pending[key]?.task
+      pending[key] = PendingPrefetchRetry(token: token, task: task)
+      return old
+    }
+    previous?.cancel()
+  }
+
+  private static func removePendingPrefetchRetry(for key: String, token: UInt64) {
+    pendingPrefetchRetries.withLock { pending in
+      if pending[key]?.token == token {
+        pending.removeValue(forKey: key)
+      }
+    }
+  }
+
+  private static func cancelPendingPrefetchRetry(for key: String) {
+    let task = pendingPrefetchRetries.withLock { pending in
+      pending.removeValue(forKey: key)?.task
+    }
+    task?.cancel()
+  }
+
+  static func cancelAllPrefetchRetries() {
+    let tasks = pendingPrefetchRetries.withLock { pending -> [Task<Void, Never>] in
+      let tasks = pending.values.map(\.task)
+      pending.removeAll(keepingCapacity: false)
+      return tasks
+    }
+    for task in tasks { task.cancel() }
+    prefetchRetryStates.withLock { $0.removeAll(keepingCapacity: false) }
+  }
 
   private static func nextPrefetchRetryDelay(for key: String) -> TimeInterval? {
     let now = Date().timeIntervalSince1970
@@ -174,10 +316,10 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
         states[key] = PrefetchRetryState(attempts: 1, nextAttemptAt: now + delay)
         return delay
       }
-      guard now >= state.nextAttemptAt else { return nil }
+      guard now + 0.05 >= state.nextAttemptAt else { return nil }
       let nextAttempt = state.attempts + 1
       guard nextAttempt <= prefetchRetryDelays.count else {
-        states[key] = PrefetchRetryState(attempts: state.attempts, nextAttemptAt: now + 30)
+        states.removeValue(forKey: key)
         return nil
       }
       let delay = prefetchRetryDelays[nextAttempt - 1] + Double.random(in: 0...0.25)
@@ -274,15 +416,80 @@ public enum TiebaNuke {
   /// 磁盘缓存默认上限：400MB（沿用旧实现 maxDiskSize 默认档 + 原生缩略图上限）。
   public static let defaultDiskLimitBytes = 400 * 1024 * 1024
 
+  // MARK: 渐进解码 / 网络闸门 / 生命周期（查看器大图与预取共用）
+
+  /// 请求 userInfo 标记：只有带此标记的请求才允许渐进解码/预览（查看器大图）。
+  /// 列表缩略图不带标记 → delegate 关闭预览且中途不建解码器，滚动不付增量解码 CPU。
+  static let progressiveDecodingKey = ImageRequest.UserInfoKey(
+    "com.tiebalite.progressive-decoding"
+  )
+
+  static func progressiveRequest(_ request: ImageRequest) -> ImageRequest {
+    var copy = request
+    var info = request.userInfo
+    info[progressiveDecodingKey] = true
+    copy.userInfo = info
+    return copy
+  }
+
+  static func isProgressiveRequest(_ request: ImageRequest) -> Bool {
+    (request.userInfo[progressiveDecodingKey] as? Bool) == true
+  }
+
+  /// App 是否在前台（后台通知驱动，任意线程可读）。
+  private static let appIsActive = TiebaMutex<Bool>(true)
+
+  /// 一次性注册前后台通知；由 pipeline delegate 初始化触发。
+  private static let lifecycleObserversInstalled: Void = {
+    // 原始常量名直接构造 Notification.Name：TiebaNuke 的静态初始化是非隔离上下文，
+    // 不读 @MainActor 的 UIApplication 类属性（Swift 6 严格并发）。
+    let center = NotificationCenter.default
+    center.addObserver(
+      forName: Notification.Name("UIApplicationDidEnterBackgroundNotification"),
+      object: nil,
+      queue: nil
+    ) { _ in
+      appIsActive.withLock { $0 = false }
+      TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
+    }
+    center.addObserver(
+      forName: Notification.Name("UIApplicationWillEnterForegroundNotification"),
+      object: nil,
+      queue: nil
+    ) { _ in
+      appIsActive.withLock { $0 = true }
+    }
+  }()
+
+  static func installLifecycleObservers() {
+    _ = lifecycleObserversInstalled
+  }
+
+  static var isAppActive: Bool {
+    appIsActive.withLock { $0 }
+  }
+
+  /// 预取 / GIF 探测 / 后台重试的统一点子闸门：前台 + 已联网 + 非昂贵（蜂窝/热点）
+  /// + 非低数据模式。可见展示请求不走这条闸门。
+  static var allowsOpportunisticNetworkWork: Bool {
+    guard isAppActive else { return false }
+    let network = TiebaNetworkMonitor.shared.snapshot()
+    return network.isConnected && !network.isConstrained && !network.isExpensive
+  }
+
   /// 内存缓存上限由磁盘上限推出（唯一一份公式：管线初始化 / 启动 / 设置页滑块共用）。
   ///
-  /// 口径：磁盘/4，夹 32–96MB。**这不是随手定的数**——内存层存的是**已解码位图**，
+  /// 口径：磁盘/4，夹 32–96MB；低端机 CPU/内存都更紧，夹 24–64MB（只影响淘汰时机，
+  /// 不改任何像素结果）。**这不是随手定的数**——内存层存的是**已解码位图**，
   /// 命中即零成本；动态页/吧页一屏就是几十张（图片带一行最多 9 张），只装得下一两屏
   /// 时往回滚必然重解（Nuke 的 cost = 位图字节数，带内一张小图约 0.3MB）。
   /// 旧口径 disk/16 夹 8–32MB（默认 400MB 磁盘 → 25MB）连一屏都装不满。
   /// 放大是安全的：内存告警会清两层缓存（见 TiebaAppBootstrap）。
   public static func memoryLimitBytes(forDiskBytes diskBytes: Int) -> Int {
-    min(max(diskBytes / 4, 32 * 1024 * 1024), 96 * 1024 * 1024)
+    if isLowTierDevice {
+      return min(max(diskBytes / 4, 24 * 1024 * 1024), 64 * 1024 * 1024)
+    }
+    return min(max(diskBytes / 4, 32 * 1024 * 1024), 96 * 1024 * 1024)
   }
 
   // MARK: 设备分级（解码尺寸 / 缓存档位）
@@ -369,8 +576,13 @@ public enum TiebaNuke {
     configuration.imageCache = imageCache
     // [B6] 见上方 pipeline 注释：只存原始字节，不再把处理器产物编码写盘。
     configuration.dataCachePolicy = .storeOriginalData
-    // 渐进式解码保持关闭：旧实现路径没有此行为，列表滚动优先省 CPU。
-    configuration.isProgressiveDecodingEnabled = false
+    // 渐进解码全局开启，但由 delegate 的 previewPolicy / imageDecoder 按请求
+    // userInfo 标记白名单放行（仅查看器大图）：列表缩略图仍不产生预览、不建增量
+    // 解码器，滚动期 CPU 开销保持在关闭时的量级；预览帧不进内存缓存，避免低清帧
+    // 污染后续展示命中。
+    configuration.isProgressiveDecodingEnabled = true
+    configuration.progressiveDecodingInterval = 0.3
+    configuration.isStoringPreviewsInMemoryCache = false
 
     return ImagePipeline(
       configuration: configuration,
@@ -410,6 +622,7 @@ public enum TiebaNuke {
   /// 因此这份 raw data 可被实际展示复用；若已有同图数据则直接命中/去重，不重复
   /// 下载。缓存键/处理器参数完全不变。
   public static func prefetchFirstImageData(urls: [URL]) {
+    guard allowsOpportunisticNetworkWork else { return }
     var seen = Set<URL>()
     let unique = urls.filter { seen.insert($0).inserted }.prefix(12)
     guard unique.isEmpty == false else { return }
@@ -431,6 +644,39 @@ public enum TiebaNuke {
 
   // MARK: 下采样
 
+  /// 处理器/选项缓存键：同一组像素尺寸复用同一个不可变处理器实例，避免每次
+  /// 行配置都 new Resize（列表滚动一屏几十次，且重复实例让 Nuke 的 hashableIdentifier
+  /// 比较失去指针相等捷径）。键用精确像素位模式，保证显示结果与缓存键逐字节不变。
+  private struct ProcessorCacheKey: Hashable {
+    let kind: UInt8
+    let widthBits: UInt64
+    let heightBits: UInt64
+
+    init(kind: UInt8, size: CGSize) {
+      self.kind = kind
+      self.widthBits = Double(size.width).bitPattern
+      self.heightBits = Double(size.height).bitPattern
+    }
+  }
+
+  private static let processorCache = TiebaMutex<[ProcessorCacheKey: any ImageProcessing]>([:])
+  private static let optionsCache = TiebaMutex<[String: ImageLoadingOptions]>([:])
+
+  private static func cachedProcessor(
+    kind: UInt8,
+    size: CGSize,
+    make: () -> any ImageProcessing
+  ) -> any ImageProcessing {
+    let key = ProcessorCacheKey(kind: kind, size: size)
+    return processorCache.withLock { cache in
+      if let existing = cache[key] { return existing }
+      if cache.count > 512 { cache.removeAll(keepingCapacity: true) }
+      let created = make()
+      cache[key] = created
+      return created
+    }
+  }
+
   /// 按目标**像素**尺寸下采样（避免全尺寸解码；performance-guide「Downsample Images」）。
   ///
   /// 语义（ImageProcessors.Resize，见 image-processing.md / ImageProcessors.Resize）：
@@ -439,28 +685,34 @@ public enum TiebaNuke {
   ///   配合 crop: false 不裁切——列表 cover/contain 两种显示都只解码到"够用"；
   /// - `upscale: false`：小图不放大，避免二次重采样。
   public static func resizeProcessor(targetPixelSize: CGSize) -> any ImageProcessing {
-    ImageProcessors.Resize(
-      // [接线] 套一层设备护栏（见 maxDecodePixelSize）：现有实参都远低于上限，等于原样透传。
-      size: self.clampedDecodePixelSize(targetPixelSize),
-      unit: .pixels,
-      contentMode: .aspectFill,
-      crop: false,
-      upscale: false
-    )
+    // [接线] 套一层设备护栏（见 maxDecodePixelSize）：现有实参都远低于上限，等于原样透传。
+    let size = self.clampedDecodePixelSize(targetPixelSize)
+    return cachedProcessor(kind: 2, size: size) {
+      ImageProcessors.Resize(
+        size: size,
+        unit: .pixels,
+        contentMode: .aspectFill,
+        crop: false,
+        upscale: false
+      )
+    }
   }
 
   /// resizeProcessor 的 "fit inside" 变体：长边 ≤ targetPixelSize（等比不裁切），
   /// 与 byPreparingThumbnail 语义一致。缩略图目标为方框时**不要**换回
   /// aspectFill——长图/横幅会被解成远超目标方框的位图。
   public static func fitProcessor(targetPixelSize: CGSize) -> any ImageProcessing {
-    ImageProcessors.Resize(
-      // [接线] 同 resizeProcessor：设备护栏，现有实参不触顶。
-      size: self.clampedDecodePixelSize(targetPixelSize),
-      unit: .pixels,
-      contentMode: .aspectFit,
-      crop: false,
-      upscale: false
-    )
+    // [接线] 同 resizeProcessor：设备护栏，现有实参不触顶。
+    let size = self.clampedDecodePixelSize(targetPixelSize)
+    return cachedProcessor(kind: 3, size: size) {
+      ImageProcessors.Resize(
+        size: size,
+        unit: .pixels,
+        contentMode: .aspectFit,
+        crop: false,
+        upscale: false
+      )
+    }
   }
 
   /// 降采样语义：fill = aspectFill（长边可能超目标，配 crop:false 不裁切）；
@@ -496,7 +748,9 @@ public enum TiebaNuke {
       width: max((targetSize.width * scale).rounded(), 1),
       height: max((targetSize.height * scale).rounded(), 1)
     )
-    return TiebaAspectPreservingDisplayResize(pixelSize: pixel)
+    return cachedProcessor(kind: 0, size: pixel) {
+      TiebaAspectPreservingDisplayResize(pixelSize: pixel)
+    }
   }
 
   /// 单图 fit 显示档处理器（aspectFit 视图专用）：fit 缩放到视图**像素**尺寸。
@@ -514,13 +768,15 @@ public enum TiebaNuke {
       width: max((targetSize.width * scale).rounded(), 1),
       height: max((targetSize.height * scale).rounded(), 1)
     )
-    return ImageProcessors.Resize(
-      size: pixel,
-      unit: .pixels,
-      contentMode: .aspectFit,
-      crop: false,
-      upscale: true
-    )
+    return cachedProcessor(kind: 1, size: pixel) {
+      ImageProcessors.Resize(
+        size: pixel,
+        unit: .pixels,
+        contentMode: .aspectFit,
+        crop: false,
+        upscale: true
+      )
+    }
   }
 
   /// 视图加载的 options 组装：全 App 只有这一处知道「哪条管线 + 哪个降采样处理器
@@ -543,17 +799,23 @@ public enum TiebaNuke {
     processor: (any ImageProcessing)?,
     transition: Bool = false
   ) -> ImageLoadingOptions {
-    var options = ImageLoadingOptions()
-    options.pipeline = pipeline
     // issue #11：图片"闪一下"/进帖图片二次渲染。淡入动画是唯一的显示层动效，
     // 设置里可关（imageFadeIn 默认开）；关闭后图片就绪即直接上屏，不再 0.2s 渐变。
     let fadeIn = transition && TiebaPreferenceSnapshot.bool("imageFadeIn", default: true)
-    options.transition = fadeIn ? .fadeIn(duration: 0.2) : nil
-    options.isProgressiveRenderingEnabled = false
-    if let processor {
-      options.processors = [processor]
+    let key = "\(processor?.identifier ?? "nil")#\(transition ? 1 : 0)#\(fadeIn ? 1 : 0)"
+    return optionsCache.withLock { cache in
+      if let existing = cache[key] { return existing }
+      if cache.count > 256 { cache.removeAll(keepingCapacity: true) }
+      var options = ImageLoadingOptions()
+      options.pipeline = pipeline
+      options.transition = fadeIn ? .fadeIn(duration: 0.2) : nil
+      options.isProgressiveRenderingEnabled = false
+      if let processor {
+        options.processors = [processor]
+      }
+      cache[key] = options
+      return options
     }
-    return options
   }
 
   // 一步式加载（`TiebaNuke.load(into:…)`）已删除：视图加载统一走 NukeExtensions（换图先取消在途请求、
@@ -622,6 +884,13 @@ public enum TiebaNuke {
     // 冷启动读回磁盘结论（只读一次、在后台 Task 里；首探多等一个 DB 读，省一批 HEAD）。
     await ensureGIFProbeResultsLoaded()
     if let cached = gifProbeResults.withLock({ $0[url]?.value }) { return cached }
+    // 原始字节已经在内存/磁盘缓存里（展示档/原图档下载过）：直接嗅魔数，省一次 HEAD。
+    if let cachedState = cachedGIFState(for: url) {
+      recordGIFProbe(url, isGIF: cachedState)
+      return cachedState
+    }
+    // 失败（超时/断网/头不可信）短 TTL 内不重复打点：滚动/重配每屏几十次 HEAD 会放大成风暴。
+    if isGIFProbeBackedOff(url) { return nil }
     guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
           components.scheme?.hasPrefix("http") == true else { return nil }
     // 单飞：同一 URL 的在途探测共享一个 Task（见 gifProbeInFlight 的理由）。
@@ -629,6 +898,7 @@ public enum TiebaNuke {
       if let existing = inFlight[url] { return existing }
       let created = Task<Bool?, Never> {
         let result = await performGIFProbe(url)
+        if result == nil { noteGIFProbeFailure(url) }
         // 只清自己那一格：同 URL 的后来者拿到的是同一个 Task，不会插进来。
         gifProbeInFlight.withLock { $0[url] = nil }
         return result
@@ -637,6 +907,105 @@ public enum TiebaNuke {
       return created
     }
     return await task.value
+  }
+
+  /// 列表侧 GIF 探测（帖子行 / 信息流角标）：先读会话/磁盘缓存结论（离线也能用
+  /// 已缓存结果），再走网络闸门 + 全局并发上限（最多 2 个在途 HEAD），避免一屏
+  /// 图片同时抢连接/流量。查看器路径仍用 probeGIF（不受列表闸门限制）。
+  static func probeGIFForList(_ url: URL) async -> Bool? {
+    await ensureGIFProbeResultsLoaded()
+    if let cached = gifProbeResults.withLock({ $0[url]?.value }) { return cached }
+    if let cachedState = cachedGIFState(for: url) { return cachedState }
+    if isGIFProbeBackedOff(url) { return nil }
+    guard allowsOpportunisticNetworkWork else { return nil }
+    await gifProbeLimiter.acquire()
+    guard !Task.isCancelled, allowsOpportunisticNetworkWork else {
+      await gifProbeLimiter.release()
+      return nil
+    }
+    let result = await probeGIF(url)
+    await gifProbeLimiter.release()
+    return result
+  }
+
+  static func firstGIFURLForList(among candidates: [URL?]) async -> URL? {
+    var seen = Set<URL>()
+    for candidate in candidates {
+      guard !Task.isCancelled else { return nil }
+      guard let url = candidate, seen.insert(url).inserted else { continue }
+      if await probeGIFForList(url) == true { return url }
+    }
+    return nil
+  }
+
+  /// 列表 GIF 探测并发闸门（actor 串行化等待队列）。
+  private actor GIFProbeLimiter {
+    private let limit: Int
+    private var active = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) {
+      self.limit = limit
+    }
+
+    func acquire() async {
+      if active < limit {
+        active += 1
+        return
+      }
+      await withCheckedContinuation { continuation in
+        waiters.append(continuation)
+      }
+    }
+
+    func release() {
+      if waiters.isEmpty {
+        active = max(active - 1, 0)
+      } else {
+        let next = waiters.removeFirst()
+        next.resume()
+      }
+    }
+  }
+
+  private static let gifProbeLimiter = GIFProbeLimiter(limit: 2)
+
+  /// 缓存原始字节里的 GIF 判定：nil = 没有缓存数据；true = 缓存字节是 GIF；
+  /// false = 有缓存但明确不是 GIF（HEAD 结论可跳过）。
+  static func cachedGIFState(for url: URL) -> Bool? {
+    let request = ImageRequest(url: secureURL(url))
+    if let container = pipeline.cache[request] {
+      if isGIFContainer(container) { return true }
+      if let type = container.type, type != .gif { return false }
+    }
+    guard let data = pipeline.cache.cachedData(for: request) else { return nil }
+    return data.starts(with: [0x47, 0x49, 0x46, 0x38])
+  }
+
+  static func cachedGIFData(for url: URL) -> Bool {
+    cachedGIFState(for: url) == true
+  }
+
+  /// 探测失败（nil：超时/断网/头不可信）的内存退避：短 TTL 内不再发 HEAD，
+  /// 避免滚动/重配把同一张图反复探测成风暴；TTL 到期后允许再试。
+  private static let gifProbeBackoff = TiebaMutex<[URL: Int64]>([:])
+  private static let gifProbeFailureTTL: Int64 = 30_000
+
+  private static func isGIFProbeBackedOff(_ url: URL) -> Bool {
+    let now = TiebaPageCache.nowMilliseconds()
+    return gifProbeBackoff.withLock { backoff in
+      if let until = backoff[url], until > now { return true }
+      if backoff[url] != nil { backoff.removeValue(forKey: url) }
+      return false
+    }
+  }
+
+  private static func noteGIFProbeFailure(_ url: URL) {
+    let until = TiebaPageCache.nowMilliseconds() + gifProbeFailureTTL
+    gifProbeBackoff.withLock { backoff in
+      if backoff.count > 256 { backoff.removeAll(keepingCapacity: true) }
+      backoff[url] = until
+    }
   }
 
   /// 在途探测（单飞表）。为什么必须单飞：一帖 25 张动图会被三条路径分别探测
@@ -732,11 +1101,14 @@ public enum TiebaNuke {
   }
 
   /// 超过上限按 `at` 淘汰最旧（512 条上限只为兜住尺寸，正常使用远达不到）。
+  /// 只在真正溢出时线性找最旧一条，不再每次记录都 sort 全表。
   private static func trimGIFProbeResultsLocked(_ results: inout [URL: GIFProbeEntry]) {
     let overflow = results.count - gifProbeMaxEntries
     guard overflow > 0 else { return }
-    let oldest = results.sorted { $0.value.at < $1.value.at }.prefix(overflow).map(\.key)
-    for url in oldest { results.removeValue(forKey: url) }
+    for _ in 0..<overflow {
+      guard let oldest = results.min(by: { $0.value.at < $1.value.at })?.key else { break }
+      results.removeValue(forKey: oldest)
+    }
   }
 
   /// 1.5s 去抖：列表连探几十张图只落一次盘；排队期间再有结论只标 `dirty`，写完后补一轮。
@@ -790,6 +1162,7 @@ public enum TiebaNuke {
   public static func firstGIFURL(among candidates: [URL?]) async -> URL? {
     var seen = Set<URL>()
     for candidate in candidates {
+      guard !Task.isCancelled else { return nil }
       guard let url = candidate, seen.insert(url).inserted else { continue }
       if await probeGIF(url) == true { return url }
     }
@@ -819,10 +1192,9 @@ public enum TiebaNuke {
   /// 单次探测请求的硬超时（秒）。
   ///
   /// [B6] 为什么不能只靠 URLSession 超时：探测复用图片管线的 DataLoader 会话，
-  /// 该会话 `waitsForConnectivity = true`（保全弱网下图片加载）——离线/网络切换时
-  /// 系统会把请求挂起等网络恢复，`timeoutIntervalForRequest` 不生效。没有硬超时
-  /// 的话，单飞表会一直挂着一个永不完成的 Task，之后同 URL 的探测全被它拖住。
-  /// 超时按"未知"（nil）返回、不缓存结论，下次重新探测。
+  /// 离线/网络切换时系统可能延迟请求；没有硬超时的话，单飞表会一直挂着一个
+  /// 永不完成的 Task，之后同 URL 的探测全被它拖住。超时按"未知"（nil）返回、
+  /// 不缓存结论，下次重新探测。
   private static let probeTimeout: TimeInterval = 8
 
   /// 探测请求 + 硬超时竞速：先完成者胜，另一个取消（取消 async data(for:) 会连带
@@ -898,19 +1270,24 @@ public enum TiebaNuke {
     }
   }
 
-  /// 只清**内存**层（系统内存告警专用）：已解码位图 + GIF 探测结论，**不动磁盘缓存**。
+  /// 只清**内存**层（系统内存告警专用）：已解码位图 + 处理器/选项缓存 + GIF 探测结论，
+  /// **不动磁盘缓存**。
   ///
   /// [B6] 为什么不复用 clearCaches()：`caches: [.all]` 会把 DataCache（默认上限
   /// 400MB 的原始图字节）一起删掉——内存告警时磁盘里那份非但没占内存压力，删了
   /// 还让用户回到列表时全部重新下载（perf.txt 第 147–167 行）。内存告警只该释放
-  /// 已解码位图（ImageCache）与探测字典这类真占内存的东西。
+  /// 已解码位图（ImageCache）、可重建的处理器/选项缓存与探测字典这类真占内存的东西。
   ///
   /// 线程：nonisolated，ImageCache 与 TiebaMutex 自身线程安全，任意线程可调。
   public static func clearMemoryCache() {
     pipeline.cache.removeAll(caches: [.memory])
+    // 处理器/选项缓存：纯派生对象，清掉后下次按需重建（图像显示结果与缓存键不变）。
+    processorCache.withLock { $0.removeAll(keepingCapacity: false) }
+    optionsCache.withLock { $0.removeAll(keepingCapacity: false) }
     // GIF 探测结论：只清内存表（磁盘副本保留，冷启动还能读回）；同时 generation++ 作废
     // 排队中的去抖写回 —— 否则 1.5s 后会把「已清空」写进磁盘，白丢已有结论。
     gifProbeResults.withLock { $0.removeAll(keepingCapacity: false) }
+    gifProbeBackoff.withLock { $0.removeAll(keepingCapacity: false) }
     gifProbePersistState.withLock { state in
       state.generation &+= 1
       state.dirty = false
@@ -948,9 +1325,10 @@ public enum TiebaNuke {
     let configuration = DataLoader.defaultConfiguration
     configuration.urlCache = nil
     configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-    configuration.waitsForConnectivity = true
+    // 离线/无网时快速失败（请求级 15–30s 超时），不要等系统网络恢复挂到 120s。
+    configuration.waitsForConnectivity = false
     configuration.timeoutIntervalForRequest = 20
-    configuration.timeoutIntervalForResource = 120
+    configuration.timeoutIntervalForResource = 60
     // 同一 session 全 App 复用；HTTP/2 由系统按 ALPN 自动多路复用。
     configuration.httpShouldUsePipelining = true
     configuration.httpMaximumConnectionsPerHost = 6
