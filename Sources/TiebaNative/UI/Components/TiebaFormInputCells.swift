@@ -245,11 +245,13 @@ final class TiebaFormSegmentedCell: TiebaFormBaseCell {
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
     onPick = context.onPick
     values = row.options.map(\.value)
-    // 分段控件默认字体只跟系统 Dynamic Type，不跟应用内界面字号：每次 apply 重设。
-    control.setTitleTextAttributes(
-      [.font: TiebaSimpleText.uiFont(style: .footnote, weight: .medium)],
-      for: .normal
-    )
+    // 分段控件默认字体只跟系统 Dynamic Type，不跟应用内界面字号：每次 apply 重设
+    // （选中档同样重设，否则选中项停用系统默认字号，与未选中项大小不一）。
+    let segmentAttributes: [NSAttributedString.Key: Any] = [
+      .font: TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+    ]
+    control.setTitleTextAttributes(segmentAttributes, for: .normal)
+    control.setTitleTextAttributes(segmentAttributes, for: .selected)
     control.removeAllSegments()
     for (index, option) in row.options.enumerated() {
       control.insertSegment(withTitle: option.label, at: index, animated: false)
@@ -399,7 +401,9 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
         let background = row.trailingColor ?? context.tint
         config.baseBackgroundColor = background
         config.baseForegroundColor = TiebaChromeTheme.onTint(for: background)
-        config.cornerStyle = .medium
+        // 与全仓主按钮（oksign / 登录 / 重试）同一胶囊圆角：`.medium` 的小圆角
+        // 在分组卡的大圆角里显得发愣（编辑资料「更换头像」与卡片不同心）。
+        config.cornerStyle = .capsule
       }
       trailingButton.configuration = config
       if row.trailingStyle == "button" {

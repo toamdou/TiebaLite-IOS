@@ -44,6 +44,7 @@ final class TiebaSearchHistoryView: UIView {
   /// 云内药丸尺寸都要按新档重排）。
   private var lastSuggestions: [String] = []
   private var lastHistory: [TiebaSearchHistory.Item] = []
+  private var lastEmptyText = "搜索贴吧、帖子和用户"
   private var hasConfigured = false
   private var traitRegistration: UITraitChangeRegistration?
 
@@ -96,7 +97,8 @@ final class TiebaSearchHistoryView: UIView {
         suggestions: view.lastSuggestions,
         history: view.lastHistory,
         expanded: view.expanded,
-        force: true
+        force: true,
+        emptyText: view.lastEmptyText
       )
     }
     let center = NotificationCenter.default
@@ -154,11 +156,13 @@ final class TiebaSearchHistoryView: UIView {
     suggestions: [String],
     history: [TiebaSearchHistory.Item],
     expanded: Bool,
-    force: Bool = false
+    force: Bool = false,
+    emptyText: String = "搜索贴吧、帖子和用户"
   ) {
     // 每次输入都重排整块药丸云（含时间文案/文本测量）代价高：数据与展开态都没变时
     // 直接跳过，避免逐字输入/清空时的重复重建；字号档变化走 force 强制重建。
     if !force, hasConfigured, expanded == self.expanded,
+      emptyText == lastEmptyText,
       suggestions == lastSuggestions,
       history.count == lastHistory.count,
       zip(history, lastHistory).allSatisfy({ $0.keyword == $1.keyword && $0.timestamp == $1.timestamp })
@@ -168,6 +172,7 @@ final class TiebaSearchHistoryView: UIView {
     self.expanded = expanded
     lastSuggestions = suggestions
     lastHistory = history
+    lastEmptyText = emptyText
     hasConfigured = true
     for view in content.arrangedSubviews {
       content.removeArrangedSubview(view)
@@ -178,7 +183,7 @@ final class TiebaSearchHistoryView: UIView {
     }
     if history.isEmpty {
       // 正在展示联想词时不叠「搜索贴吧、帖子和用户」的空白占位，避免建议区下方像空结果。
-      if suggestions.isEmpty { content.addArrangedSubview(emptyState()) }
+      if suggestions.isEmpty { content.addArrangedSubview(emptyState(text: emptyText)) }
     } else {
       content.addArrangedSubview(historySection(history))
     }
@@ -325,13 +330,13 @@ final class TiebaSearchHistoryView: UIView {
   }
 
   /// 无历史空态（原 emptyWrap：tray 40 + 文案，居顶 80）。
-  private func emptyState() -> UIView {
+  private func emptyState(text: String) -> UIView {
     let icon = UIImageView(image: UIImage(systemName: "tray"))
     icon.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 40)
     icon.tintColor = palette.textDisabled
     icon.contentMode = .scaleAspectFit
     let label = UILabel()
-    label.text = "搜索贴吧、帖子和用户"
+    label.text = text
     label.font = .preferredFont(forTextStyle: .subheadline)
     label.adjustsFontForContentSizeCategory = true
     label.textColor = palette.base.textSecondary
