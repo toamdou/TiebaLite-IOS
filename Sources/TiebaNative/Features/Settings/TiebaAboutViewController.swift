@@ -144,6 +144,7 @@ final class TiebaAboutViewController: UIViewController {
   // MARK: - 数据
 
   private func reloadSections() {
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     form.tintHex = Self.formTintHex()
     form.isDark = TiebaChromeTheme.current.dark
     form.sections = buildSections()
@@ -324,7 +325,11 @@ final class TiebaAboutViewController: UIViewController {
     if let nav = navigationController {
       nav.pushViewController(detail, animated: true)
     } else {
-      present(UINavigationController(rootViewController: detail), animated: true)
+      let nav = UINavigationController(rootViewController: detail)
+      let theme = TiebaChromeTheme.current
+      nav.navigationBar.tintColor = theme.navTint
+      nav.view.backgroundColor = theme.background
+      present(nav, animated: true)
     }
   }
 
