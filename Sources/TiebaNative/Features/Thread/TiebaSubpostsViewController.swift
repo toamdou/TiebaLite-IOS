@@ -878,7 +878,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let title = threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
     if title.isEmpty == false { lines.append(title) }
     let forum = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
-    if forum.isEmpty == false { lines.append("\(forum)吧") }
+    if forum.isEmpty == false {
+      let display = forum.tiebaForumDisplayName
+      if display.isEmpty == false { lines.append(display) }
+    }
     lines.append(url)
     TiebaShareSheet.present(text: lines.joined(separator: "\n"), from: presenterViewController)
   }

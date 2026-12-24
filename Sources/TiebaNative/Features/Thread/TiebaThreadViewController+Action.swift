@@ -62,8 +62,12 @@ extension TiebaThreadViewController {
   /// 服务端按"该楼层不存在"回错，表现就是"点收藏永远失败"（旧实现/Kotlin 传的都是
   /// 首楼 id：旧实现 = 钉住主贴 id，Kotlin = 可见楼 id）。
   private var firstFloorPostId: String {
-    if let id = mainPost?.id, !id.isEmpty { return id }
-    let fromThread = thread?.firstPostId ?? ""
+    if let id = mainPost?.id {
+      let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
+    let fromThread = (thread?.firstPostId ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     // 与帖子 id 相同即可断定那是映射层的兜底值，不是真首楼 id。
     return (fromThread.isEmpty || fromThread == threadId) ? "" : fromThread
   }
@@ -371,10 +375,11 @@ extension TiebaThreadViewController {
     // 分享文案 = 标题 + 吧名 + 链接。吧名对收件人是有用信息（判断这是哪个吧的帖子），
     // 贴在标题下面一行，和吧页分享的「XX吧\n链接」同构。
     let forumName = thread?.forumName.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let forumDisplay = forumName.tiebaForumDisplayName
     let title = thread?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     var lines: [String] = []
     if title.isEmpty == false { lines.append(title) }
-    if forumName.isEmpty == false { lines.append("\(forumName)吧") }
+    if forumDisplay.isEmpty == false { lines.append(forumDisplay) }
     lines.append(url)
     TiebaShareSheet.present(text: lines.joined(separator: "\n"), from: presenterViewController)
   }
@@ -386,8 +391,13 @@ extension TiebaThreadViewController {
   }
 
   private func buildThreadUrl(postId: String?) -> String {
-    guard let postId, !postId.isEmpty else { return "https://tieba.baidu.com/p/\(threadId)" }
-    return "https://tieba.baidu.com/p/\(threadId)?pid=\(postId)\(seeLz ? "&see_lz=1" : "")"
+    let tid = threadId.trimmingCharacters(in: .whitespacesAndNewlines)
+      .addingPercentEncoding(withAllowedCharacters: .tiebaThreadPathSegmentAllowed) ?? threadId
+    guard let postId else { return "https://tieba.baidu.com/p/\(tid)" }
+    let pid = postId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !pid.isEmpty else { return "https://tieba.baidu.com/p/\(tid)" }
+    let encodedPid = pid.addingPercentEncoding(withAllowedCharacters: .tiebaURLQueryValueAllowed) ?? pid
+    return "https://tieba.baidu.com/p/\(tid)?pid=\(encodedPid)\(seeLz ? "&see_lz=1" : "")"
   }
 
   func openSubPosts(_ post: TiebaThreadPost) {
@@ -427,7 +437,8 @@ extension TiebaThreadViewController {
     alert.addAction(UIAlertAction(title: "跳转", style: .default) { [weak self, weak alert] _ in
       guard let self else { return }
       let raw = alert?.textFields?.first?.text ?? ""
-      guard let page = Int(raw.trimmingCharacters(in: .whitespaces)), page >= 1,
+      guard let page = Int(raw.trimmingCharacters(in: .whitespaces)),
+            page >= 1, page <= Int(Int32.max),
             self.totalPages == 0 || page <= self.totalPages
       else {
         TiebaStatusPill.shared.show(
@@ -443,6 +454,15 @@ extension TiebaThreadViewController {
     })
     presenterViewController.present(alert, animated: true)
   }
+}
+
+// MARK: - URL 编码
+
+extension CharacterSet {
+  /// 路径段编码集：只保留 unreserved，避免 `?`/`#`/`/` 等截断路径。
+  static let tiebaThreadPathSegmentAllowed = CharacterSet(
+    charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+  )
 }
 
 // MARK: - 行内扩展动作（F-B 投票 / F-C 点踩）

@@ -8,7 +8,7 @@ extension TiebaThreadViewController {
     // 才"突然"出现（用户实证）。深链无快照时仍等首包。
     let forumName = thread?.forumName ?? knownSnapshot?.forumName ?? ""
     guard !forumName.isEmpty else { return nil }
-    let label = "进入\(forumName)吧"
+    let label = "进入\(forumName.tiebaForumDisplayName)"
     let liveAvatar = thread?.forumAvatar ?? ""
     let snapshotAvatar = knownSnapshot?.forumAvatarURL?.absoluteString ?? ""
     let avatar = liveAvatar.isEmpty ? snapshotAvatar : liveAvatar
