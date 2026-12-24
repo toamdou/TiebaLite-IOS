@@ -326,6 +326,7 @@ final class TiebaSquareForumListViewController: UIViewController {
   private func reloadIfAccountChanged() {
     let currentUID = TiebaSquareCaches.currentUID()
     guard let loadedAccountUID, loadedAccountUID != currentUID else { return }
+    TiebaSquareCaches.discardAccounts(except: currentUID)
     self.loadedAccountUID = currentUID
     for task in followTasks.values { task.cancel() }
     followTasks.removeAll()

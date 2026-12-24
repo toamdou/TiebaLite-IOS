@@ -358,6 +358,7 @@ final class TiebaSignRankViewController: UIViewController {
   private func reloadIfAccountChanged() {
     let currentUID = TiebaSquareCaches.currentUID()
     guard let loadedAccountUID, loadedAccountUID != currentUID else { return }
+    TiebaSquareCaches.discardAccounts(except: currentUID)
     self.loadedAccountUID = currentUID
     likedTask?.cancel()
     likedTask = nil
