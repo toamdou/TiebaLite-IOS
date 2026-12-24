@@ -186,7 +186,9 @@ final class TiebaMessageListViewController: UIViewController {
   /// ensurePageAlive；挤出后不重推会整列表退回兜底行高）。
   func handleBecameVisible() {
     guard !items.isEmpty else { return }
-    if Date().timeIntervalSince(lastLoadedAt) > 300 {
+    // 正在进行首屏/刷新回源时不再按旧 lastLoadedAt 触发第二次 reload
+    // （否则在途加载落定后会立刻排一次重复请求）。
+    if !isLoading, Date().timeIntervalSince(lastLoadedAt) > 300 {
       reload()
       return
     }
@@ -422,7 +424,10 @@ final class TiebaMessageListViewController: UIViewController {
       },
       makeRows: { [weak self] () -> [TiebaTypedKindRow] in
         guard let self else { return [] }
-        return visibleItems.map { .simple(TiebaMessageAPI.typedRow(for: $0, palette: palette)) }
+        let colors = TiebaMessageAPI.rowColors(tab: self.category, palette: self.palette)
+        return self.visibleItems.map {
+          .simple(TiebaMessageAPI.typedRow(for: $0, colors: colors))
+        }
       }
     )
   }

@@ -52,6 +52,7 @@ extension TiebaNotificationsViewController {
   /// 切号/登出：丢弃旧账号的三页实例（数据/游标/滚动位都在实例里），重建后从当前
   /// 账号缓存与网络重新装载；在途未读计数一并作废，避免旧账号响应写入新账号基线。
   func resetMessagePages(for accountUID: String) {
+    TiebaMessageCaches.discardAccounts(except: accountUID)
     loadedAccountUID = accountUID
     countsTask?.cancel()
     countsTask = nil

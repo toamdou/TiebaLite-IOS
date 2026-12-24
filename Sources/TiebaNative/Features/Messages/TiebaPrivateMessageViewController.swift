@@ -46,15 +46,17 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
 
   var screenTitle: String? { displayTitle }
 
+  private lazy var closeBarItem: UIBarButtonItem = {
+    UIBarButtonItem(
+      title: "关闭",
+      image: nil,
+      target: self,
+      action: #selector(closeTapped)
+    )
+  }()
+
   var screenRightBarItems: [UIBarButtonItem]? {
-    [
-      UIBarButtonItem(
-        title: "关闭",
-        image: nil,
-        target: self,
-        action: #selector(closeTapped)
-      )
-    ]
+    [closeBarItem]
   }
 
   override func viewDidLoad() {
@@ -62,12 +64,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     view.backgroundColor = TiebaListAppearance.pageBackground
     // sheet 里外层是普通 UINavigationController，不会走宿主 chrome：就地配标题与关闭。
     navigationItem.title = displayTitle
-    navigationItem.rightBarButtonItem = UIBarButtonItem(
-      title: "关闭",
-      image: nil,
-      target: self,
-      action: #selector(closeTapped)
-    )
+    navigationItem.rightBarButtonItem = closeBarItem
     table.delegate = self
     table.dataSource = self
     table.rowHeight = UITableView.automaticDimension

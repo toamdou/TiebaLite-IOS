@@ -156,7 +156,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   func handleBecameVisible() {
     guard !items.isEmpty else { return }
-    if Date().timeIntervalSince(lastLoadedAt) > 300 {
+    if !isLoading, Date().timeIntervalSince(lastLoadedAt) > 300 {
       reload()
       return
     }
@@ -263,8 +263,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         let hadRows = !self.visibleItems.isEmpty
         self.items = result.items
         self.itemsUID = requestUID
-        self.hasMore = result.hasMore
-        self.nextAgreeId = result.nextAgreeId ?? self.items.last?.agreeId ?? 0
+        let nextCursor = result.nextAgreeId ?? self.items.last?.agreeId ?? 0
+        self.nextAgreeId = nextCursor
+        self.hasMore = result.hasMore && nextCursor > 0
         self.page = targetPage + 1
         self.lastLoadedAt = Date()
         self.isLoadingMore = false
@@ -340,11 +341,17 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
         // 游标翻页只 append；服务端可能因新赞插入而回吐重复 agree_id，去重保序。
-        let known = Set(self.items.map(\.agreeId))
-        let fresh = result.items.filter { !known.contains($0.agreeId) }
+        var known = Set(self.items.map(\.agreeId))
+        var fresh: [TiebaMessageExtraAPI.AgreeItem] = []
+        fresh.reserveCapacity(result.items.count)
+        for item in result.items where known.insert(item.agreeId).inserted {
+          fresh.append(item)
+        }
+        let nextCursor = result.nextAgreeId ?? result.items.last?.agreeId ?? cursor
         self.page = targetPage + 1
-        self.hasMore = result.hasMore && !fresh.isEmpty
-        self.nextAgreeId = result.nextAgreeId ?? result.items.last?.agreeId ?? cursor
+        self.hasMore = result.hasMore && !fresh.isEmpty && nextCursor > 0
+          && nextCursor != cursor
+        self.nextAgreeId = nextCursor
         self.items.append(contentsOf: fresh)
         self.lastLoadedAt = Date()
         self.applyFilter()
@@ -393,7 +400,10 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       },
       makeRows: { [weak self] () -> [TiebaTypedKindRow] in
         guard let self else { return [] }
-        return visibleItems.map { .simple(Self.typedRow(for: $0, palette: palette)) }
+        let colors = TiebaMessageAPI.rowColors(tab: .agree, palette: self.palette)
+        return self.visibleItems.map {
+          .simple(Self.typedRow(for: $0, colors: colors))
+        }
       }
     )
   }
@@ -413,6 +423,16 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     for item: TiebaMessageExtraAPI.AgreeItem,
     palette: TiebaSimpleRowPalette
   ) -> TiebaTypedSimpleRow {
+    typedRow(
+      for: item,
+      colors: TiebaMessageAPI.rowColors(tab: .agree, palette: palette)
+    )
+  }
+
+  static func typedRow(
+    for item: TiebaMessageExtraAPI.AgreeItem,
+    colors: TiebaTypedSimpleRowColors
+  ) -> TiebaTypedSimpleRow {
     let hasPostText = !item.postText.isEmpty
     let subtitle: String
     if hasPostText, !item.threadTitle.isEmpty, !item.forumName.isEmpty {
@@ -428,7 +448,6 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let displayContent = content.isEmpty ? "…" : content
     let time = TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000)
     let timeSuffix = time.isEmpty ? "" : "，\(time)"
-    let card = palette.base.card
     return TiebaTypedSimpleRow(
       variant: .message,
       a11y: "\(item.displayName) 赞了\(item.objectType.title)，\(displayContent)\(timeSuffix)",
@@ -454,13 +473,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       timeSize: 11,
       timeWeight: 400,
       timeLineHeight: 13,
-      colors: TiebaTypedSimpleRowColors(
-        bg: TiebaMessageAPI.hex(card),
-        unreadDotColor: TiebaMessageAPI.hex(
-          TiebaMessageAPI.accessibleColor(palette.base.primary, on: card)),
-        iconColor: TiebaMessageAPI.hex(
-          TiebaMessageAPI.accessibleColor(palette.success, on: card))
-      )
+      colors: colors
     )
   }
 

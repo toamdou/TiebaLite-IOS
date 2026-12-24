@@ -72,8 +72,8 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   // 列表容器已改为全屏出血（见 viewDidLoad），首行跟着大标题一起被系统收走。
   var screenPrefersLargeTitle: Bool { true }
   /// 右栏：私信入口（F-G 只读查看；缺 WS 传输层时页内给边界态，不提供发送）。
-  var screenRightBarItems: [UIBarButtonItem]? {
-    guard TiebaUserAPI.isLoggedIn else { return nil }
+  /// 缓存同一实例：宿主按对象身份比较右栏项，每次现造会让 UIKit 每次出现都重建按钮。
+  private lazy var privateMessageBarItem: UIBarButtonItem = {
     let item = UIBarButtonItem(
       image: UIImage(systemName: "envelope"),
       primaryAction: UIAction { [weak self] _ in
@@ -83,7 +83,11 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       }
     )
     item.accessibilityLabel = "私信"
-    return [item]
+    return item
+  }()
+  var screenRightBarItems: [UIBarButtonItem]? {
+    guard TiebaUserAPI.isLoggedIn else { return nil }
+    return [privateMessageBarItem]
   }
 
   override func viewDidLoad() {

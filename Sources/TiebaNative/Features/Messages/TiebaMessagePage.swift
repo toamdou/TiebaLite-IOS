@@ -37,6 +37,24 @@ final class TiebaMessagePageCache<Item> {
   private let maxEntries = 12
   private var storage: [String: Entry] = [:]
   private var order: [String] = []
+  private var memoryWarningObserver: NSObjectProtocol?
+
+  init() {
+    // 内存告警：整表缓存都是可重建数据，主动释放避免大列表条目常驻。
+    memoryWarningObserver = NotificationCenter.default.addObserver(
+      forName: UIApplication.didReceiveMemoryWarningNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.removeAll() }
+    }
+  }
+
+  isolated deinit {
+    if let memoryWarningObserver {
+      NotificationCenter.default.removeObserver(memoryWarningObserver)
+    }
+  }
 
   static func key(uid: String, tab: String) -> String {
     (uid.isEmpty ? "anon" : uid) + "\u{1F}" + tab
@@ -68,6 +86,13 @@ final class TiebaMessagePageCache<Item> {
     order.removeAll()
   }
 
+  /// 删掉满足条件的条目（切号/登出后清掉其它账号的列表缓存，避免旧账号数据继续常驻）。
+  func removeEntries(where shouldRemove: (String) -> Bool) {
+    let removed = storage.keys.filter(shouldRemove)
+    for key in removed { storage.removeValue(forKey: key) }
+    order.removeAll(where: shouldRemove)
+  }
+
   private func touch(_ key: String) {
     if let index = order.firstIndex(of: key) { order.remove(at: index) }
     order.append(key)
@@ -85,5 +110,12 @@ enum TiebaMessageCaches {
   static func clearAll() {
     list.removeAll()
     agrees.removeAll()
+  }
+
+  /// 只保留指定账号的缓存（空串 = 未登录）；切号/登出时调用。
+  static func discardAccounts(except uid: String) {
+    let prefix = (uid.isEmpty ? "anon" : uid) + "\u{1F}"
+    list.removeEntries { !$0.hasPrefix(prefix) }
+    agrees.removeEntries { !$0.hasPrefix(prefix) }
   }
 }
