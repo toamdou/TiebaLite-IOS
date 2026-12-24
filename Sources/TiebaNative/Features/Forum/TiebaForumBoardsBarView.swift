@@ -406,7 +406,11 @@ final class TiebaForumBoardsBarView: UIView {
     }
     guard animated, !TiebaReduceMotion.isEnabled, window != nil else {
       activeLens.layer.removeAnimation(forKey: Self.lensShadowAnimationKey)
-      apply()
+      // UIView 弹簧挂在 activeLens 的 frame/bounds 上；只摘 shadowPath 不清这些动画，
+      // 切板/横滑落位叠在滑动中会让透镜继续滑向旧位置再跳回。整体清掉再定终值。
+      activeLens.layer.removeAllAnimations()
+      activeLensGlass?.layer.removeAllAnimations()
+      UIView.performWithoutAnimation { apply() }
       return
     }
     let fromPath = activeLens.layer.presentation()?.shadowPath ?? activeLens.layer.shadowPath
@@ -431,7 +435,10 @@ final class TiebaForumBoardsBarView: UIView {
     let centeredX = target.midX - scrollView.bounds.width / 2
     let maxOffset = max(scrollView.contentSize.width - scrollView.bounds.width, 0)
     let clamped = min(max(centeredX, 0), maxOffset)
-    scrollView.setContentOffset(CGPoint(x: clamped, y: 0), animated: animated)
+    scrollView.setContentOffset(
+      CGPoint(x: clamped, y: 0),
+      animated: animated && !TiebaReduceMotion.isEnabled
+    )
   }
 
   private static func measureFont(selected: Bool) -> UIFont {

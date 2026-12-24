@@ -809,6 +809,11 @@ private final class TiebaForumSparklineView: UIView {
   private func rebuild() {
     let rect = bounds.inset(by: chartInsets)
     guard rect.width > 0, rect.height > 0 else { return }
+    // 子 layer 的 path/strokeColor 默认带 0.25s 隐式动画：尺寸变化/主题切换时会
+    // 出现整条折线变形淡入；重绘一律直接落终态。
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
     let grid = UIBezierPath()
     for step in 0...2 {
       let y = rect.minY + rect.height * CGFloat(step) / 2

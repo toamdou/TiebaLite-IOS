@@ -258,6 +258,7 @@ extension TiebaForumViewController {
     guard pagingBuilt, !boards.isEmpty else { return }
     let index = boards.indices.contains(index) ? index : 0
     let container = pagingView.listContainerView
+    let effectiveAnimated = animated && !TiebaReduceMotion.isEnabled
     if index != currentTab {
       currentTab = index
       lastWarmupRange = nil
@@ -269,11 +270,11 @@ extension TiebaForumViewController {
       if width.isFinite, width > 0 {
         container.scrollView.setContentOffset(
           CGPoint(x: CGFloat(index) * width, y: 0),
-          animated: animated
+          animated: effectiveAnimated
         )
       }
       updateHeader()
-      boardsBar.setSelected(index, animated: animated)
+      boardsBar.setSelected(index, animated: effectiveAnimated)
       // 切回「上次还没加载完」的板块时旧在途键会挡住新请求；先摘掉它（与旧切 tab 同口径）。
       invalidateInFlight(tab: index)
     } else {
@@ -417,9 +418,10 @@ extension TiebaForumViewController {
     revealFabIfHidden()
     let main = pagingView.mainTableView
     let mainTop = CGPoint(x: main.contentOffset.x, y: -main.adjustedContentInset.top)
-    main.setContentOffset(mainTop, animated: animated)
+    let effectiveAnimated = animated && !TiebaReduceMotion.isEnabled
+    main.setContentOffset(mainTop, animated: effectiveAnimated)
     if boards.indices.contains(currentTab) {
-      boardLists[currentTab]?.scrollToTop(animated: animated)
+      boardLists[currentTab]?.scrollToTop(animated: effectiveAnimated)
     }
   }
 
