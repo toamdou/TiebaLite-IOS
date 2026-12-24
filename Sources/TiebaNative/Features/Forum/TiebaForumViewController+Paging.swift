@@ -85,9 +85,11 @@ extension TiebaForumViewController {
   /// navTab（frs/page rn=1，7s 预算），失败静默回退三档，然后安装分页。
   func startBootstrap() {
     let forumName = self.forumName
-    Task { @MainActor [weak self] in
-      guard let self else { return }
+    bootstrapTask?.cancel()
+    bootstrapTask = Task { @MainActor [weak self] in
       if let cached = await TiebaForumBoardAPI.cachedBootstrap(forumName: forumName) {
+        guard !Task.isCancelled, let self else { return }
+        self.bootstrapTask = nil
         self.installBootstrap(cached)
         return
       }
@@ -100,12 +102,14 @@ extension TiebaForumViewController {
       } catch {
         // 无网络/接口异常/超时：回退既有三档；板块列表自己的首屏请求会给出错误态。
       }
+      guard !Task.isCancelled, let self else { return }
       let bootstrap = resolved ?? TiebaForumBoardBootstrap(
         boards: TiebaForumBoards.fallback,
         card: nil,
         classifies: [],
         serverResolved: false
       )
+      self.bootstrapTask = nil
       self.installBootstrap(bootstrap)
     }
   }
@@ -131,6 +135,10 @@ extension TiebaForumViewController {
     loadingBoards.removeAll()
     loadMoreToken &+= 1
     isLoadingMore = false
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    for task in loadTasks.values { task.cancel() }
+    loadTasks.removeAll()
     isUserRefresh = false
     boardRevision.removeAll()
     boardErrors.removeAll()

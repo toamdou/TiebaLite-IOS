@@ -16,6 +16,21 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "bawu-\(forumId)")
   private var isLoading = false
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private var reloadTask: Task<Void, Never>?
+
+  isolated deinit {
+    reloadTask?.cancel()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed else {
+      return
+    }
+    reloadTask?.cancel()
+    reloadTask = nil
+    isLoading = false
+  }
 
   init(name: String, forumId: String) {
     self.name = name
@@ -114,33 +129,40 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
     if team == nil { showState(.loading) }
     let knownId = forumId
     let name = self.name
-    Task { @MainActor in
+    reloadTask?.cancel()
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        isUserRefresh = false
-        list.endRefreshing()
+        if let self {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+          self.reloadTask = nil
+        }
       }
       let targetId = knownId.isEmpty
         ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+      guard !Task.isCancelled, let self else { return }
       guard !targetId.isEmpty else {
-        if team == nil { showState(.error("无法获取吧信息，请稍后重试")) }
+        if self.team == nil { self.showState(.error("无法获取吧信息，请稍后重试")) }
         return
       }
       do {
         let result = try await TiebaForumAPI.bawuTeam(forumId: targetId)
-        team = result
+        guard !Task.isCancelled else { return }
+        self.team = result
         guard !result.roles.isEmpty else {
-          showState(.empty)
+          self.showState(.empty)
           return
         }
-        let built = makeRows(result)
-        rows = built.rows
-        rowItems = built.items
-        showState(.content)
-        publish(fresh: true)
-        if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
+        let built = self.makeRows(result)
+        self.rows = built.rows
+        self.rowItems = built.items
+        self.showState(.content)
+        self.publish(fresh: true)
+        if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        if team == nil { showState(.error(error.localizedDescription)) }
+        guard !Task.isCancelled else { return }
+        if self.team == nil { self.showState(.error(error.localizedDescription)) }
       }
     }
   }

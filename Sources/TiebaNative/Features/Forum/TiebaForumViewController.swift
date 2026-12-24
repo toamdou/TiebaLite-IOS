@@ -65,6 +65,13 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var likeMirror: [String: Bool] = [:]
   var likeGeneration: [String: Int] = [:]
   var likeTasks: [String: Task<Void, Never>] = [:]
+  var isFollowActionInFlight = false
+  var isSignActionInFlight = false
+  /// 在途请求/预热任务句柄（离页与 deinit 时统一取消，避免任务持有 VC 或回写已退出页面）。
+  var loadTasks: [LoadKey: Task<Void, Never>] = [:]
+  var loadMoreTask: Task<Void, Never>?
+  var bootstrapTask: Task<Void, Never>?
+  var revalidateTask: Task<Void, Never>?
   /// 吧默认排序只播种一次（进新吧会话）。
   var didSeedSort = false
   var loadingBoards: Set<Int> = []
@@ -235,7 +242,34 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   isolated deinit {
+    bootstrapTask?.cancel()
+    revalidateTask?.cancel()
+    loadMoreTask?.cancel()
+    for task in loadTasks.values { task.cancel() }
+    for task in likeTasks.values { task.cancel() }
     NotificationCenter.default.removeObserver(self)
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed else {
+      return
+    }
+    bootstrapTask?.cancel()
+    bootstrapTask = nil
+    revalidateTask?.cancel()
+    revalidateTask = nil
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    for task in loadTasks.values { task.cancel() }
+    loadTasks.removeAll()
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
+    inFlightLoads.removeAll()
+    inFlightLoadSeqs.removeAll()
+    loadingBoards.removeAll()
+    isLoadingMore = false
+    isUserRefresh = false
   }
 
   override func viewWillAppear(_ animated: Bool) {

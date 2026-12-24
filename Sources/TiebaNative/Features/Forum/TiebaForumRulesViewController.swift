@@ -38,6 +38,22 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
   /// 首次显示由 UIKit 自撑量一次，willDisplay 记下实际高度；之后 reload/滚动复用，
   /// 避免长吧规反复跑 systemLayoutSizeFitting。
   private var rowHeightCache: [String: CGFloat] = [:]
+  private var reloadTask: Task<Void, Never>?
+
+  isolated deinit {
+    reloadTask?.cancel()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed else {
+      return
+    }
+    reloadTask?.cancel()
+    reloadTask = nil
+    isLoading = false
+    refreshControl.endRefreshing()
+  }
 
   init(name: String, forumId: String) {
     self.name = name
@@ -138,38 +154,45 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
     if rules == nil { showState(.loading) }
     let knownId = forumId
     let name = self.name
-    Task { @MainActor in
+    reloadTask?.cancel()
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        refreshControl.endRefreshing()
+        if let self {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.refreshControl.endRefreshing()
+          self.reloadTask = nil
+        }
       }
       let targetId = knownId.isEmpty
         ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+      guard !Task.isCancelled, let self else { return }
       guard !targetId.isEmpty else {
-        if rules == nil { showState(.error("无法获取吧信息，请稍后重试")) }
+        if self.rules == nil { self.showState(.error("无法获取吧信息，请稍后重试")) }
         return
       }
       do {
         let result = try await TiebaForumAPI.rules(forumId: targetId)
+        guard !Task.isCancelled else { return }
         // 幂等发布：内容与当前一致时跳过整表 reloadData（长吧规尤其贵，会重建所有自撑
         // 高度 cell 并丢掉滚动位置）；只有内容变化才重建 sections 并一次性发布。
-        let previous = rules
-        rules = result
+        let previous = self.rules
+        self.rules = result
         if let result {
           let unchanged = previous.map { Self.sameRules($0, result) } ?? false
           if !unchanged {
-            buildSections(result)
-            table.reloadData()
+            self.buildSections(result)
+            self.table.reloadData()
           }
-          showState(.content)
+          self.showState(.content)
         } else {
-          showState(.empty)
+          self.showState(.empty)
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
+        if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        if rules == nil { showState(.error(error.localizedDescription)) }
+        guard !Task.isCancelled else { return }
+        if self.rules == nil { self.showState(.error(error.localizedDescription)) }
       }
-      isUserRefresh = false
     }
   }
 

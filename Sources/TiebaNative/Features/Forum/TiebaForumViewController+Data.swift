@@ -29,6 +29,8 @@ extension TiebaForumViewController {
   func invalidateLoadMore() {
     loadMoreToken &+= 1
     isLoadingMore = false
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
   }
 
   /// 板块级骨架/空态/错误重试覆盖层（分页就绪后取代全屏 stateView）。
@@ -141,13 +143,14 @@ extension TiebaForumViewController {
     let preferCache = forceNetwork ? false : !isUserRefresh
     let userInitiated = page == 1 && (isUserRefresh || forceNetwork)
     let timeType = semantics.timeType
-    Task { @MainActor [weak self] in
+    let task = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
         // C2：旧请求的 defer 只能摘掉自己仍拥有的 inFlight 键；loading/刷新态只由当前代际复位。
         if self.inFlightLoadSeqs[loadKey] == seq {
           self.inFlightLoadSeqs.removeValue(forKey: loadKey)
           self.inFlightLoads.remove(loadKey)
+          self.loadTasks.removeValue(forKey: loadKey)
         }
         if seq == self.loadSeqs[tab] {
           self.loadingBoards.remove(tab)
@@ -166,10 +169,10 @@ extension TiebaForumViewController {
           preferCache: preferCache,
           sortOverride: semantics.sort
         )
-        guard seq == self.loadSeqs[tab] else { return }
+        guard !Task.isCancelled, seq == self.loadSeqs[tab] else { return }
         self.apply(result, tab: tab, page: page, timeType: timeType, userInitiated: userInitiated)
       } catch {
-        guard seq == self.loadSeqs[tab] else { return }
+        guard !Task.isCancelled, seq == self.loadSeqs[tab] else { return }
         let message = self.message(from: error)
         if page == 1, self.buckets.indices.contains(tab), self.filteredInputs(for: tab).isEmpty {
           self.recordVisitIfNeeded()
@@ -186,6 +189,7 @@ extension TiebaForumViewController {
         }
       }
     }
+    loadTasks[loadKey] = task
   }
 
   func apply(
@@ -275,7 +279,8 @@ extension TiebaForumViewController {
     let token = loadMoreToken
     isLoadingMore = true
     boardLists[tab]?.content.footerState = .loading
-    Task { @MainActor [weak self] in
+    loadMoreTask?.cancel()
+    loadMoreTask = Task { @MainActor [weak self] in
       guard let self else { return }
       // [用户口径 2026-10-06] 正常态（.more）不显示「加载更多」药丸 —— 触底即自动加载就够了。
       // 只有**这次翻页失败**才把页脚置成 .retry（那颗药丸现在只在失败态出现），
@@ -284,6 +289,7 @@ extension TiebaForumViewController {
       defer {
         if token == self.loadMoreToken {
           self.isLoadingMore = false
+          self.loadMoreTask = nil
         }
         // 页脚是所有 tab 共享的：请求期间切了 tab 就别拿旧 tab 的结果覆写它
         //（会把有更多内容的新 tab 置成"没有更多了"，只剩触底自动加载）。
@@ -302,12 +308,16 @@ extension TiebaForumViewController {
           preferCache: preferCache,
           sortOverride: pageSemantics.sort
         )
-        guard token == self.loadMoreToken, tab == self.currentTab, seq == self.loadSeqs[tab] else {
+        guard !Task.isCancelled, token == self.loadMoreToken,
+              tab == self.currentTab, seq == self.loadSeqs[tab]
+        else {
           return
         }
         self.apply(result, tab: tab, page: next, timeType: pageSemantics.timeType)
       } catch {
-        guard token == self.loadMoreToken, tab == self.currentTab, seq == self.loadSeqs[tab] else {
+        guard !Task.isCancelled, token == self.loadMoreToken,
+              tab == self.currentTab, seq == self.loadSeqs[tab]
+        else {
           return
         }
         didFail = true
@@ -346,7 +356,8 @@ extension TiebaForumViewController {
     let sortType = semantics.sort
     let isGood = semantics.isGood
     let timeType = semantics.timeType
-    Task { @MainActor [weak self] in
+    revalidateTask?.cancel()
+    revalidateTask = Task { @MainActor [weak self] in
       guard let self else { return }
       guard let updated = try? await TiebaForumFeedAPI.page(
         forumName: forumName,
@@ -356,7 +367,8 @@ extension TiebaForumViewController {
         classifyId: classify,
         preferCache: true
       ) else { return }
-      guard self.pagingBuilt,
+      guard !Task.isCancelled,
+            self.pagingBuilt,
             self.currentTab == tab,
             TiebaPageCache.isScopeCurrent(scope),
             (self.loadSeqs[tab] ?? 0) == seq,

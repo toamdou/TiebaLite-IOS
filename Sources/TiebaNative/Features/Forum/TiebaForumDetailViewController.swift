@@ -53,6 +53,29 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
   private var levelInfo: TiebaForumStatAPI.ForumLevelInfo?
   private var statisticsRequested = false
   private var levelRequested = false
+  private var reloadTask: Task<Void, Never>?
+  private var statisticsTask: Task<Void, Never>?
+  private var levelTask: Task<Void, Never>?
+
+  isolated deinit {
+    reloadTask?.cancel()
+    statisticsTask?.cancel()
+    levelTask?.cancel()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed else {
+      return
+    }
+    reloadTask?.cancel()
+    reloadTask = nil
+    statisticsTask?.cancel()
+    statisticsTask = nil
+    levelTask?.cancel()
+    levelTask = nil
+    isLoading = false
+  }
 
   init(name: String, forumId: String) {
     self.name = name
@@ -136,36 +159,43 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     if detail == nil { showLoading() }
     let knownId = forumId
     let name = self.name
-    Task { @MainActor in
+    reloadTask?.cancel()
+    reloadTask = Task { @MainActor [weak self] in
       defer {
-        isLoading = false
-        refreshControl.endRefreshing()
+        if let self {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.refreshControl.endRefreshing()
+          self.reloadTask = nil
+        }
       }
       let targetId = knownId.isEmpty
         ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+      guard !Task.isCancelled, let self else { return }
       guard !targetId.isEmpty else {
-        if detail == nil { showError("无法获取吧信息，请稍后重试") }
+        if self.detail == nil { self.showError("无法获取吧信息，请稍后重试") }
         return
       }
       do {
         let result = try await TiebaForumAPI.detail(forumId: targetId)
+        guard !Task.isCancelled else { return }
         // 幂等发布：下拉刷新拿到与当前完全一致的内容时不动表格（不重建 cell、不丢滚动
         // 位置）；只有内容真的变化才重建 sections 并一次性 reloadData，取代「每次刷新
         // 都整表重载」。
-        let unchanged = detail.map { Self.sameForumDetail($0, result) } ?? false
-        detail = result
+        let unchanged = self.detail.map { Self.sameForumDetail($0, result) } ?? false
+        self.detail = result
         if !unchanged {
-          sections = buildSections(result)
-          table.reloadData()
+          self.sections = self.buildSections(result)
+          self.table.reloadData()
         }
-        stateView.isHidden = true
-        table.isHidden = false
-        loadExtras()
-        if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
+        self.stateView.isHidden = true
+        self.table.isHidden = false
+        self.loadExtras()
+        if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        if detail == nil { showError(error.localizedDescription) }
+        guard !Task.isCancelled else { return }
+        if self.detail == nil { self.showError(error.localizedDescription) }
       }
-      isUserRefresh = false
     }
   }
 
@@ -230,17 +260,25 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
     guard let numericId = Int64(forumId), numericId > 0 else { return }
     if !statisticsRequested {
       statisticsRequested = true
-      Task { @MainActor in
+      statisticsTask?.cancel()
+      statisticsTask = Task { @MainActor [weak self] in
         // get_statistics 需要吧务权限：普通吧友会报错，静默隐藏趋势卡。
-        self.statistics = try? await TiebaForumStatAPI.statistics(forumId: numericId)
+        let value = try? await TiebaForumStatAPI.statistics(forumId: numericId)
+        guard !Task.isCancelled, let self, let value else { return }
+        self.statistics = value
+        self.statisticsTask = nil
         self.rebuildSectionsIfPossible()
       }
     }
     if !levelRequested {
       levelRequested = true
-      Task { @MainActor in
+      levelTask?.cancel()
+      levelTask = Task { @MainActor [weak self] in
         // get_forum_level 未登录/失败时静默：头衔表入口仍可用（不带高亮）。
-        self.levelInfo = try? await TiebaForumStatAPI.forumLevel(forumId: numericId)
+        let value = try? await TiebaForumStatAPI.forumLevel(forumId: numericId)
+        guard !Task.isCancelled, let self, let value else { return }
+        self.levelInfo = value
+        self.levelTask = nil
         self.rebuildSectionsIfPossible()
       }
     }

@@ -256,13 +256,15 @@ extension TiebaForumViewController {
   func submitDislike(_ item: TiebaTypedFeedItem, index: Int, ids: String) {
     let threadId = item.id
     guard !threadId.isEmpty else { return }
-    Task { @MainActor in
+    let forumId = card?.forumId ?? ""
+    Task { @MainActor [weak self] in
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: threadId,
           dislikeIds: ids,
-          forumId: card?.forumId ?? ""
+          forumId: forumId
         )
+        guard !Task.isCancelled, let self else { return }
         TiebaSceneHaptics.fire("action-success")
         self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
           guard let self else { return }
@@ -274,6 +276,7 @@ extension TiebaForumViewController {
           if makeTypedInputs().isEmpty { showState(.empty) }
         }
       } catch {
+        guard !Task.isCancelled else { return }
         TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "提交失败，请稍后重试", style: .error)
       }
@@ -407,28 +410,36 @@ extension TiebaForumViewController {
       return
     }
     guard let card else { return }
+    guard !isFollowActionInFlight else { return }
+    isFollowActionInFlight = true
     TiebaSceneHaptics.fire("favorite")
     // 先翻页头（关注/已关注按钮与更多菜单同一判据），失败回滚——与主页关注
     // （TiebaUserProfileViewController.toggleFollow）同一条乐观策略：不等网络。
     let wasLike = card.isLike
     self.card?.isLike = !wasLike
     updateHeader()
-    Task { @MainActor in
+    let forumId = card.forumId
+    let forumName = self.forumName
+    let cardTbs = card.tbs
+    Task { @MainActor [weak self] in
+      defer { self?.isFollowActionInFlight = false }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
-      let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
+      let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
         // 用捕获时的原态分派（card 是值类型快照，但乐观翻转后读它容易误判方向）。
         if wasLike {
-          try await TiebaForumFeedAPI.unlike(forumId: card.forumId, forumName: self.forumName, tbs: tbs)
+          try await TiebaForumFeedAPI.unlike(forumId: forumId, forumName: forumName, tbs: tbs)
+          guard !Task.isCancelled, let self else { return }
           self.card?.isLike = false
           self.updateHeader()
           TiebaStatusPill.shared.show(message: "取消关注成功", style: .success)
         } else {
           let result = try await TiebaForumFeedAPI.like(
-            forumId: card.forumId,
-            forumName: self.forumName,
+            forumId: forumId,
+            forumName: forumName,
             tbs: tbs
           )
+          guard !Task.isCancelled, let self else { return }
           self.card?.isLike = true
           if let levelId = result.levelId, levelId > 0 { self.card?.levelId = levelId }
           if let levelName = result.levelName, !levelName.isEmpty { self.card?.levelName = levelName }
@@ -441,9 +452,11 @@ extension TiebaForumViewController {
             : "关注成功"
           TiebaStatusPill.shared.show(message: text, style: .success)
         }
+        guard let self else { return }
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
         self.refreshMoreMenu()
       } catch {
+        guard !Task.isCancelled, let self else { return }
         // 回滚乐观翻转：按钮/菜单一起回到原态，再报错。
         self.card?.isLike = wasLike
         self.updateHeader()
@@ -464,16 +477,23 @@ extension TiebaForumViewController {
       TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
       return
     }
+    guard !isSignActionInFlight else { return }
+    isSignActionInFlight = true
     TiebaSceneHaptics.fire("action-success")
-    Task { @MainActor in
+    let forumId = card.forumId
+    let forumName = self.forumName
+    let cardTbs = card.tbs
+    Task { @MainActor [weak self] in
+      defer { self?.isSignActionInFlight = false }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
-      let tbs = card.tbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : card.tbs
+      let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
         let result = try await TiebaForumFeedAPI.sign(
-          forumName: self.forumName,
+          forumName: forumName,
           tbs: tbs,
-          forumId: card.forumId
+          forumId: forumId
         )
+        guard !Task.isCancelled, let self else { return }
         if result.isSuccess {
           self.markSigned(exp: result.exp)
           TiebaStatusPill.shared.show(
@@ -490,6 +510,7 @@ extension TiebaForumViewController {
           )
         }
       } catch {
+        guard !Task.isCancelled else { return }
         TiebaStatusPill.shared.show(message: "签到失败，请稍后重试", style: .error)
       }
     }

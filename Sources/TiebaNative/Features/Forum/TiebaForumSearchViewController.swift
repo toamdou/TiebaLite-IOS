@@ -149,6 +149,11 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     historyTask?.cancel()
   }
 
+  isolated deinit {
+    searchTask?.cancel()
+    historyTask?.cancel()
+  }
+
   // MARK: - 顶部控件
 
   /// 搜索栏挂宿主 navigationItem.titleView（本屏 chrome = .standard，宿主即栈里那屏）。

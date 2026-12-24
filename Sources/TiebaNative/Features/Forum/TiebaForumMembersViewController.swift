@@ -66,6 +66,27 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   private var rankHasMore = false
   private var rankLoadedOnce = false
   private var loadingRank = false
+  private var membersTask: Task<Void, Never>?
+  private var rankTask: Task<Void, Never>?
+
+  isolated deinit {
+    membersTask?.cancel()
+    rankTask?.cancel()
+  }
+
+  override func viewDidDisappear(_ animated: Bool) {
+    super.viewDidDisappear(animated)
+    guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed else {
+      return
+    }
+    membersTask?.cancel()
+    membersTask = nil
+    loadingMembers = false
+    rankTask?.cancel()
+    rankTask = nil
+    loadingRank = false
+    refreshControl.endRefreshing()
+  }
 
   init(name: String, forumId: String) {
     self.forumName = name
@@ -189,10 +210,18 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     render()
     let knownId = forumId
     let forumName = self.forumName
-    Task { @MainActor in
+    membersTask?.cancel()
+    membersTask = Task { @MainActor [weak self] in
+      defer {
+        if let self {
+          self.loadingMembers = false
+          self.membersTask = nil
+        }
+      }
       var loaded: TiebaForumAPI.TiebaForumMembers?
       let targetId = knownId.isEmpty
         ? await TiebaForumBoardAPI.resolveForumId(forumName: forumName) : knownId
+      guard !Task.isCancelled else { return }
       if !targetId.isEmpty {
         do {
           loaded = try await TiebaForumAPI.members(forumId: targetId)
@@ -200,25 +229,33 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
           loaded = nil
         }
       }
-      myInfo = loaded?.myInfo
-      groups = loaded?.groups ?? []
-      if groups.isEmpty {
+      guard !Task.isCancelled, let self else { return }
+      self.myInfo = loaded?.myInfo
+      self.groups = loaded?.groups ?? []
+      if self.groups.isEmpty {
         do {
           let fallback = try await TiebaForumAPI.memberUsers(forumName: forumName)
+          guard !Task.isCancelled else { return }
           if !fallback.isEmpty {
-            groups = [TiebaForumAPI.TiebaForumMembers.Group(type: "member", num: fallback.count, members: fallback)]
+            self.groups = [
+              TiebaForumAPI.TiebaForumMembers.Group(
+                type: "member", num: fallback.count, members: fallback
+              )
+            ]
           }
-          membersState = groups.isEmpty ? .empty : .content
+          self.membersState = self.groups.isEmpty ? .empty : .content
         } catch {
-          membersState = (myInfo == nil && groups.isEmpty) ? .error(message(for: error)) : .empty
+          guard !Task.isCancelled else { return }
+          self.membersState = (self.myInfo == nil && self.groups.isEmpty)
+            ? .error(self.message(for: error)) : .empty
         }
       } else {
-        membersState = .content
+        self.membersState = .content
       }
-      loadingMembers = false
-      render()
+      self.loadingMembers = false
+      self.render()
       if wasRefreshing {
-        refreshControl.endRefreshing()
+        self.refreshControl.endRefreshing()
         TiebaSceneHaptics.fire("toggle")
       }
     }
@@ -234,25 +271,36 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     let wasRefreshing = refreshControl.isRefreshing
     if rankItems.isEmpty { rankState = .loading }
     render()
-    Task { @MainActor in
+    let forumName = self.forumName
+    rankTask?.cancel()
+    rankTask = Task { @MainActor [weak self] in
+      defer {
+        if let self {
+          self.loadingRank = false
+          self.rankTask = nil
+        }
+      }
       do {
         let items = try await TiebaForumAPI.rankUsers(forumName: forumName, pn: page)
-        rankItems = refresh
+        guard !Task.isCancelled, let self else { return }
+        self.rankItems = refresh
           ? Array(items.prefix(Self.maxRankItems))
-          : Array((rankItems + items).suffix(Self.maxRankItems))
-        rankPage = page
-        rankHasMore = !items.isEmpty
-        rankState = rankItems.isEmpty ? .empty : .content
+          : Array((self.rankItems + items).suffix(Self.maxRankItems))
+        self.rankPage = page
+        self.rankHasMore = !items.isEmpty
+        self.rankState = self.rankItems.isEmpty ? .empty : .content
       } catch {
-        if rankItems.isEmpty { rankState = .error(message(for: error)) }
+        guard !Task.isCancelled, let self else { return }
+        if self.rankItems.isEmpty { self.rankState = .error(self.message(for: error)) }
       }
-      loadingRank = false
-      render()
+      guard !Task.isCancelled, let self else { return }
+      self.loadingRank = false
+      self.render()
       if wasRefreshing {
-        refreshControl.endRefreshing()
+        self.refreshControl.endRefreshing()
         TiebaSceneHaptics.fire("toggle")
       } else {
-        loadMoreIfNeeded()
+        self.loadMoreIfNeeded()
       }
     }
   }
