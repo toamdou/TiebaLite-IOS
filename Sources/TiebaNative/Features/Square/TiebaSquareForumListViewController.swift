@@ -25,6 +25,8 @@ final class TiebaSquareForumListViewController: UIViewController {
 
   private let chipsScroll = UIScrollView()
   private let chipsStack = UIStackView()
+  private var chipsHeightConstraint: NSLayoutConstraint?
+  private var styleRegistration: UITraitChangeRegistration?
   private let list = TiebaKindListContentView()
   private let stateView = TiebaStateContentView()
   private let pill = TiebaPhotoBrowserPillView()
@@ -71,18 +73,23 @@ final class TiebaSquareForumListViewController: UIViewController {
     super.viewDidLoad()
     view.backgroundColor = .clear
     setupChipBar()
+    styleRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (controller: TiebaSquareForumListViewController, _) in
+      controller.applyChipBarMetrics()
+    }
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }
     // 右滑两个动作：关注 / 取关（系统动作条不按行变化，故两条常驻；
     // 行上的 badge 才是当前态，点错也不会重复关注——点赞接口幂等，失败会回滚）。
+    // 侧滑动作标题是系统白字：底色压深到与白字 ≥4.5:1（系统亮绿/亮灰不达标）。
     list.swipeActions = [
       [
         "action": "follow", "title": "关注", "icon": "plus.circle.fill",
-        "backgroundColor": "#34C759",
+        "backgroundColor": "#1E7F3A",
       ],
       [
         "action": "unfollow", "title": "取关", "icon": "minus.circle.fill",
-        "backgroundColor": "#8E8E93",
+        "backgroundColor": "#636366",
       ],
     ]
     stateView.skeletonVariant = .row
@@ -147,11 +154,14 @@ final class TiebaSquareForumListViewController: UIViewController {
     chipsStack.spacing = 8
     view.addSubview(chipsScroll)
     chipsScroll.addSubview(chipsStack)
+    let heightConstraint = chipsScroll.heightAnchor.constraint(
+      equalToConstant: Self.chipBarHeight())
+    chipsHeightConstraint = heightConstraint
     NSLayoutConstraint.activate([
       chipsScroll.topAnchor.constraint(equalTo: view.topAnchor),
       chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      chipsScroll.heightAnchor.constraint(equalToConstant: 44),
+      heightConstraint,
       chipsStack.topAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.topAnchor),
       chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.bottomAnchor),
       chipsStack.leadingAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.leadingAnchor),
@@ -174,16 +184,50 @@ final class TiebaSquareForumListViewController: UIViewController {
     applyChipSelection()
   }
 
+  /// chip 条最小 44pt；随 Dynamic Type 实际行高继续增高，AX 字号下文字不被裁切。
+  private static func chipBarHeight() -> CGFloat {
+    let line = ceil(TiebaSimpleText.uiFont(style: .body).lineHeight)
+    return max(44, line + 16)
+  }
+
+  private func applyChipBarMetrics() {
+    chipsHeightConstraint?.constant = Self.chipBarHeight()
+    view.setNeedsLayout()
+  }
+
   private func applyChipSelection() {
-    let tint = TiebaChromeTheme.current.tint
-    let selectedFillAlpha: CGFloat = TiebaChromeTheme.current.dark ? 0.28 : 0.16
+    let theme = TiebaChromeTheme.current
+    let traits = UITraitCollection(userInterfaceStyle: theme.dark ? .dark : .light)
+    let tint = theme.tint.resolvedColor(with: traits)
+    let selectedFillAlpha: CGFloat = theme.dark ? 0.28 : 0.16
+    let page = TiebaListAppearance.pageBackground.resolvedColor(with: traits)
+    let selectedBackground = composite(tint, alpha: selectedFillAlpha, over: page)
+    let selectedForeground = TiebaChromeTheme.accessibleForeground(
+      from: tint, on: selectedBackground)
     for (offset, button) in chipButtons.enumerated() {
       let selected = offset == selectedChipIndex
-      button.configuration?.baseBackgroundColor = selected
-        ? tint.withAlphaComponent(selectedFillAlpha) : nil
-      button.configuration?.baseForegroundColor = selected ? tint : .secondaryLabel
+      button.configuration?.baseBackgroundColor = selected ? selectedBackground : nil
+      button.configuration?.baseForegroundColor = selected
+        ? selectedForeground : TiebaAccessibleColors.metadata
       button.accessibilityTraits = selected ? [.button, .selected] : .button
     }
+  }
+
+  private func composite(_ foreground: UIColor, alpha: CGFloat, over background: UIColor)
+    -> UIColor
+  {
+    var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+    var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+    guard foreground.getRed(&fr, green: &fg, blue: &fb, alpha: &fa),
+      background.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+    else { return background }
+    let t = min(max(alpha, 0), 1)
+    return UIColor(
+      red: fr * t + br * (1 - t),
+      green: fg * t + bg * (1 - t),
+      blue: fb * t + bb * (1 - t),
+      alpha: 1
+    )
   }
 
   private func selectChip(index: Int) {
@@ -441,7 +485,7 @@ final class TiebaSquareForumListViewController: UIViewController {
       let liked = followedOverride[forum.forumId] ?? forum.isLiked
       return .simple(TiebaTypedSimpleRow(
         variant: .user,
-        a11y: "\(forum.name)，关注 \(self.formatted(forum.memberCount))，帖子 \(self.formatted(forum.threadCount))",
+        a11y: "\(forum.name)，\(liked ? "已关注" : "未关注")，关注 \(self.formatted(forum.memberCount))，帖子 \(self.formatted(forum.threadCount))",
         title: forum.name,
         subtitle: "关注 \(self.formatted(forum.memberCount)) · 帖子 \(self.formatted(forum.threadCount))",
         badge: liked ? "已关注" : "",

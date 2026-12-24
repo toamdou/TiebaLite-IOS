@@ -25,6 +25,8 @@ final class TiebaSignRankViewController: UIViewController {
 
   private let chipsScroll = UIScrollView()
   private let chipsStack = UIStackView()
+  private var chipsHeightConstraint: NSLayoutConstraint?
+  private var styleRegistration: UITraitChangeRegistration?
   private let typeControl = UISegmentedControl(items: TiebaSquareAPI.RankType.allCases.map(\.title))
   private let noteLabel = UILabel()
   private let list = TiebaKindListContentView()
@@ -66,6 +68,10 @@ final class TiebaSignRankViewController: UIViewController {
     super.viewDidLoad()
     view.backgroundColor = .clear
     setupHeader()
+    styleRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (controller: TiebaSignRankViewController, _) in
+      controller.applyChipBarMetrics()
+    }
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.onPageDataMissing = { [weak self] in self?.driver.republishCurrentPage() }
     stateView.skeletonVariant = .row
@@ -141,17 +147,21 @@ final class TiebaSignRankViewController: UIViewController {
     noteLabel.numberOfLines = 0
     noteLabel.text = "贴吧排行榜以目录为单位统计（选任一同目录吧名即可切换目录）"
     noteLabel.font = TiebaSimpleText.uiFont(style: .caption1)
-    noteLabel.textColor = .secondaryLabel
+    noteLabel.adjustsFontForContentSizeCategory = true
+    noteLabel.textColor = TiebaAccessibleColors.metadata
     noteLabel.translatesAutoresizingMaskIntoConstraints = false
     typeControl.translatesAutoresizingMaskIntoConstraints = false
     for subview in [typeControl, noteLabel] as [UIView] {
       view.addSubview(subview)
     }
+    let heightConstraint = chipsScroll.heightAnchor.constraint(
+      equalToConstant: Self.chipBarHeight())
+    chipsHeightConstraint = heightConstraint
     NSLayoutConstraint.activate([
       chipsScroll.topAnchor.constraint(equalTo: view.topAnchor),
       chipsScroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       chipsScroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      chipsScroll.heightAnchor.constraint(equalToConstant: 44),
+      heightConstraint,
       chipsStack.topAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.topAnchor),
       chipsStack.bottomAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.bottomAnchor),
       chipsStack.leadingAnchor.constraint(equalTo: chipsScroll.contentLayoutGuide.leadingAnchor),
@@ -180,16 +190,50 @@ final class TiebaSignRankViewController: UIViewController {
     applyChipSelection()
   }
 
+  /// chip 条最小 44pt；随 Dynamic Type 实际行高继续增高，AX 字号下文字不被裁切。
+  private static func chipBarHeight() -> CGFloat {
+    let line = ceil(TiebaSimpleText.uiFont(style: .body).lineHeight)
+    return max(44, line + 16)
+  }
+
+  private func applyChipBarMetrics() {
+    chipsHeightConstraint?.constant = Self.chipBarHeight()
+    view.setNeedsLayout()
+  }
+
   private func applyChipSelection() {
-    let tint = TiebaChromeTheme.current.tint
-    let selectedFillAlpha: CGFloat = TiebaChromeTheme.current.dark ? 0.28 : 0.16
+    let theme = TiebaChromeTheme.current
+    let traits = UITraitCollection(userInterfaceStyle: theme.dark ? .dark : .light)
+    let tint = theme.tint.resolvedColor(with: traits)
+    let selectedFillAlpha: CGFloat = theme.dark ? 0.28 : 0.16
+    let page = TiebaListAppearance.pageBackground.resolvedColor(with: traits)
+    let selectedBackground = composite(tint, alpha: selectedFillAlpha, over: page)
+    let selectedForeground = TiebaChromeTheme.accessibleForeground(
+      from: tint, on: selectedBackground)
     for (offset, button) in chipButtons.enumerated() {
       let selected = offset == catalogIndex
-      button.configuration?.baseBackgroundColor = selected
-        ? tint.withAlphaComponent(selectedFillAlpha) : nil
-      button.configuration?.baseForegroundColor = selected ? tint : .secondaryLabel
+      button.configuration?.baseBackgroundColor = selected ? selectedBackground : nil
+      button.configuration?.baseForegroundColor = selected
+        ? selectedForeground : TiebaAccessibleColors.metadata
       button.accessibilityTraits = selected ? [.button, .selected] : .button
     }
+  }
+
+  private func composite(_ foreground: UIColor, alpha: CGFloat, over background: UIColor)
+    -> UIColor
+  {
+    var fr: CGFloat = 0, fg: CGFloat = 0, fb: CGFloat = 0, fa: CGFloat = 0
+    var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+    guard foreground.getRed(&fr, green: &fg, blue: &fb, alpha: &fa),
+      background.getRed(&br, green: &bg, blue: &bb, alpha: &ba)
+    else { return background }
+    let t = min(max(alpha, 0), 1)
+    return UIColor(
+      red: fr * t + br * (1 - t),
+      green: fg * t + bg * (1 - t),
+      blue: fb * t + bb * (1 - t),
+      alpha: 1
+    )
   }
 
   private func selectCatalog(index: Int, force: Bool = false) {
@@ -486,7 +530,7 @@ final class TiebaSignRankViewController: UIViewController {
       let followed = likedForums.contains(forum.name)
       return .simple(TiebaTypedSimpleRow(
         variant: .user,
-        a11y: "第 \(forum.rank) 名，\(forum.name)，签到 \(forum.signCount) 人",
+        a11y: "第 \(forum.rank) 名，\(forum.name)\(followed ? "，我关注" : "")，签到 \(forum.signCount) 人",
         title: "\(forum.rank). \(forum.name)",
         subtitle: "签到 \(self.formatted(forum.signCount)) 人 · 会员 \(self.formatted(forum.memberCount))",
         badge: followed ? "我关注" : "",
@@ -561,7 +605,7 @@ extension TiebaSignRankViewController: TiebaSquareReloadable, TiebaSquareThemeab
   func squareThemeDidChange() {
     stateView.isDark = TiebaChromeTheme.current.dark
     applyChipSelection()
-    noteLabel.textColor = .secondaryLabel
+    noteLabel.textColor = TiebaAccessibleColors.metadata
     if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty, reveal: true) }
   }
 }
