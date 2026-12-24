@@ -239,6 +239,9 @@ final class TiebaFormSegmentedCell: TiebaFormBaseCell {
   private let control = UISegmentedControl()
   private var onPick: ((String) -> Void)?
   private var values: [String] = []
+  /// 分段条最小高度（随标题字体行高增长）：系统控件的固有高固定 32pt，AX 大字号
+  /// 下自定义标题字体会被裁切；apply 里按当前字号重算。
+  private var heightConstraint: NSLayoutConstraint?
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -246,11 +249,14 @@ final class TiebaFormSegmentedCell: TiebaFormBaseCell {
     control.translatesAutoresizingMaskIntoConstraints = false
     control.addTarget(self, action: #selector(segmentChanged), for: .valueChanged)
     contentView.addSubview(control)
+    let minHeight = control.heightAnchor.constraint(greaterThanOrEqualToConstant: 32)
+    heightConstraint = minHeight
     NSLayoutConstraint.activate([
       control.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: margins.leading),
       control.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -margins.trailing),
       control.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
       control.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+      minHeight,
     ])
   }
 
@@ -259,11 +265,13 @@ final class TiebaFormSegmentedCell: TiebaFormBaseCell {
     values = row.options.map(\.value)
     // 分段控件默认字体只跟系统 Dynamic Type，不跟应用内界面字号：每次 apply 重设
     // （选中档同样重设，否则选中项停用系统默认字号，与未选中项大小不一）。
+    let segmentFont = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
     let segmentAttributes: [NSAttributedString.Key: Any] = [
-      .font: TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
+      .font: segmentFont
     ]
     control.setTitleTextAttributes(segmentAttributes, for: .normal)
     control.setTitleTextAttributes(segmentAttributes, for: .selected)
+    heightConstraint?.constant = max(32, ceil(segmentFont.lineHeight) + 16)
     control.removeAllSegments()
     for (index, option) in row.options.enumerated() {
       control.insertSegment(withTitle: option.label, at: index, animated: false)
