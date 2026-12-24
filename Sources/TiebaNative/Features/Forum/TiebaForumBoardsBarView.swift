@@ -64,6 +64,7 @@ final class TiebaForumBoardsBarView: UIView {
   private static let lensShadowAnimationKey = "tieba.forumboards.lens.shadowPath"
   private var buttons: [UIButton] = []
   private var lastLayoutSize: CGSize = .zero
+  private var needsScrollSelectedIntoView = true
 
   /// 默认字号档下的栏高（保持既有布局口径）；实际高度随 Dynamic Type 自适应。
   static let barHeight: CGFloat = 46
@@ -200,8 +201,12 @@ final class TiebaForumBoardsBarView: UIView {
       glassContainer.layer.cornerRadius = radius
     }
     layoutButtons(animatedLens: false)
-    scrollSelectedIntoView(animated: false)
-    if bounds.size != lastLayoutSize {
+    let sizeChanged = bounds.size != lastLayoutSize
+    if sizeChanged || needsScrollSelectedIntoView {
+      needsScrollSelectedIntoView = false
+      scrollSelectedIntoView(animated: false)
+    }
+    if sizeChanged {
       lastLayoutSize = bounds.size
       updateShadow()
     }
@@ -214,16 +219,20 @@ final class TiebaForumBoardsBarView: UIView {
     self.titles = titles
     if selectedIndex >= titles.count { selectedIndex = max(0, titles.count - 1) }
     rebuildButtons()
+    needsScrollSelectedIntoView = true
     setNeedsLayout()
   }
 
   func setSelected(_ index: Int, animated: Bool) {
     guard titles.indices.contains(index) else { return }
     let changed = index != selectedIndex
+    // 切板/横滑落位会重复回写同一个选中项：无变化时直接返回，不能重放
+    // scrollSelectedIntoView(animated:false) 把正在进行的透镜/滚动动画打断。
+    guard changed else { return }
     selectedIndex = index
-    if changed { refreshButtonAppearance() }
-    moveLens(to: index, animated: animated && changed)
-    scrollSelectedIntoView(animated: animated && changed)
+    refreshButtonAppearance()
+    moveLens(to: index, animated: animated)
+    scrollSelectedIntoView(animated: animated)
   }
 
   func applyColors(chip: UIColor, onChip: UIColor) {

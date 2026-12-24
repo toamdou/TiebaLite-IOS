@@ -646,11 +646,16 @@ extension TiebaForumViewController {
     let y = combinedScrollOffsetY()
     lastScrollY = y
     let isAtTop = y <= 1
+    // FAB 固定隐藏时不要走 reveal：否则 fabHidden 会被置回 false，与 fab.isHidden 脱节。
+    guard fabFunction != "hide", fab.isHidden == false else {
+      wasAtTop = isAtTop
+      fabDirectionGate = TiebaScrollDirectionGate()
+      return
+    }
     if isAtTop {
       let wasFabHidden = fabHidden
       revealFabIfHidden()
-      if wasAtTop == false, wasFabHidden == false, fab.isHidden == false,
-         fab.layer.animation(forKey: "tieba.fab.presentation") == nil {
+      if wasAtTop == false, wasFabHidden == false, fab.layer.animation(forKey: "tieba.fab.presentation") == nil {
         TiebaInteractiveMotion.pulse(fab, from: 0.94)
       }
       // reset() 只清累加量、不清已认定方向：回到顶部后用户再往下滚时
@@ -660,9 +665,6 @@ extension TiebaForumViewController {
     }
     wasAtTop = isAtTop
     // 累积方向门：一次同向滚动只翻一次；这里只做 O(1) 状态机，不触发布局/材质创建。
-    guard fabFunction != "hide" else {
-      return
-    }
     // 传有效滚动区间：滚到底/顶的橡皮筋回弹位移不进方向累加，否则到内容底部
     // 回弹被误判成「往回翻」，刚收起的 FAB 又弹出来压在末行标题上。
     let maxCombinedY = max(combinedMaxScrollOffsetY(), 1)

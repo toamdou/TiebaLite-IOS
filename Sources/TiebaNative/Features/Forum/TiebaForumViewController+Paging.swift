@@ -47,7 +47,7 @@ extension TiebaForumViewController {
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
     view.content.contentInsetTop = 0
-    view.content.contentInsetBottom = view.safeAreaInsets.bottom + 20
+    view.content.contentInsetBottom = self.view.safeAreaInsets.bottom + fabBottomClearance
     view.content.entranceAnimationEnabled =
       TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
     view.onListEvent = { [weak self] boardIndex, event in
@@ -276,6 +276,20 @@ extension TiebaForumViewController {
       boardsBar.setSelected(index, animated: false)
     }
     activateCurrentBoard(index)
+    applyInsets()
+    syncFabForCurrentBoard()
+  }
+
+  /// 切板/横滑落位：新板块若在顶部则把降下的 FAB 重新露出；并清方向门，
+  /// 避免上一板块的已认定方向压住下一次收起。
+  func syncFabForCurrentBoard() {
+    fabDirectionGate = TiebaScrollDirectionGate()
+    if isAtTrueTop() {
+      wasAtTop = true
+      revealFabIfHidden()
+    } else {
+      wasAtTop = false
+    }
   }
 
   /// 横滑落位（JXPagingListContainerView 回调 listDidAppear）：同步选中态并补首次加载。
@@ -296,6 +310,8 @@ extension TiebaForumViewController {
       invalidateInFlight(tab: index)
     }
     activateCurrentBoard(index)
+    applyInsets()
+    syncFabForCurrentBoard()
   }
 
   func loadBoardIfNeeded(_ index: Int) {
@@ -396,6 +412,7 @@ extension TiebaForumViewController {
     fabDirectionGate = TiebaScrollDirectionGate()
     lastScrollY = 0
     wasAtTop = true
+    revealFabIfHidden()
     let main = pagingView.mainTableView
     let mainTop = CGPoint(x: main.contentOffset.x, y: -main.adjustedContentInset.top)
     main.setContentOffset(mainTop, animated: animated)

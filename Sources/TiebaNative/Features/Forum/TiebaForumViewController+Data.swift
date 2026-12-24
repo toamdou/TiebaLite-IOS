@@ -123,6 +123,7 @@ extension TiebaForumViewController {
     let classify = board.supportsClassify ? classifyId : nil
     let loadKey = LoadKey(tab: tab, page: page, sort: semantics.sort, classifyId: classify)
     guard !inFlightLoads.contains(loadKey) else {
+      isUserRefresh = false
       boardLists[tab]?.endRefreshing()
       return
     }

@@ -164,13 +164,13 @@ extension TiebaForumViewController {
   }
 
   func revealFabIfHidden() {
-    guard fabHidden else { return }
+    guard fabHidden, fabFunction != "hide", fab.isHidden == false else { return }
     fabHidden = false
     setFabPresentation(scale: 1, animated: true, spring: true)
   }
 
   func hideFabIfVisible() {
-    guard fabHidden == false else { return }
+    guard fabFunction != "hide", fab.isHidden == false, fabHidden == false else { return }
     fabHidden = true
     // 只做下滑位移，不再手写缩放（原生玻璃按钮的按压态由系统负责）。
     setFabPresentation(scale: 1, animated: true, spring: true)
@@ -191,6 +191,11 @@ extension TiebaForumViewController {
 
   // MARK: - 生命周期（布局 / 外观 / 偏好）
 
+  /// 右下 FAB 可见时给列表底部留出的让位高度；FAB 固定隐藏时只留紧凑内白。
+  var fabBottomClearance: CGFloat {
+    fabFunction == "hide" ? 20 : 78
+  }
+
   func applyInsets() {
     lastLayoutSafeAreaInsets = view.safeAreaInsets
     guard pagingBuilt else { return }
@@ -201,7 +206,7 @@ extension TiebaForumViewController {
     pagingView.pinSectionHeaderVerticalOffset = 0
     // 右下 FAB（50pt，距安全区底 12pt）会压住末行操作栏：给列表底部留出
     // 让位高度；FAB 设为隐藏时恢复紧凑内白。
-    let fabClearance: CGFloat = fabFunction == "hide" ? 20 : 78
+    let fabClearance = fabBottomClearance
     for board in boardLists.values {
       board.content.contentInsetTop = 0
       board.content.contentInsetBottom = view.safeAreaInsets.bottom + fabClearance
