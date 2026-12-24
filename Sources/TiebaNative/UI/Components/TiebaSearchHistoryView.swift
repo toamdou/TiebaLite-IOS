@@ -484,12 +484,17 @@ final class TiebaSearchPill: UIControl {
   /// （报告 40 C2 的第二个落点原是列表段头按钮，该文件已被零调用方清理删除，这里重建。）
   override var isHighlighted: Bool {
     didSet {
+      guard oldValue != isHighlighted else { return }
       if isHighlighted {
         layer.removeAnimation(forKey: "opacity")
         alpha = 0.6
       } else {
         alpha = 1.0
-        layer.animateAlpha(from: 0.6, to: 1.0, duration: TiebaAnimationDuration.tapFeedback)
+        if TiebaReduceMotion.isEnabled {
+          layer.removeAnimation(forKey: "opacity")
+        } else {
+          layer.animateAlpha(from: 0.6, to: 1.0, duration: TiebaAnimationDuration.tapFeedback)
+        }
       }
     }
   }
