@@ -52,7 +52,9 @@ extension TiebaGIFPlayer {
     /// 位图什么时候真释放由共享池的引用计数决定。
     func releaseShare() {
         guard let shareKey else { return }
-        TiebaGIFFrameShare.shared.release(key: shareKey)
+        if let sharedFrames {
+            TiebaGIFFrameShare.shared.release(key: shareKey, frames: sharedFrames)
+        }
         self.shareKey = nil
         self.sharedFrames = nil
     }

@@ -66,8 +66,10 @@ final class TiebaGIFFrameShare {
     }
 
     /// 归还一份。计数归零才真正丢弃（位图一起释放）。
-    func release(key: String) {
-        guard let entry = entries[key] else { return }
+    /// 必须比对条目对象身份：条目可能被 LRU 淘汰后同 key 又被新播放器重建，
+    /// 只按 key 归还会扣掉新条目的引用计数（甚至把别人在用的条目删掉）。
+    func release(key: String, frames: Frames) {
+        guard let entry = entries[key], entry === frames else { return }
         entry.refCount -= 1
         guard entry.refCount <= 0 else { return }
         entries.removeValue(forKey: key)
