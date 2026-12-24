@@ -195,11 +195,15 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaStatusPill.shared.show(message: "后台调度登记失败，稍后会自动重试", style: .error)
       }
     case "cacheAutoCleanDays":
-      guard let days = Double(value) else { return }
+      guard Self.autoCleanOptions.contains(where: { $0.value == value }),
+        let days = Double(value)
+      else { return }
       guard write("cacheAutoCleanDays", number: days) else { return }
       TiebaSceneHaptics.fire("toggle")
     case "cacheMaxSizeMb":
-      guard let mb = Double(value) else { return }
+      guard Self.maxSizeOptions.contains(where: { $0.value == value }),
+        let mb = Double(value)
+      else { return }
       guard write("cacheMaxSizeMb", number: mb) else { return }
       applyCacheLimit(mb: mb)
       TiebaSceneHaptics.fire("toggle")
@@ -247,9 +251,11 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       // 旧 KV 键由 TiebaForumAvatarCache.clearAll() 在后台清理；历史头像引用随后
       // 在写事务里擦除（记录本身保留），全部不阻塞主线程。
       TiebaNuke.clearCaches()
+      TiebaGIFPlayer.purgeFrameCachesForMemoryWarning()
       TiebaForumAvatarCache.clearAll()
       let legacyRemoval = Task.detached(priority: .utility) {
         TiebaNuke.removeLegacyImageCacheDirectory()
+        TiebaPhotoLibrary.sweepStaleTemporaryFiles(olderThan: 0)
       }
       do {
         _ = try await TiebaSQLite.shared.writeAsync(database: TiebaSQLite.mainDatabase) { db in
@@ -352,6 +358,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaFollowedForums.invalidate()
         TiebaBackgroundSync.shared.cancelAll()
         TiebaNuke.clearCaches()
+        TiebaGIFPlayer.purgeFrameCachesForMemoryWarning()
         TiebaForumAvatarCache.clearAll()
         TiebaBlockStore.clearMemoryCache()
         TiebaPageCache.shared.clearDiskCache()
@@ -361,6 +368,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaAccountSyncService.resetLocalCache()
         await Task.detached(priority: .utility) {
           TiebaNuke.removeLegacyImageCacheDirectory()
+          TiebaPhotoLibrary.sweepStaleTemporaryFiles(olderThan: 0)
         }.value
         TiebaNavigator.shared.setTabBadge(index: 2, text: "")
         // 清会话后通知在屏页（关注页/账号页/前台轮询）同步退出登录态并撤下角标基线。

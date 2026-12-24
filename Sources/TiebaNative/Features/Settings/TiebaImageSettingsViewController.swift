@@ -54,7 +54,7 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
       value: TiebaPreferences.bool("imageWatermarkEnabled", default: false) ? "1" : "0")
     form.setValue(
       id: "imageDarkenWhenNight",
-      value: TiebaPreferences.bool("imageDarkenWhenNight", default: true) ? "1" : "0")
+      value: TiebaPreferences.bool("imageDarkenWhenNight", default: false) ? "1" : "0")
     form.setValue(
       id: "videoAutoplay",
       value: TiebaPreferences.bool("videoAutoplay", default: false) ? "1" : "0")
@@ -108,7 +108,7 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
       TiebaFormSection(
         title: "显示",
         rows: [
-          toggle("imageDarkenWhenNight", "暗色模式下暗化图片", "moon.circle.fill", fallback: true)
+          toggle("imageDarkenWhenNight", "暗色模式下暗化图片", "moon.circle.fill", fallback: false)
         ]
       ),
       TiebaFormSection(
@@ -134,9 +134,19 @@ final class TiebaImageSettingsViewController: TiebaFormPageController {
       default:
         break
       }
-    default:
-      // 选择器：行 id 与偏好键逐字同名（见 makeSections），走基类默认实现。
+    case .pick(let id, let value):
+      // 写入前按本页选项表白名单校验，脏值不得落库直达消费侧。
+      let allowed: [String]
+      switch id {
+      case "imageLoadType": allowed = Self.loadTypes.map(\.value)
+      case "dataSaverMode": allowed = Self.dataSaver.map(\.value)
+      case "imageWatermark": allowed = Self.watermarks.map(\.value)
+      default: return
+      }
+      guard allowed.contains(value) else { return }
       super.handle(event)
+    default:
+      break
     }
   }
 }
