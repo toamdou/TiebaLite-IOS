@@ -50,9 +50,13 @@ private final class TiebaSignToastView: UIView {
     label.adjustsFontForContentSizeCategory = true
     label.isAccessibilityElement = false
     label.textAlignment = .center
-    label.lineBreakMode = .byTruncatingTail
+    // 长结果/失败文案与大字号换行显示，不截断。
+    label.numberOfLines = 0
+    label.lineBreakMode = .byWordWrapping
+    label.preferredMaxLayoutWidth = 280
     label.translatesAutoresizingMaskIntoConstraints = false
-    label.setContentCompressionResistancePriority(.required, for: .horizontal)
+    label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+    label.setContentCompressionResistancePriority(.required, for: .vertical)
     addSubview(label)
 
     NSLayoutConstraint.activate([
@@ -70,7 +74,7 @@ private final class TiebaSignToastView: UIView {
       label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.horizontalPadding),
       label.topAnchor.constraint(equalTo: topAnchor, constant: Self.verticalPadding),
       label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.verticalPadding),
-      label.widthAnchor.constraint(lessThanOrEqualToConstant: 300),
+      label.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
     ])
   }
 
@@ -91,6 +95,9 @@ private final class TiebaSignToastView: UIView {
     )
     label.text = text
     accessibilityLabel = text
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(notification: .announcement, argument: text)
+    }
     isHidden = false
     // 纯透明度过渡：统一走 TiebaMotionSpec（Reduce Motion 下收敛为 0.15s 交叉淡化）。
     TiebaMotionSpec.animate(
@@ -144,7 +151,8 @@ enum TiebaSignToast {
   private static weak var activeToast: TiebaSignToastView?
 
   /// 贴宿主视图底部居中、安全区上方 24pt（旧 TiebaSignService.toast 的落点，逐点相同）。
-  static func show(_ text: String, on presenter: UIViewController) {
+  /// success = false 时图标为感叹号（失败/未登录提示不再冒充成功勾号）。
+  static func show(_ text: String, success: Bool = true, on presenter: UIViewController) {
     activeToast?.dismissImmediately()
     let pill = TiebaSignToastView()
     presenter.view.addSubview(pill)
@@ -152,8 +160,10 @@ enum TiebaSignToast {
     NSLayoutConstraint.activate([
       pill.centerXAnchor.constraint(equalTo: presenter.view.centerXAnchor),
       pill.bottomAnchor.constraint(equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+      pill.leadingAnchor.constraint(greaterThanOrEqualTo: presenter.view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+      pill.trailingAnchor.constraint(lessThanOrEqualTo: presenter.view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
     ])
     activeToast = pill
-    pill.show(success: true, text: text)
+    pill.show(success: success, text: text)
   }
 }
