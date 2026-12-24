@@ -127,10 +127,11 @@ public final class TiebaAppBootstrap {
     // settings/habit，仅供无头验证用）。优先级高于 -TiebaRoute。
     if let flag = args.firstIndex(of: "-TiebaRoutePath"), flag + 1 < args.count {
       let path = args[flag + 1]
-      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-        let route = TiebaRouteTable.parse(path: path) ?? .notFound(path: path)
-        _ = TiebaNavigator.shared.navigate(route)
-      }
+      // 调用点已在 `start` 的异步启动段末尾（壳已挂窗、`applyBootPreferences`
+      // 已下发，不会再被随后的 selectTab/popToRoot 顶掉），无需再叠 1.5s 定时：
+      // 冷启动（数据库/快照预热）本就耗时，再延 1.5s 会让启动验证截图拍在压栈前。
+      let route = TiebaRouteTable.parse(path: path) ?? .notFound(path: path)
+      _ = TiebaNavigator.shared.navigate(route)
       return
     }
     guard let flag = args.firstIndex(of: "-TiebaRoute"), flag + 1 < args.count else { return }
