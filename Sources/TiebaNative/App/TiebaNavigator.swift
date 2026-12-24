@@ -569,7 +569,9 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
 
   /// 让当前这一屏的列表回到顶部（双击顶栏）。
   public func scrollCurrentToTop() {
-    let host = currentHost() ?? scrollableTabHost()
+    // 优先取屏幕上真实可见的宿主：sheet 自带导航栏，双击它不该滚底下的页面。
+    let presentedHost = TiebaTopViewController.find() as? TiebaRouteHostViewController
+    let host = presentedHost ?? currentHost() ?? scrollableTabHost()
     guard let host else { return }
     _ = host.scrollToTop(animated: true)
   }

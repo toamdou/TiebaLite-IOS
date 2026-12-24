@@ -57,6 +57,8 @@ public final class TiebaRootNavigationController: UINavigationController {
 extension TiebaRootNavigationController: UIGestureRecognizerDelegate {
   public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     guard viewControllers.count > 1 else { return false }
+    // 转场（push/pop/系统返回）进行中不接新的交互式返回，避免栈状态错乱。
+    guard transitionCoordinator == nil else { return false }
     // [移植 P0] 命中点落在横向手势容器（段页/图集/横滑带）上时让位给横滑。
     // 移植自上游 Display/Source/InteractiveTransitionGestureRecognizer.swift:10-39
     // 的 hasHorizontalGestures 命中链探测，见 TiebaInteractivePopGuard.swift。
