@@ -312,14 +312,15 @@ extension TiebaExploreFeedViewController {
     let threadId = item.resolvedThreadTarget().threadId
     guard !threadId.isEmpty else { return }
     let forumId = item.forumId
-    Task { @MainActor in
+    Task { @MainActor [weak self] in
       do {
         try await TiebaFeedAPI.submitDislike(threadId: threadId, dislikeIds: ids, forumId: forumId)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
-        guard let index = items.firstIndex(where: { $0.id == threadId }) else { return }
-        list.collapseRowThen(atIndex: index) { [weak self] in
-          guard let self else { return }
+        guard let self, let index = self.items.firstIndex(where: { $0.id == threadId }) else {
+          return
+        }
+        self.list.collapseRowThen(atIndex: index) {
           self.items.removeAll { $0.id == threadId }
           if self.items.isEmpty {
             self.showState(self.emptyState, animated: true)
