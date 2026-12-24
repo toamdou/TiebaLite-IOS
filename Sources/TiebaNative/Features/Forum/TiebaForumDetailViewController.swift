@@ -155,6 +155,12 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       refreshControl.endRefreshing()
       return
     }
+    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !forumId.isEmpty else {
+      isUserRefresh = false
+      if detail == nil { showUnavailable("缺少吧名或吧 ID，无法加载") }
+      refreshControl.endRefreshing()
+      return
+    }
     isLoading = true
     if detail == nil { showLoading() }
     let knownId = forumId
@@ -169,14 +175,14 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
           self.reloadTask = nil
         }
       }
-      let targetId = knownId.isEmpty
-        ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
-      guard !Task.isCancelled, let self else { return }
-      guard !targetId.isEmpty else {
-        if self.detail == nil { self.showError("无法获取吧信息，请稍后重试") }
-        return
-      }
       do {
+        let targetId = knownId.isEmpty
+          ? try await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+        guard !Task.isCancelled, let self else { return }
+        guard !targetId.isEmpty else {
+          if self.detail == nil { self.showError("无法获取吧信息，请稍后重试") }
+          return
+        }
         let result = try await TiebaForumAPI.detail(forumId: targetId)
         guard !Task.isCancelled else { return }
         // 幂等发布：下拉刷新拿到与当前完全一致的内容时不动表格（不重建 cell、不丢滚动
@@ -193,8 +199,12 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
         self.loadExtras()
         if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        guard !Task.isCancelled else { return }
-        if self.detail == nil { self.showError(error.localizedDescription) }
+        guard !Task.isCancelled, let self else { return }
+        if self.detail == nil {
+          self.showError(TiebaErrorCopy.message(for: error))
+        } else {
+          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+        }
       }
     }
   }
@@ -327,6 +337,16 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
       self?.detail = nil
       self?.reload()
     }
+    table.isHidden = true
+  }
+
+  /// 路由缺少吧名/吧 ID：重试不会改变结果，给不可重试的空态而非死循环重试。
+  private func showUnavailable(_ message: String) {
+    stateView.showEmpty(
+      image: "exclamationmark.triangle",
+      text: "无法打开",
+      secondaryText: message
+    )
     table.isHidden = true
   }
 

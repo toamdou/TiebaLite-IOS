@@ -13,6 +13,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     case loading
     case empty
     case error(String)
+    case unavailable(String)
     case content
   }
 
@@ -204,8 +205,19 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       refreshControl.endRefreshing()
       return
     }
+    guard !forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !forumId.isEmpty else {
+      refreshControl.endRefreshing()
+      if groups.isEmpty, myInfo == nil {
+        membersState = .unavailable("缺少吧名或吧 ID，无法加载")
+        render()
+      }
+      return
+    }
     loadingMembers = true
     let wasRefreshing = refreshControl.isRefreshing
+    let hadContent = !groups.isEmpty || myInfo != nil
+    let previousGroups = groups
+    let previousMyInfo = myInfo
     if groups.isEmpty { membersState = .loading }
     render()
     let knownId = forumId
@@ -219,19 +231,33 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
         }
       }
       var loaded: TiebaForumAPI.TiebaForumMembers?
-      let targetId = knownId.isEmpty
-        ? await TiebaForumBoardAPI.resolveForumId(forumName: forumName) : knownId
-      guard !Task.isCancelled else { return }
+      var primaryError: Error?
+      var targetId = knownId
+      if targetId.isEmpty {
+        do {
+          targetId = try await TiebaForumBoardAPI.resolveForumId(forumName: forumName)
+        } catch {
+          guard !Task.isCancelled else { return }
+          primaryError = error
+        }
+      }
       if !targetId.isEmpty {
         do {
           loaded = try await TiebaForumAPI.members(forumId: targetId)
         } catch {
-          loaded = nil
+          primaryError = error
         }
+      } else if primaryError == nil {
+        primaryError = TiebaForumAPIError.invalidResponse
       }
       guard !Task.isCancelled, let self else { return }
-      self.myInfo = loaded?.myInfo
-      self.groups = loaded?.groups ?? []
+      if let loaded {
+        self.myInfo = loaded.myInfo
+        self.groups = loaded.groups
+      } else if !hadContent {
+        self.myInfo = nil
+        self.groups = []
+      }
       if self.groups.isEmpty {
         do {
           let fallback = try await TiebaForumAPI.memberUsers(forumName: forumName)
@@ -242,12 +268,26 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
                 type: "member", num: fallback.count, members: fallback
               )
             ]
+            self.membersState = .content
+          } else if hadContent, let error = primaryError {
+            // 刷新失败且 fallback 也无数据：保留旧内容，不要把整页擦成空/错态。
+            self.myInfo = previousMyInfo
+            self.groups = previousGroups
+            self.membersState = .content
+            TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
+          } else {
+            self.membersState = .empty
           }
-          self.membersState = self.groups.isEmpty ? .empty : .content
         } catch {
           guard !Task.isCancelled else { return }
-          self.membersState = (self.myInfo == nil && self.groups.isEmpty)
-            ? .error(self.message(for: error)) : .empty
+          if hadContent {
+            self.myInfo = previousMyInfo
+            self.groups = previousGroups
+            self.membersState = .content
+            TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
+          } else {
+            self.membersState = .error(self.message(for: error))
+          }
         }
       } else {
         self.membersState = .content
@@ -265,6 +305,14 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   private func loadRank(page: Int, refresh: Bool = false) {
     guard !loadingRank else {
       refreshControl.endRefreshing()
+      return
+    }
+    guard !forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+      refreshControl.endRefreshing()
+      if rankItems.isEmpty {
+        rankState = .unavailable("缺少吧名，无法加载排行")
+        render()
+      }
       return
     }
     loadingRank = true
@@ -291,7 +339,11 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
         self.rankState = self.rankItems.isEmpty ? .empty : .content
       } catch {
         guard !Task.isCancelled, let self else { return }
-        if self.rankItems.isEmpty { self.rankState = .error(self.message(for: error)) }
+        if self.rankItems.isEmpty {
+          self.rankState = .error(self.message(for: error))
+        } else {
+          TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
+        }
       }
       guard !Task.isCancelled, let self else { return }
       self.loadingRank = false
@@ -375,6 +427,10 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
       collectionView.isHidden = true
       skeletonView.isHidden = true
       showState(.error(message, rank: rank))
+    case .unavailable(let message):
+      collectionView.isHidden = true
+      skeletonView.isHidden = true
+      showState(.unavailable(message))
     }
     applySnapshot()
   }
@@ -384,6 +440,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
     case emptyMembers
     case emptyRank
     case error(String, rank: Bool)
+    case unavailable(String)
   }
 
   private func showState(_ kind: StateKind) {
@@ -416,6 +473,12 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
           self?.retryMembers()
         }
       }
+    case .unavailable(let message):
+      stateView.showEmpty(
+        image: "exclamationmark.triangle",
+        text: "无法打开",
+        secondaryText: message
+      )
     }
   }
 
@@ -535,7 +598,7 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
   }
 
   private func message(for error: Error) -> String {
-    (error as? LocalizedError)?.errorDescription ?? "网络错误，请稍后重试"
+    TiebaErrorCopy.message(for: error)
   }
 
   // MARK: - 布局

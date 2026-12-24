@@ -190,7 +190,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
         guard let self, sortType != option.value else { return }
         sortType = option.value
         rebuildMenus()
-        if hasSearched { runSearch(reset: true) }
+        if hasSearched {
+          isUserRefresh = false
+          runSearch(reset: true)
+        }
       }
     })
     filterButton.menu = UIMenu(children: filters.map { option in
@@ -198,7 +201,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
         guard let self, filterType != option.value else { return }
         filterType = option.value
         rebuildMenus()
-        if hasSearched { runSearch(reset: true) }
+        if hasSearched {
+          isUserRefresh = false
+          runSearch(reset: true)
+        }
       }
     })
     var sortConfig = sortButton.configuration
@@ -281,6 +287,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     searchBar.resignFirstResponder()
     keyword = trimmed
     hasSearched = true
+    isUserRefresh = false
     historyView.isHidden = true
     list.isHidden = true
     stateView.isHidden = true
@@ -314,12 +321,25 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func runSearch(reset: Bool) {
-    guard !keyword.isEmpty, !forumName.isEmpty else { return }
+    guard !forumName.isEmpty else {
+      isUserRefresh = false
+      isLoading = false
+      list.endRefreshing()
+      if reset {
+        showState(.custom(
+          image: "exclamationmark.triangle",
+          text: "无法搜索",
+          secondary: "缺少吧名，无法搜索",
+          buttons: []
+        ))
+      }
+      return
+    }
+    guard !keyword.isEmpty else { return }
     // 新搜索/切排序筛选/切 tab 都作废旧请求（取消 + 代际双保险），避免旧响应落地。
     searchTask?.cancel()
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
-    if reset { page = 1 }
     requestSeq += 1
     let seq = requestSeq
     let keyword = self.keyword
@@ -327,8 +347,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     let sortType = self.sortType
     let filterType = self.filterType
     let userInitiated = isUserRefresh
+    // 下拉刷新失败不能把已有结果擦掉：有内容时保留旧结果，成功再整体替换。
+    let keepsExistingHits = reset && userInitiated && !hits.isEmpty
     isLoading = true
-    if reset {
+    if reset, !keepsExistingHits {
       hits = []
       driver.publishTypedRows(fresh: true, makeRows: { [weak self] in self?.makeTypedRows() ?? [] })
       showState(.loading)
@@ -384,10 +406,9 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
             image: "exclamationmark.triangle"
           ))
         } else {
-          // 失败也要复位页脚：loadMore 把页脚设成了 .loading，没人复位就会永远
-          // 停在转圈上，"加载更多"再也回不来（用户 2026-09-15 报的那个观感）。
-          self.list.footerState = self.hasMore ? .more : .none
-          self.pill.showResult(success: false, text: "加载失败")
+          // 翻页失败保留可点重试页脚；刷新失败保留旧结果不擦除，只复位页脚并提示。
+          self.list.footerState = reset ? (self.hasMore ? .more : .none) : .retry
+          self.pill.showResult(success: false, text: message)
         }
       }
     }

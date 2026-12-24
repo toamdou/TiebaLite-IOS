@@ -10,9 +10,26 @@ extension TiebaForumViewController {
     case loading
     case empty
     case error(String)
+    /// 路由缺少必要身份（吧名/吧 ID）：重试不会改变结果，不提供无意义的重试键。
+    case unavailable(String)
   }
 
   func showState(_ state: State) {
+    if case .unavailable(let message) = state {
+      if pagingBuilt {
+        pagingView.isHidden = true
+        boardsBar.isHidden = true
+      }
+      stateView.state = .custom(
+        image: "exclamationmark.triangle",
+        text: "无法打开",
+        secondary: message,
+        buttons: []
+      )
+      stateView.isHidden = false
+      removeStateHeader()
+      return
+    }
     // 分页就绪后不再用全屏状态页盖住吧头/吸顶栏（否则板块切不了）：
     // 每个板块自己的覆盖层显示骨架/空态/错误重试，切板块仍有可见内容。
     if pagingBuilt {
@@ -28,6 +45,8 @@ extension TiebaForumViewController {
         boardErrors[currentTab] = message
         boardLists[currentTab]?.content.footerState = .retry
         applyBoardState(for: currentTab)
+      case .unavailable:
+        break
       }
       return
     }
@@ -40,6 +59,8 @@ extension TiebaForumViewController {
       )
     case .error(let message):
       stateView.applyListState(.error(message))
+    case .unavailable:
+      break
     }
     stateView.isHidden = false
     // 空态仍要看到吧名片/分段（旧实现 ListHeaderComponent + EmptyState 同形）。
@@ -92,13 +113,7 @@ extension TiebaForumViewController {
   }
 
   func message(from error: Error) -> String {
-    if let apiError = error as? TiebaForumAPIError, let description = apiError.errorDescription {
-      return description
-    }
-    if let vmError = error as? TiebaViewModelError, !vmError.message.isEmpty {
-      return vmError.message
-    }
-    return error.localizedDescription
+    TiebaErrorCopy.message(for: error)
   }
 
   // MARK: - FAB

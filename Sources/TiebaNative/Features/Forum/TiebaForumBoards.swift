@@ -261,7 +261,7 @@ enum TiebaForumBoardAPI {
 
   /// 仅知吧名时解析吧 ID：深链子页（吧规/吧务/吧资料/成员）不带 forumId 参数时
   /// 用吧页同一份 bootstrap（先缓存后网络）取回真实 forum.id，避免「缺少吧 ID」。
-  static func resolveForumId(forumName: String) async -> String {
+  static func resolveForumId(forumName: String) async throws -> String {
     let name = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty else { return "" }
     if let cached = await cachedBootstrap(forumName: name),
@@ -269,12 +269,8 @@ enum TiebaForumBoardAPI {
     {
       return id
     }
-    if let fetched = try? await bootstrap(forumName: name),
-      let id = fetched.card?.forumId, !id.isEmpty
-    {
-      return id
-    }
-    return ""
+    let fetched = try await bootstrap(forumName: name)
+    return fetched.card?.forumId ?? ""
   }
 
   /// 缓存命中：同一账号 + 同一吧 24h 内直接还原板块/吧名片/分类，重进吧页只拉第 1 页。

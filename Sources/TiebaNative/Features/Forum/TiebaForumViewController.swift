@@ -232,7 +232,11 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     ])
     setupFab()
     applyPreferences()
-    showState(.loading)
+    if forumName.isEmpty {
+      showState(.unavailable("缺少吧名，无法加载"))
+    } else {
+      showState(.loading)
+    }
     // SWR 回源完成：匹配当前板块/代际时原地更新行数据，不重建列表/不闪骨架。
     NotificationCenter.default.addObserver(
       self,
@@ -240,7 +244,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       name: TiebaPageCache.didRevalidateNotification,
       object: nil
     )
-    startBootstrap()
+    if !forumName.isEmpty { startBootstrap() }
   }
 
   isolated deinit {

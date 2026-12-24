@@ -125,6 +125,12 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
       list.endRefreshing()
       return
     }
+    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !forumId.isEmpty else {
+      isUserRefresh = false
+      if team == nil { showState(.unavailable("缺少吧名或吧 ID，无法加载")) }
+      list.endRefreshing()
+      return
+    }
     isLoading = true
     if team == nil { showState(.loading) }
     let knownId = forumId
@@ -139,14 +145,14 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
           self.reloadTask = nil
         }
       }
-      let targetId = knownId.isEmpty
-        ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
-      guard !Task.isCancelled, let self else { return }
-      guard !targetId.isEmpty else {
-        if self.team == nil { self.showState(.error("无法获取吧信息，请稍后重试")) }
-        return
-      }
       do {
+        let targetId = knownId.isEmpty
+          ? try await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+        guard !Task.isCancelled, let self else { return }
+        guard !targetId.isEmpty else {
+          if self.team == nil { self.showState(.error("无法获取吧信息，请稍后重试")) }
+          return
+        }
         let result = try await TiebaForumAPI.bawuTeam(forumId: targetId)
         guard !Task.isCancelled else { return }
         self.team = result
@@ -161,8 +167,12 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
         self.publish(fresh: true)
         if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        guard !Task.isCancelled else { return }
-        if self.team == nil { self.showState(.error(error.localizedDescription)) }
+        guard !Task.isCancelled, let self else { return }
+        if self.team == nil {
+          self.showState(.error(TiebaErrorCopy.message(for: error)))
+        } else {
+          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+        }
       }
     }
   }
@@ -315,6 +325,7 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
     case content
     case empty
     case error(String)
+    case unavailable(String)
   }
 
   private func showState(_ state: State) {
@@ -338,6 +349,13 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
       list.isHidden = true
     case .error(let message):
       stateView.showError(message) { [weak self] in self?.reload() }
+      list.isHidden = true
+    case .unavailable(let message):
+      stateView.showEmpty(
+        image: "exclamationmark.triangle",
+        text: "无法打开",
+        secondaryText: message
+      )
       list.isHidden = true
     }
   }

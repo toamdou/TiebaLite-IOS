@@ -104,7 +104,7 @@ extension TiebaForumViewController {
 
   func load(tab: Int, page: Int, forceNetwork: Bool = false) {
     guard !forumName.isEmpty else {
-      showState(.error("缺少吧名"))
+      showState(.unavailable("缺少吧名，无法加载"))
       return
     }
     // 同语义已有在途请求就别再发：连点刷新/切分段回来时原来会整串重发，
@@ -183,10 +183,10 @@ extension TiebaForumViewController {
           }
         } else if page > 1 {
           if tab == self.currentTab {
-            TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+            TiebaStatusPill.shared.show(message: message, style: .error)
           }
         } else if tab == self.currentTab {
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          TiebaStatusPill.shared.show(message: message, style: .error)
         }
       }
     }
@@ -325,7 +325,7 @@ extension TiebaForumViewController {
           return
         }
         didFail = true
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        TiebaStatusPill.shared.show(message: self.message(from: error), style: .error)
       }
     }
   }

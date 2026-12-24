@@ -124,7 +124,7 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
     switch currentState {
     case .content:
       break
-    case .loading, .empty, .error:
+    case .loading, .empty, .error, .unavailable:
       showState(currentState)
     }
   }
@@ -150,6 +150,12 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
       refreshControl.endRefreshing()
       return
     }
+    guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !forumId.isEmpty else {
+      isUserRefresh = false
+      if rules == nil { showState(.unavailable("缺少吧名或吧 ID，无法加载")) }
+      refreshControl.endRefreshing()
+      return
+    }
     isLoading = true
     if rules == nil { showState(.loading) }
     let knownId = forumId
@@ -164,14 +170,14 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
           self.reloadTask = nil
         }
       }
-      let targetId = knownId.isEmpty
-        ? await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
-      guard !Task.isCancelled, let self else { return }
-      guard !targetId.isEmpty else {
-        if self.rules == nil { self.showState(.error("无法获取吧信息，请稍后重试")) }
-        return
-      }
       do {
+        let targetId = knownId.isEmpty
+          ? try await TiebaForumBoardAPI.resolveForumId(forumName: name) : knownId
+        guard !Task.isCancelled, let self else { return }
+        guard !targetId.isEmpty else {
+          if self.rules == nil { self.showState(.error("无法获取吧信息，请稍后重试")) }
+          return
+        }
         let result = try await TiebaForumAPI.rules(forumId: targetId)
         guard !Task.isCancelled else { return }
         // 幂等发布：内容与当前一致时跳过整表 reloadData（长吧规尤其贵，会重建所有自撑
@@ -190,8 +196,12 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
         }
         if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        guard !Task.isCancelled else { return }
-        if self.rules == nil { self.showState(.error(error.localizedDescription)) }
+        guard !Task.isCancelled, let self else { return }
+        if self.rules == nil {
+          self.showState(.error(TiebaErrorCopy.message(for: error)))
+        } else {
+          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+        }
       }
     }
   }
@@ -332,6 +342,7 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
     case content
     case empty
     case error(String)
+    case unavailable(String)
   }
 
   private func showState(_ state: State) {
@@ -353,6 +364,13 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
       table.isHidden = true
     case .error(let message):
       stateView.showError(message) { [weak self] in self?.reload() }
+      table.isHidden = true
+    case .unavailable(let message):
+      stateView.showEmpty(
+        image: "exclamationmark.triangle",
+        text: "无法打开",
+        secondaryText: message
+      )
       table.isHidden = true
     }
   }
