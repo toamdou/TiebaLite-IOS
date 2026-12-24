@@ -251,6 +251,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
       bottom: contentInsetBottom,
       right: 0
     )
+    // 底栏浮层/安全区变化会改 contentInset.bottom ⇒ 触底阈值必须重算（缓存里含 inset.bottom）。
+    reachEndGateDirty = true
   }
 
   // MARK: 尺寸
