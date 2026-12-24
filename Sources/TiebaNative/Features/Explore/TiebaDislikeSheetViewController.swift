@@ -83,12 +83,15 @@ final class TiebaDislikeSheetViewController: UIViewController {
       view.addSubview(subview)
     }
     NSLayoutConstraint.activate([
-      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      // 横屏刘海/分屏下左右让位安全区（竖屏/表单 sheet 安全区为 0，保持铺满）。
+      table.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      table.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       table.topAnchor.constraint(equalTo: view.topAnchor),
       table.bottomAnchor.constraint(equalTo: submitButton.topAnchor, constant: -8),
-      submitButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-      submitButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
+      submitButton.leadingAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
+      submitButton.trailingAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
       submitButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
