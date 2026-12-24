@@ -25,8 +25,16 @@ public final class TiebaAppBootstrap {
   private var started = false
   /// 系统外观变化 → 跟随模式下重刷主题（iOS 17 registerForTraitChanges）。
   private var traitRegistration: UITraitChangeRegistration?
+  /// 应用级外观/触觉/底栏收纳偏好 → 回灌原生壳（含恢复默认的全量刷新）。
+  private var preferenceObserver: TiebaPreferenceObservation?
   /// 自动检测更新：同会话只跑一次（与旧实现的内存节流同义）。
   private var autoUpdateChecked = false
+
+  /// 原生壳直接消费的偏好键：任一写入（含设置页、恢复默认、旧数据导入）都应重刷。
+  private static let chromePreferenceKeys = [
+    "followSystemDarkMode", "lightTheme", "darkTheme", "customPrimaryColor",
+    "toolbarPrimaryColor", "statusBarFontDark", "hapticFeedback", "tabBarMinimizeEnabled",
+  ]
 
   private init() {}
 
@@ -82,6 +90,7 @@ public final class TiebaAppBootstrap {
     startSplash()
     installMemoryWarningObserver()
     observeLegacyImportFinish()
+    observePreferenceChanges()
 
     DispatchQueue.main.async {
       Task { @MainActor in
@@ -283,6 +292,23 @@ public final class TiebaAppBootstrap {
         TiebaSymbols.clearMemoryCache()
         TiebaSkeletonBoneView.clearMemoryCache()
         TiebaGIFPlayer.purgeFrameCachesForMemoryWarning()
+      }
+    }
+  }
+
+  /// 应用级偏好写入后回灌原生壳：设置页各自会主动应用，但「恢复默认」全量刷新、
+  /// 旧数据导入等路径没有页面负责，不订阅就会停在旧主题/触觉/底栏收纳状态。
+  private func observePreferenceChanges() {
+    preferenceObserver = TiebaPreferenceChange.observe(keys: Self.chromePreferenceKeys) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.applyTheme()
+        TiebaChrome.setHapticChromeHapticsEnabled(
+          TiebaPreferences.bool("hapticFeedback", default: true)
+        )
+        TiebaNavigator.shared.setTabBarMinimizeEnabled(
+          TiebaPreferences.bool("tabBarMinimizeEnabled", default: true)
+        )
       }
     }
   }
