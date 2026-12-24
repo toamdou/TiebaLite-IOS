@@ -167,7 +167,11 @@ final class TiebaFeedRowTextCanvas: UIView {
       size: size,
       scale: scale,
       styleRaw: traits.userInterfaceStyle.rawValue,
-      paletteFingerprint: palette.bitmapFingerprint(in: traits)
+      paletteFingerprint: palette.bitmapFingerprint(in: traits),
+      backgroundFingerprint: TiebaFeedBitmapKey.opaqueBackgroundFingerprint(
+        of: opaqueBackground,
+        in: traits
+      )
     )
     if let image = TiebaFeedBitmapStore.shared.image(for: key) {
       setContents(image)

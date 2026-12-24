@@ -68,13 +68,17 @@ public struct TiebaFeedBitmapKey: Hashable, Sendable {
   public let styleRaw: Int
   /// 色板指纹（不是 UIColor.hash，见类型注释与 R1）。
   public let paletteFingerprint: Int
+  /// 不透明底色的 RGBA 指纹（nil = 0）：扁平/卡片档与自定义主题页底不同，
+  /// 只换底色不换色板时也必须失配，否则会命中旧底色的位图。
+  public let backgroundFingerprint: Int
 
   public init(
     model: ObjectIdentifier,
     size: CGSize,
     scale: CGFloat,
     styleRaw: Int,
-    paletteFingerprint: Int
+    paletteFingerprint: Int,
+    backgroundFingerprint: Int = 0
   ) {
     self.model = model
     self.width = size.width
@@ -82,9 +86,35 @@ public struct TiebaFeedBitmapKey: Hashable, Sendable {
     self.scale = scale
     self.styleRaw = styleRaw
     self.paletteFingerprint = paletteFingerprint
+    self.backgroundFingerprint = backgroundFingerprint
   }
 
   public var size: CGSize { CGSize(width: width, height: height) }
+
+  /// 把底色按给定 trait 解析后打包成稳定指纹（hasher 不直接吃 UIColor，
+  /// 理由同色板指纹：动态色对象身份不等于解析结果）。
+  public static func opaqueBackgroundFingerprint(
+    of color: UIColor?,
+    in traits: UITraitCollection
+  ) -> Int {
+    guard let color else { return 0 }
+    let resolved = color.resolvedColor(with: traits)
+    var r: CGFloat = 0
+    var g: CGFloat = 0
+    var b: CGFloat = 0
+    var a: CGFloat = 0
+    if !resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+      var white: CGFloat = 0
+      guard resolved.getWhite(&white, alpha: &a) else { return 0 }
+      r = white
+      g = white
+      b = white
+    }
+    func byte(_ value: CGFloat) -> Int {
+      Int((min(max(value, 0), 1) * 255).rounded())
+    }
+    return (byte(a) << 24) | (byte(r) << 16) | (byte(g) << 8) | byte(b)
+  }
 }
 
 // MARK: - 跨域载荷

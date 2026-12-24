@@ -35,6 +35,8 @@ final class TiebaFeedRowMediaItemView: UIView {
   var palette: TiebaFeedRowPalette = .default {
     didSet { imageView.backgroundColor = palette.placeholder }
   }
+  /// 外观档/屏幕倍率变化登记：描边是 CGColor 快照，必须按新 trait 重解析。
+  private var styleRegistration: UITraitChangeRegistration?
 
   /// 长按菜单上下文（行下发）：媒体序号、是否启用、动作回调。
   var mediaIndex = 0
@@ -64,14 +66,14 @@ final class TiebaFeedRowMediaItemView: UIView {
     imageView.layer.cornerCurve = .continuous
     imageView.layer.masksToBounds = true
     imageView.isOpaque = true
-    let scale = max(traitCollection.displayScale, 1)
-    imageView.layer.borderWidth = 1 / scale
-    imageView.layer.borderColor = (
-      traitCollection.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.08)
-        : UIColor.black.withAlphaComponent(0.06)
-    ).cgColor
+    applyImageBorder()
     addSubview(imageView)
+    styleRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitDisplayScale.self,
+    ]) { (view: TiebaFeedRowMediaItemView, _: UITraitCollection) in
+      view.applyImageBorder()
+    }
     placeholderShimmer.isUserInteractionEnabled = false
     placeholderShimmer.isHidden = true
     placeholderShimmer.isSuspended = true
@@ -118,6 +120,16 @@ final class TiebaFeedRowMediaItemView: UIView {
 
   required init?(coder: NSCoder) {
     fatalError("init(coder:) is not supported")
+  }
+
+  private func applyImageBorder() {
+    let scale = max(traitCollection.displayScale, 1)
+    imageView.layer.borderWidth = 1 / scale
+    imageView.layer.borderColor = (
+      traitCollection.userInterfaceStyle == .dark
+        ? UIColor.white.withAlphaComponent(0.08)
+        : UIColor.black.withAlphaComponent(0.06)
+    ).cgColor
   }
 
   func prepareForReuse() {

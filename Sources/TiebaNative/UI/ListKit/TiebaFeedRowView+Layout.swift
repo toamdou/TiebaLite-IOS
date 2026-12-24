@@ -11,6 +11,8 @@ extension TiebaFeedRowView {
     let scale: CGFloat
     let isDark: Bool
     let cornerRadius: CGFloat
+    /// 扁平档行底 = 主题页面底（自定义主题/纯黑档），换主题即使仍是深色也必须重落卡面。
+    let backgroundFingerprint: Int
   }
 
   private struct FeedSurfaceCacheEntry {
@@ -25,7 +27,7 @@ extension TiebaFeedRowView {
     Self.feedSurfaceCache.removeValue(forKey: ObjectIdentifier(self))
   }
 
-  /// 扁平档 = systemBackground 内容面 + 行底 1 物理像素 hairline；
+  /// 扁平档 = 页面底（默认 systemBackground / 自定义主题底）内容面 + 行底 1 物理像素 hairline；
   /// 卡片档 = palette.card 卡面 + 1 物理像素描边，无 hairline。
   /// 只在布局/主题切换时算一次，不进入滚动逐帧逻辑。
   func updateFeedSurfaceAppearance() {
@@ -36,7 +38,13 @@ extension TiebaFeedRowView {
       cardSize: cardView.bounds.size,
       scale: scale,
       isDark: traitCollection.userInterfaceStyle == .dark,
-      cornerRadius: TiebaFeedRowLayout.cardRadius
+      cornerRadius: TiebaFeedRowLayout.cardRadius,
+      backgroundFingerprint: flat
+        ? TiebaFeedBitmapKey.opaqueBackgroundFingerprint(
+            of: TiebaListAppearance.pageBackground,
+            in: traitCollection
+          )
+        : 0
     )
     let key = ObjectIdentifier(self)
     let needsCardSurface: Bool
@@ -52,7 +60,7 @@ extension TiebaFeedRowView {
     if needsCardSurface {
       cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
       if flat {
-        cardView.backgroundColor = .systemBackground
+        cardView.backgroundColor = TiebaListAppearance.pageBackground
         cardView.layer.borderWidth = 0
         cardView.layer.borderColor = nil
         cardView.layer.shadowOpacity = 0
@@ -228,7 +236,7 @@ extension TiebaFeedRowView {
     // 优先查 TiebaFeedBitmapStore，命中即 0ms 贴图、完全跳过 makeRuns。
     let canvasOpaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? .systemBackground : palette.card)
+      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
     textCanvas.updateLazy(model: model, palette: palette, opaqueBackground: canvasOpaqueBg) { [self] in
       let rawRuns = Self.makeRuns(model: model, palette: palette, quoteVisible: quoteVisible)
       guard !rawRuns.isEmpty else { return [] }
@@ -326,19 +334,24 @@ extension TiebaFeedRowView {
     traits: UITraitCollection
   ) -> TiebaFeedBitmapKey? {
     let cardBounds = CGRect(origin: .zero, size: model.plan.cardFrame.size)
+    let quoteVisible = isQuoteVisible(model: model)
     let frame = textCanvasFrame(
       for: model,
-      quoteVisible: isQuoteVisible(model: model),
+      quoteVisible: quoteVisible,
       in: cardBounds
     )
     guard frame.width > 1, frame.height > 1 else { return nil }
     let scale = max(traits.displayScale, 1)
+    let opaqueBg: UIColor? = quoteVisible
+      ? nil
+      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
     return TiebaFeedBitmapKey(
       model: ObjectIdentifier(model),
       size: frame.size,
       scale: scale,
       styleRaw: traits.userInterfaceStyle.rawValue,
-      paletteFingerprint: palette.bitmapFingerprint(in: traits)
+      paletteFingerprint: palette.bitmapFingerprint(in: traits),
+      backgroundFingerprint: TiebaFeedBitmapKey.opaqueBackgroundFingerprint(of: opaqueBg, in: traits)
     )
   }
 
@@ -361,17 +374,18 @@ extension TiebaFeedRowView {
       return nil
     }
     let scale = max(traits.displayScale, 1)
+    let quoteVisible = isQuoteVisible(model: model)
+    let opaqueBg: UIColor? = quoteVisible
+      ? nil
+      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
     let key = TiebaFeedBitmapKey(
       model: ObjectIdentifier(model),
       size: canvas.frame.size,
       scale: scale,
       styleRaw: traits.userInterfaceStyle.rawValue,
-      paletteFingerprint: palette.bitmapFingerprint(in: traits)
+      paletteFingerprint: palette.bitmapFingerprint(in: traits),
+      backgroundFingerprint: TiebaFeedBitmapKey.opaqueBackgroundFingerprint(of: opaqueBg, in: traits)
     )
-    let quoteVisible = isQuoteVisible(model: model)
-    let opaqueBg: UIColor? = quoteVisible
-      ? nil
-      : (TiebaListAppearance.isFlat ? .systemBackground : palette.card)
     return TiebaFeedBitmapJob(
       key: key,
       runs: canvas.runs,

@@ -204,7 +204,9 @@ extension TiebaFeedRowView {
   /// 在途图片任务（configureMedia 的 isSameRow 判据）；换主题是低频操作，
   /// 不做逐视图增量改色的复杂度。
   func applyPalette() {
-    cardView.backgroundColor = TiebaListAppearance.isFlat ? .systemBackground : palette.card
+    applyFlatSurface()
+    cardView.backgroundColor =
+      TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card
     cardView.layer.borderColor = palette.borderCard.resolvedColor(with: traitCollection).cgColor
     avatarInitialLabel.backgroundColor = palette.avatarFallback
     bannerHairline.backgroundColor = palette.borderCard

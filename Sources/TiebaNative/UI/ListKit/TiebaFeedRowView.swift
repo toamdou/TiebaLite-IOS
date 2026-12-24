@@ -96,19 +96,27 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   }
 
   /// [Alpha 混合] 按当前外观档重设行/卡面的不透明声明与行底色（幂等，只改绘制不触发测量）。
-  private func applyFlatSurface() {
+  func applyFlatSurface() {
     let flat = TiebaListAppearance.isFlat
+    let pageBackground = TiebaListAppearance.pageBackground
     isOpaque = flat
-    backgroundColor = flat ? .systemBackground : .clear
+    backgroundColor = flat ? pageBackground : .clear
     // 扁平档卡面 = 行内容面，整块不透明；卡片档卡面有圆角，圆角外必须透页底。
     cardView.isOpaque = flat
+    // 卡片档卡面由 updateFeedSurfaceAppearance 的材质缓存负责，这里不覆盖。
+    if flat {
+      cardView.backgroundColor = pageBackground
+    }
   }
 
-  /// 外观档（卡片 ↔ 扁平）切换后由列表容器对在屏行调用：行实例会被重配复用，
+  /// 外观档（卡片 ↔ 扁平）/主题切换后由列表容器对在屏行调用：行实例会被重配复用，
   /// isOpaque / 行底色不会随配置自动回退，必须显式重刷（复用路径在
   /// prepareForReuse 里也会刷）。
   func refreshFlatSurface() {
     applyFlatSurface()
+    invalidateFeedSurfaceCache()
+    placedToken = nil
+    setNeedsLayout()
   }
 
   /// VoiceOver 开关后按新停靠点重建行的无障碍布局（此前由每行自己的通知实现，
@@ -230,7 +238,8 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     accessibilityContainerType = .semanticGroup
 
     // 卡片容器：扁平档直接是行内容面，不再画灰白卡。
-    cardView.backgroundColor = TiebaListAppearance.isFlat ? .systemBackground : palette.card
+    cardView.backgroundColor =
+      TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card
     cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
     cardView.layer.cornerCurve = .continuous
     cardView.layer.borderWidth = 0

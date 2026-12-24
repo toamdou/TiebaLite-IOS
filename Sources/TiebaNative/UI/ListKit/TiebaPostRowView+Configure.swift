@@ -323,6 +323,7 @@ extension TiebaPostRowView {
     hotLabel.textColor = .secondaryLabel
     hotLabel.backgroundColor = .tertiarySystemFill
     applyPostRowSurface()
+    applyFlatSurface()
     // 楼中楼正文颜色同样烘在 attributed 里（palette.text），与主贴正文一致。
     subPostsMoreLabel.textColor = palette.primary
     // hero masthead 不是卡：底色透明，只用 typography 分组。
@@ -357,7 +358,7 @@ extension TiebaPostRowView {
   func applyFlatSurface() {
     let flat = TiebaListAppearance.isFlat
     isOpaque = flat
-    backgroundColor = flat ? .systemBackground : .clear
+    backgroundColor = flat ? TiebaListAppearance.pageBackground : .clear
   }
 
   /// 外观档（卡片 ↔ 扁平）切换后由列表容器对在屏行调用（行实例重配复用，
