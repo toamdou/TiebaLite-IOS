@@ -47,6 +47,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private var lastLayoutInsetBottom: CGFloat = -1
 
   private static let maxHistory = 10
+  /// 搜索结果列表上限：翻页去重后不再无限累积行模型/富文本（与吧页 200 / 帖页 400 同纪律）。
+  private static let maxHits = 300
 
   init(name: String, forumId: String) {
     // 吧名规范形 = 不带「吧」后缀（搜索接口与历史键都按规范名）。
@@ -71,7 +73,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     historyView.onToggleExpand = { [weak self] in
       guard let self else { return }
       historyExpanded.toggle()
-      refreshHistory()
+      // 展开态只是内存数据的展示开关：直接重用已加载历史，不再读盘/走异步任务。
+      applyHistory(history)
     }
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.runSearch(reset: true) }
@@ -310,8 +313,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
     runSearch(reset: true)
     // 历史写盘（3 条写 + 重读）不在主线程同步跑；回来后只更内存副本。
+    // 走 historyTask 跟踪：清空/删除/离页可取消，避免晚到的旧写结果覆盖新历史。
+    historyTask?.cancel()
     let forumId = self.forumId
-    Task { @MainActor [weak self] in
+    historyTask = Task { @MainActor [weak self] in
       let items = await TiebaSearchHistory.append(
         keyword: trimmed,
         forumId: forumId,
@@ -389,14 +394,17 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
           filterType: filterType
         )
         guard seq == self.requestSeq, !Task.isCancelled else { return }
+        let merged: [TiebaSearchAPI.PostHit]
         if reset {
-          self.hits = Self.dedupedHits(result.hits, existing: [])
+          merged = Self.dedupedHits(result.hits, existing: [])
         } else {
-          self.hits = Self.dedupedHits(result.hits, existing: self.hits)
+          merged = Self.dedupedHits(result.hits, existing: self.hits)
         }
+        let capped = merged.count >= Self.maxHits
+        self.hits = capped ? Array(merged.prefix(Self.maxHits)) : merged
         self.page = requestPage
-        // 翻页空页直接收口，避免 has_more 失真时触底循环请求。
-        self.hasMore = result.hasMore && (reset || !result.hits.isEmpty)
+        // 翻页空页直接收口，避免 has_more 失真时触底循环请求；到上限也收口。
+        self.hasMore = !capped && result.hasMore && (reset || !result.hits.isEmpty)
         self.driver.publishTypedRows(
           fresh: true,
           makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
@@ -442,7 +450,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   }
 
   private func loadMore() {
-    guard hasMore, !isLoading else { return }
+    guard hasMore, !isLoading, hits.count < Self.maxHits else { return }
     list.footerState = .loading
     runSearch(reset: false)
   }
