@@ -22,10 +22,41 @@ enum TiebaTopViewController {
       .compactMap { $0 as? UIWindowScene }
       .flatMap { $0.windows }
     let keyWindow = windows.first { $0.isKeyWindow && $0.windowLevel == .normal } ?? windows.first
-    guard let window = keyWindow, var vc = window.rootViewController else { return nil }
-    while let presented = vc.presentedViewController { vc = presented }
-    if let nav = vc as? UINavigationController, let top = nav.topViewController { vc = top }
-    return vc
+    guard let window = keyWindow, let root = window.rootViewController else { return nil }
+    return topmost(from: root)
+  }
+
+  /// 从根控制器沿可见链走到最顶层：presented 链优先，其次展开导航栈顶、
+  /// tab 选中项；自定义容器（宿主包原生页）若内容子 VC 自己 present 了模态，
+  /// 也顺着它继续往上找。此前只看 `window.rootViewController` 一层导航栈，
+  /// 会停在 TabBarController（拿不到当前 tab 的栈顶/模态宿主）。
+  private static func topmost(from root: UIViewController) -> UIViewController {
+    var current = root
+    // 防御异常容器成环：每轮都向下一层，几十层足够覆盖正常层级。
+    for _ in 0..<64 {
+      if let presented = current.presentedViewController, presented !== current {
+        current = presented
+        continue
+      }
+      if let nav = current as? UINavigationController {
+        guard let top = nav.topViewController, top !== current else { break }
+        current = top
+        continue
+      }
+      if let tab = current as? UITabBarController {
+        guard let selected = tab.selectedViewController, selected !== current else { break }
+        current = selected
+        continue
+      }
+      if let child = current.children.last(where: { $0.presentedViewController != nil }),
+        let presented = child.presentedViewController
+      {
+        current = presented
+        continue
+      }
+      break
+    }
+    return current
   }
 }
 
