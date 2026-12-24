@@ -160,6 +160,10 @@ extension TiebaSearchViewController {
     isLoading = false
     isUserRefresh = false
     list.endRefreshing()
+    // 翻页被取消（切 tab/离屏/改排序）时不能让页脚停在 .loading。
+    if list.footerState == .loading {
+      list.footerState = activeTab == .thread && hasMore ? .more : .none
+    }
     hideInlineLoading()
   }
 
@@ -424,8 +428,13 @@ extension TiebaSearchViewController {
         if target == activeTab, !hadResults, currentCount == 0 {
           showState(.error(message: message, image: "exclamationmark.triangle"))
         } else if target == activeTab {
-          // 已有结果时保留旧内容：恢复页脚并弹行内错误药丸（可下拉重试）。
-          list.footerState = target == .thread && hasMore ? .more : .none
+          // 已有结果时保留旧内容：翻页失败留可点重试页脚（同 KindList 口径），
+          // 刷新失败则恢复原分页状态并弹行内错误药丸（可下拉重试）。
+          if !reset, target == .thread {
+            list.footerState = .retry
+          } else {
+            list.footerState = target == .thread && hasMore ? .more : .none
+          }
           if !hadResults, currentCount > 0 {
             // 首次加载失败但本地 uid 命中行仍在：撤掉骨架并露出该行（状态→列表回顶）。
             publish(fresh: true, reveal: true, resetOffset: true)
@@ -463,8 +472,10 @@ extension TiebaSearchViewController {
       ready.keyword == keyword, ready.order == order
     {
       prefetched = nil
-      // 预取页在"预取之后才拉黑"的情况下可能带旧行：落地时同样过一遍屏蔽表。
-      threadHits.append(contentsOf: visibleThreadHits(ready.hits))
+      // 预取页在"预取之后才拉黑"的情况下可能带旧行：落地时同样过一遍屏蔽表，
+      // 并按 id 对已有页去重（与 runSearch 非重置分支同口径）。
+      threadHits.append(contentsOf: dedupedThreads(
+        visibleThreadHits(ready.hits), excluding: Set(threadHits.map(\.id))))
       page = ready.page
       hasMore = ready.hasMore
       list.footerState = ready.hasMore ? .more : .none
