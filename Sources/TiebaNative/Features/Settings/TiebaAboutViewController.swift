@@ -98,6 +98,36 @@ final class TiebaAboutViewController: UIViewController {
 
   #if DEBUG
   private var didAutoOpenHidden = false
+
+  /// 无头验证：解锁后自动进入隐藏功能页（DEBUG 专用，不影响正常交互）。
+  /// 启动直达 settings/about 时本页压栈转场可能尚未落定，同步再 push 会被导航栈
+  /// 忽略（停在关于页）；因此延后到当前转场结束后的下一轮 runloop 再压栈，
+  /// 若目标页仍未入栈则短暂重试，成功后不再重复。
+  private func autoOpenHiddenFeatureIfNeeded(attempt: Int = 0) {
+    guard ProcessInfo.processInfo.environment["TIEBA_UI_TEST_OPEN_HIDDEN"] == "1" else { return }
+    guard let nav = navigationController else {
+      retryAutoOpenHiddenFeature(attempt: attempt)
+      return
+    }
+    if nav.viewControllers.contains(where: { $0 is TiebaHiddenFeatureViewController }) { return }
+    guard viewIfLoaded?.window != nil else { return }
+    let top = nav.topViewController
+    let aboutOnTop = top === self || top === parent
+    if nav.transitionCoordinator != nil || !aboutOnTop {
+      retryAutoOpenHiddenFeature(attempt: attempt)
+      return
+    }
+    openHiddenFeature()
+    // push 若仍被系统丢弃，稍后按同一入口补压一次（已成功时上面的 contains 早退）。
+    retryAutoOpenHiddenFeature(attempt: attempt, delay: 0.2)
+  }
+
+  private func retryAutoOpenHiddenFeature(attempt: Int, delay: TimeInterval = 0.1) {
+    guard attempt < 30 else { return }
+    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+      self?.autoOpenHiddenFeatureIfNeeded(attempt: attempt + 1)
+    }
+  }
   #endif
 
   override func viewDidAppear(_ animated: Bool) {
@@ -105,12 +135,14 @@ final class TiebaAboutViewController: UIViewController {
     // 此时 hero 行已在 window 中：VoiceOver 自定义操作确保挂到可见的版本号标签上。
     configureVersionAccessibility()
     #if DEBUG
-    // 无头验证：解锁后自动进入隐藏功能页（DEBUG 专用，不影响正常交互）。
     if ProcessInfo.processInfo.environment["TIEBA_UI_TEST_OPEN_HIDDEN"] == "1",
       !didAutoOpenHidden
     {
       didAutoOpenHidden = true
-      openHiddenFeature()
+      // 先让当前压栈转场落定（下一轮 runloop），再由 helper 等转场空档并补压。
+      DispatchQueue.main.async { [weak self] in
+        self?.autoOpenHiddenFeatureIfNeeded()
+      }
     }
     #endif
   }

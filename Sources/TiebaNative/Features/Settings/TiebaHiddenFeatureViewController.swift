@@ -10,17 +10,26 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
 
   /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII）。
   private var prefToken: TiebaPreferenceObservation?
+  /// 跟随系统深浅时接收 trait 变化（本页可能是直接压栈的页面，不走宿主主题回调）。
+  private var styleRegistration: UITraitChangeRegistration?
+  /// 当前表单的解锁态，用于在解锁态被外部改写时重建行禁用态。
+  private var lastUnlockedState = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
     title = "隐藏功能"
     navigationItem.largeTitleDisplayMode = .never
     additionalSafeAreaInsets.bottom = 16
+    lastUnlockedState = TiebaHiddenFeature.isUnlocked
     form.accessibilityIdentifier = "hiddenFeatureForm"
     prefToken = TiebaPreferenceChange.observe(
-      keys: [TiebaHiddenFeature.legacyUserPostPreferenceKey]
+      keys: [TiebaHiddenFeature.unlockedPreferenceKey, TiebaHiddenFeature.legacyUserPostPreferenceKey]
     ) { [weak self] in
       self?.refreshDisplayedValue()
+    }
+    styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+      (controller: TiebaHiddenFeatureViewController, _) in
+      controller.screenThemeDidChange()
     }
   }
 
@@ -36,6 +45,14 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
   }
 
   private func refreshDisplayedValue() {
+    let unlocked = TiebaHiddenFeature.isUnlocked
+    if unlocked != lastUnlockedState {
+      // 解锁态变化会影响整行启用态，走 sections 重建（同结构时仅重配可见行）。
+      lastUnlockedState = unlocked
+      reload()
+      applySwitchAccessibility()
+      return
+    }
     form.setValue(
       id: Self.toggleRowID,
       value: TiebaHiddenFeature.legacyUserPostEnabled ? "1" : "0")
@@ -43,10 +60,12 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
   }
 
   /// 开关本体显式声明无障碍标签/提示（VoiceOver 读行标题之外仍能明确控件语义）。
+  /// 值读偏好真值而不是 cell 的瞬时控件状态，避免重配前读到旧档。
   private func applySwitchAccessibility() {
+    let enabled = TiebaHiddenFeature.legacyUserPostEnabled
     for toggle in switches(in: form) {
       toggle.accessibilityLabel = "旧版历史动态接口"
-      toggle.accessibilityValue = toggle.isOn ? "已开启" : "已关闭"
+      toggle.accessibilityValue = enabled ? "已开启" : "已关闭"
       toggle.accessibilityHint = "开启后使用 8.0.0 旧版协议获取用户历史回复与主题帖，可能取回被隐藏的旧动态"
     }
   }
@@ -61,6 +80,7 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
   }
 
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
+    let unlocked = TiebaHiddenFeature.isUnlocked
     let enabled = TiebaHiddenFeature.legacyUserPostEnabled
     return [
       TiebaFormSection(
@@ -74,6 +94,7 @@ final class TiebaHiddenFeatureViewController: TiebaFormPageController {
             subtitle: "使用旧版客户端协议（8.0.0）获取历史回复与主题帖",
             icon: "clock.arrow.circlepath",
             value: enabled ? "1" : "0",
+            disabled: !unlocked,
             switchRowTap: true
           )
         ]
