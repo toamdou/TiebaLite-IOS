@@ -141,6 +141,14 @@ final class TiebaSignRankViewController: UIViewController {
     if abs(list.contentInsetBottom - bottom) > 0.5 {
       list.contentInsetBottom = bottom
     }
+    // 列表 contentInsetAdjustmentBehavior = .never：滚动条内白与内容内白同步，
+    // 避免底部滚动条压进 Home Indicator / 底栏区域。
+    let indicatorInsets = UIEdgeInsets(
+      top: list.contentInsetTop, left: 0, bottom: list.contentInsetBottom, right: 0
+    )
+    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
+      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    }
   }
 
   // MARK: - 头部（目录 chip + 周期分段 + 口径说明）
@@ -148,6 +156,8 @@ final class TiebaSignRankViewController: UIViewController {
   private func setupHeader() {
     chipsScroll.translatesAutoresizingMaskIntoConstraints = false
     chipsScroll.showsHorizontalScrollIndicator = false
+    chipsScroll.contentInsetAdjustmentBehavior = .never
+    chipsScroll.scrollsToTop = false
     chipsScroll.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
     chipsStack.translatesAutoresizingMaskIntoConstraints = false
     chipsStack.axis = .horizontal
