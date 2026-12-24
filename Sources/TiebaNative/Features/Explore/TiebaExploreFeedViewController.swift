@@ -76,6 +76,10 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var lastRowSignature = ""
   /// 入口动画偏好的观察句柄（RAII：持有即订阅、释放即注销，不再手写 removeObserver）。
   var prefToken: TiebaPreferenceObservation?
+  /// 会话变化订阅（冷启动快照回填 / 登录 / 切号 / 登出）：清掉旧账号残留并重拉。
+  var sessionObserver: TiebaPreferenceObservation?
+  var observedSessionLoggedIn = false
+  var observedSessionUid = ""
   /// Dynamic Type 登记：系统字号档变化时重测行并重推（此前 contentSizeDidChange 无人调用）。
   var contentSizeRegistration: UITraitChangeRegistration?
 
@@ -103,6 +107,26 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     prefToken = TiebaPreferenceChange.observe(key: "entranceAnimation") { [weak self] in
       MainActor.assumeIsolated { self?.applyEntrancePreference() }
     }
+    observedSessionLoggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+    observedSessionUid = TiebaBackgroundSnapshot.shared.uid
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+        let uid = TiebaBackgroundSnapshot.shared.uid
+        guard loggedIn != self.observedSessionLoggedIn || uid != self.observedSessionUid else {
+          return
+        }
+        self.observedSessionLoggedIn = loggedIn
+        self.observedSessionUid = uid
+        self.resetForSessionChange()
+      }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaExploreFeedViewController, _: UITraitCollection) in

@@ -185,6 +185,26 @@ extension TiebaExploreFeedViewController {
     return result
   }
 
+  /// 登录/切号/登出/冷启动快照回填：旧会话的推荐与关注动态一律作废，清空后重拉，
+  /// 避免把上一账号的行留在屏上（也处理登录表单关闭后无 viewWillAppear 的情况）。
+  func resetForSessionChange() {
+    cancelAllLoads()
+    cancelPendingTopAnchorRefresh()
+    seedTask?.cancel()
+    seedTask = nil
+    list.endRefreshing()
+    items = []
+    expandedIds = []
+    likeMirror = [:]
+    pageTag = ""
+    page = 1
+    hasMore = false
+    lastLoadedAt = .distantPast
+    lastLoadError = nil
+    publishFresh()
+    reload()
+  }
+
   /// 冷启动快照：KV 读取 + JSON 解码放后台，不阻塞首帧；只在仍无真数据且代际未变时落屏。
   func loadSeedIfNeeded(generation: Int) {
     if segment == .concern, !isLoggedIn { return }
