@@ -154,7 +154,7 @@ nonisolated enum TiebaSimpleText {
     paragraph.maximumLineHeight = lineHeight
     paragraph.lineBreakMode = truncating ? .byTruncatingTail : .byWordWrapping
     return NSAttributedString(
-      string: text,
+      string: text.tiebaWithoutReplacementCharacters,
       attributes: [.font: font, .paragraphStyle: paragraph]
     )
   }
