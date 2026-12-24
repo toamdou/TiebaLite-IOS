@@ -81,7 +81,8 @@ extension TiebaSearchViewController {
     historyView.configure(
       suggestions: suggestions,
       history: history,
-      expanded: historyViewExpanded
+      expanded: historyViewExpanded,
+      emptyText: "暂无搜索历史"
     )
   }
 
