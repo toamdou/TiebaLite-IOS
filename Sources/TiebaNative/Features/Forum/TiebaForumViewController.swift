@@ -146,8 +146,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   init(name: String, forumId: String) {
     // 吧名规范形 = 不带"吧"后缀：标题/链接/浏览记录都自己追加"吧"，路由参数若带
     // （深链、分享链人工写成"XX吧"）就会叠成"XX吧吧"（用户实证）。
-    self.forumName = name.hasSuffix("吧") ? String(name.dropLast()) : name
-    self.routeForumId = forumId
+    self.forumName = name.tiebaForumName
+    self.routeForumId = forumId.trimmingCharacters(in: .whitespacesAndNewlines)
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -487,6 +487,24 @@ extension TiebaForumClassifySheetViewController: UITableViewDataSource, UITableV
   }
 }
 
+// MARK: - 吧名规整
+
+extension String {
+  /// 吧名规范形：去首尾空白并去掉一个尾部「吧」（不把单独的「吧」抹空）。
+  var tiebaForumName: String {
+    let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > 1, trimmed.hasSuffix("吧") else { return trimmed }
+    return String(trimmed.dropLast())
+  }
+
+  /// 展示用吧名：去首尾空白，保证非空时以单个「吧」结尾。
+  var tiebaForumDisplayName: String {
+    let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    return trimmed.hasSuffix("吧") ? trimmed : trimmed + "吧"
+  }
+}
+
 // MARK: - 链接
 
 enum TiebaForumLink {
@@ -495,7 +513,8 @@ enum TiebaForumLink {
     let allowed = CharacterSet(
       charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()"
     )
-    let encoded = name.addingPercentEncoding(withAllowedCharacters: allowed) ?? name
+    let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    let encoded = normalized.addingPercentEncoding(withAllowedCharacters: allowed) ?? normalized
     return "https://tieba.baidu.com/f?kw=\(encoded)"
   }
 }

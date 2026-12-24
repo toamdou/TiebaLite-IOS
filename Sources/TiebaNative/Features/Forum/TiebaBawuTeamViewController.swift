@@ -34,8 +34,8 @@ final class TiebaBawuTeamViewController: UIViewController, TiebaNativeScreen {
 
   init(name: String, forumId: String) {
     // 吧名规范形 = 不带「吧」后缀，概览卡自己补「吧」，避免「XX吧吧管理团队」。
-    self.name = name.hasSuffix("吧") ? String(name.dropLast()) : name
-    self.forumId = forumId
+    self.name = name.tiebaForumName
+    self.forumId = forumId.trimmingCharacters(in: .whitespacesAndNewlines)
     super.init(nibName: nil, bundle: nil)
   }
 

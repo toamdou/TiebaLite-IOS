@@ -56,8 +56,8 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
 
   init(name: String, forumId: String) {
     // 吧名规范形 = 不带「吧」后缀，标题/尾注自己补「吧」，避免「XX吧吧吧规」。
-    self.name = name.hasSuffix("吧") ? String(name.dropLast()) : name
-    self.forumId = forumId
+    self.name = name.tiebaForumName
+    self.forumId = forumId.trimmingCharacters(in: .whitespacesAndNewlines)
     super.init(nibName: nil, bundle: nil)
   }
 
@@ -245,8 +245,13 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 内容
 
   private func buildSections(_ rules: TiebaForumRules) {
-    let rawTitle = rules.title.isEmpty ? "\(name.isEmpty ? "本" : name)吧吧规" : rules.title
-    let title = rawTitle.replacingOccurrences(of: "吧吧规", with: "吧规")
+    let rawTitle: String
+    if rules.title.isEmpty {
+      rawTitle = name.isEmpty ? "本吧吧规" : "\(name)吧规"
+    } else {
+      rawTitle = rules.title.replacingOccurrences(of: "吧吧规", with: "吧规")
+    }
+    let title = rawTitle
     var head: [Row] = [.title(title)]
     if !rules.authorName.isEmpty || !rules.publishTime.isEmpty {
       head.append(

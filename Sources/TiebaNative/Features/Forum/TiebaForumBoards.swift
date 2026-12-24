@@ -110,7 +110,8 @@ enum TiebaForumBoards {
     guard !title.isEmpty else { return nil }
 
     let subTabs = tab.subTabList.compactMap { item -> TiebaForumSubTab? in
-      let name = item.className
+      let name = item.className.tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       guard !name.isEmpty else { return nil }
       return TiebaForumSubTab(id: item.classID, title: name)
     }
@@ -216,8 +217,13 @@ enum TiebaForumBoards {
     }
   }
 
+  /// 吧页 link 里的板块名/子标签：清掉损坏字符并把纯空白项当成缺失。
   private static func firstNonEmpty(_ values: String...) -> String {
-    for value in values where !value.isEmpty { return value }
+    for value in values {
+      let trimmed = value.tiebaWithoutReplacementCharacters
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty { return trimmed }
+    }
     return ""
   }
 }
@@ -412,7 +418,7 @@ enum TiebaForumBoardAPI {
         preferCache: preferCache
       )
     case .generalTab(let tabID, let tabType, let isGeneralTab, let tabName, let sortType):
-      let effectiveSort = sortOverride.map { Int32($0) } ?? sortType
+      let effectiveSort = sortOverride.map { Int32(clamping: $0) } ?? sortType
       let result = try await generalTabPage(
         forumName: forumName,
         forumId: forumId,
@@ -472,13 +478,13 @@ enum TiebaForumBoardAPI {
     ) { common in
       var request = Tieba_GeneralTabList_GeneralTabListRequestData()
       request.common = common
-      request.forumID = Int64(forumId) ?? 0
+      request.forumID = Int64(forumId.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
       request.tabID = tabID
       request.tabType = tabType
       request.isGeneralTab = isGeneralTab ? 1 : 0
       request.tabName = tabName
       request.sortType = sortType
-      request.pn = Int32(page)
+      request.pn = Int32(clamping: max(page, 1))
       request.rn = page == 1 ? 45 : 90
       request.isDefaultNavtab = tabID == 0 && isGeneralTab ? 1 : 0
       request.scrW = 1170

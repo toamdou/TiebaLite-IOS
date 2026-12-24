@@ -92,8 +92,8 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
 
   init(name: String, forumId: String) {
     // 吧名规范形 = 不带「吧」后缀，会员卡自己补「吧」，避免「我在XX吧吧」。
-    self.forumName = name.hasSuffix("吧") ? String(name.dropLast()) : name
-    self.forumId = forumId
+    self.forumName = name.tiebaForumName
+    self.forumId = forumId.trimmingCharacters(in: .whitespacesAndNewlines)
     super.init(nibName: nil, bundle: nil)
   }
 

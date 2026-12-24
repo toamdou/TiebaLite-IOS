@@ -50,9 +50,10 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
 
   init(name: String, forumId: String) {
     // 吧名规范形 = 不带「吧」后缀（搜索接口与历史键都按规范名）。
-    let normalized = name.hasSuffix("吧") ? String(name.dropLast()) : name
+    let normalized = name.tiebaForumName
     self.forumName = normalized
-    self.forumId = forumId.isEmpty ? normalized : forumId
+    let trimmedId = forumId.trimmingCharacters(in: .whitespacesAndNewlines)
+    self.forumId = trimmedId.isEmpty ? normalized : trimmedId
     super.init(nibName: nil, bundle: nil)
   }
 
