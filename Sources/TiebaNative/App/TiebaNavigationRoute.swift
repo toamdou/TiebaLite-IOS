@@ -142,9 +142,11 @@ public enum TiebaRouteTable {
       path = String(path[path.startIndex..<qIdx])
       for pair in q.split(separator: "&") {
         let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-        guard let k = kv.first, !k.isEmpty else { continue }
-        let v = kv.count > 1 ? String(kv[1]) : ""
-        query[String(k)] = v.removingPercentEncoding ?? v
+        guard let rawKey = kv.first else { continue }
+        let key = String(rawKey).removingPercentEncoding ?? String(rawKey)
+        guard !key.isEmpty else { continue }
+        let rawValue = kv.count > 1 ? String(kv[1]) : ""
+        query[key] = rawValue.removingPercentEncoding ?? rawValue
       }
     }
     // 根路径 = 关注页（tab 0），不是"未命中"。

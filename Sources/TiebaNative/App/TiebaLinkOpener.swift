@@ -124,10 +124,25 @@ enum TiebaLinkOpener {
   /// 判定，并对任何含 ":"/"["/"]" 的 host 直接拒绝。
   private static func isIPLiteral(_ host: String) -> Bool {
     if host.contains(":") || host.contains("[") || host.contains("]") { return true }
+    // inet_pton 只认标准十进制点分四段与标准 IPv6；十进制整数（2130706433）、
+    // 八进制（0177.0.0.1）、十六进制（0x7f.0.0.1）变体会漏过，按全数字/hex 标签补拦。
+    if isNumericHostLiteral(host) { return true }
     var ipv4 = in_addr()
     if host.withCString({ inet_pton(AF_INET, $0, &ipv4) }) == 1 { return true }
     var ipv6 = in6_addr()
     return host.withCString({ inet_pton(AF_INET6, $0, &ipv6) }) == 1
+  }
+
+  private static func isNumericHostLiteral(_ host: String) -> Bool {
+    let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+    guard !labels.isEmpty else { return false }
+    return labels.allSatisfy { label in
+      if label.hasPrefix("0x") {
+        let digits = label.dropFirst(2)
+        return !digits.isEmpty && digits.allSatisfy { $0.isHexDigit }
+      }
+      return !label.isEmpty && label.allSatisfy { $0.isASCII && $0.isNumber }
+    }
   }
 
   /// openExternal(url)：强制系统浏览器（Release 页面 / 弹窗里的「在浏览器中打开」）。
