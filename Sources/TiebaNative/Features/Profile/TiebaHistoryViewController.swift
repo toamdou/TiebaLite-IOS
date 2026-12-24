@@ -396,14 +396,15 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       id: isForumRow ? "forum-\(entry.id)" : entry.id,
       threadId: isForumRow ? "" : entry.threadId,
       title: isForumRow ? "" : entry.title,
-      abstractText: isForumRow ? "浏览过这个吧" : "",
+      abstractText: "",
       forumId: entry.forumId,
       forumName: isForumRow ? "" : entry.forumName,
       forumAvatar: isForumRow ? "" : (extra?.forumAvatar ?? cachedAvatar),
       authorName: isForumRow ? (entry.forumName.isEmpty ? "未知" : entry.forumName) : entry.authorName,
       authorPortrait: isForumRow ? (entry.avatar.isEmpty ? cachedAvatar : entry.avatar) : entry.authorPortrait,
       lastTime: entry.timestamp,
-      createTime: isForumRow ? 0 : entry.timestamp,
+      // 吧行与帖行统一按访问时间展示相对时间（meta 行「· 刚刚」），不再用无意义副标题。
+      createTime: entry.timestamp,
       mediaList: media,
       showForumPill: !isForumRow
     )
