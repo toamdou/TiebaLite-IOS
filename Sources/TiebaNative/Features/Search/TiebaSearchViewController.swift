@@ -301,33 +301,52 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     let safeTop = view.safeAreaInsets.top
     let contentBottom = view.bounds.maxY
     let navBar = navigationController?.navigationBar
-    var preferredOverlap: CGFloat = 0
-    var fallbackOverlap: CGFloat = 0
-    func walk(_ candidate: UIView) {
+    func overlap(of segmented: UISegmentedControl) -> CGFloat? {
+      guard !segmented.isHidden, segmented.alpha > 0.01, segmented.window != nil,
+        !segmented.isDescendant(of: view)
+      else { return nil }
+      let frame = segmented.convert(segmented.bounds, to: view)
+      guard frame.width > 1, frame.height > 1, frame.minY >= safeTop - 1,
+        frame.minY < contentBottom, frame.maxX > view.bounds.minX,
+        frame.minX < view.bounds.maxX
+      else { return nil }
+      return frame.maxY - safeTop
+    }
+    func walk(_ candidate: UIView, visit: (UISegmentedControl) -> Void) {
       // 隐藏分支整棵跳过：底层 tab / 已弹出页的同款分段不能算进来。
       guard !candidate.isHidden, candidate.alpha > 0.01 else { return }
-      if let segmented = candidate as? UISegmentedControl,
-        segmented.window != nil, !segmented.isDescendant(of: view)
-      {
-        let frame = segmented.convert(segmented.bounds, to: view)
-        if frame.width > 1, frame.height > 1, frame.minY >= safeTop - 1,
-          frame.minY < contentBottom, frame.maxX > view.bounds.minX,
-          frame.minX < view.bounds.maxX
-        {
-          let overlap = frame.maxY - safeTop
-          let ownedBySearch = segmented.isDescendant(of: searchBar)
-            || (navBar.map { segmented.isDescendant(of: $0) } ?? false)
-          if ownedBySearch {
-            preferredOverlap = max(preferredOverlap, overlap)
-          } else {
-            fallbackOverlap = max(fallbackOverlap, overlap)
-          }
+      if let segmented = candidate as? UISegmentedControl, segmented.window != nil {
+        visit(segmented)
+      }
+      for sub in candidate.subviews { walk(sub, visit: visit) }
+    }
+    // 正常路径先只扫搜索栏 / 导航栏子树，找到归属搜索的 scope 分段即返回，
+    // 避免每次布局把整棵窗口视图树（底层 tab、弹出页）都遍历一遍。
+    var preferredOverlap: CGFloat = 0
+    func collectPreferred(_ root: UIView) {
+      walk(root) { segmented in
+        if let overlap = overlap(of: segmented), overlap > preferredOverlap {
+          preferredOverlap = overlap
         }
       }
-      for sub in candidate.subviews { walk(sub) }
     }
-    walk(window)
-    return min(max(preferredOverlap > 0 ? preferredOverlap : fallbackOverlap, 0), 120)
+    if let navBar, searchBar.isDescendant(of: navBar) {
+      collectPreferred(navBar)
+    } else {
+      collectPreferred(searchBar)
+      if let navBar { collectPreferred(navBar) }
+    }
+    if preferredOverlap > 0 {
+      return min(max(preferredOverlap, 0), 120)
+    }
+    var fallbackOverlap: CGFloat = 0
+    walk(window) { segmented in
+      let ownedBySearch = segmented.isDescendant(of: searchBar)
+        || (navBar.map { segmented.isDescendant(of: $0) } ?? false)
+      guard !ownedBySearch, let overlap = overlap(of: segmented) else { return }
+      fallbackOverlap = max(fallbackOverlap, overlap)
+    }
+    return min(max(fallbackOverlap, 0), 120)
   }
 
   func syncListTopInset() {
