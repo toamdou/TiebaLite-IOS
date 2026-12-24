@@ -106,7 +106,12 @@ enum TiebaPostRowLayout {
   /// 跟着字长会让大字多行标题互相压；但乘错成 bodyScale 又会让正文滑杆越权。
   static let titleLineHeightBase: CGFloat = 28
   static func titleLineHeight(scale: CGFloat) -> CGFloat {
-    ceil(titleLineHeightBase * max(scale, 0.1))
+    // 与 bodyLineHeight 同口径：应用内标题倍率 × 系统 Dynamic Type（UIFontMetrics）。
+    // 只乘 titleScale 的话 AX 大字号档下字体涨了行盒不涨，多行标题会互相压。
+    let style = TiebaSimpleText.textStyle(for: CGFloat(TiebaTypography.titleReferenceSize))
+    return ceil(
+      UIFontMetrics(forTextStyle: style)
+        .scaledValue(for: titleLineHeightBase * max(scale, 0.1)))
   }
   static var titleLineHeight: CGFloat { titleLineHeight(scale: TiebaTypography.titleScale()) }
   /// 正文摘要行盒（基准 22pt，与 TiebaPostRowPlan 的 22×textScale 同源）。

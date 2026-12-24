@@ -38,7 +38,8 @@ extension TiebaSimpleRowModel {
       let lineHeight = TiebaSimpleText.lineHeight(
         lineHeightOverride,
         font: font,
-        scale: TiebaTypography.uiScale()
+        scale: TiebaTypography.uiScale(),
+        textStyle: TiebaSimpleText.textStyle(for: size)
       )
       let attributed = TiebaSimpleText.makeAttributed(text: trimmed, font: font, lineHeight: lineHeight)
       let height = TiebaSimpleText.measureHeight(attributed, width: width, maxLines: lines)

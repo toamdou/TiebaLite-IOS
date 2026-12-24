@@ -609,7 +609,8 @@ enum TiebaTopicHeaderLayout {
       text: text,
       font: font,
       lineHeight: TiebaSimpleText.lineHeight(
-        lineHeight, font: font, scale: TiebaTypography.uiScale())
+        lineHeight, font: font, scale: TiebaTypography.uiScale(),
+        textStyle: TiebaSimpleText.textStyle(for: size))
     )
   }
 }
