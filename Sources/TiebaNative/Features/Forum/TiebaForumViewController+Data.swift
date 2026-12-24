@@ -80,8 +80,11 @@ extension TiebaForumViewController {
     guard boards.indices.contains(tab) else { return (-1, false, "last") }
     switch boards[tab].endpoint {
     case .frsPage(let sort, let isGood):
-      let timeType = boards[tab].kind == .hot ? "last" : (sortType == 1 ? "create" : "last")
-      return (Int(sort), isGood, timeType)
+      let kind = boards[tab].kind
+      // 最新档跟随用户排序（0=按回复 / 1=按发帖）；热门/精品保持吧默认列表。
+      let effective = kind == .latest ? (sortType == 1 ? 1 : 0) : Int(sort)
+      let timeType = kind == .hot ? "last" : (effective == 1 ? "create" : "last")
+      return (effective, isGood, timeType)
     case .generalTab(_, _, _, _, let sort):
       let effective = sortType == 1 ? 1 : Int(sort)
       return (effective, false, effective == 1 ? "create" : "last")
@@ -160,7 +163,8 @@ extension TiebaForumViewController {
           forumId: forumId,
           page: page,
           classifyId: classify,
-          preferCache: preferCache
+          preferCache: preferCache,
+          sortOverride: semantics.sort
         )
         guard seq == self.loadSeqs[tab] else { return }
         self.apply(result, tab: tab, page: page, timeType: timeType, userInitiated: userInitiated)
@@ -203,13 +207,18 @@ extension TiebaForumViewController {
       if !result.classifies.isEmpty { classifies = result.classifies }
     }
     if page == 1 {
-      buckets[tab] = result.threads
+      buckets[tab] = dedupedThreads(result.threads)
       pages[tab] = 1
       boardLoaded.insert(tab)
       boardErrors.removeValue(forKey: tab)
     } else {
-      // 上限 200 条（原 MAX_THREADS_PER_LIST，长翻页不无限增长）。
-      buckets[tab] = Array((buckets[tab] + result.threads).suffix(200))
+      let incoming = dedupedThreads(result.threads)
+      var seen = Set(buckets[tab].map(\.id))
+      let fresh = incoming.filter { thread in
+        thread.id.isEmpty || seen.insert(thread.id).inserted
+      }
+      // 上限 200 条（原 MAX_THREADS_PER_LIST，长翻页不无限增长）；跨页按 id 去重。
+      buckets[tab] = Array((buckets[tab] + fresh).suffix(200))
       pages[tab] = page
     }
     // 翻页返回空页时收口 hasMore，避免触底无限请求下一页。
@@ -290,7 +299,8 @@ extension TiebaForumViewController {
           forumId: forumId,
           page: next,
           classifyId: classify,
-          preferCache: preferCache
+          preferCache: preferCache,
+          sortOverride: pageSemantics.sort
         )
         guard token == self.loadMoreToken, tab == self.currentTab, seq == self.loadSeqs[tab] else {
           return
@@ -369,7 +379,7 @@ extension TiebaForumViewController {
       if !card.tbs.isEmpty { TiebaBackgroundSnapshot.shared.tbs = card.tbs }
       if !result.classifies.isEmpty { classifies = result.classifies }
     }
-    buckets[tab] = result.threads
+    buckets[tab] = dedupedThreads(result.threads)
     pages[tab] = 1
     hasMores[tab] = result.hasMore
     boardLoaded.insert(tab)
@@ -391,6 +401,14 @@ extension TiebaForumViewController {
       showList()
     }
     applyBoardState(for: tab)
+  }
+
+  /// 同页/跨页按 id 去重（服务端翻页偶发重复下发同一帖，避免列表出现重复行）。
+  func dedupedThreads(_ threads: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
+    var seen = Set<String>()
+    return threads.filter { thread in
+      thread.id.isEmpty || seen.insert(thread.id).inserted
+    }
   }
 
   // MARK: - 行数据

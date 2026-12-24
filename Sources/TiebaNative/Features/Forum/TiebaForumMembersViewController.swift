@@ -457,7 +457,9 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
           for: indexPath
         ) as? MemberGroupHeaderView
         let group = self.groups[groupIndex]
-        view?.configure(title: Self.groupTitle(group.type), count: group.num)
+        // 计数以实际渲染出的成员数为准，避免服务端只回预览条目时「24人」只画 2 格。
+        let count = group.members.isEmpty ? group.num : group.members.count
+        view?.configure(title: Self.groupTitle(group.type), count: count)
         return view
       case Self.footerKind:
         let view = collectionView.dequeueReusableSupplementaryView(

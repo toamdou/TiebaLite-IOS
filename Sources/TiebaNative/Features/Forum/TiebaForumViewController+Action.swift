@@ -311,20 +311,45 @@ extension TiebaForumViewController {
       promptLogin("请先登录后再操作")
       return
     }
+    let targetThreadId = item.threadId.isEmpty ? id : item.threadId
+    guard !targetThreadId.isEmpty else { return }
     let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
+    let generation = (likeGeneration[id] ?? 0) + 1
+    likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(id: id, liked: next)
-    let threadId = item.threadId
-    let firstPostId = item.firstPostId
-    Task { @MainActor in
+    // 帖级赞（obj_type=3）的 post_id 必须是首楼 pid；ThreadInfo.first_post_id 服务端
+    // 常缺省、映射层会兜底成帖子 id，直接发会被按"楼层不存在"拒绝。缺省时按需拉第 1 页解析。
+    let knownFirstPostId = item.firstPostId
+    let previous = likeTasks[id]
+    likeTasks[id] = Task { @MainActor [weak self] in
+      // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
+      if let previous { await previous.value }
+      guard let self, self.likeGeneration[id] == generation else { return }
+      defer {
+        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
+      }
+      guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+        threadId: targetThreadId,
+        known: knownFirstPostId
+      ) else {
+        guard self.likeGeneration[id] == generation else { return }
+        self.likeMirror[id] = latest
+        self.applyLike(id: id, liked: latest)
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
+        return
+      }
+      guard self.likeGeneration[id] == generation else { return }
       do {
         try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId.isEmpty ? id : threadId,
-          postId: firstPostId.isEmpty ? id : firstPostId,
+          threadId: targetThreadId,
+          postId: likePostId,
           agree: next
         )
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
@@ -333,6 +358,7 @@ extension TiebaForumViewController {
           TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
+        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         self.applyLike(id: id, liked: latest)

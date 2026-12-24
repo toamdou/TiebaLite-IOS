@@ -400,19 +400,21 @@ enum TiebaForumBoardAPI {
     forumId: String,
     page: Int,
     classifyId: String? = nil,
-    preferCache: Bool = true
+    preferCache: Bool = true,
+    sortOverride: Int? = nil
   ) async throws -> TiebaForumFeedPage {
     switch board.endpoint {
     case .frsPage(let sortType, let isGood):
       return try await TiebaForumFeedAPI.page(
         forumName: forumName,
         page: page,
-        sortType: Int(sortType),
+        sortType: sortOverride ?? Int(sortType),
         isGood: isGood,
         classifyId: classifyId,
         preferCache: preferCache
       )
     case .generalTab(let tabID, let tabType, let isGeneralTab, let tabName, let sortType):
+      let effectiveSort = sortOverride.map { Int32($0) } ?? sortType
       let result = try await generalTabPage(
         forumName: forumName,
         forumId: forumId,
@@ -420,7 +422,7 @@ enum TiebaForumBoardAPI {
         tabType: tabType,
         isGeneralTab: isGeneralTab,
         tabName: tabName,
-        sortType: sortType,
+        sortType: effectiveSort,
         page: page
       )
       if page == 1 {
@@ -431,7 +433,7 @@ enum TiebaForumBoardAPI {
           return try await TiebaForumFeedAPI.page(
             forumName: forumName,
             page: 1,
-            sortType: Int(sortType),
+            sortType: Int(effectiveSort),
             isGood: false,
             classifyId: nil,
             preferCache: preferCache
