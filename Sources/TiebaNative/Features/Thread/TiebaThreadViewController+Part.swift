@@ -15,8 +15,10 @@ extension TiebaThreadViewController {
     // 缓存命中即复用（签名 = 吧名|头像|是否显示吧名）：加载更多回复时 apply 会再调
     // syncNativeScreenChrome，若重建 customView，头像会重新异步加载而闪一下。
     let showsForumNameForCache = TiebaPreferenceSnapshot.bool("threadShowForumName", default: true)
-    // 主题也进签名：深浅色切换要换 navTint / 头像占位底色，不能复用旧 item。
-    let signature = "\(forumName)|\(avatar)|\(showsForumNameForCache)|\(TiebaChromeTheme.current.dark)|\(TiebaTypography.generation)"
+    // 主题也进签名：深浅色/强调色切换都要换 navTint / 头像占位底色，不能复用旧 item
+    //（此前只记 dark，切到另一个同为浅色/深色的主题时吧名文字仍停在旧色）。
+    let theme = TiebaChromeTheme.current
+    let signature = "\(forumName)|\(avatar)|\(showsForumNameForCache)|\(theme.dark)|\(theme.tint.description)|\(theme.navTint.description)|\(TiebaTypography.generation)"
     if let cachedForumBarSignature, cachedForumBarSignature == signature,
        let cachedForumBarItems {
       return cachedForumBarItems

@@ -368,7 +368,16 @@ final class TiebaThreadFloatingBar: UIView {
       scrollDirectionGate = TiebaScrollDirectionGate()
       return
     }
-    guard let direction = scrollDirectionGate.update(scrollView: scrollView) else { return }
+    // 先夹到有效滚动区间：底部/顶部橡皮筋越界帧若原样喂给方向门，回弹回落段会被
+    // 当成「反向滚动」把刚收起的浮条重新弹出，压住末行。
+    let inset = scrollView.adjustedContentInset
+    let minY = -inset.top
+    let maxY = max(minY, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom)
+    let clampedY = min(max(y, minY), maxY)
+    guard let direction = scrollDirectionGate.update(
+      contentOffsetY: clampedY,
+      validRange: minY...maxY
+    ) else { return }
     switch direction {
     case .forward:
       if !barHidden { setBarHidden(true) }
