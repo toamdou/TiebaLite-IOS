@@ -227,7 +227,14 @@ enum TiebaMessageAPI {
       raw["time"] ?? raw["create_time"] ?? raw["createTime"] ?? raw["reply_time"] ?? raw["agree_time"]
     ) ?? 0
     item.createTime = time >= 100_000_000_000 ? time : time * 1000
-    item.isRead = !(TiebaJSON.boolValue(raw["unread"] ?? raw["is_read"] ?? raw["isRead"]) ?? false)
+    // unread=true 表示未读；is_read/isRead=true 表示已读，两者语义相反，不能共用一个取反。
+    if let unread = TiebaJSON.boolValue(raw["unread"]) {
+      item.isRead = !unread
+    } else if let isRead = TiebaJSON.boolValue(raw["is_read"] ?? raw["isRead"]) {
+      item.isRead = isRead
+    } else {
+      item.isRead = true
+    }
     return item
   }
 

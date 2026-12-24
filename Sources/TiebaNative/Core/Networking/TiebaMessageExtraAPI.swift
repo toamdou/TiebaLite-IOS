@@ -134,6 +134,8 @@ enum TiebaMessageExtraAPI {
       text = fragments.compactMap { $0["text"] as? String }.joined()
     }
     let time = TiebaJSON.double(raw, "time", "create_time") ?? 0
+    // 服务端时间戳容错：毫秒归一为秒（与 TiebaMessageAPI.mapItem 同判据）。
+    let seconds = time >= 100_000_000_000 ? time / 1000 : time
     let type = AgreeObjectType(rawValue: TiebaJSON.int(raw, "type") ?? 0) ?? .thread
     return AgreeItem(
       agreeId: agreeId,
@@ -148,7 +150,7 @@ enum TiebaMessageExtraAPI {
       postId: postId,
       postText: text,
       objectType: type,
-      createTime: Date(timeIntervalSince1970: time)
+      createTime: Date(timeIntervalSince1970: seconds)
     )
   }
 
