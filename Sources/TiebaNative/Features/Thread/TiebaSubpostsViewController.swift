@@ -381,13 +381,13 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     guard !threadId.isEmpty, !postId.isEmpty else {
       isUserRefresh = false
       list.endRefreshing()
-      showState(.error("缺少帖子或楼层 ID"))
+      showState(.unavailable("缺少帖子或楼层 ID"))
       return
     }
     isLoading = true
     loadGeneration += 1
     let generation = loadGeneration
-    if rowPosts.isEmpty {
+    if rowPosts.isEmpty, parentModel == nil {
       showState(.loading)
     }
     let threadId = self.threadId
@@ -426,7 +426,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           if self.rowPosts.isEmpty {
             self.showEmptyConversation()
           }
-          self.pill.showResult(success: false, text: "加载失败")
+          self.pill.showResult(
+            success: false,
+            text: TiebaErrorCopy.message(for: error)
+          )
         }
       }
     }
@@ -443,11 +446,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let targetPage = currentPage + 1
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
+      var didFail = false
       defer {
         if let self, generation == self.loadGeneration {
           self.isLoadingMore = false
           // 代际不符 = 期间已整页替换：footer 交给新代际的 apply。
-          self.list.footerState = self.hasMore ? .more : .none
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
         }
       }
       do {
@@ -461,7 +465,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         self.apply(page, replacing: false, generation: generation)
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
-        self.pill.showResult(success: false, text: "加载失败")
+        didFail = true
+        self.pill.showResult(
+          success: false,
+          text: TiebaErrorCopy.message(for: error)
+        )
       }
     }
   }

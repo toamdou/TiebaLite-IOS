@@ -476,6 +476,8 @@ class TiebaPostListPageController: UIViewController {
     case loading
     case empty
     case error(String)
+    /// 缺少帖子/楼层 ID 等不可恢复错误：不挂无意义的重试键。
+    case unavailable(String)
   }
 
   func showState(_ state: State) {
@@ -486,23 +488,22 @@ class TiebaPostListPageController: UIViewController {
       showsLoadingSkeleton = true
       stateView.configuration = UIContentUnavailableConfiguration.loading()
     case .empty:
-      var config = UIContentUnavailableConfiguration.empty()
-      config.image = UIImage(systemName: "bubble.left")
-      config.text = "暂无回复"
-      config.secondaryText = emptySecondaryText
-      stateView.configuration = config
+      stateView.configuration = TiebaContentUnavailable.empty(
+        image: "bubble.left",
+        text: "暂无回复",
+        secondaryText: emptySecondaryText,
+        buttonTitle: "刷新",
+        onButton: { [weak self] in self?.reload() }
+      )
     case .error(let message):
-      var config = UIContentUnavailableConfiguration.empty()
-      config.image = UIImage(systemName: "exclamationmark.triangle")
-      config.text = "加载失败"
-      config.secondaryText = message
-      var button = UIButton.Configuration.borderedProminent()
-      button.title = "重试"
-      config.button = button
-      config.buttonProperties.primaryAction = UIAction { [weak self] _ in
-        TiebaSceneHaptics.fire("press")
+      stateView.configuration = TiebaContentUnavailable.error(message) { [weak self] in
         self?.reload()
       }
+    case .unavailable(let message):
+      var config = UIContentUnavailableConfiguration.empty()
+      config.image = UIImage(systemName: "exclamationmark.triangle")
+      config.text = "无法打开"
+      config.secondaryText = message
       stateView.configuration = config
     }
     stateView.isHidden = showsLoadingSkeleton

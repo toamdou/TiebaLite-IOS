@@ -236,14 +236,14 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     guard !threadId.isEmpty else {
       isUserRefresh = false
       list.endRefreshing()
-      showState(.error("缺少帖子 ID"))
+      showState(.unavailable("缺少帖子 ID"))
       return
     }
     isLoading = true
     loadGeneration += 1
     let generation = loadGeneration
     pendingScrollRepliesToTop = false
-    if posts.isEmpty { showState(.loading) }
+    if posts.isEmpty, mainPost == nil { showState(.loading) }
     let threadId = self.threadId
     let postId = self.postId
     let seeLz = self.seeLz
@@ -287,10 +287,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           TiebaStatusPill.shared.show(message: "该回复可能已被删除，已打开帖子", style: .info)
           return
         }
-        if self.posts.isEmpty {
+        if self.posts.isEmpty, self.mainPost == nil {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
-          TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
         }
       }
     }
@@ -308,10 +308,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     let targetPage = currentPage + 1
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
+      var didFail = false
       defer {
         if let self, generation == self.loadGeneration {
           self.isLoadingMore = false
-          self.list.footerState = self.hasMore ? .more : .none
+          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
         }
       }
       do {
@@ -327,7 +328,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         self.apply(page, replacing: false, generation: generation)
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
-        TiebaStatusPill.shared.show(message: "加载失败", style: .error)
+        didFail = true
+        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }
     }
   }
