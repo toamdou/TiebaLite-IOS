@@ -9,8 +9,49 @@
 // 两个识别器互不排斥 → 一次双击触发两次回顶（且踩中上面那个缺陷）。已整层删除。
 import UIKit
 
+/// 帖子页/楼中楼页顶部滚动边缘遮罩：内容滚到系统导航栏下方时，用与页面同色的
+/// 渐变层盖住返回钮/吧名胶囊背后的正文，避免文字从透明栏底穿过；静止在顶部时
+/// 完全透明，保持原有的无栏底观感。颜色随 applyPalette 更新，透明度随偏移淡入。
+private final class TiebaTopScrollEdgeScrim: UIView {
+  private let gradient = CAGradientLayer()
+  private var appliedKey = ""
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    alpha = 0
+    gradient.startPoint = CGPoint(x: 0.5, y: 0)
+    gradient.endPoint = CGPoint(x: 0.5, y: 1)
+    layer.addSublayer(gradient)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func apply(color: UIColor, solidHeight: CGFloat, traits: UITraitCollection) {
+    guard bounds.width > 0, bounds.height > 0 else { return }
+    let solid = min(max(solidHeight, 0), bounds.height)
+    let key = "\(color.hashValue)|\(traits.userInterfaceStyle.rawValue)|\(Int(solid.rounded()))|\(Int(bounds.width.rounded()))|\(Int(bounds.height.rounded()))"
+    guard key != appliedKey else { return }
+    appliedKey = key
+    let resolved = color.resolvedColor(with: traits)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    gradient.frame = bounds
+    gradient.colors = [
+      resolved.cgColor,
+      resolved.cgColor,
+      resolved.withAlphaComponent(0).cgColor,
+    ]
+    gradient.locations = [0, NSNumber(value: solid / max(bounds.height, 1)), 1]
+    CATransaction.commit()
+  }
+}
+
 class TiebaPostListPageController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private let topScrim = TiebaTopScrollEdgeScrim()
+  private let topScrimFadeHeight: CGFloat = 14
 
   isolated deinit {
     reloadTask?.cancel()
@@ -179,6 +220,8 @@ class TiebaPostListPageController: UIViewController {
     super.viewDidLayoutSubviews()
     applyInsets()
     syncContentScrollView()
+    layoutTopScrollScrim()
+    updateTopScrollEdgeScrim()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     // 宽度变化（旋转/分屏）必须按新宽度重测重推：行高按精确宽度键控，旧宽度的度量
@@ -203,6 +246,7 @@ class TiebaPostListPageController: UIViewController {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    view.insertSubview(topScrim, belowSubview: pill)
     NSLayoutConstraint.activate([
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -229,6 +273,7 @@ class TiebaPostListPageController: UIViewController {
   func configureSharedList() {
     list.onListEvent = { [weak self] event in self?.handleListEvent(event) }
     list.onPostEvent = { [weak self] index, event in self?.handlePostEvent(index, event) }
+    list.onScroll = { [weak self] scrollView in self?.handleSharedScroll(scrollView) }
     list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
     // 行间距：卡片档靠这 1pt 空隙把上下两张白卡分开；扁平档行底**自画**发际线
     //（TiebaPostRowPlan.rowHairlineFrame），再留空隙只会露出一条 1pt 页面底色的灰缝。
@@ -267,6 +312,50 @@ class TiebaPostListPageController: UIViewController {
     palette.base.chip = tint.withAlphaComponent(0.12)
     palette.base.onChip = tint
     list.palette = palette
+    layoutTopScrollScrim()
+  }
+
+  // MARK: - 顶部滚动边缘遮罩
+
+  /// 按当前页面背景/安全区重排遮罩几何与颜色（页面底色可能在子类 applyPalette 里覆写，
+  /// 子类改完 view.backgroundColor 后再调一次本方法）。
+  func layoutTopScrollScrim() {
+    guard isViewLoaded else { return }
+    let top = max(view.safeAreaInsets.top, 0)
+    let height = min(view.bounds.height, top + topScrimFadeHeight)
+    topScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
+    topScrim.apply(
+      color: view.backgroundColor ?? TiebaListAppearance.pageBackground,
+      solidHeight: top,
+      traits: traitCollection
+    )
+  }
+
+  /// 列表滚动偏移 → 遮罩淡入：静止顶部透明，向上滚约 16pt 后完全盖住导航栏区域。
+  func updateTopScrollEdgeScrim() {
+    guard isViewLoaded else { return }
+    let target: CGFloat
+    if list.isHidden {
+      target = 0
+    } else {
+      let scrollView = list.collectionView
+      let distance = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+      target = max(0, min(1, (distance - 2) / 16))
+    }
+    if abs(topScrim.alpha - target) > 0.002 {
+      topScrim.alpha = target
+    }
+  }
+
+  func handleSharedScroll(_ scrollView: UIScrollView) {
+    updateTopScrollEdgeScrim()
+  }
+
+  /// 程序化回顶（切排序/只看楼主/跳页/父楼落地）会掐掉 didScroll 回调：
+  /// 这里显式把遮罩收透明，避免列表已回顶、顶部还留一条色带。
+  func scrollListToTop(animated: Bool) {
+    list.scrollToTop(animated: animated)
+    topScrim.alpha = 0
   }
 
   // MARK: - 列表事件（两页同款）
@@ -417,6 +506,7 @@ class TiebaPostListPageController: UIViewController {
     skeletonView.isHidden = !showsLoadingSkeleton
     list.isHidden = true
     applyChromeVisibility()
+    updateTopScrollEdgeScrim()
   }
 
   func showList() {
@@ -429,6 +519,7 @@ class TiebaPostListPageController: UIViewController {
       self?.list.isHidden = false
       self?.syncContentScrollView()
       self?.applyChromeVisibility()
+      self?.updateTopScrollEdgeScrim()
     }
   }
 

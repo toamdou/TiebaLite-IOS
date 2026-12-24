@@ -342,6 +342,13 @@ final class TiebaThreadFloatingBar: UIView {
     }
   }
 
+  /// 程序化回顶后同步浮条：scrollToTop 会掐掉 didScroll 回调，若不显式复位，
+  /// 排序/跳页落顶后浮条可能仍停在屏幕外。
+  func resetAtTop() {
+    scrollDirectionGate = TiebaScrollDirectionGate()
+    if barHidden { setBarHidden(false) }
+  }
+
   private func setBarHidden(_ value: Bool) {
     guard value != barHidden else { return }
     barHidden = value

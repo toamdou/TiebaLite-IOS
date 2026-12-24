@@ -126,7 +126,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     list.separatorHeight = 0
     // 没有已知主贴卡后，进帖转场走系统原生 push（Hero 配对目标已不存在，
     // 见 TiebaNavigator.armHero），也不再整页压暗；骨架行按常规入场动画出现。
-    list.onScroll = { [weak self] scrollView in self?.handleScroll(scrollView) }
+    list.onScroll = { [weak self] scrollView in
+      guard let self else { return }
+      self.handleScroll(scrollView)
+      self.handleSharedScroll(scrollView)
+    }
     // C1：松手落点若停在"顶部静止位往下 8pt"之内，直接落到静止位。
     // 移植自上游 submodules/ScrollComponent/Sources/ScrollComponent.swift:100-105（contentOffsetWillCommit）：
     // 本页两处判据都是"是否已在顶部"——浮动栏的 y < contentInset.top + 10 与回顶刷新的
@@ -200,6 +204,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // Conversation reading canvas 与主题背景同源；层级由 hairline/shadow 表达。
     view.backgroundColor = TiebaChromeTheme.current.background
     list.backgroundColor = .clear
+    layoutTopScrollScrim()
   }
 
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
@@ -224,10 +229,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func reload() {
     guard !isLoading else {
+      isUserRefresh = false
       list.endRefreshing()
       return
     }
     guard !threadId.isEmpty else {
+      isUserRefresh = false
       list.endRefreshing()
       showState(.error("缺少帖子 ID"))
       return

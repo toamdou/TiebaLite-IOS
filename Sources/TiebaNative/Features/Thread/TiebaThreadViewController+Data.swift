@@ -82,7 +82,8 @@ extension TiebaThreadViewController {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.apply(result, replacing: true, generation: generation)
         if result.current == page {
-          self.list.scrollToTop(animated: true)
+          self.scrollListToTop(animated: true)
+          self.floatingBar.resetAtTop()
         } else {
           TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
         }
@@ -354,7 +355,8 @@ extension TiebaThreadViewController {
       self.list.refreshToolbar(index: 0)
       if self.pendingScrollRepliesToTop {
         self.pendingScrollRepliesToTop = false
-        self.list.scrollToTop(animated: false)
+        self.scrollListToTop(animated: false)
+        self.floatingBar.resetAtTop()
       }
       self.refreshMediaVisibility()
       // [B5] 头批（主贴 + 前 4 楼）已上屏：让帧后把其余楼层经同页增量入口补齐。

@@ -50,6 +50,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     skeletonView.isHidden = true
     undoBar.isHidden = true
     undoBar.onUndo = { [weak self] in self?.undoRemoval() }
+    undoBar.onVisibilityChange = { [weak self] in self?.applyListInsets() }
     for subview in [list, stateView, skeletonView, pill, undoBar] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
@@ -142,12 +143,19 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    list.contentInsetTop = view.safeAreaInsets.top + 8
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 24
-    // 骨架与首行同起点（原 skeletonWrap paddingTop Spacing.sm）
-    skeletonView.contentInsets = UIEdgeInsets(top: view.safeAreaInsets.top + 8, left: 0, bottom: 24, right: 0)
+    applyListInsets()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
+  }
+
+  /// 撤销条可见时把它占的高度补进列表底部内白，保证最后一行仍能滚到条上方。
+  private func applyListInsets() {
+    let top = view.safeAreaInsets.top + 8
+    let bottomExtra: CGFloat = undoBar.isHidden ? 24 : 24 + 52
+    list.contentInsetTop = top
+    list.contentInsetBottom = view.safeAreaInsets.bottom + bottomExtra
+    // 骨架与首行同起点（原 skeletonWrap paddingTop Spacing.sm）
+    skeletonView.contentInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
   }
 
   // MARK: - 数据
@@ -531,6 +539,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 /// 底部撤销条（原位插回入口；6 秒后自动收起，避免死状态常驻）。
 private final class TiebaThreadStoreUndoBar: UIView {
   var onUndo: (() -> Void)?
+  var onVisibilityChange: (() -> Void)?
   private let label = UILabel()
   private let button = UIButton(type: .system)
   private var traitRegistration: UITraitChangeRegistration?
@@ -590,13 +599,17 @@ private final class TiebaThreadStoreUndoBar: UIView {
 
   func show(text: String) {
     label.text = text
+    let wasHidden = isHidden
     isHidden = false
+    if wasHidden { onVisibilityChange?() }
     NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(hide), object: nil)
     perform(#selector(hide), with: nil, afterDelay: 6)
   }
 
   @objc func hide() {
+    guard !isHidden else { return }
     isHidden = true
+    onVisibilityChange?()
   }
 
   @objc private func handleUndo() {

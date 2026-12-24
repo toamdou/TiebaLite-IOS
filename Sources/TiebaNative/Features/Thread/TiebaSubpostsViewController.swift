@@ -277,7 +277,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     stateView.isHidden = true
     skeletonView.isHidden = true
     list.isHidden = false
+    syncContentScrollView()
     applyChromeVisibility()
+    updateTopScrollEdgeScrim()
   }
 
   override func applyPalette() {
@@ -287,6 +289,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     view.backgroundColor = background
     list.backgroundColor = .clear
     parentHeaderView.applyPalette(list.palette)
+    layoutTopScrollScrim()
     // 空态刷新键是配置值，主题切换后要重建配置才会换 tint。
     parentHeaderView.emptyView.configuration = makeEmptyConfiguration()
   }
@@ -371,10 +374,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   override func reload() {
     guard !isLoading else {
+      isUserRefresh = false
       list.endRefreshing()
       return
     }
     guard !threadId.isEmpty, !postId.isEmpty else {
+      isUserRefresh = false
       list.endRefreshing()
       showState(.error("缺少帖子或楼层 ID"))
       return
@@ -634,7 +639,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       // 异步落地时重新检查：用户期间若开始拖动/已滚走，不要强行把列表拽回顶部。
       if shouldStickToTop, !self.list.isTouchInteractionActive,
          self.list.isHidden || self.list.isAtTop {
-        self.list.scrollToTop(animated: false)
+        self.scrollListToTop(animated: false)
       }
       self.view.setNeedsLayout()
       self.refreshMediaVisibility()
