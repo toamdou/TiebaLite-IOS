@@ -11,6 +11,9 @@ final class TiebaPhotoBrowserPillView: UIView {
   private static let contentGap: CGFloat = 6
   private static let indicatorSize: CGFloat = 18
   private static let progressHeight: CGFloat = 3
+  /// 文案最大宽：保证整颗胶囊（含图标/内边距）在最窄 iPhone（375pt × 82% ≈ 307pt）
+  /// 内也放得下，避免实际宽度被压缩后按旧宽度算出的多行高度偏矮。
+  private static let maxTextWidth: CGFloat = 240
   /// 胶囊圆角取卡片档 token（原 18 字面量；视觉上仍是圆角浮条）。
   private static let cornerRadius: CGFloat = TiebaDesignSystem.Radius.card
 
@@ -89,9 +92,9 @@ final class TiebaPhotoBrowserPillView: UIView {
     // 让逐帧变化的数字不抖动（tabular 会保留 Dynamic Type 的字体度量，不改变字号）。
     label.font = TiebaFont.tabular(TiebaSimpleText.font(size: 14, weight: .medium))
     label.adjustsFontForContentSizeCategory = true
-    label.numberOfLines = 1
+    label.numberOfLines = 0
     label.textAlignment = .center
-    label.lineBreakMode = .byTruncatingTail
+    label.lineBreakMode = .byWordWrapping
     addSubview(label)
 
     progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.18)
@@ -114,9 +117,9 @@ final class TiebaPhotoBrowserPillView: UIView {
 
   override var intrinsicContentSize: CGSize {
     let labelSize = label.sizeThatFits(
-      CGSize(width: 300, height: CGFloat.greatestFiniteMagnitude)
+      CGSize(width: Self.maxTextWidth, height: CGFloat.greatestFiniteMagnitude)
     )
-    var width = Self.horizontalPadding * 2 + min(labelSize.width, 300)
+    var width = Self.horizontalPadding * 2 + min(labelSize.width, Self.maxTextWidth)
     if !statusNode.isHidden {
       width += Self.indicatorSize + Self.contentGap
     }
