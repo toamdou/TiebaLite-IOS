@@ -58,7 +58,6 @@ enum TiebaAccountSyncService {
   /// 反感吧进程内镜像：saveLocalDislikeForum 单次扫描后在此维护，
   /// 避免每次保存/计数都重新扫 KV；写库走串行后台队列，不阻塞主线程。
   private static var dislikeCache: [TiebaLocalDislikeForum]?
-  private static var pendingWrites: [Task<Void, Never>] = []
   private static let dislikeWriteQueue = DispatchQueue(
     label: "com.tiebalite.account-sync.dislike-writes",
     qos: .utility
@@ -107,9 +106,12 @@ enum TiebaAccountSyncService {
 
   /// 等待在途的反感吧 KV 写入完成（清除全部数据前调用）。
   static func flushPendingWrites() async {
-    let tasks = pendingWrites
-    pendingWrites.removeAll()
-    for task in tasks { await task.value }
+    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      // 串行队列上的空任务排在所有已入队写入之后，resume 即表示全部落盘。
+      dislikeWriteQueue.async {
+        continuation.resume()
+      }
+    }
   }
 
   static func lastSyncDate(_ kind: Kind) -> Date? {
@@ -247,13 +249,9 @@ enum TiebaAccountSyncService {
           let text = String(data: data, encoding: .utf8) else { return }
     let key = dislikeKeyPrefix + forum.forumId
     let store = TiebaKvStore.shared
-    let queue = dislikeWriteQueue
-    let task = Task.detached(priority: .utility) {
-      // 串行队列保证同一 key 的连续更新按调用顺序落库；不阻塞主线程。
-      queue.sync {
-        _ = try? store.set(key: key, value: text)
-      }
+    // 串行队列直接入队（按调用顺序落库，不占协作线程、不持有无界 Task 列表）。
+    dislikeWriteQueue.async {
+      _ = try? store.set(key: key, value: text)
     }
-    pendingWrites.append(task)
   }
 }

@@ -212,7 +212,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     )
   }
 
-  private func storeCache() {
+  private func storeCache(for key: String) {
     TiebaSquareCaches.forums.store(
       .init(
         items: items,
@@ -221,7 +221,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         lastLoadedAt: Date(),
         offsetY: list.collectionView.contentOffset.y
       ),
-      for: cacheKey
+      for: key
     )
   }
 
@@ -239,7 +239,8 @@ final class TiebaSquareForumListViewController: UIViewController {
     loadMoreTask?.cancel()
     isLoading = true
     let targetClass = className
-    let key = cacheKey
+    let requestUID = TiebaSquareCaches.currentUID()
+    let key = TiebaSquareCaches.key(uid: requestUID, scope: "forums|\(targetClass)")
     let cached = TiebaSquareCaches.forums.entry(for: key)
     if let cached, !cached.items.isEmpty {
       // SWR：先铺缓存（不显示骨架、不换页键之外的重建），随后回源刷新。
@@ -273,13 +274,15 @@ final class TiebaSquareForumListViewController: UIViewController {
         let result = try await TiebaSquareAPI.squareForums(
           className: targetClass, page: 1, count: 30
         )
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         let hadRows = !self.items.isEmpty
         self.items = result.items
         self.page = 1
         self.hasMore = result.hasMore
         self.loaded = true
-        self.storeCache()
+        self.storeCache(for: key)
         guard !result.items.isEmpty else {
           self.showState(
             .empty(image: "square.grid.2x2", text: "这个分类下还没有吧", retryTitle: "刷新")
@@ -294,7 +297,9 @@ final class TiebaSquareForumListViewController: UIViewController {
         }
         self.publish(fresh: fresh, reveal: true, scrollToTop: switching)
       } catch {
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         if self.items.isEmpty {
           self.showState(
             .error(
@@ -321,6 +326,8 @@ final class TiebaSquareForumListViewController: UIViewController {
     let next = page + 1
     let seq = requestSeq
     let targetClass = className
+    let requestUID = TiebaSquareCaches.currentUID()
+    let requestKey = TiebaSquareCaches.key(uid: requestUID, scope: "forums|\(targetClass)")
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       defer {
@@ -332,15 +339,19 @@ final class TiebaSquareForumListViewController: UIViewController {
         let result = try await TiebaSquareAPI.squareForums(
           className: targetClass, page: next, count: 30
         )
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         self.items.append(contentsOf: result.items)
         self.page = next
         self.hasMore = result.hasMore
-        self.storeCache()
+        self.storeCache(for: requestKey)
         self.list.footerState = result.hasMore ? .more : .none
         self.publish(fresh: false)
       } catch {
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         self.list.footerState = .retry
         self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
       }
@@ -492,7 +503,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     let task = Task { @MainActor [weak self] in
       // 同一吧的请求按点按顺序串行：快速连点不会乱序落地。
       await previous?.value
-      guard !Task.isCancelled, let self else { return }
+      guard !Task.isCancelled else { return }
       do {
         let tbs = (try? await TiebaSession.requireTbs()) ?? ""
         if follow {
@@ -504,12 +515,12 @@ final class TiebaSquareForumListViewController: UIViewController {
             forumId: String(id), forumName: forumName, tbs: tbs
           )
         }
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, let self else { return }
         self.serverLiked[id] = follow
         TiebaSceneHaptics.fire("action-success")
         self.pill.showResult(success: true, text: follow ? "已关注 \(forumName)" : "已取消关注")
       } catch {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, let self else { return }
         if self.followedOverride[id] == follow {
           let rollback = self.serverLiked[id] ?? before
           self.followedOverride[id] = rollback

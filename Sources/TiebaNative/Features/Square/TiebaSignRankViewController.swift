@@ -233,7 +233,7 @@ final class TiebaSignRankViewController: UIViewController {
     )
   }
 
-  private func storeCache() {
+  private func storeCache(for key: String) {
     TiebaSquareCaches.rank.store(
       .init(
         items: items,
@@ -242,7 +242,7 @@ final class TiebaSignRankViewController: UIViewController {
         lastLoadedAt: Date(),
         offsetY: list.collectionView.contentOffset.y
       ),
-      for: cacheKey
+      for: key
     )
   }
 
@@ -260,8 +260,10 @@ final class TiebaSignRankViewController: UIViewController {
     loadMoreTask?.cancel()
     let keyword = Self.catalogs[catalogIndex].keyword
     let targetType = type
+    let requestUID = TiebaSquareCaches.currentUID()
+    let key = TiebaSquareCaches.key(
+      uid: requestUID, scope: "rank|\(keyword)|\(targetType.rawValue)")
     isLoading = true
-    let key = cacheKey
     let cached = TiebaSquareCaches.rank.entry(for: key)
     if let cached, !cached.items.isEmpty {
       items = cached.items
@@ -295,13 +297,15 @@ final class TiebaSignRankViewController: UIViewController {
         let result = try await TiebaSquareAPI.rankForums(
           forumName: keyword, type: targetType, page: 1
         )
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         let hadRows = !self.items.isEmpty
         self.items = result.items
         self.page = 1
         self.hasMore = result.hasMore
         self.loaded = true
-        self.storeCache()
+        self.storeCache(for: key)
         guard !result.items.isEmpty else {
           self.showState(
             .empty(image: "trophy", text: "这个目录暂时没有榜单数据", retryTitle: "刷新")
@@ -316,7 +320,9 @@ final class TiebaSignRankViewController: UIViewController {
         }
         self.publish(fresh: fresh, reveal: true, scrollToTop: switching)
       } catch {
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         if self.items.isEmpty {
           self.showState(
             .error(
@@ -344,6 +350,9 @@ final class TiebaSignRankViewController: UIViewController {
     let keyword = Self.catalogs[catalogIndex].keyword
     let targetType = type
     let seq = requestSeq
+    let requestUID = TiebaSquareCaches.currentUID()
+    let requestKey = TiebaSquareCaches.key(
+      uid: requestUID, scope: "rank|\(keyword)|\(targetType.rawValue)")
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       defer {
@@ -355,15 +364,19 @@ final class TiebaSignRankViewController: UIViewController {
         let result = try await TiebaSquareAPI.rankForums(
           forumName: keyword, type: targetType, page: next
         )
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         self.items.append(contentsOf: result.items)
         self.page = next
         self.hasMore = result.hasMore
-        self.storeCache()
+        self.storeCache(for: requestKey)
         self.list.footerState = result.hasMore ? .more : .none
         self.publish(fresh: false)
       } catch {
-        guard !Task.isCancelled, let self, seq == self.requestSeq else { return }
+        guard !Task.isCancelled, let self, seq == self.requestSeq,
+          TiebaSquareCaches.currentUID() == requestUID
+        else { return }
         self.list.footerState = .retry
         self.pill.showResult(success: false, text: TiebaErrorCopy.message(for: error))
       }
