@@ -212,9 +212,6 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     searchBar.accessibilityLabel = "吧内搜索"
     searchBar.returnKeyType = .search
     searchBar.autocorrectionType = .no
-    guard parent is TiebaRouteHostViewController else {
-      preconditionFailure("吧内搜索必须挂在 TiebaRouteHostViewController 下")
-    }
   }
 
   private func setupToolButtons() {

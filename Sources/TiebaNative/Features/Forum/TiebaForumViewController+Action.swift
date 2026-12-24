@@ -268,6 +268,7 @@ extension TiebaForumViewController {
     isDislikeActionInFlight = true
     let forumId = card?.forumId ?? ""
     let epoch = sessionEpoch
+    let tab = currentTab
     Task { @MainActor [weak self] in
       defer {
         if let self, self.sessionEpoch == epoch { self.isDislikeActionInFlight = false }
@@ -280,14 +281,19 @@ extension TiebaForumViewController {
         )
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         TiebaSceneHaptics.fire("action-success")
-        self.boardLists[self.currentTab]?.content.collapseRowThen(atIndex: index) { [weak self] in
+        let removeRow = { [weak self] in
           guard let self, self.sessionEpoch == epoch else { return }
-          for tab in buckets.indices {
-            buckets[tab].removeAll { $0.id == threadId }
-            rowInputsVersion += 1
+          for tab in self.buckets.indices {
+            self.buckets[tab].removeAll { $0.id == threadId }
           }
-          publish(fresh: true)
-          if makeTypedInputs().isEmpty { showState(.empty) }
+          self.rowInputsVersion += 1
+          self.publish(fresh: true)
+          if self.makeTypedInputs().isEmpty { self.showState(.empty) }
+        }
+        if let list = self.boardLists[tab] {
+          list.content.collapseRowThen(atIndex: index, remove: removeRow)
+        } else {
+          removeRow()
         }
       } catch {
         guard !Task.isCancelled, self?.sessionEpoch == epoch else { return }
@@ -395,6 +401,8 @@ extension TiebaForumViewController {
     var changed = false
     for tab in buckets.indices {
       for index in buckets[tab].indices where buckets[tab][index].id == id {
+        // 幂等：已处于目标赞态时不能重复增减赞数（回包/镜像与行状态可能短暂不一致）。
+        guard buckets[tab][index].hasAgree != liked else { continue }
         buckets[tab][index].hasAgree = liked
         buckets[tab][index].zanNum = max(0, buckets[tab][index].zanNum + (liked ? 1 : -1))
         changed = true
