@@ -191,6 +191,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 等下一次 viewDidAppear 再落地。刷新会重建行视图与富文本配色，叠在转场帧上就是
   /// 用户看到的「退出楼中楼时闪一下」；转场期间只允许等动画结束后补。
   private var pendingThemeRepublish = false
+  /// 子回复行模型复用备忘（键 = post id）：与帖子页同口径，内容指纹/宽度/账号上下文
+  /// 未变的行沿用上一份模型，翻页追加 400 楼时不再整页重装配富文本与重测。
+  private var lastPublishedModels: [TiebaPostRowModel] = []
+  private var lastPublishedFingerprints: [String: String] = [:]
+  private var lastPublishedWidth: CGFloat = 0
 
   /// 骨架首行内白与楼中楼 8pt 节奏同源（基类默认值即 8，这里显式声明来源）。
   override var skeletonInsetTop: CGFloat { TiebaDesignSystem.Space.s }
@@ -244,7 +249,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 父楼摘要落地（列表滚动头内容）：`nil` = 没有父楼（头高 0）。
   private func applyParentContext(model: TiebaPostRowModel?, invalidateHeader: Bool = true) {
     parentModel = model
-    parentRowIdentity = model.map { TiebaPostRowIdentity.make($0.post) }
+    parentRowIdentity = model.map {
+      TiebaPostRowIdentity.make($0.post, fingerprint: TiebaPostRowFingerprint.make($0.post))
+    }
     // E6 计数条：条数优先取服务端的楼中楼总数，首包未回时退回已加载条数。
     let total = model.map { $0.post.subPostNum > 0 ? $0.post.subPostNum : subPosts.count } ?? 0
     parentHeaderView.configure(
@@ -535,6 +542,15 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 只有宽度与帖子 id，看不见这些偏好 —— 不清掉就会拿旧几何顶回去。
   override func discardReuseMemoForAppearance() {
     parentModel = nil
+    lastPublishedModels = []
+    lastPublishedFingerprints = [:]
+    lastPublishedWidth = 0
+  }
+
+  override func sessionDidChange() {
+    // 子回复模型带 canDelete/账号态与当前色板：换号后丢复用，由 reload 重建。
+    discardReuseMemoForAppearance()
+    super.sessionDidChange()
   }
 
   override var driverKeyPrefix: String { "subposts-\(threadId)-\(postId)" }
@@ -545,6 +561,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     var posts: [TiebaThreadPost] = []
     var parent: TiebaPostRowModel?
     var identities: [TiebaRowDiff.Entry.Identity] = []
+    var fingerprints: [String: String] = [:]
     var indexById: [String: Int] = [:]
   }
 
@@ -569,21 +586,31 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let hideBlocked = TiebaPreferenceSnapshot.bool("hideBlockedContent", default: false)
     let shouldStickToTop = list.isHidden || list.isAtTop
     let existingParent = parentModel
-    // E6：父楼展开态是用户选择，跨「宽度/主题重建」保留（重建判据只看 id/宽度）。
+    let previousModels = lastPublishedModels
+    let previousFingerprints = lastPublishedFingerprints
+    let previousWidth = lastPublishedWidth
+    // E6：父楼展开态是用户选择，跨「宽度/主题重建」保留（重建判据只看 id/宽度/内容）。
     let contextExpanded = parentContextExpanded
     let box = PreparedSubpostsPage()
     driver.publishPrepared(fresh: fresh, appendOnly: appendOnly) { key, width in
       guard !Task.isCancelled else { return }
       let parentKey = "\(key)-parent"
-      // 父楼模型的重建判据依赖宽度，宽度由驱动传进来。
-      let rebuildParent =
-        parentPost == nil
-        || existingParent == nil
-        || (existingParent?.containerWidth == width) == false
-        || (existingParent?.post.id == parentPost?.id) == false
+      let previousById = Dictionary(
+        previousModels.map { ($0.post.id, $0) },
+        uniquingKeysWith: { first, _ in first }
+      )
+      let rebuildParent: Bool = {
+        guard let parentPost, let existingParent else { return true }
+        return existingParent.post.id != parentPost.id
+          || existingParent.containerWidth != width
+          || existingParent.contextExpanded != contextExpanded
+          || TiebaPostRowFingerprint.make(existingParent.post)
+            != TiebaPostRowFingerprint.make(parentPost)
+      }()
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
       var identities: [TiebaRowDiff.Entry.Identity] = []
+      var fingerprints: [String: String] = [:]
       var indexById: [String: Int] = [:]
       for post in source {
         if Task.isCancelled { return }
@@ -592,12 +619,33 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           // U+FE0F 变体选择符可插进关键词中间绕过匹配，与行内文本过滤同口径先剥掉。
           if blockFilter.isContentBlocked(post.plainText.strippedEmoji) { continue }
         }
+        let fingerprint = TiebaPostRowFingerprint.make(post)
+        fingerprints[post.id] = fingerprint
+        let identity = TiebaPostRowIdentity.make(post, fingerprint: fingerprint)
+        let canDelete = accountUid.isEmpty == false && post.authorId == accountUid
+        // 未变行复用上一份模型（富文本/plan/测量全部继承，零重装配）；宽度、账号态、
+        // 帖子作者上下文任一变化即重建。
+        if width == previousWidth,
+           let prev = previousById[post.id],
+           previousFingerprints[post.id] == fingerprint,
+           prev.canDelete == canDelete,
+           prev.threadAuthorId == authorId,
+           prev.forumName == forum,
+           prev.compactReply,
+           prev.isMain == false
+        {
+          models.append(prev)
+          kept.append(post)
+          identities.append(identity)
+          indexById[post.id] = models.count - 1
+          continue
+        }
         models.append(TiebaPostRowModel(
           pageKey: key,
           index: models.count,
           post: post,
           isMain: false,
-          canDelete: accountUid.isEmpty == false && post.authorId == accountUid,
+          canDelete: canDelete,
           threadAuthorId: authorId,
           toolbar: nil,
           preferences: preferences,
@@ -609,7 +657,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           compactReply: true
         ))
         kept.append(post)
-        identities.append(TiebaPostRowIdentity.make(post))
+        identities.append(identity)
         indexById[post.id] = models.count - 1
       }
       if Task.isCancelled { return }
@@ -644,12 +692,16 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       box.posts = kept
       box.parent = parent
       box.identities = identities
+      box.fingerprints = fingerprints
       box.indexById = indexById
     } land: { [weak self] key in
       guard let self else { return }
       self.rowPosts = box.posts
       self.rowIdentities = box.identities
       self.rowIndexById = box.indexById
+      self.lastPublishedModels = box.models
+      self.lastPublishedFingerprints = box.fingerprints
+      self.lastPublishedWidth = self.driver.publishedWidth
       self.applyParentContext(model: box.parent, invalidateHeader: false)
       TiebaPostRowMetrics.shared.prepare(pageKey: key, models: box.models)
       TiebaKindRowPages.shared.publish(
@@ -769,7 +821,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       let updated = subPosts.first(where: { $0.id == postId })
     else { return }
     if rowIndexById[postId] == nil { rowIndexById[postId] = visibleIndex }
-    let identity = TiebaPostRowIdentity.make(updated)
+    let identity = TiebaPostRowIdentity.make(
+      updated, fingerprint: TiebaPostRowFingerprint.make(updated)
+    )
     rowPosts[visibleIndex] = updated
     if rowIdentities.indices.contains(visibleIndex) {
       rowIdentities[visibleIndex] = identity
@@ -792,7 +846,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   private func republishParentRow() {
     guard let current = parentModel, let updated = floorPost else { return }
-    let identity = TiebaPostRowIdentity.make(updated)
+    let identity = TiebaPostRowIdentity.make(
+      updated, fingerprint: TiebaPostRowFingerprint.make(updated)
+    )
     parentRowIdentity = identity
     let key = pageKey
     Task { @MainActor [weak self] in

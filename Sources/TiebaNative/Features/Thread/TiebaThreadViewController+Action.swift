@@ -251,7 +251,9 @@ extension TiebaThreadViewController {
     else { return }
     if rowIndexById[postId] == nil { rowIndexById[postId] = index }
     rowPosts[index] = updated
-    let identity = TiebaPostRowIdentity.make(updated)
+    let identity = TiebaPostRowIdentity.make(
+      updated, fingerprint: TiebaPostRowFingerprint.make(updated)
+    )
     if rowIdentities.indices.contains(index) { rowIdentities[index] = identity }
     let key = pageKey
     Task { @MainActor [weak self] in

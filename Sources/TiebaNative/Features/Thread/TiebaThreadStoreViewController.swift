@@ -192,6 +192,9 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       uncollectChain = nil
       undoTask?.cancel()
       undoTask = nil
+      avatarEpoch += 1
+      coalescedAvatarWork?.cancel()
+      coalescedAvatarWork = nil
       pendingReload = false
       driver.cancelPendingPublish()
     }
@@ -656,6 +659,7 @@ private final class TiebaThreadStoreUndoBar: UIView {
   private var stackTopConstraint: NSLayoutConstraint?
   private var stackBottomConstraint: NSLayoutConstraint?
   private var traitRegistration: UITraitChangeRegistration?
+  private var autoHideWork: DispatchWorkItem?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -720,6 +724,10 @@ private final class TiebaThreadStoreUndoBar: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  isolated deinit {
+    autoHideWork?.cancel()
+  }
+
   /// 当前宽度下的实际条高（含内边距）；宿主据此下发布局内白。
   func requiredHeight(forWidth width: CGFloat) -> CGFloat {
     guard width > 1 else { return 44 }
@@ -746,11 +754,19 @@ private final class TiebaThreadStoreUndoBar: UIView {
     if !text.isEmpty {
       UIAccessibility.post(notification: .announcement, argument: "\(text)，可撤销")
     }
-    NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(hide), object: nil)
-    perform(#selector(hide), with: nil, afterDelay: 6)
+    autoHideWork?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.autoHideWork = nil
+      self.hide()
+    }
+    autoHideWork = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: work)
   }
 
   @objc func hide() {
+    autoHideWork?.cancel()
+    autoHideWork = nil
     guard !isHidden else { return }
     isHidden = true
     onVisibilityChange?()

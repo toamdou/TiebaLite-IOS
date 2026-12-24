@@ -291,14 +291,20 @@ extension TiebaThreadViewController {
           if blockFilter.isContentBlocked(post.plainText.strippedEmoji) { continue }
         }
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
-        let fingerprint = Self.postFingerprint(post)
+        let fingerprint = TiebaPostRowFingerprint.make(post)
         fingerprints[post.id] = fingerprint
         identities.append(TiebaPostRowIdentity.make(post, fingerprint: fingerprint))
-        // 未变行复用：同一 id、行指纹相同、宽度与主贴工具栏未变 → 上一份模型
-        // 原样复用（emoji 升级缓存/plan/测量全部继承，零重测）。
+        let canDelete = !accountUid.isEmpty && post.authorId == accountUid
+        // 未变行复用：同一 id、行指纹相同、宽度与主贴工具栏/账号与作者上下文未变
+        // → 上一份模型原样复用（emoji 升级缓存/plan/测量全部继承，零重测）。
         if width == previousWidth,
            let prev = previousById[post.id],
            previousFingerprints[post.id] == fingerprint,
+           prev.isMain == isMain,
+           prev.canDelete == canDelete,
+           prev.threadAuthorId == threadAuthorId,
+           prev.forumName == forumName,
+           prev.compactReply == false,
            (!isMain || toolbarFingerprint == previousToolbar)
         {
           models.append(prev)
@@ -312,7 +318,7 @@ extension TiebaThreadViewController {
           index: models.count,
           post: post,
           isMain: isMain,
-          canDelete: !accountUid.isEmpty && post.authorId == accountUid,
+          canDelete: canDelete,
           threadAuthorId: threadAuthorId,
           toolbar: isMain ? toolbar : nil,
           preferences: preferences,
@@ -436,18 +442,6 @@ extension TiebaThreadViewController {
     driver.updateWidth(containerWidth - inset * 2)
   }
 
-  /// 行模型输入指纹：作者族 + 计数 + 内容段数/纯文本/图片档。不逐字段 Equatable
-  /// （content 枚举带关联值），这些键覆盖行视图消费的一切。
-  nonisolated private static func postFingerprint(_ post: TiebaThreadPost) -> String {
-    var images = ""
-    for segment in post.content {
-      if case .image(let img) = segment {
-        images += "|\(img.src)|\(img.bigSrc)|\(img.originSrc)|\(img.width)|\(img.height)"
-      }
-    }
-    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.authorName)|\(post.authorNameShow)|\(post.authorPortrait)|\(post.authorLevel)|\(post.authorLevelName)|\(post.ipLocation)|\(post.createTimeMs)|\(post.agreeNum)|\(post.isAgree)|\(post.subPostNum)|\(post.content.count)|\(images)|\(post.plainText)"
-  }
-
   private func toolbarModel() -> TiebaPostToolbarModel {
     TiebaPostToolbarModel(
       replyNum: thread?.replyNum ?? 0,
@@ -455,5 +449,40 @@ extension TiebaThreadViewController {
       seeLz: seeLz,
       sort: sort
     )
+  }
+}
+
+/// 行模型输入指纹：覆盖行视图消费的正文/媒体/子楼/投票/赞踩态。命中则整份模型可复用
+/// （正文富文本与 CoreText plan 均已烘进 `TiebaPostRowModel`），不必重新装配与测量。
+enum TiebaPostRowFingerprint {
+  nonisolated static func make(_ post: TiebaThreadPost) -> String {
+    let content = post.content.map(segment).joined(separator: "\u{1E}")
+    let subPosts = post.subPosts.map { sub in
+      "\(sub.id)|\(sub.authorId)|\(sub.authorName)|\(sub.authorNameShow)|\(sub.authorPortrait)|\(sub.authorLevel)|\(sub.createTimeMs)|\(sub.content.map(segment).joined(separator: "\u{1F}"))"
+    }.joined(separator: "\u{1D}")
+    let poll: String
+    if let p = post.poll {
+      let options = p.options.map { "\($0.index):\($0.num):\($0.text):\($0.image)" }
+        .joined(separator: ",")
+      poll = "\(p.title)|\(p.isMulti)|\(p.isPolled)|\(p.totalNum)|\(p.totalPoll)|\(p.endTime)|\(p.polledIndexes.map(String.init).joined(separator: ","))|\(options)"
+    } else {
+      poll = "-"
+    }
+    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.authorName)|\(post.authorNameShow)|\(post.authorPortrait)|\(post.authorLevel)|\(post.authorLevelName)|\(post.ipLocation)|\(post.createTimeMs)|\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(post.subPostNum)|\(poll)|\(subPosts)|\(post.plainText)|\(content)"
+  }
+
+  private nonisolated static func segment(_ segment: TiebaThreadContentSegment) -> String {
+    switch segment {
+    case .text(let text): return "t\(text)"
+    case .emoji(let emoji): return "e\(emoji)"
+    case .emoticon(let name, let src): return "m\(name)|\(src)"
+    case .image(let image):
+      return "i\(image.src)|\(image.bigSrc)|\(image.originSrc)|\(image.width)|\(image.height)|\(image.isLongPic ? 1 : 0)|\(image.showOriginalBtn ? 1 : 0)"
+    case .video(let video):
+      return "v\(video.src)|\(video.poster)|\(video.width)|\(video.height)"
+    case .audio(let src, let duration): return "a\(src)|\(duration)"
+    case .link(let text, let url): return "l\(text)|\(url)"
+    case .at(let uid, let text): return "u\(uid)|\(text)"
+    }
   }
 }

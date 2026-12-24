@@ -204,6 +204,15 @@ class TiebaPostListPageController: UIViewController {
       TiebaPreferenceSnapshot.bool("blockVideo", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("videoAutoplay", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("imageDarkenWhenNight", default: false) ? "1" : "0",
+      // 以下偏好烘进行模型/富文本：从设置页返回时若改过必须丢复用重推，否则行内数字/文案停在旧档。
+      TiebaPreferenceSnapshot.bool("showIpLocation", default: true) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("showLevelBadge", default: true) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("showLevelTitle", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("showBothUsername", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.string("timestampStyle") ?? "relative",
+      TiebaPreferenceSnapshot.bool("hideBlockedContent", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("cardContentFlush", default: true) ? "1" : "0",
+      String(TiebaBlockStore.changeVersion),
     ].joined(separator: "|")
     let mediaChanged =
       publishedMediaPreferences != nil && publishedMediaPreferences != mediaPrefs

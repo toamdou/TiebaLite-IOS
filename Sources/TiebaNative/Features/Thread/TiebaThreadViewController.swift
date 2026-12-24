@@ -205,6 +205,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // 收藏态是本页本地乐观值（帖子首包不返回 store 态）：换号/登出后不能沿用
     // 旧账号的星标，等新账号内容落地后再由用户重新操作。
     cancelFirstScreenStaging()
+    // 行模型烘进了账号相关字段（canDelete）/当前色板：换号后必须丢复用重测。
+    discardReuseMemoForAppearance()
     pendingAnchorRecoveryNotice = false
     isCollected = false
     syncFloatingBar()
