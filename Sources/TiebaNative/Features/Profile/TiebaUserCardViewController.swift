@@ -277,6 +277,8 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     )
     copyButton.addAction(
       UIAction { [weak self] _ in self?.copyUid() }, for: .touchUpInside)
+    blockButton.addAction(
+      UIAction { [weak self] _ in self?.toggleBlock() }, for: .touchUpInside)
     let actions = UIStackView(arrangedSubviews: [primaryButton, blockButton, copyButton])
     actions.axis = .vertical
     actions.spacing = TiebaDesignSystem.Space.s
@@ -520,7 +522,12 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private func toggleBlock() {
     guard !userUid.isEmpty, !effectiveUid.isEmpty else { return }
     guard TiebaUserAPI.isLoggedIn else {
-      showStatus("请先登录后再拉黑")
+      let alert = UIAlertController(title: "提示", message: "请先登录后再拉黑", preferredStyle: .alert)
+      alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+      alert.addAction(UIAlertAction(title: "去登录", style: .default) { _ in
+        TiebaNavigator.shared.navigate(.login)
+      })
+      present(alert, animated: true)
       return
     }
     let uid = effectiveUid

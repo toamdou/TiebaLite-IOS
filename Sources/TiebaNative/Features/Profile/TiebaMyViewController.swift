@@ -24,6 +24,9 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   private var profileTask: Task<Void, Never>?
   private var profileTaskUid = ""
   private var loggedIn = false
+  /// 会话变化订阅（登录/切号/登出/资料回填）：登录页是上推表单，关闭后宿主页
+  /// 不会收到 viewWillAppear，必须靠广播刷新登录卡片/资料/统计/行。
+  private var sessionObserver: TiebaPreferenceObservation?
 
   private var commonRows: [TiebaFormRow] = []
   private var contentRows: [TiebaFormRow] = []
@@ -58,6 +61,18 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
     setupTableView()
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        TiebaUserAPI.refreshLoginSnapshot()
+        self.reload(force: true)
+      }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: token)
     reload(force: true)
   }
 

@@ -53,8 +53,11 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var forumContext: TiebaForumLevelContext?
   var forumCard: TiebaUserCardAPI.ForumUserCard?
   var forumCardRequested = false
-  /// 上次出现时的登录态：从登录页返回后需重拉资料（关注态/页头动作随账号变化）。
+  /// 上次出现时的登录态/账号：从登录页（上推表单）返回后无 viewWillAppear，
+  /// 靠会话广播补拉资料（关注态/页头动作/列表随账号变化）。
   var lastObservedLoggedIn: Bool?
+  var lastObservedUid: String?
+  var sessionObserver: TiebaPreferenceObservation?
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
   var rowItems: [ProfileRowItem] = []
@@ -114,16 +117,42 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+    lastObservedLoggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+    lastObservedUid = TiebaBackgroundSnapshot.shared.uid
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+        let uid = TiebaBackgroundSnapshot.shared.uid
+        guard loggedIn != self.lastObservedLoggedIn || uid != self.lastObservedUid else {
+          return
+        }
+        // 不在屏上时不更新记录，等 viewWillAppear 再补拉（避免白拉）。
+        guard self.viewIfLoaded?.window != nil else { return }
+        self.lastObservedLoggedIn = loggedIn
+        self.lastObservedUid = uid
+        self.reload()
+      }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     reload()
   }
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
-    if let last = lastObservedLoggedIn, last != loggedIn {
+    let uid = TiebaBackgroundSnapshot.shared.uid
+    if let last = lastObservedLoggedIn,
+      last != loggedIn || lastObservedUid != uid
+    {
       reload()
     }
     lastObservedLoggedIn = loggedIn
+    lastObservedUid = uid
   }
 
   override func viewDidLayoutSubviews() {
