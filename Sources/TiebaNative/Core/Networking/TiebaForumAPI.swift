@@ -25,6 +25,39 @@ enum TiebaForumAPIError: LocalizedError {
   }
 }
 
+/// 内容级永久错误（404/已删除/不存在）：重试不会改变结果，
+/// 页面应展示不可重试状态而不是反复给出重试按钮。
+enum TiebaErrorAvailability {
+  static func isPermanent(_ error: Error) -> Bool {
+    if let clientError = error as? TiebaClientError,
+       case .httpStatus(let status) = clientError
+    {
+      return status == 404 || status == 410
+    }
+    if let forumError = error as? TiebaForumAPIError {
+      switch forumError {
+      case .http(let status):
+        return status == 404 || status == 410
+      case .api(_, let message):
+        return isPermanentMessage(message)
+      case .invalidResponse, .invalidURL:
+        return false
+      }
+    }
+    if let viewModelError = error as? TiebaViewModelError {
+      return isPermanentMessage(viewModelError.message)
+    }
+    return false
+  }
+
+  private static func isPermanentMessage(_ raw: String) -> Bool {
+    let message = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !message.isEmpty else { return false }
+    return message.contains("已被删除") || message.contains("已删除")
+      || message.contains("不存在")
+  }
+}
+
 struct TiebaForumDetail: Sendable {
   var forumId = ""
   var name = ""

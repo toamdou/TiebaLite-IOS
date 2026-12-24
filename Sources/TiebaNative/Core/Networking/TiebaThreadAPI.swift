@@ -302,7 +302,10 @@ enum TiebaThreadAPI {
       }
       return result
     } catch {
-      if TiebaPageCache.isScopeCurrent(scope),
+      // preferCache 为 false 是用户显式触发的刷新/换档/强制重试：网络失败必须上抛，
+      // 让页面保留旧内容并提示错误，不能拿旧缓存冒充刷新成功。
+      if preferCache,
+         TiebaPageCache.isScopeCurrent(scope),
          TiebaPageCache.shouldFallbackToCache(error),
          let entry = await TiebaPageCache.shared.load(
            scope: scope,

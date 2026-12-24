@@ -80,6 +80,9 @@ enum TiebaMessageAPI {
       coalescingKey: "msg-counts|\(uid)",
       retryRead: true
     )
+    // postForm 只解 JSON、不判错误信封：失败/未登录响应若当成功解析会把计数当 0，
+    // 随后 markSeen 清掉角标与未读基线。先按统一错误层判错（与签名 JSON 通道一致）。
+    try TiebaViewModelMapper.assertProtoSuccess(response)
     let raw = (response["message"] as? [String: Any])
       ?? (response["data"] as? [String: Any])
       ?? response
@@ -107,6 +110,8 @@ enum TiebaMessageAPI {
       coalescingKey: "msg-list|\(tab.rawValue)|\(safePn)|\(uid)",
       retryRead: true
     )
+    // 同上：错误信封不能当成空列表/无更多页（否则错误被显示成「暂无回复」）。
+    try TiebaViewModelMapper.assertProtoSuccess(response)
     let data = (response["data"] as? [String: Any]) ?? response
     let key = tab == .reply ? "reply_list" : (tab == .at ? "at_list" : "agree_list")
     let list = (data[key] as? [[String: Any]]) ?? (response[key] as? [[String: Any]]) ?? []

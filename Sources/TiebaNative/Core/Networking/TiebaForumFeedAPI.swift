@@ -114,7 +114,10 @@ enum TiebaForumFeedAPI {
       }
       return result
     } catch {
-      if TiebaPageCache.isScopeCurrent(scope),
+      // 与 TiebaThreadAPI.page 同口径：主动刷新/强制重试不走旧缓存兜底，
+      // 失败交给页面提示并保留已展示内容（否则会误报刷新成功、甚至把空缓存当结果）。
+      if preferCache,
+         TiebaPageCache.isScopeCurrent(scope),
          TiebaPageCache.shouldFallbackToCache(error),
          let entry = await TiebaPageCache.shared.load(
            scope: scope,

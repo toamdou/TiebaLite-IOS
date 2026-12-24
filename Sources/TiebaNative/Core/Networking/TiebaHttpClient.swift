@@ -173,6 +173,29 @@ private final class TiebaTaskValueWaiter<Success: Sendable>: @unchecked Sendable
   }
 }
 
+/// 重定向门禁：URLSession 默认会跟随 3xx，但只对初始 URL 做了 host 白名单校验。
+/// 重定向目标同样必须命中白名单且为 http(s)，否则禁止跟随（避免显式 Cookie 头
+/// 被开放重定向带到白名单外的主机）。类无状态，回调在 callbackQueue 上执行。
+private final class TiebaRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  func urlSession(
+    _ session: URLSession,
+    task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse,
+    newRequest request: URLRequest,
+    completionHandler: @Sendable @escaping (URLRequest?) -> Void
+  ) {
+    guard let url = request.url,
+      let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
+      TiebaHttpClient.isAllowedHost(url)
+    else {
+      completionHandler(nil)
+      return
+    }
+    completionHandler(request)
+  }
+}
+
 /// 跨线程单例：唯一可变容器全部由 TiebaMutex 串行化；URLSession 自身 thread-safe。
 final class TiebaHttpClient: @unchecked Sendable {
   static let shared = TiebaHttpClient()
@@ -193,7 +216,11 @@ final class TiebaHttpClient: @unchecked Sendable {
     callbackQueue.maxConcurrentOperationCount = 4
 
     let configuration = Self.makeSessionConfiguration()
-    session = URLSession(configuration: configuration, delegate: nil, delegateQueue: callbackQueue)
+    session = URLSession(
+      configuration: configuration,
+      delegate: TiebaRedirectPolicyDelegate(),
+      delegateQueue: callbackQueue
+    )
     session.sessionDescription = "TiebaNative API"
   }
 
@@ -686,7 +713,7 @@ final class TiebaHttpClient: @unchecked Sendable {
   /// host 白名单（全仓唯一一份）：url 可能来自外部传入的请求描述，不设门禁
   /// 就能把带 Cookie 的请求改道第三方；白名单外一律 fail closed，仅放行
   /// *baidu.com（loopback 仅 DEBUG 放行，Release 不保留调试后门）。
-  private static func isAllowedHost(_ url: URL) -> Bool {
+  fileprivate static func isAllowedHost(_ url: URL) -> Bool {
     guard let host = url.host else { return false }
     let lower = host.lowercased()
     #if DEBUG
