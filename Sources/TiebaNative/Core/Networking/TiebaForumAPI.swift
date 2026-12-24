@@ -240,6 +240,7 @@ enum TiebaForumAPI {
       var result = TiebaBawuTeam()
       result.totalNum = Int(team.totalNum)
       result.roles = team.bawuTeamList.compactMap { role in
+        let rawRoleName = role.roleName.tiebaWithoutReplacementCharacters
         let members = role.roleInfo.map { info -> TiebaBawuTeam.Member in
           var member = TiebaBawuTeam.Member()
           member.userId = String(info.userID)
@@ -248,16 +249,28 @@ enum TiebaForumAPI {
           member.portrait = info.portrait
           member.userLevel = Int(info.userLevel)
           member.levelName = info.levelName.tiebaWithoutReplacementCharacters
-          member.roleName = (info.roleName.isEmpty ? role.roleName : info.roleName)
-            .tiebaWithoutReplacementCharacters
+          member.roleName = bawuRoleDisplayName(
+            (info.roleName.isEmpty ? role.roleName : info.roleName)
+              .tiebaWithoutReplacementCharacters
+          )
           return member
         }
-        let roleName = role.roleName.tiebaWithoutReplacementCharacters
+        let roleName = bawuRoleDisplayName(rawRoleName)
         guard !roleName.isEmpty || !members.isEmpty else { return nil }
         return TiebaBawuTeam.Role(name: roleName, members: members)
       }
       return result
     }.value
+  }
+
+  /// 吧务角色英文枚举值归一化为中文展示名（中文原名原样透传）。
+  private static func bawuRoleDisplayName(_ raw: String) -> String {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "manager": return "吧主"
+    case "assist", "assistant": return "小吧主"
+    case "bawu": return "吧务"
+    default: return raw
+    }
   }
 
   // MARK: - 吧成员 / 等级排行

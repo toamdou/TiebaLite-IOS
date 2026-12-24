@@ -921,6 +921,96 @@ enum TiebaThreadAPI {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
+  /// 楼中楼回复前缀归一：统一成「回复 目标：正文」（单个空格 + 全角冒号，冒号两侧不留空格）。
+  private static let replyPrefixRegex = try! NSRegularExpression(
+    pattern: "^\\s*回复(?:\\s+|(?=[:：@])|(?=吧友))\\s*([^:：\\n]*?)\\s*[:：]\\s*"
+  )
+  private static let trailingColonRegex = try! NSRegularExpression(
+    pattern: "\\s*[:：]+\\s*$"
+  )
+  private static let leadingReplyColonRegex = try! NSRegularExpression(
+    pattern: "^\\s*([:：])?\\s*"
+  )
+
+  /// 纯文本回复前缀（含整段文本里的「回复 <目标> : 正文」）归一；不是回复前缀返回 nil。
+  private static func normalizedReplyText(_ raw: String) -> String? {
+    let ns = raw as NSString
+    let full = NSRange(location: 0, length: ns.length)
+    guard let match = replyPrefixRegex.firstMatch(in: raw, range: full),
+      match.range.location == 0
+    else { return nil }
+    var target = ns.substring(with: match.range(at: 1))
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    if target.isEmpty || target == "@" { target = "吧友" }
+    let body = ns.substring(from: match.range.location + match.range.length)
+    return "回复 \(target)：\(body)"
+  }
+
+  /// @ 提及段的被回复者昵称：去掉首尾空白与尾冒号；冒号是否由 at 段自带一并返回。
+  private static func normalizedAtReplyTarget(_ raw: String) -> (text: String, hadColon: Bool) {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let full = NSRange(location: 0, length: (trimmed as NSString).length)
+    let hadColon = trailingColonRegex.firstMatch(in: trimmed, range: full) != nil
+    var target = hadColon
+      ? trailingColonRegex.stringByReplacingMatches(in: trimmed, range: full, withTemplate: "")
+      : trimmed
+    target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    if target.isEmpty || target == "@" { target = "吧友" }
+    return (hadColon ? target + "：" : target, hadColon)
+  }
+
+  /// at 段之后紧跟的文本：收掉前导冒号/空格，按需补一个全角冒号。
+  private static func normalizedReplyBodyAfterAt(_ raw: String, hadColon: Bool) -> String {
+    let ns = raw as NSString
+    let full = NSRange(location: 0, length: ns.length)
+    guard let match = leadingReplyColonRegex.firstMatch(in: raw, range: full) else { return raw }
+    let body = ns.substring(from: match.range.location + match.range.length)
+    if hadColon { return body }
+    if body.isEmpty { return "" }
+    return "：" + body
+  }
+
+  /// 只处理开头连续的 text 段（以及其后的 at 目标段），正文中部的「回复」保持原样。
+  private static func normalizeReplyPrefix(_ segments: inout [TiebaThreadContentSegment]) {
+    guard !segments.isEmpty else { return }
+    var textCount = 0
+    var leading = ""
+    while textCount < segments.count {
+      guard case .text(let text) = segments[textCount] else { break }
+      leading += text
+      textCount += 1
+    }
+    guard textCount > 0 else { return }
+    if let normalized = normalizedReplyText(leading) {
+      segments.replaceSubrange(
+        0..<textCount,
+        with: [TiebaThreadContentSegment.text(normalized)]
+      )
+      return
+    }
+    let trimmed = leading.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed == "回复", textCount < segments.count,
+      case .at(let uid, let rawTarget) = segments[textCount]
+    else { return }
+    let target = normalizedAtReplyTarget(rawTarget)
+    var result: [TiebaThreadContentSegment] = [
+      .text("回复 "),
+      .at(uid: uid, text: target.text),
+    ]
+    let restStart = textCount + 1
+    if restStart < segments.count {
+      if case .text(let nextText) = segments[restStart] {
+        let body = normalizedReplyBodyAfterAt(nextText, hadColon: target.hadColon)
+        if !body.isEmpty { result.append(.text(body)) }
+        result.append(contentsOf: segments.dropFirst(restStart + 1))
+      } else {
+        if !target.hadColon { result.append(.text("：")) }
+        result.append(contentsOf: segments.dropFirst(restStart))
+      }
+    }
+    segments = result
+  }
+
   private static func content(_ raw: [Tieba_PbContent]) -> [TiebaThreadContentSegment] {
     var segments: [TiebaThreadContentSegment] = []
     segments.reserveCapacity(raw.count)
@@ -1084,6 +1174,7 @@ enum TiebaThreadAPI {
         replyPrefixIndex = expectingReplyTarget ? segments.count - 1 : nil
       }
     }
+    normalizeReplyPrefix(&segments)
     return segments
   }
 
