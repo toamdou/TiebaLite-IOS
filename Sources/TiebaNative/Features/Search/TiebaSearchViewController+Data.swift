@@ -537,19 +537,26 @@ extension TiebaSearchViewController {
   /// 拉黑/屏蔽词过滤（审计 B8）：贴子结果落地前过 TiebaPostBlockFilter。
   /// 屏蔽作者只在本地 removeAll 行不够——重搜/翻页/预取命中时同一批内容会复活，
   /// 所以过滤放在每次写 threadHits 的入口（runSearch 两个分支 + 预取消费）。
+  /// 同时把标题里的搜索高亮 HTML 洗掉（接口 title 带 `<em>` 标记，摘要已走 htmlToText）；
+  /// 清洗放在落地入口，展示/高亮/复制/分享都拿同一份纯文本。
   private func visibleThreadHits(_ hits: [TiebaSearchAPI.ThreadHit]) -> [TiebaSearchAPI.ThreadHit] {
     let filter = TiebaPostBlockFilter.load()
-    guard !filter.isEmpty || !filter.users.isEmpty else { return hits }
-    return hits.filter { hit in
+    let hasContentFilter = !filter.isEmpty
+    let hasUserFilter = !filter.users.isEmpty
+    return hits.compactMap { raw in
+      var hit = raw
+      if hit.item.title.contains("<") {
+        hit.item.title = TiebaSearchAPI.htmlToText(hit.item.title)
+      }
       let item = hit.item
-      if !filter.isEmpty {
-        if filter.isContentBlocked("\(item.title) \(item.abstractText)") { return false }
+      if hasContentFilter, filter.isContentBlocked("\(item.title) \(item.abstractText)") {
+        return nil
       }
-      if !filter.users.isEmpty {
+      if hasUserFilter {
         let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
-        if filter.isUserBlocked(uid: item.authorId, name: name) { return false }
+        if filter.isUserBlocked(uid: item.authorId, name: name) { return nil }
       }
-      return true
+      return hit
     }
   }
 
