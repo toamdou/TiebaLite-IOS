@@ -183,19 +183,4 @@ enum TiebaThreadActionAPI {
       ])
     }
   }
-
-  /// 删除楼中楼回复（isfloor=false：subpost 不是楼层）。
-  static func deleteReply(
-    threadId: String,
-    forumId: String,
-    forumName: String,
-    postId: String
-  ) async throws {
-    guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
-    _ = try await TiebaSocialAPI.signedPost(path: "/c/c/bawu/delpost", fields: [
-      "fid": forumId, "word": forumName, "z": threadId, "pid": postId,
-      "isfloor": "0", "src": "1", "is_vipdel": "0", "delete_my_post": "1",
-      "tbs": try await TiebaSession.requireTbs(),
-    ])
-  }
 }

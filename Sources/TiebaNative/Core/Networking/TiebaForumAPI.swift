@@ -564,12 +564,9 @@ enum TiebaForumAPI {
       } else if nameRange.location != NSNotFound {
         pendingName = text.substring(with: nameRange).tiebaWithoutReplacementCharacters
       } else {
-        let start = max(0, match.range.location - 40)
-        if text.substring(with: NSRange(location: start, length: match.range.location - start))
-          .contains("drl_item_vip")
-        {
-          pendingVip = true
-        }
+        // 该分支命中的就是字面量 drl_item_vip 本身（此前检查命中点前 40 字符，
+        // 永远不包含自身 → isVip 恒为 false）。
+        pendingVip = true
       }
     }
     return items
