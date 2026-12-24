@@ -87,9 +87,17 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    // iPad 可读宽度：私信表最多 700pt 居中（窄屏/分屏铺满安全区，宽屏两侧留白与页面同底色）。
+    let safe = view.safeAreaLayoutGuide
+    let widthFill = table.widthAnchor.constraint(equalTo: safe.widthAnchor)
+    widthFill.priority = UILayoutPriority(999)
+    let widthCapped = table.widthAnchor.constraint(equalToConstant: TiebaLayout.maxContentWidth)
+    widthCapped.priority = UILayoutPriority(998)
     NSLayoutConstraint.activate([
-      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      table.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      table.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      widthFill,
+      widthCapped,
       table.topAnchor.constraint(equalTo: view.topAnchor),
       table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
