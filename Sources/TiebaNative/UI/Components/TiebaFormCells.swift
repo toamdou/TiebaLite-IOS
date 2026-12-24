@@ -198,15 +198,18 @@ final class TiebaFormRowCell: UITableViewCell {
 
     // 分隔线对齐文字（跳过图标）：图槽宽由 imageProperties.reservedLayoutSize 固定，
     // 文字起点 = 内容左内边距 + 图槽宽 + imageToTextPadding，直接算，不翻视图树。
-    if hasImage {
-      let margins = config.directionalLayoutMargins
-      resolvedSeparatorInset = UIEdgeInsets(
-        top: 0,
-        left: margins.leading + config.imageProperties.reservedLayoutSize.width + config.imageToTextPadding,
-        bottom: 0,
-        right: 0
-      )
-    }
+    // 无图标行也必须显式写回：cell 复用时残留上一行（带图标）的 separatorInset
+    // 不会自己恢复，分隔线会缩进到图标槽右侧、与无图标行的文字错位。
+    let margins = config.directionalLayoutMargins
+    let imageSlot = hasImage
+      ? config.imageProperties.reservedLayoutSize.width + config.imageToTextPadding
+      : 0
+    resolvedSeparatorInset = UIEdgeInsets(
+      top: 0,
+      left: margins.leading + imageSlot,
+      bottom: 0,
+      right: 0
+    )
 
     // ── 附件 / 行形态 ──
     switch row.kind {
