@@ -221,7 +221,10 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     loadMoreTask = nil
     isLoadingMore = false
     let hadItems = !visibleItems.isEmpty
-    if !hadItems { showState(.loading) }
+    if !hadItems { showState(.loading) } else {
+      // 取消在途翻页后必须把页脚从 .loading 收回，否则首屏回源失败会永久卡在加载态。
+      list.footerState = hasMore ? .more : .none
+    }
     let targetPage = 1
     let requestUID = TiebaMessageCaches.currentUID()
     let requestKey = makeCacheKey(uid: requestUID)
@@ -283,6 +286,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         if self.visibleItems.isEmpty {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
+          self.list.footerState = self.hasMore ? .more : .none
           self.publish(fresh: self.driver.pageKey.isEmpty)
           self.showList()
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)

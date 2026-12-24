@@ -252,7 +252,10 @@ final class TiebaMessageListViewController: UIViewController {
     loadMoreTask = nil
     isLoadingMore = false
     let hadItems = !visibleItems.isEmpty
-    if !hadItems { showState(.loading) }
+    if !hadItems { showState(.loading) } else {
+      // 取消在途翻页后必须把页脚从 .loading 收回，否则首屏回源失败会永久卡在加载态。
+      list.footerState = hasMore ? .more : .none
+    }
     let target = 0
     let tab = category
     let requestUID = TiebaMessageCaches.currentUID()
@@ -312,6 +315,7 @@ final class TiebaMessageListViewController: UIViewController {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
           // 已有缓存/旧内容：网络失败不打断阅读，确保列表可见（seed 发布可能被本次取消）。
+          self.list.footerState = self.hasMore ? .more : .none
           self.publish(fresh: self.driver.pageKey.isEmpty)
           self.showList()
           TiebaStatusPill.shared.show(message: "加载失败", style: .error)

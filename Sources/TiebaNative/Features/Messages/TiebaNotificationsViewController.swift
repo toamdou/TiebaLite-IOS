@@ -156,6 +156,8 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
         TiebaUserAPI.refreshLoginSnapshot()
         self.applyLoginState()
         guard TiebaUserAPI.isLoggedIn else { return }
+        // 后台停留超过陈旧窗口后回前台：消息列表/收到的赞也要补拉，不能只刷计数。
+        self.requestShow(self.activeIndex)
         self.refreshCounts()
       }
     }
