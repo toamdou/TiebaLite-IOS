@@ -22,11 +22,13 @@ final class TiebaThreadForumAvatarItem: UIView {
   let button = TiebaBarAvatarButton(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
   private let nameLabel = UILabel()
   private var contentWidth = TiebaThreadForumAvatarItem.avatarSide
+  private var rawName = ""
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     addSubview(button)
-    nameLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
+    nameLabel.font = Self.nameFont()
     nameLabel.textColor = TiebaChromeTheme.current.navTint
     nameLabel.lineBreakMode = .byTruncatingTail
     nameLabel.textAlignment = .left
@@ -34,24 +36,41 @@ final class TiebaThreadForumAvatarItem: UIView {
     nameLabel.isAccessibilityElement = false
     // 整块 customView 都由按钮 + 文字组成，文字也跟随按钮点击（点在哪都进吧）。
     addSubview(nameLabel)
+    // 导航栏 customView 不随 Dynamic Type 自动重排：字号/最大宽度变了要重算
+    // intrinsicContentSize，否则放大字号后吧名仍按旧宽度截断。
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (item: TiebaThreadForumAvatarItem, _: UITraitCollection) in
+      item.nameLabel.font = TiebaThreadForumAvatarItem.nameFont()
+      item.updateNameMetrics()
+    }
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private static func nameFont() -> UIFont {
+    TiebaSimpleText.font(size: 13, weight: .semibold)
+  }
+
   /// issue #8：头像旁显示吧名（如「iphone吧」→ 已有「吧」后缀时不再重复拼）。
   func setForumName(_ name: String) {
-    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else {
+    rawName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    updateNameMetrics()
+  }
+
+  private func updateNameMetrics() {
+    guard !rawName.isEmpty else {
       nameLabel.text = nil
       contentWidth = Self.avatarSide
       invalidateIntrinsicContentSize()
       setNeedsLayout()
       return
     }
-    nameLabel.text = trimmed.hasSuffix("吧") ? trimmed : trimmed + "吧"
+    let text = rawName.hasSuffix("吧") ? rawName : rawName + "吧"
+    nameLabel.text = text
     let textWidth = ceil(
-      (nameLabel.text! as NSString).size(
+      (text as NSString).size(
         withAttributes: [.font: nameLabel.font as Any]
       ).width)
     contentWidth =
@@ -180,6 +199,12 @@ final class TiebaThreadFloatingBar: UIView {
       TiebaSimpleText.font(size: 12, weight: .semibold)
     )
     agreeCount.textAlignment = .center
+    agreeCount.numberOfLines = 1
+    // 极大字号下计数宽度可能超过单个按钮槽（4 等分）：先按槽宽收窄，再由
+    // UILabel 自动缩字，避免数字压到相邻收藏按钮上。
+    agreeCount.adjustsFontSizeToFitWidth = true
+    agreeCount.minimumScaleFactor = 0.62
+    agreeCount.lineBreakMode = .byClipping
     agreeCount.isUserInteractionEnabled = false
     agreeCount.isAccessibilityElement = false
     addSubview(agreeCount)
@@ -396,7 +421,8 @@ final class TiebaThreadFloatingBar: UIView {
     var countHeight: CGFloat = 0
     if hasCount {
       agreeCount.sizeToFit()
-      countWidth = ceil(agreeCount.bounds.width) + 2
+      let maxCountWidth = max(0, agreeButton.bounds.width - iconSide - gap - 8)
+      countWidth = min(ceil(agreeCount.bounds.width) + 2, maxCountWidth)
       countHeight = ceil(agreeCount.font.lineHeight)
     }
     let totalWidth = iconSide + (hasCount ? gap + countWidth : 0)

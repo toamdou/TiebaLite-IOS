@@ -17,8 +17,9 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
   private var showsEmpty = false
   private var traitRegistration: UITraitChangeRegistration?
 
-  private static let sectionHeight: CGFloat = 32
-  private static let emptyHeight: CGFloat = 220
+  private static let minSectionHeight: CGFloat = 32
+  /// 空态最小高度（含上下内白）；大字号下按 UIContentUnavailableView 实测高度再长。
+  private static let minEmptyHeight: CGFloat = 220
   private static let emptyTopInset: CGFloat = TiebaDesignSystem.Space.m
   private static let emptyBottomInset: CGFloat = TiebaDesignSystem.Space.l
 
@@ -28,7 +29,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     clipsToBounds = false
     sectionHeader.backgroundColor = .clear
     sectionHeader.isUserInteractionEnabled = false
-    sectionLabel.font = TiebaSimpleText.font(size: TiebaDesignSystem.Typography.meta, weight: .medium)
+    sectionLabel.font = Self.sectionFont()
     sectionLabel.textColor = .secondaryLabel
     sectionLabel.text = "全部回复"
     sectionLabel.accessibilityTraits = .header
@@ -46,9 +47,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     traitRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self
     ]) { (view: TiebaSubpostsParentHeaderView, _: UITraitCollection) in
-      view.sectionLabel.font = TiebaSimpleText.font(
-        size: TiebaDesignSystem.Typography.meta, weight: .medium
-      )
+      view.sectionLabel.font = Self.sectionFont()
       view.setNeedsLayout()
     }
   }
@@ -56,16 +55,37 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+  private static func sectionFont() -> UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.meta, weight: .medium)
+  }
+
   private var hairline: CGFloat {
     TiebaPostRowLayout.hairline(traitCollection.displayScale)
   }
 
-  private var totalHeight: CGFloat {
-    guard parentHeight > 0 else { return 0 }
-    return parentHeight + Self.sectionHeight + hairline + (showsEmpty ? Self.emptyHeight : 0)
+  /// 「全部 N 条回复」条高随 Dynamic Type 文字行高增长，定高 32 在 AX 档会裁字。
+  private var sectionHeight: CGFloat {
+    max(Self.minSectionHeight, ceil(sectionLabel.font.lineHeight) + 14)
   }
 
-  var currentHeight: CGFloat { totalHeight }
+  private func emptyTotalHeight(forWidth width: CGFloat) -> CGFloat {
+    let available = max(width - TiebaDesignSystem.Space.m * 2, 1)
+    let fitted = emptyView.systemLayoutSizeFitting(
+      CGSize(width: available, height: UIView.layoutFittingCompressedSize.height),
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    ).height
+    let measured = fitted.isFinite && fitted > 0 ? ceil(fitted) : 0
+    return max(Self.minEmptyHeight, measured + Self.emptyTopInset + Self.emptyBottomInset)
+  }
+
+  private func totalHeight(forWidth width: CGFloat) -> CGFloat {
+    guard parentHeight > 0 else { return 0 }
+    return parentHeight + sectionHeight + hairline
+      + (showsEmpty ? emptyTotalHeight(forWidth: width) : 0)
+  }
+
+  var currentHeight: CGFloat { totalHeight(forWidth: bounds.width) }
 
   func configure(model: TiebaPostRowModel?, totalCount: Int, showsEmpty: Bool) {
     guard let model else {
@@ -96,7 +116,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     setNeedsLayout()
   }
 
-  func headerHeight(forWidth width: CGFloat) -> CGFloat { totalHeight }
+  func headerHeight(forWidth width: CGFloat) -> CGFloat { totalHeight(forWidth: width) }
 
   func applyPalette(_ palette: TiebaSimpleRowPalette) {
     backgroundColor = .clear
@@ -111,26 +131,30 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     let width = bounds.width
     guard parentHeight > 0, width > 0 else { return }
     let line = hairline
+    let sectionH = sectionHeight
+    let margin = TiebaDesignSystem.Space.m
     parentRow.frame = CGRect(x: 0, y: 0, width: width, height: parentHeight)
     sectionHeader.frame = CGRect(
-      x: 0, y: parentHeight, width: width, height: Self.sectionHeight
+      x: 0, y: parentHeight, width: width, height: sectionH
     )
     sectionLabel.frame = CGRect(
-      x: TiebaDesignSystem.Space.m,
+      x: margin,
       y: 0,
-      width: max(0, width - TiebaDesignSystem.Space.m * 2),
-      height: Self.sectionHeight
+      width: max(0, width - margin * 2),
+      height: sectionH
     )
+    // 分隔线与标题文字左缘对齐（不再通栏起笔，和页面 16pt 边距节奏一致）。
     divider.frame = CGRect(
-      x: 0, y: parentHeight + Self.sectionHeight, width: width, height: line
+      x: margin, y: parentHeight + sectionH, width: max(0, width - margin * 2), height: line
     )
     if showsEmpty {
-      let top = parentHeight + Self.sectionHeight + line + Self.emptyTopInset
-      let height = max(0, Self.emptyHeight - Self.emptyTopInset - Self.emptyBottomInset)
+      let top = parentHeight + sectionH + line + Self.emptyTopInset
+      let totalEmpty = emptyTotalHeight(forWidth: width)
+      let height = max(0, totalEmpty - Self.emptyTopInset - Self.emptyBottomInset)
       emptyView.frame = CGRect(
-        x: TiebaDesignSystem.Space.m,
+        x: margin,
         y: top,
-        width: max(0, width - TiebaDesignSystem.Space.m * 2),
+        width: max(0, width - margin * 2),
         height: height
       )
     }

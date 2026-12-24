@@ -32,6 +32,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var coalescedAvatarWork: DispatchWorkItem?
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "threadstore")
+  private var contentSizeRegistration: UITraitChangeRegistration?
 
   private static let swipeActions: [[String: Any]] = [[
     "action": "uncollect", "title": "取消收藏", "icon": "star.slash",
@@ -79,7 +80,34 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       undoBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       undoFullWidth,
     ])
+    // Dynamic Type：收藏行高/字体按字号档重测重推，保留当前滚动位置。
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaThreadStoreViewController, _: UITraitCollection) in
+      controller.handleContentSizeChange()
+    }
     reload()
+  }
+
+  private func handleContentSizeChange() {
+    guard isViewLoaded, !items.isEmpty || !list.isHidden else { return }
+    TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    let collectionView = list.collectionView
+    let offsetY = collectionView.contentOffset.y
+    publish(fresh: true, onLanded: { [weak self] in
+      guard let self else { return }
+      let scrollView = self.list.collectionView
+      scrollView.layoutIfNeeded()
+      let minY = -scrollView.adjustedContentInset.top
+      let maxY = max(
+        minY,
+        scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+      )
+      let targetY = min(max(offsetY, minY), maxY)
+      self.list.withoutScrollCallbacks {
+        scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+      }
+    })
   }
 
   isolated deinit {
@@ -501,6 +529,7 @@ private final class TiebaThreadStoreUndoBar: UIView {
   var onUndo: (() -> Void)?
   private let label = UILabel()
   private let button = UIButton(type: .system)
+  private var traitRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -518,13 +547,20 @@ private final class TiebaThreadStoreUndoBar: UIView {
       glass.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
     label.text = "已取消收藏"
-    label.font = TiebaSimpleText.uiFont(style: .footnote)
     label.textColor = .label
+    label.numberOfLines = 0
+    label.adjustsFontForContentSizeCategory = true
     button.setTitle("撤销", for: .normal)
-    button.titleLabel?.font = TiebaSimpleText.uiFont(style: .footnote)
+    button.titleLabel?.adjustsFontForContentSizeCategory = true
     button.accessibilityLabel = "撤销取消收藏"
     button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     button.addTarget(self, action: #selector(handleUndo), for: .touchUpInside)
+    applyFonts()
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (bar: TiebaThreadStoreUndoBar, _: UITraitCollection) in
+      bar.applyFonts()
+    }
     let stack = UIStackView(arrangedSubviews: [label, button])
     stack.axis = .horizontal
     stack.alignment = .center
@@ -541,6 +577,12 @@ private final class TiebaThreadStoreUndoBar: UIView {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func applyFonts() {
+    let font = TiebaSimpleText.uiFont(style: .footnote)
+    label.font = font
+    button.titleLabel?.font = font
+  }
 
   func show(text: String) {
     label.text = text

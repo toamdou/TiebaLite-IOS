@@ -51,14 +51,14 @@ final class TiebaThreadMoreViewController: UIViewController {
         kind: .link,
         title: seeLz ? "只看楼主（开启）" : "只看楼主",
         icon: seeLz ? "person.fill" : "person",
-        iconTint: TiebaFormColor.resolve("#5856D6")
+        iconTint: TiebaChromeTheme.current.tint
       ),
       TiebaFormRow(
         id: "jump",
         kind: .link,
         title: "跳转页码",
         icon: "arrow.right.to.line",
-        iconTint: TiebaFormColor.resolve("#5856D6")
+        iconTint: TiebaChromeTheme.current.tint
       ),
     ]
     // 排序 = 三档直接选（与帖子页那颗药丸同一套语义），当前档打勾；不再是"点一次换一档"。
@@ -77,7 +77,7 @@ final class TiebaThreadMoreViewController: UIViewController {
         kind: .link,
         title: "分享",
         icon: "square.and.arrow.up",
-        iconTint: TiebaFormColor.resolve("#0A84FF")
+        iconTint: TiebaChromeTheme.current.tint
       )
     ]
     return [
