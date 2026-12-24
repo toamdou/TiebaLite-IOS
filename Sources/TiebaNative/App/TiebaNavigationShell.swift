@@ -86,6 +86,10 @@ public final class TiebaMainTabBarController: UITabBarController {
   /// 导航器按目标栈现顶重算；tab 根屏之间的切换它保持幂等。
   var onSelect: (@MainActor (Int) -> Void)?
 
+  /// 侧边栏/底栏形态切换后回调（true = 进入 iPad regular 的侧边栏形态）。
+  /// 分屏 / Slide Over 改宽度不触发导航代理，导航器要据此按当前 tab 栈顶重算 chrome。
+  var onSidebarModeChange: (@MainActor (Bool) -> Void)?
+
   private var theme: TiebaChromeTheme = .default
 
   /// 底栏选中的去重（viewController 版与 UITab 版回调可能各来一发，同一 index 50ms 内只处理一次）。见 Q7-6。
@@ -166,7 +170,8 @@ public final class TiebaMainTabBarController: UITabBarController {
     // （以及系统的自定义状态）一起打回默认——每次出现/旋转都写就是我们这边
     // "编辑保存后顺序不变"的原因。
     let wanted: UITabBarController.Mode = regular ? .tabSidebar : .tabBar
-    if mode != wanted { mode = wanted }
+    let modeChanged = mode != wanted
+    if modeChanged { mode = wanted }
     // 收纳方向：**手指上滑（继续往下读）时收起、手指下滑（往回翻）时恢复**。
     // 属于底栏；iPad 侧边栏形态下没有这回事，交给系统。
     //
@@ -183,6 +188,7 @@ public final class TiebaMainTabBarController: UITabBarController {
         ? .automatic
         : (tabBarMinimizeEnabled ? .onScrollDown : .never)
     }
+    if modeChanged { onSidebarModeChange?(regular) }
     guard regular else { return }
     // 默认收起放在 viewDidAppear 落定（见下）：viewWillAppear 时系统侧边栏
     // 可能尚未建好，此时写 isHidden 会被随后的首次布局覆盖回展开。

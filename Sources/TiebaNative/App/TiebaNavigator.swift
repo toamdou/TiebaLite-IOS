@@ -159,6 +159,12 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     tab.onSelect = { [weak self] idx in
       self?.syncChromeForTabSwitch(to: idx)
     }
+    // 分屏 / Slide Over 在侧边栏与普通底栏之间切换不会触发导航代理：
+    // 形态落定后按当前 tab 的栈顶重算导航栏与侧边栏/底栏显隐。
+    tab.onSidebarModeChange = { [weak self] _ in
+      guard let self else { return }
+      self.syncChromeForTabSwitch(to: self.currentTabIndex)
+    }
     tabBar = tab
 
     // 四个 tab 各挂一条自己的导航栈。iOS 18 起用 UITab 描述（tabs 一旦设置，
@@ -934,11 +940,15 @@ extension TiebaNavigator: UINavigationControllerDelegate {
     guard let tabBar else { return }
     let atRoot = navigationController.viewControllers.count <= 1
     // 侧边栏只在"根屏 ↔ 二级页"翻转时动：它要记住用户当时的折叠状态。
-    if atRoot != tabChromeAtRoot {
-      tabChromeAtRoot = atRoot
-      // 降级：侧边栏（tabBar.sidebar）是 iOS 18 起的形态；17 只有底栏，
-      // 没有可折叠的 sidebar，这一段整体跳过。
-      if #available(iOS 18.0, *), tabBar.traitCollection.userInterfaceIdiom == .pad {
+    // 只在 iPad regular（configureSidebar 的 .tabSidebar 形态）下记录/改写：
+    // 分屏/Slide Over 收窄到 compact 时是普通底栏，此时读写 sidebar.isHidden
+    // 会把侧边栏折叠状态弄脏（返回 regular 后错乱）。
+    if #available(iOS 18.0, *),
+      tabBar.traitCollection.userInterfaceIdiom == .pad,
+      tabBar.traitCollection.horizontalSizeClass == .regular
+    {
+      if atRoot != tabChromeAtRoot {
+        tabChromeAtRoot = atRoot
         if atRoot {
           tabBar.sidebar.isHidden = sidebarHiddenBeforePush
         } else {
