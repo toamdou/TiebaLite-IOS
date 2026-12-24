@@ -23,6 +23,9 @@ enum TiebaContentUnavailable {
     config.secondaryText = message
     var button = UIButton.Configuration.borderedProminent()
     button.title = "重试"
+    // 与全仓主按钮（TiebaStateContentView / 未找到页 / 更新弹窗）同一胶囊圆角。
+    button.cornerStyle = .capsule
+    button.titleLineBreakMode = .byWordWrapping
     config.button = button
     // 旧实现 Button 默认 haptic=true（错误态的重试钮也走它）。
     config.buttonProperties.primaryAction = UIAction { _ in
@@ -48,6 +51,8 @@ enum TiebaContentUnavailable {
     if let buttonTitle {
       var button = UIButton.Configuration.borderedProminent()
       button.title = buttonTitle
+      button.cornerStyle = .capsule
+      button.titleLineBreakMode = .byWordWrapping
       if let buttonImage { button.image = UIImage(systemName: buttonImage) }
       config.button = button
       if let onButton {
