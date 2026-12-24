@@ -27,7 +27,8 @@ final class TiebaSignRankViewController: UIViewController {
   private let chipsStack = UIStackView()
   private var chipsHeightConstraint: NSLayoutConstraint?
   private var styleRegistration: UITraitChangeRegistration?
-  private let typeControl = UISegmentedControl(items: TiebaSquareAPI.RankType.allCases.map(\.title))
+  private let typeControl = TiebaScaledSegmentedControl(
+    scaledTitles: TiebaSquareAPI.RankType.allCases.map(\.title))
   private let noteLabel = UILabel()
   private let list = TiebaKindListContentView()
   private let stateView = TiebaStateContentView()

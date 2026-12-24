@@ -15,7 +15,7 @@ protocol TiebaSquareThemeable: AnyObject {
 }
 
 final class TiebaSquareViewController: UIViewController {
-  private let segmented = UISegmentedControl(items: ["找吧", "签到榜"])
+  private let segmented = TiebaScaledSegmentedControl(scaledTitles: ["找吧", "签到榜"])
   private let container = UIView()
   private let forums = TiebaSquareForumListViewController()
   private let rank = TiebaSignRankViewController()
