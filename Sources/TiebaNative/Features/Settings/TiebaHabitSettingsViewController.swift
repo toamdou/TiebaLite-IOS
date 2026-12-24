@@ -132,6 +132,8 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
   /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
   /// 页面不再在 deinit 里手写 removeObserver。
   private var prefToken: TiebaPreferenceObservation?
+  /// 登录/切号后刷新账号同步行的「上次同步」时间与登录态。
+  private var sessionObserver: TiebaPreferenceObservation?
 
 
   init(page: Page) {
@@ -152,6 +154,12 @@ final class TiebaHabitSettingsDetailViewController: TiebaFormPageController {
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
       self?.refreshDisplayedValues()
     }
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.reload() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
   }
 
   /// 行 id 与偏好键同名，就地回推即可；本页没有增删行，不整表重建。

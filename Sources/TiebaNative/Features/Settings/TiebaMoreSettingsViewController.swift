@@ -2,6 +2,7 @@
 // 确认弹窗由表单原生画（actionSheet）；「崩溃与卡顿日志」入口已删（数据源从未
 // 编进 App）。⚠️「清除全部数据」清不掉旧实现的会话内存态，旧实现侧需重启才反映。
 import UIKit
+import UserNotifications
 
 final class TiebaMoreSettingsViewController: TiebaFormPageController {
   private static let pollOptions: [(value: String, label: String)] = [
@@ -364,6 +365,10 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaNavigator.shared.setTabBadge(index: 2, text: "")
         // 清会话后通知在屏页（关注页/账号页/前台轮询）同步退出登录态并撤下角标基线。
         NotificationCenter.default.post(name: TiebaSession.didChangeNotification, object: nil)
+        // 已投递/待投递的本地通知可能含旧账号消息内容与深链：一并清掉，角标归零。
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+        Task { await TiebaNotificationCenter.shared.setBadge(0) }
         guard self != nil else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已清除全部数据", style: .success)
