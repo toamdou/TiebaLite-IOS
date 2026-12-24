@@ -162,11 +162,20 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       footerLabel.sizeThatFits(CGSize(width: labelWidth, height: .greatestFiniteMagnitude)).height
     )
     let height = max(56, textHeight + 20)
-    guard abs(footer.frame.width - width) > 0.5 || abs(footer.frame.height - height) > 0.5 else {
+    let labelFrame = CGRect(x: 16, y: 10, width: labelWidth, height: textHeight)
+    // UITableView 会把 footer 宽度铺到表宽，但不会布局我们手动添加的 label：
+    // 首帧如果只比较 footer.frame，label 会停在 .zero 导致页脚文字不显示。
+    guard abs(footer.frame.width - width) > 0.5
+      || abs(footer.frame.height - height) > 0.5
+      || abs(footerLabel.frame.width - labelFrame.width) > 0.5
+      || abs(footerLabel.frame.height - labelFrame.height) > 0.5
+      || abs(footerLabel.frame.minX - labelFrame.minX) > 0.5
+      || abs(footerLabel.frame.minY - labelFrame.minY) > 0.5
+    else {
       return
     }
     footer.frame = CGRect(x: 0, y: 0, width: width, height: height)
-    footerLabel.frame = CGRect(x: 16, y: 10, width: labelWidth, height: textHeight)
+    footerLabel.frame = labelFrame
     table.tableFooterView = footer
   }
 
