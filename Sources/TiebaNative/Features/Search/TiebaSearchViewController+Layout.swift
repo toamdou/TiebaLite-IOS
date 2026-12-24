@@ -93,6 +93,30 @@ extension TiebaSearchViewController {
     host?.syncNativeScreenChrome()
   }
 
+  /// 当前显示偏好的指纹：行选项、外观档与字号世代任一变化都要重发行与建议区。
+  func preferenceSignature() -> String {
+    let options = TiebaTypedFeedRowOptions.current()
+    return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
+      + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)"
+      + "#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
+  }
+
+  /// 设置页改完显示偏好（或在栈里被后台改）→ 重发结果行、重刷历史/建议区与列表底色。
+  func applyPreferenceChangesIfNeeded() {
+    guard isViewLoaded else { return }
+    let signature = preferenceSignature()
+    guard signature != lastPreferenceSignature else { return }
+    lastPreferenceSignature = signature
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    scopeBackdrop.backgroundColor = TiebaListAppearance.pageBackground
+    list.palette = TiebaChromePalette.listPalette()
+    refreshSuggestionDisplay(force: true)
+    if hasSearched, currentState == nil {
+      // 同页键重发：按新选项重建行输入并保留滚动位。
+      publish(fresh: false)
+    }
+  }
+
   /// 主题变化：背景、空态、行色（行字典里的主题色是发布时注入的）一起重刷。
   func screenThemeDidChange() {
     view.backgroundColor = TiebaListAppearance.pageBackground

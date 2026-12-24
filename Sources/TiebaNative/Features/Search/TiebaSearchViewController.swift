@@ -87,6 +87,9 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 历史异步读写任务（loadAsync/removeAsync/clearAsync/append）。
   var historyTask: Task<Void, Never>?
   var historySeq = 0
+  /// 显示偏好订阅与上次已应用指纹（字号/隐藏媒体/外观档等）。
+  var preferenceObservation: TiebaPreferenceObservation?
+  var lastPreferenceSignature = ""
 
   init(initialKeyword: String = "") {
     self.initialKeyword = initialKeyword
@@ -200,6 +203,14 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     ]) { (controller: TiebaSearchViewController, _: UITraitCollection) in
       controller.handleContentSizeChange()
     }
+    lastPreferenceSignature = preferenceSignature()
+    preferenceObservation = TiebaPreferenceChange.observe(keys: [
+      "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+      TiebaListAppearance.key,
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+    ]) { [weak self] in
+      self?.applyPreferenceChangesIfNeeded()
+    }
     refreshHistory()
     updateChrome()
   }
@@ -207,6 +218,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   private func handleContentSizeChange() {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    lastPreferenceSignature = preferenceSignature()
     scheduleScopeBarOverlapUpdate()
     guard hasSearched, currentState == nil, !list.isHidden else { return }
     publish(fresh: true)
@@ -265,6 +277,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     installSearchBar()
+    applyPreferenceChangesIfNeeded()
     // 离屏会取消未落地的历史任务（如搜索后立刻进帖）：回来重读库里的最新历史。
     if historyTask == nil { refreshHistory() }
   }
