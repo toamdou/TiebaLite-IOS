@@ -602,25 +602,25 @@ final class TiebaFormListView: UIView {
   /// sections 整份替换。
   @discardableResult
   func setValue(id: String, value: String) -> Bool {
+    // 先改事实源 sections：隐藏行不在 model 里，只搜 model 会返回 false，
+    // 等展开时 visibleRows 仍从 sections 取回旧值。
+    guard let sourceSection = sections.firstIndex(where: { $0.rows.contains { $0.id == id } }),
+      let sourceRow = sections[sourceSection].rows.firstIndex(where: { $0.id == id })
+    else { return false }
+    guard sections[sourceSection].rows[sourceRow].value != value else { return true }
+    isSyncingSectionValue = true
+    sections[sourceSection].rows[sourceRow].value = value
+    isSyncingSectionValue = false
     for sectionIndex in model.indices {
       guard let rowIndex = model[sectionIndex].firstIndex(where: { $0.id == id }) else { continue }
-      guard model[sectionIndex][rowIndex].value != value else { return true }
       model[sectionIndex][rowIndex].value = value
-      // sections 是后续显隐/整表内容重配的事实源：只改 model 会在下次重建时把旧值写回。
-      if let sourceSection = sections.firstIndex(where: { $0.rows.contains { $0.id == id } }),
-        let sourceRow = sections[sourceSection].rows.firstIndex(where: { $0.id == id })
-      {
-        isSyncingSectionValue = true
-        sections[sourceSection].rows[sourceRow].value = value
-        isSyncingSectionValue = false
-      }
       let indexPath = IndexPath(row: rowIndex, section: sectionIndex)
       if tableView.indexPathsForVisibleRows?.contains(indexPath) == true {
         tableView.reconfigureRows(at: [indexPath])
       }
-      return true
+      break
     }
-    return false
+    return true
   }
 
   /// 作废行首色块位图缓存并重配可见行（外观档变化时调用；缓存键含解析后的色值）。
