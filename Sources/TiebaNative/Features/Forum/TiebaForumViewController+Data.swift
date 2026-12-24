@@ -48,6 +48,18 @@ extension TiebaForumViewController {
     guard let view = boardLists[index] else { return }
     let overlay = view.stateView
     overlay.isDark = TiebaChromeTheme.current.dark
+    if boardPermanentErrors.contains(index) {
+      overlay.applyListState(
+        .empty(
+          image: "exclamationmark.triangle",
+          title: "无法打开",
+          subtitle: boardErrors[index] ?? "内容不存在或已删除",
+          refresh: false
+        )
+      )
+      overlay.isHidden = false
+      return
+    }
     if !filteredInputs(for: index).isEmpty {
       overlay.isHidden = true
       return
@@ -151,6 +163,7 @@ extension TiebaForumViewController {
     inFlightLoadSeqs[loadKey] = seq
     if page == 1 {
       boardErrors.removeValue(forKey: tab)
+      boardPermanentErrors.remove(tab)
       let hasVisibleContent = !filteredInputs(for: tab).isEmpty
       // 刷新在途也必须占用加载态：否则已有内容时 isLoading 为 false，触底翻页
       // 会在第 1 页刷新期间发出并与刷新共用同一 loadSeq。
@@ -197,6 +210,14 @@ extension TiebaForumViewController {
       } catch {
         guard !Task.isCancelled, seq == self.loadSeqs[tab] else { return }
         let message = self.message(from: error)
+        if page == 1, TiebaErrorAvailability.isPermanent(error) {
+          self.boardErrors[tab] = message
+          self.boardPermanentErrors.insert(tab)
+          if tab == self.currentTab, !self.pagingBuilt {
+            self.showState(.unavailable(message))
+          }
+          return
+        }
         if page == 1, self.buckets.indices.contains(tab), self.filteredInputs(for: tab).isEmpty {
           self.recordVisitIfNeeded()
           self.boardErrors[tab] = message
@@ -238,6 +259,7 @@ extension TiebaForumViewController {
       pages[tab] = 1
       boardLoaded.insert(tab)
       boardErrors.removeValue(forKey: tab)
+      boardPermanentErrors.remove(tab)
     } else {
       let incoming = dedupedThreads(result.threads)
       var seen = Set(buckets[tab].map(\.id))
@@ -399,6 +421,7 @@ extension TiebaForumViewController {
     hasMores = Array(repeating: true, count: boards.count)
     boardLoaded.removeAll()
     boardErrors.removeAll()
+    boardPermanentErrors.removeAll()
     boardRevision.removeAll()
     expandedIds.removeAll()
     rowCache = nil
@@ -506,6 +529,7 @@ extension TiebaForumViewController {
     hasMores[tab] = result.hasMore
     boardLoaded.insert(tab)
     boardErrors.removeValue(forKey: tab)
+    boardPermanentErrors.remove(tab)
     boardRevision[tab] = (boardRevision[tab] ?? 0) + 1
     rowInputsVersion += 1
     updateHeader()

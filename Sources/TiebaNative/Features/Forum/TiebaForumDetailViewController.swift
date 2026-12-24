@@ -209,10 +209,13 @@ final class TiebaForumDetailViewController: UIViewController, TiebaNativeScreen 
         if self.isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
         guard !Task.isCancelled, let self else { return }
-        if self.detail == nil {
-          self.showError(TiebaErrorCopy.message(for: error))
+        let message = TiebaErrorCopy.message(for: error)
+        if TiebaErrorAvailability.isPermanent(error) {
+          self.showUnavailable(message)
+        } else if self.detail == nil {
+          self.showError(message)
         } else {
-          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+          TiebaStatusPill.shared.show(message: message, style: .error)
         }
       }
     }

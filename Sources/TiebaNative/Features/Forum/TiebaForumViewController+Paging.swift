@@ -79,6 +79,7 @@ extension TiebaForumViewController {
     let index = clampedBoardIndex(index)
     guard boards.indices.contains(index) else { return }
     boardErrors.removeValue(forKey: index)
+    boardPermanentErrors.remove(index)
     applyBoardState(for: index)
     // 空态/错误覆盖层上的显式重试必须绕过新鲜缓存直连网络；否则缓存里的
     // 空页会立即返回，用户按了刷新却看到同一屏空态。
@@ -147,6 +148,7 @@ extension TiebaForumViewController {
     isUserRefresh = false
     boardRevision.removeAll()
     boardErrors.removeAll()
+    boardPermanentErrors.removeAll()
     boardLoaded.removeAll()
     rowCache = nil
     rowInputsVersion += 1
@@ -325,8 +327,10 @@ extension TiebaForumViewController {
     guard boards.indices.contains(index), buckets.indices.contains(index) else { return }
     // 已成功加载过的板块（含空结果/过滤后为空）不再自动重拉：空态由覆盖层的
     // 刷新按钮/下拉刷新显式重试，切回来时保持已加载状态而不是又闪骨架。
+    // 已失败（含不可重试）的板块同理：交给覆盖层的重试/刷新入口，切板不自动重发。
     guard buckets[index].isEmpty, !boardLoaded.contains(index),
-          !loadingBoards.contains(index)
+          !loadingBoards.contains(index),
+          boardErrors[index] == nil, !boardPermanentErrors.contains(index)
     else { return }
     load(tab: index, page: 1)
   }

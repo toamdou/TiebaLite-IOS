@@ -111,6 +111,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var boardRevision: [Int: Int] = [:]
   /// 板块首次加载失败信息（用于分页就绪后的板块级错误/重试覆盖层）。
   var boardErrors: [Int: String] = [:]
+  /// 板块级永久错误（404/已删除/不存在）：覆盖层不给重试按钮。
+  var boardPermanentErrors: Set<Int> = []
   /// 已成功完成过首屏加载的板块（用于区分「加载中」与「空」）。
   var boardLoaded: Set<Int> = []
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）：每个板块一份，滚动位置互不干扰。

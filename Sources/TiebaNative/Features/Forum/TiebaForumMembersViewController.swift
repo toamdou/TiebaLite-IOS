@@ -302,6 +302,12 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
             self.groups = previousGroups
             self.membersState = .content
             TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
+          } else if let error = primaryError {
+            // 主接口失败且 web 兜底也无数据：首屏仍应按错误展示（可重试），
+            // 不能把失败误报成「暂无成员信息」。
+            let message = self.message(for: error)
+            self.membersState = TiebaErrorAvailability.isPermanent(error)
+              ? .unavailable(message) : .error(message)
           } else {
             self.membersState = .empty
           }
@@ -313,7 +319,9 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
             self.membersState = .content
             TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
           } else {
-            self.membersState = .error(self.message(for: error))
+            let message = self.message(for: error)
+            self.membersState = TiebaErrorAvailability.isPermanent(error)
+              ? .unavailable(message) : .error(message)
           }
         }
       } else {
