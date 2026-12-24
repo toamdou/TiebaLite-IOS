@@ -108,11 +108,14 @@ enum TiebaAccountSyncService {
     var seen: Set<String> = []
     for (key, value) in store.scan(prefix: prefix) {
       let forumId = String(key.dropFirst(prefix.count))
+        .trimmingCharacters(in: .whitespacesAndNewlines)
       guard !forumId.isEmpty, !seen.contains(forumId) else { continue }
       seen.insert(forumId)
       if let data = value.data(using: .utf8),
-         let forum = try? JSONDecoder().decode(TiebaLocalDislikeForum.self, from: data) {
-        out.append(forum)
+         let forum = try? JSONDecoder().decode(TiebaLocalDislikeForum.self, from: data),
+         !forum.forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        // 键后缀才是权威 ID：落库 JSON 里的 forumId 缺失/被改不影响归属与去重。
+        out.append(TiebaLocalDislikeForum(forumId: forumId, forumName: forum.forumName))
       } else {
         out.append(TiebaLocalDislikeForum(forumId: forumId, forumName: forumId))
       }
@@ -146,7 +149,7 @@ enum TiebaAccountSyncService {
   static func lastSyncDate(_ kind: Kind) -> Date? {
     let key = kind.lastSyncKey(uid: TiebaBackgroundSnapshot.shared.uid)
     let value = TiebaPreferences.number(key, default: 0)
-    guard value > 0 else { return nil }
+    guard value.isFinite, value > 0, value < 32_503_680_000 else { return nil }
     return Date(timeIntervalSince1970: value)
   }
 
@@ -308,8 +311,11 @@ enum TiebaAccountSyncService {
   // MARK: - 本地写
 
   @discardableResult
-  private static func saveLocalDislikeForum(_ forum: TiebaLocalDislikeForum) -> Bool {
-    guard !forum.forumId.isEmpty else { return false }
+  private static func saveLocalDislikeForum(_ input: TiebaLocalDislikeForum) -> Bool {
+    let forumId = input.forumId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !forumId.isEmpty else { return false }
+    let name = input.forumName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let forum = TiebaLocalDislikeForum(forumId: forumId, forumName: name.isEmpty ? forumId : input.forumName)
     var existing = localDislikeForums()
     if let index = existing.firstIndex(where: { $0.forumId == forum.forumId }) {
       guard existing[index] != forum else { return true }
