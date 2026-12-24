@@ -12,6 +12,10 @@ final class TiebaEditProfileViewController: UIViewController {
   ]
 
   private let form = TiebaSettingsForm.makeForm()
+  private let stateView = TiebaStateContentView()
+  private var sessionObserver: TiebaPreferenceObservation?
+  private var observedLoggedIn = false
+  private var observedUid = ""
   private var uid = ""
   private var portrait = ""
 
@@ -42,8 +46,31 @@ final class TiebaEditProfileViewController: UIViewController {
     form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     form.onPick = { [weak self] group, value in self?.handlePick(group, value) }
     form.onTextChange = { [weak self] id, value in self?.handleTextChange(id, value) }
+    stateView.isHidden = true
+    stateView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
+    stateView.onButtonPress = { id in
+      guard id == "login" else { return }
+      TiebaNavigator.shared.navigate(.login)
+    }
     view.addSubview(form)
     TiebaSettingsForm.pin(form, in: view)
+    stateView.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(stateView)
+    NSLayoutConstraint.activate([
+      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+    ])
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.handleSessionChange() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     let center = NotificationCenter.default
     center.addObserver(
       self,
@@ -62,6 +89,10 @@ final class TiebaEditProfileViewController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    if TiebaSession.isLoggedIn != observedLoggedIn {
+      loadAccount()
+      return
+    }
     if !fetched, !loading { loadProfile() }
   }
 
@@ -86,12 +117,72 @@ final class TiebaEditProfileViewController: UIViewController {
   // MARK: - 数据
 
   private func loadAccount() {
-    let account = TiebaSession.currentAccount()
-    uid = account?.uid ?? ""
-    portrait = account?.portrait ?? ""
-    nickName = account.map { $0.nameShow.isEmpty ? $0.name : $0.nameShow } ?? ""
-    reload()
+    let loggedIn = TiebaSession.isLoggedIn
+    let account = loggedIn ? TiebaSession.currentAccount() : nil
+    observedLoggedIn = loggedIn
+    observedUid = account?.uid ?? ""
+    guard let account else {
+      showLoggedOutState()
+      return
+    }
+    stateView.isHidden = true
+    form.isHidden = false
+    if account.uid != uid {
+      loadTask?.cancel()
+      loadTask = nil
+      saveTask?.cancel()
+      saveTask = nil
+      uploadTask?.cancel()
+      uploadTask = nil
+      loading = false
+      saving = false
+      uploading = false
+      intro = ""
+      sex = 0
+      fetched = false
+      fetchedUid = ""
+      failedUid = ""
+      failedProfileReason = ""
+      failedPortrait = nil
+      uid = account.uid
+      portrait = account.portrait
+      nickName = account.nameShow.isEmpty ? account.name : account.nameShow
+      reload()
+    }
     loadProfile()
+  }
+
+  /// 未登录不显示可编辑的空表单：给与其他页一致的登录引导。
+  private func showLoggedOutState() {
+    loadTask?.cancel()
+    loadTask = nil
+    saveTask?.cancel()
+    saveTask = nil
+    uploadTask?.cancel()
+    uploadTask = nil
+    loading = false
+    saving = false
+    uploading = false
+    uid = ""
+    portrait = ""
+    nickName = ""
+    intro = ""
+    sex = 0
+    fetched = false
+    fetchedUid = ""
+    failedUid = ""
+    failedProfileReason = ""
+    failedPortrait = nil
+    form.isHidden = true
+    stateView.state = .login(text: "请先登录", secondary: "登录后可编辑个人资料")
+    stateView.isHidden = false
+  }
+
+  private func handleSessionChange() {
+    let loggedIn = TiebaSession.isLoggedIn
+    let nextUid = loggedIn ? (TiebaSession.currentAccount()?.uid ?? "") : ""
+    guard loggedIn != observedLoggedIn || nextUid != observedUid else { return }
+    loadAccount()
   }
 
   /// 资料拉取只做一次（每 uid）：失败记 failedUid 不再重试，成功记 fetchedUid。

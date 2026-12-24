@@ -196,7 +196,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       systemName: "trash",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
     )
-    config.baseForegroundColor = .secondaryLabel
+    config.baseForegroundColor = .label
     if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
       config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
     } else {
