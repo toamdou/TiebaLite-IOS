@@ -103,21 +103,10 @@ nonisolated enum TiebaRowDict {
     return nil
   }
 
-  /// http / 协议相对 → https（ATS 禁明文；thumbnailUrl 同语义），并建 URL。
-  /// URL(string:) 拒绝非 ASCII：失败时按 percent-encoding 兜底。
+  /// http / 协议相对 → https（ATS 禁明文；thumbnailUrl 同语义），非 http(s) scheme 丢弃，
+  /// 并建 URL。URL(string:) 拒绝非 ASCII：失败时按 percent-encoding 兜底。
   static func sanitizedURL(_ raw: String) -> URL? {
-    guard !raw.isEmpty else { return nil }
-    var value = raw
-    if value.hasPrefix("//") {
-      value = "https:" + value
-    } else if value.hasPrefix("http://") {
-      value = "https://" + value.dropFirst("http://".count)
-    }
-    if let url = URL(string: value) { return url }
-    guard let encoded = value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-      return nil
-    }
-    return URL(string: encoded)
+    TiebaImageURL.normalized(raw)
   }
 
   /// 头像 URL 生成（旧实现的工具逻辑，已内联）：完整 URL 直通；本地 URI 直通；

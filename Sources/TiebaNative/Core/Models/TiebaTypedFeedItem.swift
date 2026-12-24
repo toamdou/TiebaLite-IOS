@@ -34,9 +34,9 @@ public nonisolated struct TiebaTypedFeedMedia: Codable, Hashable, Sendable {
   }
 
   public func toRowMedia() -> TiebaFeedRowMedia {
-    let url = URL(string: src)
-    let animatedURL = smallSrc.isEmpty ? nil : URL(string: smallSrc)
-    let originURL = originSrc.isEmpty ? nil : URL(string: originSrc)
+    let url = TiebaImageURL.normalized(src)
+    let animatedURL = smallSrc.isEmpty ? nil : TiebaImageURL.normalized(smallSrc)
+    let originURL = originSrc.isEmpty ? nil : TiebaImageURL.normalized(originSrc)
     let ratioLong = width > 0 && height > 0 && (height / width) > 2.4
     return TiebaFeedRowMedia(
       url: url,
