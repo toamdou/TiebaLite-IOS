@@ -45,6 +45,8 @@ final class TiebaSquareForumListViewController: UIViewController {
   private var className = ""
   /// 当前列表/关注态归属的 UID：切号或登出后清掉账号相关的关注覆盖与在途请求。
   private var loadedAccountUID: String?
+  /// 登录/切号/冷启动快照装载后即时清理旧账号关注态（不依赖 tab 重新出现）。
+  private var sessionObserver: TiebaPreferenceObservation?
   private var page = 1
   private var hasMore = false
   private var isLoading = false
@@ -114,6 +116,12 @@ final class TiebaSquareForumListViewController: UIViewController {
         equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
     ])
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.reloadIfAccountChanged() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     selectChip(index: 0)
   }
 

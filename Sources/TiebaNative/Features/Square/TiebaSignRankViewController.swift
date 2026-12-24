@@ -38,6 +38,8 @@ final class TiebaSignRankViewController: UIViewController {
   private var likedForums: Set<String> = []
   /// 当前列表/高亮归属的 UID：切号或登出后清掉旧账号的关注高亮并重拉。
   private var loadedAccountUID: String?
+  /// 登录/切号/冷启动快照装载后即时更新「我关注」高亮（不依赖 tab 重新出现）。
+  private var sessionObserver: TiebaPreferenceObservation?
   private var catalogIndex = 0
   private var type: TiebaSquareAPI.RankType = .weekly
   private var page = 1
@@ -96,6 +98,12 @@ final class TiebaSignRankViewController: UIViewController {
         equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
     ])
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.reloadIfAccountChanged() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     selectCatalog(index: 0, force: true)
   }
 

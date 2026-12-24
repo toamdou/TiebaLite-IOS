@@ -24,11 +24,14 @@ enum TiebaAccountSyncService {
     case blacklist
     case dislikeForums
 
-    var lastSyncKey: String {
+    /// 同步时间必须按账号隔离：切号后不能沿用上一个账号的「上次同步」时间。
+    func lastSyncKey(uid: String) -> String {
+      let base: String
       switch self {
-      case .blacklist: return "accountSync.blacklist.lastAt"
-      case .dislikeForums: return "accountSync.dislikeForums.lastAt"
+      case .blacklist: base = "accountSync.blacklist.lastAt"
+      case .dislikeForums: base = "accountSync.dislikeForums.lastAt"
       }
+      return "\(base).\(uid.isEmpty ? "anon" : uid)"
     }
 
     var title: String {
@@ -115,7 +118,8 @@ enum TiebaAccountSyncService {
   }
 
   static func lastSyncDate(_ kind: Kind) -> Date? {
-    let value = TiebaPreferences.number(kind.lastSyncKey, default: 0)
+    let key = kind.lastSyncKey(uid: TiebaBackgroundSnapshot.shared.uid)
+    let value = TiebaPreferences.number(key, default: 0)
     guard value > 0 else { return nil }
     return Date(timeIntervalSince1970: value)
   }
@@ -140,6 +144,7 @@ enum TiebaAccountSyncService {
 
   /// 黑名单：本地 → 云端（只新增）。云端多出来的条目**不**落本地（以本地为准）。
   static func syncBlacklist() async throws -> Summary {
+    let accountUid = TiebaBackgroundSnapshot.shared.uid
     let localUsers = TiebaBlockStore.users().prefix(maxItems)
     let remote = try await TiebaAccountSyncAPI.blacklist()
     var remoteUids = Set(remote.map(\.uid))
@@ -158,9 +163,11 @@ enum TiebaAccountSyncService {
       }
     }
     let syncedAt = Date()
-    _ = TiebaPreferences.set(
-      Kind.blacklist.lastSyncKey, number: syncedAt.timeIntervalSince1970
-    )
+    if TiebaBackgroundSnapshot.shared.uid == accountUid {
+      _ = TiebaPreferences.set(
+        Kind.blacklist.lastSyncKey(uid: accountUid), number: syncedAt.timeIntervalSince1970
+      )
+    }
     return Summary(
       kind: .blacklist, pushed: pushed, fetched: 0,
       total: localBlacklistCount(), syncedAt: syncedAt, failed: failed
@@ -169,6 +176,7 @@ enum TiebaAccountSyncService {
 
   /// 反感吧：双向但**只增不删**——云端已有的补进本地，本地已有的推去云端。
   static func syncDislikeForums() async throws -> Summary {
+    let accountUid = TiebaBackgroundSnapshot.shared.uid
     let local = localDislikeForums()
     var localIds = Set(local.map(\.forumId))
     // 拉云端（分页，最多 5 页 = 上限 500 条）
@@ -205,9 +213,11 @@ enum TiebaAccountSyncService {
       }
     }
     let syncedAt = Date()
-    _ = TiebaPreferences.set(
-      Kind.dislikeForums.lastSyncKey, number: syncedAt.timeIntervalSince1970
-    )
+    if TiebaBackgroundSnapshot.shared.uid == accountUid {
+      _ = TiebaPreferences.set(
+        Kind.dislikeForums.lastSyncKey(uid: accountUid), number: syncedAt.timeIntervalSince1970
+      )
+    }
     return Summary(
       kind: .dislikeForums, pushed: pushed, fetched: fetched,
       total: localDislikeCount(), syncedAt: syncedAt, failed: failed
