@@ -199,6 +199,15 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     showShortcut = TiebaPreferenceSnapshot.bool("showShortcutInThread", default: true)
   }
 
+  override func sessionDidChange() {
+    // 收藏态是本页本地乐观值（帖子首包不返回 store 态）：换号/登出后不能沿用
+    // 旧账号的星标，等新账号内容落地后再由用户重新操作。
+    cancelFirstScreenStaging()
+    isCollected = false
+    syncFloatingBar()
+    super.sessionDidChange()
+  }
+
   override func applyPalette() {
     super.applyPalette()
     // Conversation reading canvas 与主题背景同源；层级由 hairline/shadow 表达。

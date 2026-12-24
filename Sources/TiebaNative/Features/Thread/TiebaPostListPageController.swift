@@ -53,14 +53,26 @@ class TiebaPostListPageController: UIViewController {
   private let topScrim = TiebaTopScrollEdgeScrim()
   private let topScrimFadeHeight: CGFloat = 14
 
+  private var observedSessionUid: String?
+
   isolated deinit {
     reloadTask?.cancel()
     loadMoreTask?.cancel()
     _driver?.cancelPendingPublish()
+    NotificationCenter.default.removeObserver(self)
   }
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    // 登录/登出/切号：本页在屏或在栈里时也要按新账号重拉，不能停在旧账号的
+    // 点赞/收藏态与在途响应上。
+    observedSessionUid = TiebaSession.activeUid
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleSessionDidChange(_:)),
+      name: TiebaSession.didChangeNotification,
+      object: nil
+    )
     // iOS Settings 里改字号的实时回归：只重排当前行模型/量高，不重建数据源。
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
@@ -401,6 +413,24 @@ class TiebaPostListPageController: UIViewController {
     guard keys != mediaVisibleKeys else { return }
     mediaVisibleKeys = keys
     TiebaThreadMediaCoordinator.shared.setVisibleKeys(keys)
+  }
+
+  /// 会话变化（登出/换号/首次登录）：同 uid 的 refreshProfile 二次通知忽略。
+  @objc private func handleSessionDidChange(_ notification: Notification) {
+    let uid = TiebaSession.activeUid
+    guard uid != observedSessionUid else { return }
+    observedSessionUid = uid
+    sessionDidChange()
+  }
+
+  /// 订阅去重后真正发生账号变化时的清理与重拉钩子（子类可覆写补自己的状态）。
+  func sessionDidChange() {
+    inFlight.removeAll()
+    cancelLoadTasks()
+    loadGeneration += 1
+    isLoading = false
+    isUserRefresh = false
+    reload()
   }
 
   /// 取消本页在途的刷新/翻页任务（新代际接管、或页面真正离开时调用）。

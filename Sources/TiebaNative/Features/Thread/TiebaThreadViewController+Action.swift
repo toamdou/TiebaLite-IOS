@@ -119,7 +119,7 @@ extension TiebaThreadViewController {
   }
 
   /// 浮条（底栏）三态落 UI：赞/踩数、已赞、已收藏。thread 尚未回来时按未赞/0 显示。
-  private func syncFloatingBar() {
+  func syncFloatingBar() {
     floatingBar.configure(
       hasAgree: thread?.hasAgree ?? false,
       zanNum: thread?.zanNum ?? 0,

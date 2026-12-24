@@ -33,6 +33,10 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   /// 行页发布（页键守卫 + 整页后台测量都收敛在 driver）。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "threadstore")
   private var contentSizeRegistration: UITraitChangeRegistration?
+  /// 登录/切号/登出/冷启动快照回填：登录页是上推表单，关闭后无 viewWillAppear。
+  private var sessionObserver: TiebaPreferenceObservation?
+  private var observedSessionLoggedIn = false
+  private var observedSessionUid = ""
 
   private static let swipeActions: [[String: Any]] = [[
     "action": "uncollect", "title": "取消收藏", "icon": "star.slash",
@@ -87,6 +91,50 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     ]) { (controller: TiebaThreadStoreViewController, _: UITraitCollection) in
       controller.handleContentSizeChange()
     }
+    observedSessionLoggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+    observedSessionUid = TiebaBackgroundSnapshot.shared.uid
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
+        let uid = TiebaBackgroundSnapshot.shared.uid
+        guard loggedIn != self.observedSessionLoggedIn || uid != self.observedSessionUid else {
+          return
+        }
+        self.observedSessionLoggedIn = loggedIn
+        self.observedSessionUid = uid
+        self.handleSessionChange()
+      }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
+    reload()
+  }
+
+  /// 会话变化：作废旧账号的在途请求/行与撤销条，再按新会话重拉（未登录给登录态）。
+  private func handleSessionChange() {
+    reloadTask?.cancel()
+    reloadTask = nil
+    loadMoreTask?.cancel()
+    loadMoreTask = nil
+    uncollectTask?.cancel()
+    uncollectTask = nil
+    undoTask?.cancel()
+    undoTask = nil
+    avatarEpoch += 1
+    coalescedAvatarWork?.cancel()
+    coalescedAvatarWork = nil
+    isLoading = false
+    isLoadingMore = false
+    items = []
+    page = 1
+    hasMore = false
+    removed = nil
+    undoBar.hide()
+    driver.cancelPendingPublish()
     reload()
   }
 

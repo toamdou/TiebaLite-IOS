@@ -213,7 +213,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     self.threadId = threadId
     self.postId = postId
     self.forumId = forumId
-    self.displayFloor = floor.map(String.init) ?? ""
+    // 深链可携带任意查询值：非正数楼层不是真实楼层，按未知处理（显示「第?楼」），
+    // 不能让「第-1楼」之类脏值进标题。
+    self.displayFloor = floor.flatMap { $0 > 0 ? String($0) : nil } ?? ""
     self.threadAuthorId = threadAuthorId
     self.forumName = forumName
     self.threadTitle = threadTitle
