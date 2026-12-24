@@ -25,7 +25,7 @@ final class TiebaHabitSettingsViewController: TiebaFormPageController {
   override func makeSections(dark: Bool) -> [TiebaFormSection] {
     [
       TiebaFormSection(
-        title: "使用习惯",
+        title: "分类",
         footer: "每页只放一类偏好：首页与列表管入口页面、起始页与收藏列表；阅读与贴子管浏览行为、贴内展示与排序；媒体与隐私管图片布局、渐显与屏蔽过滤。",
         rows: [
           TiebaFormRow(

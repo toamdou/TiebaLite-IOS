@@ -92,7 +92,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
         ]
       ),
       TiebaFormSection(
-        title: "使用习惯",
+        title: "交互与习惯",
         rows: [
           iconRow("/settings/habit", "使用习惯", "首页与列表、阅读与贴子、媒体与隐私", "slider.horizontal.3", "#8E8E93", dark: dark),
           toggleRow(
