@@ -72,6 +72,44 @@ public enum TiebaTextNode {
         }
     }
     
+    /// CF 类型安全取用：Core Foundation 类型不能用 `as?` 条件转换（Swift 6 直接报错），
+    /// 也不能 `as!` 强转（异常输入会 trap）。先比 CFTypeID 再用 unsafeDowncast；
+    /// 类型不符返回 nil，由调用方跳过 / 回落默认字体。
+    private static func tiebaTextRun(from element: Any) -> CTRun? {
+        guard let object = element as AnyObject?,
+              CFGetTypeID(object) == CTRunGetTypeID()
+        else { return nil }
+        return unsafeDowncast(object, to: CTRun.self)
+    }
+
+    private static func tiebaTextFont(from element: Any) -> CTFont? {
+        guard let object = element as AnyObject?,
+              CFGetTypeID(object) == CTFontGetTypeID()
+        else { return nil }
+        return unsafeDowncast(object, to: CTFont.self)
+    }
+
+    /// 双人表情修复判据（原实现内联在 draw 的两处，Unicode.Scalar(...)! 改为标量值比对）。
+    private static func containsDoubleEmojiSequence(_ substring: String) -> Bool {
+        var hasHeart = false
+        var hasMan = false
+        var hasWoman = false
+        var hasLeftHand = false
+        var hasRightHand = false
+        for scalar in substring.unicodeScalars {
+            switch scalar.value {
+            case 0x2764: hasHeart = true
+            case 0x1F468: hasMan = true
+            case 0x1F469: hasWoman = true
+            case 0x1FAF1: hasLeftHand = true
+            case 0x1FAF2: hasRightHand = true
+            default: break
+            }
+        }
+        if hasHeart && (hasMan || hasWoman) { return true }
+        return hasLeftHand && hasRightHand
+    }
+
     private static func shouldRenderAttachment(_ image: UIImage, renderContentTypes: RenderContentTypes) -> Bool {
         if renderContentTypes == .all {
             return true
@@ -127,8 +165,9 @@ public enum TiebaTextNode {
         let resolvedAlignment: NSTextAlignment
         
         if stringLength != 0 {
-            if let stringFont = attributedString.attribute(NSAttributedString.Key.font, at: 0, effectiveRange: nil) {
-                font = stringFont as! CTFont
+            if let stringFont = attributedString.attribute(NSAttributedString.Key.font, at: 0, effectiveRange: nil),
+               let ctFont = TiebaTextNode.tiebaTextFont(from: stringFont) {
+                font = ctFont
             } else {
                 font = tiebaTextDefaultFont
             }
@@ -152,13 +191,10 @@ public enum TiebaTextNode {
         let fontLineSpacing = floor(fontLineHeight * lineSpacingFactor)
         
         var lines: [TiebaTextNodeLine] = []
-        var maybeTypesetter: CTTypesetter?
-        maybeTypesetter = CTTypesetterCreateWithAttributedString(attributedString as CFAttributedString)
-        if maybeTypesetter == nil {
+        let maybeTypesetter: CTTypesetter? = CTTypesetterCreateWithAttributedString(attributedString as CFAttributedString)
+        guard let typesetter = maybeTypesetter else {
             return TiebaTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: resolvedAlignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, lines: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke)
         }
-        
-        let typesetter = maybeTypesetter!
         
         var lastLineCharacterIndex: CFIndex = 0
         var layoutSize = CGSize()
@@ -283,7 +319,7 @@ public enum TiebaTextNode {
                 } else {
                     if customTruncationToken != nil {
                         let coreTextLine1 = CTLineCreateTruncatedLine(originalLine, max(1.0, Double(lineConstrainedSize.width)), truncationType, truncationToken) ?? truncationToken
-                        let runs = (CTLineGetGlyphRuns(coreTextLine1) as [AnyObject]) as! [CTRun]
+                        let runs = (CTLineGetGlyphRuns(coreTextLine1) as [AnyObject]).compactMap { TiebaTextNode.tiebaTextRun(from: $0) }
                         var hasTruncationToken = false
                         for run in runs {
                             let runRange = CTRunGetStringRange(run)
@@ -302,7 +338,7 @@ public enum TiebaTextNode {
                     } else {
                         coreTextLine = CTLineCreateTruncatedLine(originalLine, max(1.0, Double(lineConstrainedSize.width)), truncationType, truncationToken) ?? truncationToken
                     }
-                    let runs = (CTLineGetGlyphRuns(coreTextLine) as [AnyObject]) as! [CTRun]
+                    let runs = (CTLineGetGlyphRuns(coreTextLine) as [AnyObject]).compactMap { TiebaTextNode.tiebaTextRun(from: $0) }
                     for run in runs {
                         let runAttributes: NSDictionary = CTRunGetAttributes(run)
                         if let _ = runAttributes["CTForegroundColorFromContext"] {
@@ -368,8 +404,7 @@ public enum TiebaTextNode {
                 
                 var isRTL = false
                 let glyphRuns = CTLineGetGlyphRuns(coreTextLine) as NSArray
-                if glyphRuns.count != 0 {
-                    let run = glyphRuns[0] as! CTRun
+                if glyphRuns.count != 0, let run = TiebaTextNode.tiebaTextRun(from: glyphRuns[0]) {
                     if CTRunGetStatus(run).contains(CTRunStatus.rightToLeft) {
                         isRTL = true
                     }
@@ -436,8 +471,7 @@ public enum TiebaTextNode {
                     
                     var isRTL = false
                     let glyphRuns = CTLineGetGlyphRuns(coreTextLine) as NSArray
-                    if glyphRuns.count != 0 {
-                        let run = glyphRuns[0] as! CTRun
+                    if glyphRuns.count != 0, let run = TiebaTextNode.tiebaTextRun(from: glyphRuns[0]) {
                         if CTRunGetStatus(run).contains(CTRunStatus.rightToLeft) {
                             isRTL = true
                         }
@@ -483,7 +517,9 @@ public enum TiebaTextNode {
             return
         }
         
-        let context = UIGraphicsGetCurrentContext()!
+        guard let context = UIGraphicsGetCurrentContext() else {
+            return
+        }
         
         context.setAllowsAntialiasing(true)
         
@@ -577,7 +613,7 @@ public enum TiebaTextNode {
                 if glyphRuns.count != 0 {
                     let hasAttachments = !line.attachments.isEmpty
                     for run in glyphRuns {
-                        let run = run as! CTRun
+                        guard let run = TiebaTextNode.tiebaTextRun(from: run) else { continue }
                         let glyphCount = CTRunGetGlyphCount(run)
                         let attributes = CTRunGetAttributes(run) as NSDictionary
                         if renderContentTypes != .all {
@@ -598,18 +634,7 @@ public enum TiebaTextNode {
                             
                             if range.location < string.length && (range.location + range.length) <= string.length {
                                 let substring = string.attributedSubstring(from: NSMakeRange(range.location, range.length)).string
-                                
-                                let heart = Unicode.Scalar(0x2764)!
-                                let man = Unicode.Scalar(0x1F468)!
-                                let woman = Unicode.Scalar(0x1F469)!
-                                let leftHand = Unicode.Scalar(0x1FAF1)!
-                                let rightHand = Unicode.Scalar(0x1FAF2)!
-                                
-                                if substring.unicodeScalars.contains(heart) && (substring.unicodeScalars.contains(man) || substring.unicodeScalars.contains(woman)) {
-                                    fixDoubleEmoji = true
-                                } else if substring.unicodeScalars.contains(leftHand) && substring.unicodeScalars.contains(rightHand) {
-                                    fixDoubleEmoji = true
-                                }
+                                fixDoubleEmoji = TiebaTextNode.containsDoubleEmojiSequence(substring)
                             }
                         }
                         
@@ -647,23 +672,27 @@ public enum TiebaTextNode {
                     }
                     if image.renderingMode == .alwaysOriginal {
                         let imageRect = CGRect(origin: CGPoint(x: attachment.frame.midX - image.size.width * 0.5, y: attachment.frame.midY - image.size.height * 0.5 + 1.0), size: image.size).offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                        context.translateBy(x: imageRect.midX, y: imageRect.midY)
-                        context.scaleBy(x: 1.0, y: -1.0)
-                        context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
-                        context.draw(image.cgImage!, in: imageRect)
-                        context.translateBy(x: imageRect.midX, y: imageRect.midY)
-                        context.scaleBy(x: 1.0, y: -1.0)
-                        context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
+                        if let cgImage = image.cgImage {
+                            context.translateBy(x: imageRect.midX, y: imageRect.midY)
+                            context.scaleBy(x: 1.0, y: -1.0)
+                            context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
+                            context.draw(cgImage, in: imageRect)
+                            context.translateBy(x: imageRect.midX, y: imageRect.midY)
+                            context.scaleBy(x: 1.0, y: -1.0)
+                            context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
+                        }
                     } else if let textColor {
                         if let tintedImage = tiebaTextGenerateTintedImage(image: image, color: textColor) {
                             let imageRect = CGRect(origin: CGPoint(x: attachment.frame.midX - tintedImage.size.width * 0.5, y: attachment.frame.midY - tintedImage.size.height * 0.5 + 1.0), size: tintedImage.size).offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                            context.translateBy(x: imageRect.midX, y: imageRect.midY)
-                            context.scaleBy(x: 1.0, y: -1.0)
-                            context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
-                            context.draw(tintedImage.cgImage!, in: imageRect)
-                            context.translateBy(x: imageRect.midX, y: imageRect.midY)
-                            context.scaleBy(x: 1.0, y: -1.0)
-                            context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
+                            if let cgImage = tintedImage.cgImage {
+                                context.translateBy(x: imageRect.midX, y: imageRect.midY)
+                                context.scaleBy(x: 1.0, y: -1.0)
+                                context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
+                                context.draw(cgImage, in: imageRect)
+                                context.translateBy(x: imageRect.midX, y: imageRect.midY)
+                                context.scaleBy(x: 1.0, y: -1.0)
+                                context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
+                            }
                         }
                     }
                 }
@@ -695,7 +724,7 @@ public enum TiebaTextNode {
                     let glyphRuns = CTLineGetGlyphRuns(additionalTrailingLine) as NSArray
                     if glyphRuns.count != 0 {
                         for run in glyphRuns {
-                            let run = run as! CTRun
+                            guard let run = TiebaTextNode.tiebaTextRun(from: run) else { continue }
                             let glyphCount = CTRunGetGlyphCount(run)
                             let attributes = CTRunGetAttributes(run) as NSDictionary
                             
@@ -705,18 +734,7 @@ public enum TiebaTextNode {
                                 
                                 if range.location < string.length && (range.location + range.length) <= string.length {
                                     let substring = string.attributedSubstring(from: NSMakeRange(range.location, range.length)).string
-                                    
-                                    let heart = Unicode.Scalar(0x2764)!
-                                    let man = Unicode.Scalar(0x1F468)!
-                                    let woman = Unicode.Scalar(0x1F469)!
-                                    let leftHand = Unicode.Scalar(0x1FAF1)!
-                                    let rightHand = Unicode.Scalar(0x1FAF2)!
-                                    
-                                    if substring.unicodeScalars.contains(heart) && (substring.unicodeScalars.contains(man) || substring.unicodeScalars.contains(woman)) {
-                                        fixDoubleEmoji = true
-                                    } else if substring.unicodeScalars.contains(leftHand) && substring.unicodeScalars.contains(rightHand) {
-                                        fixDoubleEmoji = true
-                                    }
+                                    fixDoubleEmoji = TiebaTextNode.containsDoubleEmojiSequence(substring)
                                 }
                             }
                             
