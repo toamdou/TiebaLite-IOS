@@ -32,6 +32,7 @@ final class TiebaDislikeSheetViewController: UIViewController {
   private let table = UITableView(frame: .zero, style: .insetGrouped)
   private let submitButton = UIButton(type: .system)
   private var selected: Set<String> = []
+  private var traitRegistration: UITraitChangeRegistration?
 
   init(onSubmit: @escaping (String) -> Void) {
     self.onSubmit = onSubmit
@@ -96,6 +97,19 @@ final class TiebaDislikeSheetViewController: UIViewController {
       submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
     title = "不感兴趣"
+    applyTheme()
+    // 独立 sheet（不在路由壳的 live host 树里）：系统深浅切换时自己兜底重刷。
+    traitRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+      (vc: TiebaDislikeSheetViewController, _: UITraitCollection) in
+      DispatchQueue.main.async { [weak vc] in vc?.applyTheme() }
+    }
+  }
+
+  private func applyTheme() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    table.reloadData()
   }
 }
 
