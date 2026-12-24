@@ -500,9 +500,10 @@ final class TiebaOKSignViewController: UIViewController {
       UIImage(systemName: "questionmark.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)),
       for: .normal
     )
-    // 30×30 = 气泡锚点用的测量矩形（bar button 的常规尺寸）。
-    button.frame = CGRect(x: 0, y: 0, width: 30, height: 30)
+    // 44×44 命中区（bar item customView 的 HIG 最小命中尺寸）。
+    button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
     button.accessibilityLabel = "一键签到说明"
+    button.accessibilityHint = "查看一键签到与自动签到说明"
     button.addAction(UIAction { [weak self] _ in
       TiebaSceneHaptics.fire("press")
       self?.presentAboutSheet()

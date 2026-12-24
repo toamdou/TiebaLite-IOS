@@ -66,10 +66,14 @@ extension TiebaHomeViewController {
     signBarItem.tintColor =
       signing ? TiebaChromeTheme.current.tint : TiebaHomeAccessibleColor.secondaryText
     signBarItem.accessibilityLabel = "一键签到"
+    signBarItem.accessibilityValue = signing ? "签到中" : nil
+    signBarItem.accessibilityHint = signing ? "正在签到" : "开始一键签到"
     sortBarItem.image = sortMode == .level ? Self.sortLevelIcon : Self.sortNameIcon
     sortBarItem.isEnabled = isLoggedIn
     sortBarItem.tintColor = TiebaHomeAccessibleColor.secondaryText
-    sortBarItem.accessibilityLabel = sortMode == .level ? "按等级排序" : "按名称排序"
+    sortBarItem.accessibilityLabel = "关注吧排序"
+    sortBarItem.accessibilityValue = sortMode == .level ? "按等级" : "按名称"
+    sortBarItem.accessibilityHint = isLoggedIn ? "切换排序方式" : "登录后可用"
   }
 
   func installPressFeedback(on control: UIControl) {

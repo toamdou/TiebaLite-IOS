@@ -36,6 +36,10 @@ extension TiebaHomeViewController {
     historyExpanded.toggle()
     TiebaSceneHaptics.fire("toggle")
     refreshHistoryHeader()
+    UIAccessibility.post(
+      notification: .announcement,
+      argument: historyExpanded ? "已展开最近访问" : "已收起最近访问"
+    )
     // header 在内容顶部：已滚离顶部时展开/收起会改变下方所有行的位置，
     // 用高度差补偿 contentOffset，保持当前可见行不动。
     let delta = historyHeaderHeight - oldHeight
@@ -75,6 +79,10 @@ extension TiebaHomeViewController {
       activeState = nil
     }
     applyList(animated: true)
+    UIAccessibility.post(
+      notification: .announcement,
+      argument: sortMode == .level ? "已按等级排序" : "已按名称排序"
+    )
   }
 
   /// 签到「进行中 → 结束」这一拍：成功给顶栏签到胶囊一次柔光（失败/取消/无事可做都不给）。

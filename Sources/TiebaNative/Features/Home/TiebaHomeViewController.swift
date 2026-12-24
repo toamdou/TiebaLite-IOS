@@ -50,6 +50,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   lazy var searchController: UISearchController = {
     let controller = UISearchController(searchResultsController: nil)
     controller.searchBar.placeholder = "搜吧、搜贴、搜人"
+    controller.searchBar.searchTextField.accessibilityLabel = "搜索贴子、贴吧和用户"
+    controller.searchBar.searchTextField.accessibilityHint = "输入关键词后搜索"
     controller.searchBar.delegate = self
     // 本页搜索是「提交后压搜索页」：不就地展示结果，因此不要背景遮罩。
     controller.obscuresBackgroundDuringPresentation = false
