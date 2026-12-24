@@ -612,7 +612,14 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       }
     }
     if isThumb { return }
+    let wasFullImageReady = fullImageReady
     fullImageReady = true
+    // 长图首帧可能是列表裁切的 seed/缩略图：若它在真图到达前就套过 fit-width，
+    // 这里必须允许按真图比例重算一次（否则 guard !longFitApplied 会永久跳过）。
+    // 只在缩略图 → 真图这一次切换时重置；同一张真图的重复 apply 不能把用户缩放/位置打回原形。
+    if !wasFullImageReady {
+      longFitApplied = false
+    }
     spinner.stopAnimating()
     hideFailure()
     // [修复] 不再只看 isGif 标志：字节嗅探才是权威判定（服务端对 GIF 无元数据标记）。
