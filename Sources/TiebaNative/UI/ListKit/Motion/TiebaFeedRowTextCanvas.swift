@@ -102,7 +102,7 @@ final class TiebaFeedRowTextCanvas: UIView {
     model: AnyObject,
     palette: TiebaFeedRowPalette,
     opaqueBackground: UIColor? = nil,
-    lazyRuns: @escaping () -> [Run]
+    lazyRuns: @escaping @Sendable () -> [Run]
   ) {
     self.runs = []
     bakedModel = model
@@ -145,7 +145,7 @@ final class TiebaFeedRowTextCanvas: UIView {
   private func applyBitmap(
     epoch: UInt64,
     opaqueBackground: UIColor?,
-    lazyRuns: (() -> [Run])?
+    lazyRuns: (@Sendable () -> [Run])?
   ) {
     guard let model = bakedModel, let palette = bakedPalette else {
       setContents(nil)
@@ -177,27 +177,6 @@ final class TiebaFeedRowTextCanvas: UIView {
       setContents(image)
       return
     }
-    let resolvedRuns: [Run]
-    if let lazyRuns {
-      let built = lazyRuns()
-      guard !built.isEmpty else {
-        setContents(nil)
-        return
-      }
-      self.runs = built
-      resolvedRuns = built
-    } else {
-      resolvedRuns = runs
-    }
-    let job = TiebaFeedBitmapJob(
-      key: key,
-      runs: resolvedRuns,
-      size: size,
-      scale: scale,
-      opaque: opaqueBackground != nil,
-      backgroundColor: opaqueBackground,
-      epoch: epoch
-    )
 
     // 滚动中：后台烘，本帧不排版（提前量的正解是预取，见报告 07 §5.5）。
     // B1（移植自上游 submodules/RasterizedCompositionComponent/Sources/RasterizedCompositionComponent.swift:90-104
@@ -209,6 +188,30 @@ final class TiebaFeedRowTextCanvas: UIView {
       || (self.isRowAnimating && self.layer.contents != nil) {
       // 只把 Atomic 的代次盒与模型身份箱带过线程边界：**不捕获 UIView**（哪怕是弱引用），
       // 后台从头到尾不碰任何共享可变状态。
+      // 惰性 runs（富文本构造）同样留给后台：submit 只传 closure，主线程不跑 makeRuns。
+      let job: TiebaFeedBitmapJob
+      if let lazyRuns {
+        job = TiebaFeedBitmapJob(
+          key: key,
+          runs: [],
+          size: size,
+          scale: scale,
+          opaque: opaqueBackground != nil,
+          backgroundColor: opaqueBackground,
+          epoch: epoch,
+          runsProvider: lazyRuns
+        )
+      } else {
+        job = TiebaFeedBitmapJob(
+          key: key,
+          runs: runs,
+          size: size,
+          scale: scale,
+          opaque: opaqueBackground != nil,
+          backgroundColor: opaqueBackground,
+          epoch: epoch
+        )
+      }
       let box = epochBox
       let token = TiebaFeedBitmapModelToken(model)
       TiebaFeedBitmapBaker.shared.submit(
@@ -231,6 +234,27 @@ final class TiebaFeedRowTextCanvas: UIView {
     }
 
     // 静止 / 首屏：同步兜底一帧（用户看不到掉帧）。滚动中走到这里 = 本管线要消灭的开销。
+    let resolvedRuns: [Run]
+    if let lazyRuns {
+      let built = lazyRuns()
+      guard !built.isEmpty else {
+        setContents(nil)
+        return
+      }
+      self.runs = built
+      resolvedRuns = built
+    } else {
+      resolvedRuns = runs
+    }
+    let job = TiebaFeedBitmapJob(
+      key: key,
+      runs: resolvedRuns,
+      size: size,
+      scale: scale,
+      opaque: opaqueBackground != nil,
+      backgroundColor: opaqueBackground,
+      epoch: epoch
+    )
     guard let image = TiebaFeedBitmapBaker.shared.renderSync(job, traits: traits) else {
       setContents(nil)   // 真失败（不是取消）：宁可空着，也不要留着上一行的位图
       return

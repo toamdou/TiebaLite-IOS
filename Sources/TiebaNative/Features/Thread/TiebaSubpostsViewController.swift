@@ -1005,7 +1005,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       items: items,
       initialIndex: initialIndex,
       transition: TiebaPhotoTransition(frame: rect, contextTitle: contextTitle),
-      sourceFrameProvider: source
+      sourceImage: parentRow.image(at: index),
+      sourceFrameProvider: source,
+      sourceCornerRadius: TiebaPostRowLayout.imageRadius
     )
   }
 

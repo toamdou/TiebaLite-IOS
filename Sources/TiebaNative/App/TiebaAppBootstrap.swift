@@ -283,6 +283,12 @@ public final class TiebaAppBootstrap {
       // 占位位图，都是纯可重建数据（此前只有各自的零散入口能清）。
       TiebaBlockStore.clearMemoryCache()
       TiebaFormCellCaches.clearCaches()
+      // 度量缓存（行模型）与搜索页结果缓存同样按 LRU 收紧：只裁未在显页/最久未用行，
+      // 在屏页与最近行保留，被裁的由缺页自愈重推恢复。
+      TiebaRowMetrics.shared.clearMemoryCache()
+      TiebaSimpleRowMetrics.shared.clearMemoryCache()
+      TiebaPostRowMetrics.shared.clearMemoryCache()
+      TiebaSearchAPI.clearThreadPageCache()
       // GIF 帧缓存也要放：一屏十几张动图时，帧位图（查看器单帧 603KB × 8 帧窗）是那一刻
       // 最大的一块可回收内存。在屏的播放器只清帧（下一拍按需在后台重解，观感是"跳一帧"），
       // 离屏的直接整份回收（连 CGImageSource 里那 MB 级压缩字节一起还掉）——

@@ -98,14 +98,14 @@ extension TiebaFeedRowView {
   ///   现在按纯模型派生（isQuoteVisible(model:)）—— 与 configureQuote 同一条判据。
   ///   派生不引入差异：configureCard 里 configureQuote 恒在本函数之前跑，
   ///   `!quoteCard.isHidden` ≡ `isQuoteVisible(model)`。
-  static func makeRuns(
+  nonisolated static func makeRuns(
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette,
     quoteVisible: Bool
   ) -> [TiebaFeedBitmapJob.Run] {
     let fonts = model.geometry.fonts
     let plan = model.plan
-    var runs: [TiebaFeedRowTextCanvas.Run] = []
+    var runs: [TiebaFeedBitmapJob.Run] = []
     // plan 的 frame 是**行坐标**（含 cardMarginH/cardMarginV 偏移，见 TiebaRowLayout 的
     // cardX = cardMarginH），而画布是 cardView 的子视图、坐标原点是卡片左上角。
     // 所以每一段都要过 cardRect 转换——子视图走 place() 是同一条转换。
@@ -433,7 +433,7 @@ extension TiebaFeedRowView {
   /// 引用卡是否显示：**纯模型派生**，判据的唯一定义处。configureQuote 用它决定卡片底
   /// 的显隐，静态 makeRuns 用它决定三段引用文字进不进画布，预取路径同样调它 ——
   /// 预取时没有行视图、读不到 quoteCard.isHidden，三处必须是同一条判据。
-  static func isQuoteVisible(model: TiebaFeedRowModel) -> Bool {
+  nonisolated static func isQuoteVisible(model: TiebaFeedRowModel) -> Bool {
     model.quoteForumText != nil || model.quoteTitleText != nil || model.quoteContentText != nil
   }
 
@@ -505,7 +505,7 @@ extension TiebaFeedRowView {
 
   /// 标题串：精品徽章按当前色板重建（位图内绘 4pt 微圆角实底，style.txt 第 8 条）。
   /// static：makeRuns 抽成静态纯函数后这里不能再读实例的 palette（预取路径没有实例）。
-  private static func titleAttributed(
+  nonisolated private static func titleAttributed(
     _ attributed: NSAttributedString,
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette

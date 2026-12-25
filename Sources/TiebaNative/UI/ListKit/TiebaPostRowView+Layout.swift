@@ -756,6 +756,16 @@ extension TiebaPostRowView {
     guard !visible.isNull, visible.width >= 2, visible.height >= 2 else { return nil }
     return visible
   }
+
+  /// 转场源图：第 index 张图当前已加载的位图（查看器转场权威源，免全窗扫描）。
+  func image(at index: Int) -> UIImage? {
+    guard let model, !model.imagesHidden, !imageScrollView.isHidden,
+          model.images.indices.contains(index),
+          imageViews.indices.contains(index) else { return nil }
+    let imageView = imageViews[index]
+    guard imageView.tag == index, !imageView.isHidden else { return nil }
+    return imageView.image
+  }
 }
 
 extension TiebaPostRowView: UIScrollViewDelegate {

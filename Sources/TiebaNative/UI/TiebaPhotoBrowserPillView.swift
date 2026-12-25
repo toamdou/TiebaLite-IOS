@@ -169,6 +169,7 @@ final class TiebaPhotoBrowserPillView: UIView {
   /// 进行中态。progress = nil 时不显示进度条。
   func show(text: String, progress: Double?) {
     generation &+= 1
+    statusNode.setVisibilitySuspended(false)
     hideWorkItem?.cancel()
     hideWorkItem = nil
     cancelPendingProgressFlush()
@@ -319,6 +320,7 @@ final class TiebaPhotoBrowserPillView: UIView {
   /// 结果态：图标 + 文案，2.2s 后自动淡出（旧查看器 2200ms）。
   func showResult(success: Bool, text: String) {
     generation &+= 1
+    statusNode.setVisibilitySuspended(false)
     let token = generation
     hideWorkItem?.cancel()
     hideWorkItem = nil
@@ -366,6 +368,8 @@ final class TiebaPhotoBrowserPillView: UIView {
       completion: { [weak self] _ in
         guard let self, self.generation == token else { return }
         self.isHidden = true
+        // 淡出完成后挂起状态节点：停掉进度环自转/不确定相位等无限 CA 动画与共享显示链路。
+        self.statusNode.setVisibilitySuspended(true)
         self.onHidden?()
       }
     )

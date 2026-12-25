@@ -589,7 +589,8 @@ extension TiebaForumViewController {
       return
     }
     TiebaSceneHaptics.fire("press")
-    // payload 只带页头测量的头像矩形（协议约定的唯一字典通路）→ 转场取测量值。
+    // payload 带页头测量的头像矩形与已加载位图 → 转场不再全窗扫描。
+    let sourceFrame = TiebaPhotoTransition.measuredFrame(in: payload)
     TiebaPhotoBrowser.present(
       items: [
         TiebaPhotoItem(
@@ -602,9 +603,11 @@ extension TiebaForumViewController {
       ],
       initialIndex: 0,
       transition: TiebaPhotoTransition(
-        frame: TiebaPhotoTransition.measuredFrame(in: payload),
+        frame: sourceFrame,
         contextTitle: "\(forumName)吧"
-      )
+      ),
+      sourceImage: payload["sourceImage"] as? UIImage,
+      sourceCornerRadius: sourceFrame.map { $0.width / 2 }
     )
   }
 

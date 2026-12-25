@@ -575,7 +575,10 @@ class TiebaPostListPageController: UIViewController {
       items: items,
       initialIndex: initialIndex,
       transition: TiebaPhotoTransition(frame: rect, contextTitle: contextTitle),
-      sourceFrameProvider: sourceProvider
+      // 源图与圆角直接取自行视图/布局常量，省掉转场起手对整个 window 的视图树扫描。
+      sourceImage: list.postImage(rowIndex: rowIndex, imageIndex: index),
+      sourceFrameProvider: sourceProvider,
+      sourceCornerRadius: TiebaPostRowLayout.imageRadius
     )
   }
 

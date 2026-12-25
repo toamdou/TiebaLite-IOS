@@ -17,8 +17,6 @@ private final class TiebaGIFOffscreenState {
     /// 连续离屏检查次数；达到阈值后就摘掉 display link 请求，改低频轮询。
     var offscreenChecks = 0
     var isSuspended = false
-    var resumeTask: Task<Void, Never>?
-    var taskGeneration: UInt64 = 0
 
     init(player: TiebaGIFPlayer) {
         self.player = player
@@ -35,6 +33,11 @@ extension TiebaGIFPlayer {
 
     /// 离屏状态表。键是 ObjectIdentifier；条目里带弱引用播放器，标识复用时会比对身份。
     private static var offscreenStates: [ObjectIdentifier: TiebaGIFOffscreenState] = [:]
+    /// 所有离屏播放器共用一条 200ms 轮询（旧实现每个播放器各起一条自续期 Task）。
+    private static var offscreenPollTask: Task<Void, Never>?
+    /// 轮询代次：前后台切换 / 重新调度后旧 Task 的收尾不会清掉新 Task 的引用。
+    private static var offscreenPollGeneration: UInt64 = 0
+    private static var offscreenLifecycleObserversInstalled = false
 
     private static func offscreenState(for player: TiebaGIFPlayer) -> TiebaGIFOffscreenState {
         let key = ObjectIdentifier(player)
@@ -45,8 +48,6 @@ extension TiebaGIFPlayer {
             offscreenStates = offscreenStates.filter { $0.value.player != nil }
         }
         if let stale = offscreenStates[key], stale.player !== player {
-            stale.resumeTask?.cancel()
-            stale.resumeTask = nil
             stale.isSuspended = false
         }
         let state = TiebaGIFOffscreenState(player: player)
@@ -55,9 +56,6 @@ extension TiebaGIFPlayer {
     }
 
     private static func discardOffscreenState(_ state: TiebaGIFOffscreenState) {
-        state.taskGeneration &+= 1
-        state.resumeTask?.cancel()
-        state.resumeTask = nil
         state.isSuspended = false
         state.offscreenChecks = 0
         state.checkCountdown = 0
@@ -69,6 +67,84 @@ extension TiebaGIFPlayer {
         guard let state = offscreenStates[key], state.player === player else { return }
         discardOffscreenState(state)
         offscreenStates.removeValue(forKey: key)
+    }
+
+    // MARK: 共享离屏轮询（前后台治理）
+
+    /// 前后台切换统一停/起共享轮询：后台不再每 200ms 唤醒主 actor；
+    /// 回前台立即结算一轮可见性，避免等一个轮询周期才恢复。
+    private static func installOffscreenLifecycleObserversIfNeeded() {
+        guard !offscreenLifecycleObserversInstalled else { return }
+        offscreenLifecycleObserversInstalled = true
+        let center = NotificationCenter.default
+        let _ = center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task { @MainActor in
+                TiebaGIFPlayer.suspendOffscreenPolling()
+            }
+        }
+        let _ = center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: nil
+        ) { _ in
+            Task { @MainActor in
+                TiebaGIFPlayer.resumeOffscreenPolling()
+            }
+        }
+    }
+
+    private static func hasSuspendedOffscreenPlayers() -> Bool {
+        offscreenStates.values.contains { $0.isSuspended && $0.player != nil }
+    }
+
+    private static func scheduleOffscreenPollIfNeeded() {
+        installOffscreenLifecycleObserversIfNeeded()
+        guard offscreenPollTask == nil else { return }
+        guard UIApplication.shared.applicationState != .background else { return }
+        guard hasSuspendedOffscreenPlayers() else { return }
+        offscreenPollGeneration &+= 1
+        let generation = offscreenPollGeneration
+        offscreenPollTask = Task { @MainActor in
+            while !Task.isCancelled {
+                Self.pollSuspendedOffscreenPlayers()
+                guard Self.hasSuspendedOffscreenPlayers(),
+                      UIApplication.shared.applicationState != .background else { break }
+                try? await Task.sleep(nanoseconds: Self.offscreenPollIntervalNanos)
+            }
+            guard Self.offscreenPollGeneration == generation else { return }
+            Self.offscreenPollTask = nil
+            if Self.hasSuspendedOffscreenPlayers(),
+               UIApplication.shared.applicationState != .background {
+                Self.scheduleOffscreenPollIfNeeded()
+            }
+        }
+    }
+
+    private static func suspendOffscreenPolling() {
+        offscreenPollGeneration &+= 1
+        offscreenPollTask?.cancel()
+        offscreenPollTask = nil
+    }
+
+    private static func resumeOffscreenPolling() {
+        guard hasSuspendedOffscreenPlayers() else { return }
+        pollSuspendedOffscreenPlayers()
+        scheduleOffscreenPollIfNeeded()
+    }
+
+    private static func pollSuspendedOffscreenPlayers() {
+        guard UIApplication.shared.applicationState != .background else { return }
+        let suspended = offscreenStates.values.filter { $0.isSuspended && $0.player != nil }
+        for state in suspended {
+            guard state.isSuspended, let player = state.player else { continue }
+            if player.isOnScreen {
+                player.resumeFromOffscreen(state)
+            }
+        }
     }
 
     /// deinit 专用：实例进入 deinit 时 weak 引用已置 nil，`state.player === player` 恒不成立；
@@ -186,6 +262,17 @@ extension TiebaGIFPlayer {
         guard self.link == nil else { return }
         // 全局硬暂停期间不起表：否则刚装上就被 tick 第一行摘掉，白转一拍（且每次都得重排解码）。
         guard !TiebaGIFPauseGate.shared.isPaused else { return }
+        // 不在屏不起表：立刻转共享离屏轮询（旧路径先挂表转 ~300ms 才摘，且每张挂表
+        // 都会让共享 driver 多一个 60Hz 活跃请求）。
+        guard self.isOnScreen else {
+            let state = Self.offscreenState(for: self)
+            if !state.isSuspended {
+                self.suspendForOffscreen(state)
+            } else {
+                Self.scheduleOffscreenPollIfNeeded()
+            }
+            return
+        }
         self.link = TiebaSharedDisplayLinkDriver.shared.add(framesPerSecond: .fps(60)) { [weak self] duration in
             self?.tick(duration: Double(duration))
         }
@@ -210,11 +297,15 @@ extension TiebaGIFPlayer {
         else {
             return
         }
+        // startLink 会按当前可见性分流：离屏的走共享轮询，不会被全局恢复一起拉起来。
+        // 旧实现在这里对所有存活播放器无条件 startLink，一次模态关闭/回前台就能把
+        // 几十个已滚走的 GIF 全部装表空转。
         self.startLink()
     }
 
     /// 所有存活播放器重新结算「表该不该转」（由 TiebaGIFPauseGate 调用）。
     static func pauseReasonsDidChange() {
+        pruneDeadLivePlayers()
         for box in self.livePlayers {
             box.player?.applyPauseState()
         }
@@ -342,27 +433,7 @@ extension TiebaGIFPlayer {
         state.offscreenChecks = 0
         state.checkCountdown = 0
         state.lastVisible = false
-        state.taskGeneration &+= 1
-        let generation = state.taskGeneration
-        state.resumeTask?.cancel()
-        state.resumeTask = Task { @MainActor [weak self, weak state] in
-            defer {
-                if let state, state.taskGeneration == generation {
-                    state.resumeTask = nil
-                }
-            }
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: Self.offscreenPollIntervalNanos)
-                guard !Task.isCancelled,
-                      let self, let state,
-                      state.isSuspended, state.taskGeneration == generation
-                else { return }
-                if self.isOnScreen {
-                    self.resumeFromOffscreen(state)
-                    return
-                }
-            }
-        }
+        Self.scheduleOffscreenPollIfNeeded()
     }
 
     /// 回屏恢复：重新装表（帧表/有限播完/全局硬暂停等既有门槛全部保留）。
@@ -371,8 +442,6 @@ extension TiebaGIFPlayer {
         state.offscreenChecks = 0
         state.checkCountdown = 0
         state.lastVisible = true
-        state.taskGeneration &+= 1
-        state.resumeTask = nil
         guard !self.didFinishPlayback,
               self.framesTotal > 1,
               self.delays.count == self.framesTotal

@@ -144,6 +144,9 @@ final class TiebaPostRowView: UIView {
 
   var model: TiebaPostRowModel?
   var palette: TiebaFeedRowPalette = .default
+  /// 最近一次完整落色的色板：列表每次出队都先 applyPalette，同色板直接短路，
+  /// 避免滚动复用期重复刷所有标签/胶囊/投票与工具栏布局。
+  var lastAppliedPalette: TiebaFeedRowPalette?
   /// 上一次真正贴上的互动态：只在状态变化时放飞一只弹簧，首屏/重复 apply 不播。
   var observedIsAgree: Bool?
   var observedLikeText = ""

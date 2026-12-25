@@ -18,13 +18,26 @@ final class TiebaThreadMediaCoordinator {
     let hasOwner: Bool
     let pause: () -> Void
     let resume: (() -> Void)?
+    /// 当前是否真的在播（模态覆盖只在播时暂停，关闭时只恢复被暂停的那些）。
+    let isPlaying: (() -> Bool)?
+    /// 模态关闭后恢复播放（与自动播放 resume 分开：用户手动起播的视频/语音也要恢复）。
+    let modalResume: (() -> Void)?
 
-    init(key: String, owner: AnyObject?, pause: @escaping () -> Void, resume: (() -> Void)?) {
+    init(
+      key: String,
+      owner: AnyObject?,
+      pause: @escaping () -> Void,
+      resume: (() -> Void)?,
+      isPlaying: (() -> Bool)?,
+      modalResume: (() -> Void)?
+    ) {
       self.key = key
       self.owner = owner
       self.hasOwner = owner != nil
       self.pause = pause
       self.resume = resume
+      self.isPlaying = isPlaying
+      self.modalResume = modalResume
     }
 
     var isStale: Bool {
@@ -37,6 +50,11 @@ final class TiebaThreadMediaCoordinator {
   private var activeToken: Token?
   private var activeKey: String?
   private var visibleKeys: Set<String>?
+  /// 图片查看器等模态覆盖期间挂起所有已注册媒体：查看器是 present 出来的，
+  /// 底层列表仍在 window 内（可见性求交为真），只靠 visibleKeys 拦不住。
+  private var modalSuspended = false
+  /// 被模态暂停、待关闭后恢复播放的实例（只含暂停时真的在播的）。
+  private var pausedByModal: Set<Token> = []
 
   private init() {}
 
@@ -45,14 +63,29 @@ final class TiebaThreadMediaCoordinator {
     key: String,
     owner: AnyObject? = nil,
     pause: @escaping () -> Void,
-    resume: (() -> Void)? = nil
+    resume: (() -> Void)? = nil,
+    isPlaying: (() -> Bool)? = nil,
+    modalResume: (() -> Void)? = nil
   ) -> Token {
     pruneStaleEntries()
     nextToken &+= 1
     let token = nextToken
-    entries[token] = Entry(key: key, owner: owner, pause: pause, resume: resume)
-    // 可见性已上报过后才注册的媒体（行复用时才 configure）：不在可视集就先暂停。
-    if let visibleKeys, !visibleKeys.contains(key) {
+    entries[token] = Entry(
+      key: key,
+      owner: owner,
+      pause: pause,
+      resume: resume,
+      isPlaying: isPlaying,
+      modalResume: modalResume
+    )
+    // 可见性已上报过后才注册的媒体（行复用时才 configure）/ 模态覆盖期间注册的：
+    // 不自动起播（autoplay 查 isVisible 也返回 false），并按需暂停。
+    if modalSuspended {
+      if isPlaying?() == true {
+        pausedByModal.insert(token)
+        pause()
+      }
+    } else if let visibleKeys, !visibleKeys.contains(key) {
       pause()
     }
     return token
@@ -61,6 +94,7 @@ final class TiebaThreadMediaCoordinator {
   /// 按实例 token 注销（优先使用；不会误删同 URL 的其它实例）。
   func unregister(token: Token) {
     entries[token] = nil
+    pausedByModal.remove(token)
     if activeToken == token {
       activeToken = nil
       activeKey = nil
@@ -72,10 +106,35 @@ final class TiebaThreadMediaCoordinator {
     for token in Array(entries.keys) {
       guard let entry = entries[token], entry.key == key else { continue }
       entries[token] = nil
+      pausedByModal.remove(token)
       if activeToken == token {
         activeToken = nil
         activeKey = nil
       }
+    }
+  }
+
+  /// 模态查看器开关：覆盖时暂停正在播的视频/语音，关闭后仅恢复原先在播的实例。
+  /// 成对幂等；未注册/已复用释放的实例会被跳过。
+  func setModalSuspended(_ suspended: Bool) {
+    guard modalSuspended != suspended else { return }
+    modalSuspended = suspended
+    if suspended {
+      pausedByModal.removeAll(keepingCapacity: true)
+      let snapshot = Array(entries)
+      for (token, entry) in snapshot where entry.isPlaying?() == true {
+        pausedByModal.insert(token)
+        entry.pause()
+      }
+      return
+    }
+    let tokens = pausedByModal
+    pausedByModal.removeAll(keepingCapacity: true)
+    for token in tokens {
+      guard let entry = entries[token], !entry.isStale else { continue }
+      // 查看器打开期间列表仍可能由上层的揭示移位程序性滚动：已不在可视集的不要恢复。
+      if let visibleKeys, !visibleKeys.contains(entry.key) { continue }
+      entry.modalResume?()
     }
   }
 
@@ -124,9 +183,12 @@ final class TiebaThreadMediaCoordinator {
     let snapshot = Array(entries.values)
     if previous == nil {
       // 首次上报（之前按「未接入可见性」）：保持旧语义，离屏 pause、可见 resume 各触发一次。
+      // 模态覆盖期间可见的也不 resume（查看器关闭时统一恢复）。
       for entry in snapshot {
         if keys.contains(entry.key) {
-          entry.resume?()
+          if !modalSuspended {
+            entry.resume?()
+          }
         } else {
           entry.pause()
         }
@@ -138,14 +200,16 @@ final class TiebaThreadMediaCoordinator {
       let nowVisible = keys.contains(entry.key)
       if wasVisible && !nowVisible {
         entry.pause()
-      } else if !wasVisible && nowVisible, let resume = entry.resume {
+      } else if !wasVisible && nowVisible, let resume = entry.resume, !modalSuspended {
         resume()
       }
     }
   }
 
-  /// 自动起播前查可见性：预取/复用的行可能已经上报过可视集且不在其中。
+  /// 自动起播前查可见性：预取/复用的行可能已经上报过可视集且不在其中；
+  /// 模态查看器覆盖期间一律视为不可见（避免底层行新起播）。
   func isVisible(key: String) -> Bool {
+    guard !modalSuspended else { return false }
     guard let visibleKeys else { return true }
     return visibleKeys.contains(key)
   }
@@ -156,6 +220,7 @@ final class TiebaThreadMediaCoordinator {
     let staleTokens = entries.compactMap { $0.value.isStale ? $0.key : nil }
     for token in staleTokens {
       entries[token] = nil
+      pausedByModal.remove(token)
       if activeToken == token {
         activeToken = nil
         activeKey = nil

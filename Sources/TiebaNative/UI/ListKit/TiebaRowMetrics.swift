@@ -81,6 +81,14 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     }
   }
 
+  /// 内存告警：只裁掉最久未用的行 / 页索引，保留最近读过的行和在显页；被裁的行由
+  /// 现有缺页自愈重推恢复（读取会刷新 LRU，在屏行天然留在最近 64 行内）。
+  func clearMemoryCache() {
+    rows.trim(to: 64)
+    typedRaws.trim(to: 64)
+    pages.evictUnpinned(keepingRecent: 2)
+  }
+
   /// 丢弃全部缓存（外观/字号等全局度量变化时用）。锁内 O(页数)。
   /// [精简] 行内容存储也要清：它是**跨页**共享的，只清页索引会留下"别的页还在引用"
   /// 的旧测量（字号变了却复用旧高度）。

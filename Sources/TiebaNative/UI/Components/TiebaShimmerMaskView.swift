@@ -61,6 +61,19 @@ final class TiebaShimmerMaskView: UIView {
       name: TiebaMotionWiring.decorationGateDidChange,
       object: nil
     )
+    // 应用前后台切换：进入后台停扫光，回到前台且仍可见才恢复。
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleDecorationGateChange),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleDecorationGateChange),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleDecorationGateChange),
@@ -108,7 +121,7 @@ final class TiebaShimmerMaskView: UIView {
   /// M-B ①：滚动轴最多 120Hz，甩动期这条无限循环扫光是最不值得看的装饰 ⇒ 统一问闸门，
   /// 不自己拼 Reduce Motion 判断（allowsDecorativeMotion 已含 RM）。
   private func updateAnimation() {
-    let shouldRun = window != nil && !isHidden && !isSuspended
+    let shouldRun = hasVisibleHierarchy() && !isSuspended
       && TiebaMotionWiring.allowsDecorativeMotion
       && UIApplication.shared.applicationState == .active
     guard shouldRun else {
@@ -126,5 +139,17 @@ final class TiebaShimmerMaskView: UIView {
     animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
     animation.repeatCount = .infinity
     highlightLayer.add(animation, forKey: "shimmer")
+  }
+
+  /// 真正在屏：挂窗 + 尺寸有效 + 全祖先链未隐藏 + 与窗口可视区相交（滚出屏幕/预取离屏的
+  /// 占位不再让渲染服务器空扫无限循环）。窗口外的零尺寸占位直接判不可见。
+  private func hasVisibleHierarchy() -> Bool {
+    guard let window, bounds.width > 1, bounds.height > 1 else { return false }
+    var node: UIView? = self
+    while let current = node {
+      if current.isHidden { return false }
+      node = current.superview
+    }
+    return convert(bounds, to: window).intersects(window.bounds)
   }
 }

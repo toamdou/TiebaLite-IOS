@@ -71,5 +71,10 @@ final class TiebaPostRowMetrics: @unchecked Sendable {
   func rowCount(pageKey: String) -> Int {
     pages.value(forKey: pageKey)?.models.count ?? 0
   }
+
+  /// 内存告警：淘汰未在显页的旧页，在显页（pinned）全部保留，其余最多留最近 1 页。
+  func clearMemoryCache() {
+    pages.evictUnpinned(keepingRecent: 1)
+  }
 }
 

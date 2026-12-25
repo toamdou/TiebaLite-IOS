@@ -794,14 +794,17 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   @objc private func handleAvatarTap() {
     // 源图窗口矩形给查看器转场（原 frameFromPressEvent 同用途）：视图测量值，
-    // 走 payload 字典（协议约定的唯一字典通路）。
+    // 走 payload 字典（协议约定的唯一字典通路）；顺带带已加载头像位图，
+    // 与圆形圆角（frame.width/2）一起免掉查看器的全窗扫描。
     let frame = avatar.convert(avatar.bounds, to: nil)
-    onAction?(.forum(.avatar), [
+    var payload: [String: Any] = [
       "frameX": Double(frame.minX),
       "frameY": Double(frame.minY),
       "frameW": Double(frame.width),
       "frameH": Double(frame.height),
-    ])
+    ]
+    if let image = avatar.displayedImage { payload["sourceImage"] = image }
+    onAction?(.forum(.avatar), payload)
   }
 
   @objc private func handleCardTap() {

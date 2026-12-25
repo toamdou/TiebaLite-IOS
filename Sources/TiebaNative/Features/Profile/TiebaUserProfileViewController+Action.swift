@@ -124,7 +124,8 @@ extension TiebaUserProfileViewController {
         frame: sourceFrame,
         contextTitle: nil
       ),
-      // 页头头像是圆形：源 Cell 直接点名圆角，省掉查看器对整窗视图树的扫描。
+      // 页头头像：已加载位图 + 圆形圆角都由源视图提供，免掉查看器对整窗视图树的扫描。
+      sourceImage: payload["sourceImage"] as? UIImage,
       sourceCornerRadius: sourceFrame.map { $0.width / 2 }
     )
   }

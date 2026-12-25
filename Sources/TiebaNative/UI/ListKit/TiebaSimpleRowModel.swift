@@ -50,6 +50,13 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     }
   }
 
+  /// 内存告警：只裁掉最久未用的行 / 页索引，保留最近读过的行与在显页。
+  func clearMemoryCache() {
+    rows.trim(to: 64)
+    typedRaws.trim(to: 64)
+    pages.evictUnpinned(keepingRecent: 2)
+  }
+
   /// 丢弃全部缓存（字号档变化时用）。行内容存储是**跨页**共享的：只清页索引会留下
   /// 「别的页还在引用」的旧测量（字号变了却复用旧高度）。
   private func invalidateAll() {

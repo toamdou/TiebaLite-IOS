@@ -23,6 +23,7 @@
 //      —— 与 ASDK 逐字同款的兜底（非主线程不读）。
 // 三条都不成立 = 静止 ⇒ limit 放开（静止期走同步兜底，不进后台）。
 
+import QuartzCore
 import UIKit
 
 public final class TiebaFeedScrollGate: Sendable {
@@ -31,10 +32,19 @@ public final class TiebaFeedScrollGate: Sendable {
   private struct State: Sendable {
     var dragging = false
     var decelerating = false
+    /// 最近一次 `scrollViewDidScroll` 的主机时间（0 = 从未滚动）。
+    /// 覆盖程序化 `setContentOffset(_:animated:)` / 惯性收尾：这两类滚动期间
+    /// `isDragging` / `isDecelerating` 都可能是 false，但偏移仍在连续变化，画布
+    /// 未命中缓存时仍必须走后烘而不是主线程同步排版。
+    var lastScrollActivity: CFTimeInterval = 0
     /// 整列表不可见（离屏 / 查看器打开）：对应 TiebaKindListView 的 updatePrefetcherPause。
     /// **不降到 0**：0 会让待跑队列积压，而解锁那一刻未必有人来重新驱动画布。
     var paused = false
   }
+
+  /// 滚动偏移仍在变化的判定窗口（秒）：`scrollViewDidScroll` 每帧刷新，停止一帧
+  /// 间隔后自然过期，不额外起定时器。
+  private static let scrollActivityWindow: CFTimeInterval = 0.2
 
   private let state = TiebaMutex(State())
 
@@ -51,11 +61,21 @@ public final class TiebaFeedScrollGate: Sendable {
     }
   }
 
+  /// 每次 `scrollViewDidScroll` 调用：记录偏移活动时间，程序化动画滚动也计入。
+  public func noteScrollActivity() {
+    let now = CACurrentMediaTime()
+    state.withLock { $0.lastScrollActivity = now }
+  }
+
   // MARK: - 查询
 
   /// 是否处于滚动中（判据 ① 或 ③）。**可跨线程读**（只碰 Mutex 与主 runloop 模式判定）。
   public var isScrolling: Bool {
-    if state.withLock({ $0.dragging || $0.decelerating }) { return true }
+    let now = CACurrentMediaTime()
+    if state.withLock({
+      $0.dragging || $0.decelerating
+        || ($0.lastScrollActivity > 0 && now - $0.lastScrollActivity < Self.scrollActivityWindow)
+    }) { return true }
     // 判据 ③：主 runloop 模式只能在主线程读；非主线程保守地按「未滚动」处理
     // （未滚动 = 同步兜底 = 旧行为，不会有并发风险）。
     guard Thread.isMainThread else { return false }

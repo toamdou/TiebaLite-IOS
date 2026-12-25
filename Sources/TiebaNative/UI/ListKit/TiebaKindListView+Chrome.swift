@@ -336,6 +336,16 @@ extension TiebaKindListContentView {
     return cell.imageWindowRect(at: imageIndex)
   }
 
+  /// post 行：第 imageIndex 张图当前已加载的位图（查看器转场权威源，免全窗扫描）。
+  func postImage(rowIndex: Int, imageIndex: Int) -> UIImage? {
+    let indexPath = IndexPath(item: rowIndex, section: 0)
+    guard !pageKey.isEmpty,
+          let item = dataSource.itemIdentifier(for: indexPath), item.pageKey == pageKey,
+          let cell = collectionView.cellForItem(at: indexPath) as? TiebaKindListPostCell
+    else { return nil }
+    return cell.image(at: imageIndex)
+  }
+
   /// 图片长按「点预览进大图」：只受理仍在本页/在屏的 feed 行，几何用该格当前
   /// 窗口矩形（mediaWindowRect，与点图/退出重算同一份换算）；拿不到（行已复用、
   /// 图滑出视口）就不开——不另造几何。入口与点图完全相同（presentPhotoBrowser）。
@@ -405,20 +415,17 @@ extension TiebaKindListContentView {
           mediaIndex: mediaIndexes[pageIndex]
         )
       },
+      // 圆角与媒体格配置同源；传入后免掉转场起手对整个 window 的圆角扫描。
+      sourceCornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
       onClose: { [weak self] in
         self?.isBrowserPresented = false
         self?.updatePrefetcherPause()
-        // 查看器是 present 出来的：列表仍在 window 内，isOnScreen 求交为真，
-        // 屏下的 GIF 会继续 tick + 解帧。模态关闭时解除这个原因。
-        TiebaGIFPauseGate.shared.resume(.modalOverlay)
       },
       onPresented: onPresented
     )
     if presented {
       isBrowserPresented = true
       updatePrefetcherPause()
-      // 同上：模态覆盖期间全局暂停行内 GIF（原因成对增删，不会和内存告警互相覆盖）。
-      TiebaGIFPauseGate.shared.pause(.modalOverlay)
     }
     return presented
   }

@@ -92,6 +92,9 @@ final class TiebaForumAvatarView: UIView {
       self.initialLabel.isHidden = true
     }
   }
+
+  /// 当前已加载的头像位图（原生查看器转场权威源，避免整窗视图树扫描）。
+  var displayedImage: UIImage? { imageView.image }
 }
 
 enum TiebaForumFormat {

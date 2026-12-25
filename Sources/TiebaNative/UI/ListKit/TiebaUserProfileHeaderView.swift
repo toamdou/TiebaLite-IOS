@@ -502,10 +502,12 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
   private func avatarPayload() -> [String: Any] {
     let avatar = headerRow.avatarView
     let frame = avatar.convert(avatar.bounds, to: nil)
-    return [
+    var payload: [String: Any] = [
       "frameX": frame.minX, "frameY": frame.minY,
       "frameW": frame.width, "frameH": frame.height,
     ]
+    if let image = avatar.displayedImage { payload["sourceImage"] = image }
+    return payload
   }
 
   @objc private func handleFollow() {

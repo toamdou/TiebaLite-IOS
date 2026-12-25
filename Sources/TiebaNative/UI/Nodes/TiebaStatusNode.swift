@@ -132,6 +132,34 @@ public final class TiebaStatusNode: UIView {
 
     /// 共享显示链路的句柄（03-13 全仓清扫：不再自建 CADisplayLink）。
     private var displayLink: TiebaSharedDisplayLinkDriver.Link?
+    /// 宿主显式挂起（查看器底部胶囊淡出隐藏后）：停 display link 并摘掉环上的无限 CA 动画，
+    /// 避免祖先 isHidden 的视图仍在渲染服务器上空转。
+    private var isVisibilitySuspended = false
+
+    /// 当前是否允许动画（挂窗 + 未隐藏 + 未被宿主挂起）。
+    private var allowsAnimations: Bool {
+        !isVisibilitySuspended && window != nil && !isHidden
+    }
+
+    public override var isHidden: Bool {
+        didSet {
+            guard isHidden != oldValue else { return }
+            updateAnimations()
+        }
+    }
+
+    /// 宿主隐藏后挂起 / 显示前恢复（幂等）。恢复时按当前状态重新同步图层与动画。
+    func setVisibilitySuspended(_ suspended: Bool) {
+        guard isVisibilitySuspended != suspended else { return }
+        isVisibilitySuspended = suspended
+        if suspended {
+            stopDisplayLink()
+            ringLayer.removeAllAnimations()
+            outgoingRingLayer.removeAllAnimations()
+        } else {
+            updateAnimations()
+        }
+    }
 
     /// 外观档变化登记（registerForTraitChanges 的返回值需持有）。
     private var styleRegistration: UITraitChangeRegistration?
@@ -299,7 +327,8 @@ public final class TiebaStatusNode: UIView {
     private func updateAnimations() {
         let reduceMotion = TiebaReduceMotion.isEnabled
         let layerBackedProgress = stateContext is TiebaStatusProgressContext
-        let animating = !reduceMotion
+        let animating = allowsAnimations
+            && !reduceMotion
             && (transition != nil || (!layerBackedProgress && stateContext.isAnimating))
         if animating {
             startDisplayLink()
@@ -571,8 +600,8 @@ public final class TiebaStatusNode: UIView {
         let unchanged = layer.strokeStart == start && layer.strokeEnd == end
         layer.strokeStart = start
         layer.strokeEnd = end
-        guard animate, !TiebaReduceMotion.isEnabled else {
-            if TiebaReduceMotion.isEnabled || !(hadValueAnimation && unchanged) {
+        guard animate, !TiebaReduceMotion.isEnabled, allowsAnimations else {
+            if !allowsAnimations || TiebaReduceMotion.isEnabled || !(hadValueAnimation && unchanged) {
                 layer.removeAnimation(forKey: Self.valueAnimationKey)
             }
             return
@@ -600,7 +629,7 @@ public final class TiebaStatusNode: UIView {
     private func applyIndeterminate(on layer: CAShapeLayer, clockwise: Bool) {
         layer.strokeStart = 0
         layer.strokeEnd = 1
-        guard !TiebaReduceMotion.isEnabled else {
+        guard !TiebaReduceMotion.isEnabled, allowsAnimations else {
             layer.removeAnimation(forKey: Self.indeterminateKey)
             layer.removeAnimation(forKey: Self.valueAnimationKey)
             return
@@ -624,7 +653,7 @@ public final class TiebaStatusNode: UIView {
     /// 确定进度的自转：原实现 angle = (timestamp mod 2π) * 4（4 rad/s，视觉上连续），
     /// 图层化用 2π / 4 rad/s = π/2 秒一圈的无限旋转等价。
     private func updateSpin(on layer: CAShapeLayer, animate: Bool) {
-        guard animate, !TiebaReduceMotion.isEnabled else {
+        guard animate, !TiebaReduceMotion.isEnabled, allowsAnimations else {
             layer.removeAnimation(forKey: Self.spinAnimationKey)
             return
         }

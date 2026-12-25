@@ -195,6 +195,7 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     Task.detached(priority: .utility) { [weak self] in
       guard let self else { return }
       guard await Self.isApplicationActive() else { return }
+      guard Self.hasUsableBackfillNetwork() else { return }
       await self.loadStoreIfNeeded()
       let now = ProcessInfo.processInfo.systemUptime
       let (pending, epoch): ([(key: String, name: String)], Int) = self.lock.withLock {
@@ -265,7 +266,8 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     }
   }
 
-  /// 拉起头像补齐；低电量模式/后台一律跳过，避免为一屏空头像触发搜索风暴。
+  /// 拉起头像补齐；低电量模式/后台/蜂窝/热点/低数据模式一律跳过，避免为一屏空头像
+  /// 在昂贵链路上触发搜索风暴，也避免后台空转耗电。用户主动打开页面的显式请求不走这里。
   private static func isApplicationActive() async -> Bool {
     await MainActor.run {
       UIApplication.shared.applicationState == .active
@@ -273,9 +275,15 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
     }
   }
 
+  /// 补齐是投机网络任务：只在 Wi-Fi（非昂贵/非按流量计费）且非低数据模式时进行。
+  private static func hasUsableBackfillNetwork() -> Bool {
+    let snapshot = TiebaNetworkMonitor.shared.snapshot()
+    return snapshot.isConnected && !snapshot.isExpensive && !snapshot.isConstrained
+  }
+
   /// 前台且不在滚动/惯性中才允许发起补齐；滚动时短暂等待结束（最多约 3s）。
   private static func backfillWindowOpen() async -> Bool {
-    guard await isApplicationActive() else { return false }
+    guard Self.hasUsableBackfillNetwork(), await isApplicationActive() else { return false }
     var waited: UInt64 = 0
     while TiebaFeedScrollGate.shared.isScrolling {
       if Task.isCancelled || waited >= scrollWaitLimitNs { return false }
@@ -285,14 +293,16 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
         return false
       }
       waited += scrollWaitStepNs
-      guard await isApplicationActive() else { return false }
+      guard Self.hasUsableBackfillNetwork(), await isApplicationActive() else { return false }
     }
+    guard Self.hasUsableBackfillNetwork() else { return false }
     return await isApplicationActive()
   }
 
   /// 不等待的即时判定（用于拿到并发许可后复核）。
   private static func canProbeNow() async -> Bool {
     if TiebaFeedScrollGate.shared.isScrolling { return false }
+    guard Self.hasUsableBackfillNetwork() else { return false }
     return await isApplicationActive()
   }
 

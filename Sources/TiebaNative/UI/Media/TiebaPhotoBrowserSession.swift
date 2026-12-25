@@ -162,6 +162,10 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     // 的黑底同一语义）。present/dismiss 的动画帧里若容器做 alpha/圆角补间，透出来的
     // 始终是黑，而不是下层列表/帖子页——用户反馈的「开图、关图时页面闪一下」。
     browser.view.backgroundColor = .black
+    // 模态覆盖统一在这里成对登记（查看器所有入口共用）：底层列表仍在 window 内，
+    // 仅靠离屏/可见性判定拦不住，GIF/内联视频/语音会在 modality 打开期间继续跑。
+    TiebaGIFPauseGate.shared.pause(.modalOverlay)
+    TiebaThreadMediaCoordinator.shared.setModalSuspended(true)
     browser.present(from: host)
     // 防御：宿主已在转场中/被别的 present 抢占时 UIKit 会丢弃本次展示，
     // 此时不会有 viewDidDisappear 回调 → 静态会话永不释放（后续 present
@@ -196,6 +200,9 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     chromeAutoHideWorkItem?.cancel()
     chromeAutoHideWorkItem = nil
     browser = nil
+    // 与 start() 成对解除：模态关闭后底层 GIF/视频/语音恢复结算（Reason 集合幂等）。
+    TiebaGIFPauseGate.shared.resume(.modalOverlay)
+    TiebaThreadMediaCoordinator.shared.setModalSuspended(false)
     // 关闭回调（宿主恢复打开期间暂停的状态）：与旧 onEvent 同时点、同线程（主）。
     let close = onClose
     onClose = nil
@@ -445,9 +452,10 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       prefetchedRequests.removeAll(keepingCapacity: false)
       return
     }
-    // 网络压力：离线/低数据模式不预取；蜂窝/热点只保 ±1（别在昂贵链路上一次预取 4 张）。
+    // 网络压力：离线/低数据/低电量模式不预取；蜂窝/热点只保 ±1（别在昂贵链路上一次预取 4 张）。
     let network = TiebaNetworkMonitor.shared.snapshot()
-    guard TiebaNuke.isAppActive, network.isConnected, !network.isConstrained else {
+    guard TiebaNuke.isAppActive, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+          network.isConnected, !network.isConstrained else {
       prefetcher.stopPrefetching()
       prefetchedRequests.removeAll(keepingCapacity: false)
       return

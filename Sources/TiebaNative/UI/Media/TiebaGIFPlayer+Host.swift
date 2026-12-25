@@ -30,8 +30,10 @@ extension UIView {
     ///（离屏的动图档请求降一档优先级，见 TiebaPostRowInline）。
     var tiebaIsVisibleInWindow: Bool {
         guard !self.isHidden else { return false }
-        guard self.bounds.width > 1, self.bounds.height > 1 else { return true }
+        // 未挂窗的预取/离屏视图直接判不可见；「尺寸还没布局」的宽容只给已挂窗视图，
+        // 否则零尺寸且不在任何窗口里的视图会被误判可见（GIF 轮询/请求优先级虚高）。
         guard let window = self.window else { return false }
+        guard self.bounds.width > 1, self.bounds.height > 1 else { return true }
         return self.convert(self.bounds, to: window).intersects(window.bounds)
     }
 }

@@ -220,6 +220,19 @@ public nonisolated final class TiebaRowStore<Key: Hashable, Value>: @unchecked S
   func removeAll() {
     lock.withLock { rows.removeAll() }
   }
+
+  /// 内存告警：裁到最近使用的 `limit` 行（读取会刷新 order，在屏行天然最热）。
+  func trim(to limit: Int) {
+    let target = max(0, limit)
+    lock.withLock {
+      let overflow = rows.count - target
+      guard overflow > 0 else { return }
+      let victims = rows.sorted { $0.value.order < $1.value.order }.prefix(overflow)
+      for entry in victims {
+        rows.removeValue(forKey: entry.key)
+      }
+    }
+  }
 }
 
 /// 页级缓存（键控 + 整页 LRU 淘汰）——四族度量缓存的唯一实现：
@@ -295,6 +308,26 @@ public nonisolated final class TiebaPageStore<Key: Hashable, Value>: @unchecked 
 
   func removeAll() {
     lock.withLock { pages.removeAll() }
+  }
+
+  /// 内存告警：淘汰不在显页的旧页，只保留最近 `keepRecent` 个未 pin 页；
+  /// 在显页（TiebaRowPagePins）全部保留（宁可暂时超预算也不留白）。
+  func evictUnpinned(keepingRecent keepRecent: Int) {
+    let keep = max(0, keepRecent)
+    lock.withLock {
+      let pinned = TiebaRowPagePins.shared.snapshot()
+      var unpinned: [(key: Key, order: UInt64)] = []
+      unpinned.reserveCapacity(pages.count)
+      for (key, entry) in pages where !pinned.contains(pinKey(key)) {
+        unpinned.append((key, entry.order))
+      }
+      let overflow = unpinned.count - keep
+      guard overflow > 0 else { return }
+      unpinned.sort { $0.order < $1.order }
+      for entry in unpinned.prefix(overflow) {
+        pages.removeValue(forKey: entry.key)
+      }
+    }
   }
 
   var count: Int { lock.withLock { pages.count } }

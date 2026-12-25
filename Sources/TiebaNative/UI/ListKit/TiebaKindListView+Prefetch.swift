@@ -314,10 +314,11 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
         palette: palette,
         traits: traits
       ), store.isCachedOrPending(key) == false else { continue }
-      guard let job = TiebaFeedRowView.makeTextBitmapJob(
+      guard let job = TiebaFeedRowView.makeDeferredTextBitmapJob(
         model: model,
         palette: palette,
         traits: traits,
+        key: key,
         epoch: 0
       ) else { continue }
       store.prewarm(job, traits: traits, model: model)
@@ -405,15 +406,15 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
               )
             }
           } else {
-            // 改前症状：这里调的是 fill 档 appendDisplay，而展示侧单图走 loadFitDisplay（fit 档）
-            // ⇒ 两键永不相等：预取整趟「下载→解码→fill 裁切→烘焙」白做，fill 位图还以展示永不
-            // 查询的键塞进内存缓存。旧注释自称「同参数 ⇒ 同缓存键」，与实现相反。
-            // 改后行为：单图支按 fit 档预取，尺寸取与展示侧**同一来源** row.bodyColumnWidth，
-            // 圆角同为展示侧的 TiebaFeedRowLayout.cardMediaCornerRadius（旧值 cardRadius 与
-            // 展示侧不一致 ⇒ 处理器/缓存键不一致 ⇒ 预取整趟白做）。
+            // 单图与视频 poster 与展示侧（TiebaFeedRowView.configureSingleMedia）逐参对齐：
+            //   高度有值 → loadDisplay(url: bodyColumnWidth × height, displayProcessor)；
+            //   高度缺省 → load(url: maxPixel = geometry.contentWidth × scale, fitProcessor)。
+            // 旧实现只在 media.first?.url 存在时走 display 档，视频 poster 落进 else 且
+            // maxPixel 取 max(height, columnWidth)：与展示侧处理器/尺寸都不同 ⇒ 预取白做。
+            let url = row.media.first?.url ?? row.videoPosterURL
             let columnWidth = row.bodyColumnWidth
             let height = row.singleMediaHeight ?? 0
-            if let url = row.media.first?.url, height > 0 {
+            if let url, height > 0 {
               appendDisplay(
                 url,
                 size: CGSize(width: columnWidth, height: height),
@@ -422,8 +423,8 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
               )
             } else {
               append(
-                row.media.first?.url ?? row.videoPosterURL,
-                maxPixel: max(height, columnWidth) * scale,
+                url,
+                maxPixel: row.geometry.contentWidth * scale,
                 mode: .fit
               )
             }

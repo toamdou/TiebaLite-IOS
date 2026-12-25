@@ -158,6 +158,10 @@ public struct TiebaFeedBitmapJob: @unchecked Sendable {
 
   public let key: TiebaFeedBitmapKey
   public let runs: [Run]
+  /// 后台惰性构造 runs（滚动/预取路径用）：富文本属性串构造（`makeRuns`）移到烘焙线程，
+  /// 且执行时由 `TiebaFeedGraphics.render` 用 job 的 trait 上下文包裹（徽章/高亮等动态色
+  /// 仍按当次外观档解析）。非 nil 时 `runs` 为空；静止兜底同步绘制会当场解析（主线程）。
+  public let runsProvider: (@Sendable () -> [Run])?
   public let size: CGSize
   public let scale: CGFloat
   /// 位图是否不透明：无转发引用卡时（95%+ 帖子），画布下方只有卡片纯色底，
@@ -175,10 +179,12 @@ public struct TiebaFeedBitmapJob: @unchecked Sendable {
     scale: CGFloat,
     opaque: Bool,
     backgroundColor: UIColor? = nil,
-    epoch: UInt64
+    epoch: UInt64,
+    runsProvider: (@Sendable () -> [Run])? = nil
   ) {
     self.key = key
     self.runs = runs
+    self.runsProvider = runsProvider
     self.size = size
     self.scale = scale
     self.opaque = opaque

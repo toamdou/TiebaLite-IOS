@@ -237,11 +237,16 @@ extension TiebaFeedRowView {
     let canvasOpaqueBg: UIColor? = quoteVisible
       ? nil
       : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
-    textCanvas.updateLazy(model: model, palette: palette, opaqueBackground: canvasOpaqueBg) { [self] in
-      let rawRuns = Self.makeRuns(model: model, palette: palette, quoteVisible: quoteVisible)
+    let paletteSnapshot = palette
+    textCanvas.updateLazy(model: model, palette: palette, opaqueBackground: canvasOpaqueBg) {
+      let rawRuns = TiebaFeedRowView.makeRuns(
+        model: model,
+        palette: paletteSnapshot,
+        quoteVisible: quoteVisible
+      )
       guard !rawRuns.isEmpty else { return [] }
       return rawRuns.map { run in
-        TiebaFeedRowTextCanvas.Run(
+        TiebaFeedBitmapJob.Run(
           attributed: run.attributed,
           frame: run.frame.offsetBy(dx: -canvasFrame.minX, dy: -canvasFrame.minY),
           naturalHeight: run.naturalHeight
@@ -259,7 +264,7 @@ extension TiebaFeedRowView {
   ///
   /// 注意：这里**只做几何**，不碰 isOpaque（画布恒 false，圆的卡面/引用卡底在它下面）。
   /// 纯几何计算文字画布包围盒（与 makeRuns 的各段矩形逐像素同源，零属性串分配）。
-  static func textCanvasFrame(
+  nonisolated static func textCanvasFrame(
     for model: TiebaFeedRowModel,
     quoteVisible: Bool,
     in cardBounds: CGRect
@@ -287,10 +292,10 @@ extension TiebaFeedRowView {
     return frame.integral.intersection(cardBounds)
   }
 
-  static func makeTextCanvasInput(
-    runs: [TiebaFeedRowTextCanvas.Run],
+  nonisolated static func makeTextCanvasInput(
+    runs: [TiebaFeedBitmapJob.Run],
     in cardBounds: CGRect
-  ) -> (frame: CGRect, runs: [TiebaFeedRowTextCanvas.Run]) {
+  ) -> (frame: CGRect, runs: [TiebaFeedBitmapJob.Run]) {
     guard !runs.isEmpty, cardBounds.width > 1, cardBounds.height > 1 else {
       return (.zero, [])
     }
@@ -307,7 +312,7 @@ extension TiebaFeedRowView {
     // 平白长宽各多 1px（缓存键也会因亚像素噪声不稳定）。
     frame = frame.integral.intersection(cardBounds)
     let shifted = runs.map { run in
-      TiebaFeedRowTextCanvas.Run(
+      TiebaFeedBitmapJob.Run(
         attributed: run.attributed,
         frame: run.frame.offsetBy(dx: -frame.minX, dy: -frame.minY),
         naturalHeight: run.naturalHeight
@@ -325,7 +330,7 @@ extension TiebaFeedRowView {
   /// 传 epoch: 0（纯预取）；可见画布走画布自己的 update。
   /// 零属性串分配的缓存键构造：供预热路径在调用 `makeRuns` 之前先查 `isCachedOrPending`，
   /// 已命中或已在途的行直接 O(1) 跳过，主线程零分配。
-  static func makeTextBitmapKey(
+  nonisolated static func makeTextBitmapKey(
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette,
     traits: UITraitCollection
@@ -352,7 +357,7 @@ extension TiebaFeedRowView {
     )
   }
 
-  static func makeTextBitmapJob(
+  nonisolated static func makeTextBitmapJob(
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette,
     traits: UITraitCollection,
@@ -394,9 +399,44 @@ extension TiebaFeedRowView {
     )
   }
 
+  /// 预取侧惰性版：主线程只算零属性串的缓存键 / Job 骨架，富文本 runs 的构造留给
+  /// 后台烘焙线程（`TiebaFeedGraphics.render` 在 trait 注入上下文内执行 runsProvider）。
+  /// 与 `makeTextBitmapJob` 同键同 runs，命中 / 像素逐字段一致。
+  nonisolated static func makeDeferredTextBitmapJob(
+    model: TiebaFeedRowModel,
+    palette: TiebaFeedRowPalette,
+    traits: UITraitCollection,
+    key: TiebaFeedBitmapKey,
+    epoch: UInt64
+  ) -> TiebaFeedBitmapJob? {
+    guard key.width > 1, key.height > 1 else { return nil }
+    let cardBounds = CGRect(origin: .zero, size: model.plan.cardFrame.size)
+    guard cardBounds.width > 1, cardBounds.height > 1 else { return nil }
+    let quoteVisible = isQuoteVisible(model: model)
+    let opaqueBg: UIColor? = quoteVisible
+      ? nil
+      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
+    let scale = max(traits.displayScale, 1)
+    let provider: @Sendable () -> [TiebaFeedBitmapJob.Run] = {
+      let rawRuns = makeRuns(model: model, palette: palette, quoteVisible: quoteVisible)
+      guard !rawRuns.isEmpty else { return [] }
+      return makeTextCanvasInput(runs: rawRuns, in: cardBounds).runs
+    }
+    return TiebaFeedBitmapJob(
+      key: key,
+      runs: [],
+      size: key.size,
+      scale: scale,
+      opaque: opaqueBg != nil,
+      backgroundColor: opaqueBg,
+      epoch: epoch,
+      runsProvider: provider
+    )
+  }
+
   /// 行坐标 → 卡片坐标。static：静态 makeRuns 也要做这条换算（预取路径没有视图实例），
   /// 换算只有这一处定义，免得两处各写一遍偏移量。
-  static func cardRect(_ rect: CGRect?) -> CGRect? {
+  nonisolated static func cardRect(_ rect: CGRect?) -> CGRect? {
     guard let rect else { return nil }
     return rect.offsetBy(
       dx: -TiebaFeedRowLayout.cardMarginH,

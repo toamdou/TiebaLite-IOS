@@ -739,6 +739,7 @@ final class TiebaToolbarIconButton: UIControl {
 final class TiebaWebLoadingOverlayView: UIView {
   private let skeletonList = TiebaSkeletonList(variant: .card, count: 4)
   private let hintSpinner = UIActivityIndicatorView(style: .medium)
+  private var isPulsing = false
 
   /// 提示行转圈的颜色（原 ActivityIndicator color={colors.primary}）。
   var accentColor: UIColor? {
@@ -752,7 +753,6 @@ final class TiebaWebLoadingOverlayView: UIView {
     skeletonList.contentInsets = UIEdgeInsets(top: 16, left: 16, bottom: 0, right: 16)
     addSubview(skeletonList)
 
-    hintSpinner.startAnimating()
     let hintLabel = UILabel()
     hintLabel.text = "正在加载页面…"
     hintLabel.font = TiebaSimpleText.uiFont(style: .footnote)
@@ -774,14 +774,52 @@ final class TiebaWebLoadingOverlayView: UIView {
       hintRow.centerXAnchor.constraint(equalTo: centerXAnchor),
       hintRow.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
+    let center = NotificationCenter.default
+    for name in [
+      UIApplication.didEnterBackgroundNotification,
+      UIApplication.willEnterForegroundNotification,
+    ] {
+      center.addObserver(self, selector: #selector(handleLifecycleChange), name: name, object: nil)
+    }
+  }
+
+  isolated deinit {
+    NotificationCenter.default.removeObserver(self)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  override var isHidden: Bool {
+    didSet { if isHidden != oldValue { updateSpinner() } }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    updateSpinner()
+  }
+
+  @objc private func handleLifecycleChange() {
+    updateSpinner()
+  }
+
   /// 呼吸开关（只在加载态跑；停止时清掉动画并复位）。重复置同值时短路，
   /// 避免每次导航状态刷新都重启一次呼吸。
   func setPulsing(_ on: Bool) {
+    if isPulsing != on { isPulsing = on }
     skeletonList.isSuspended = !on
+    updateSpinner()
+  }
+
+  /// 底部「正在加载页面…」转圈只在加载态 + 在屏 + 前台时转；加载完成/隐藏/离页/后台
+  /// 立刻停表（旧实现 init 里无脑 startAnimating 且永不 stop —— 隐藏覆盖层里空转耗电）。
+  private func updateSpinner() {
+    let shouldSpin = isPulsing && !isHidden && window != nil
+      && UIApplication.shared.applicationState == .active
+    if shouldSpin {
+      if !hintSpinner.isAnimating { hintSpinner.startAnimating() }
+    } else if hintSpinner.isAnimating {
+      hintSpinner.stopAnimating()
+    }
   }
 }

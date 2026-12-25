@@ -140,7 +140,9 @@ final class TiebaInlineVideoView: UIView {
       key: mediaKey,
       owner: self,
       pause: { [weak self] in self?.pause() },
-      resume: { [weak self] in self?.resumeIfNeeded() }
+      resume: { [weak self] in self?.resumeIfNeeded() },
+      isPlaying: { [weak self] in self?.isPlaying ?? false },
+      modalResume: { [weak self] in self?.resumeFromModalIfNeeded() }
     )
     setNeedsLayout()
     // 预取/复用的行可能已在屏外（可视集已上报）：屏外不起播，否则播放器常驻。
@@ -400,6 +402,24 @@ final class TiebaInlineVideoView: UIView {
     guard autoplay, !userStarted, player == nil else { return }
     // 进可视集时同样等停稳（与 configure 同一条路径）。
     scheduleAutoplayIfNeeded()
+  }
+
+  /// 图片查看器等模态关闭后恢复：仅模态打开时正在播的实例会走到这里。
+  private func resumeFromModalIfNeeded() {
+    guard !isPlaying, video != nil, window != nil,
+          UIApplication.shared.applicationState == .active,
+          TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
+    startPlayback()
+  }
+
+  /// 脱离窗口（转场过渡/页面出栈）时取消自续期的停稳探测；重新入窗再按需恢复。
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      cancelPendingAutoplay()
+    } else {
+      resumeIfNeeded()
+    }
   }
 
   private func handlePlaybackEnded() {

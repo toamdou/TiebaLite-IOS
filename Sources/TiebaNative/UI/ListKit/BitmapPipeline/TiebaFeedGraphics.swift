@@ -90,9 +90,24 @@ public enum TiebaFeedGraphics {
     traits: UITraitCollection,
     isCancelled: () -> Bool
   ) -> CGImage? {
-    guard job.size.width > 0, job.size.height > 0, !job.runs.isEmpty else { return nil }
+    guard job.size.width > 0, job.size.height > 0 else { return nil }
     // 开跑前先查一次：代次已过期就连 renderer 与整张后备存储都不建。
     guard !isCancelled() else { return nil }
+    // 惰性 runs：在后台线程、trait 注入上下文内构造（microBadge 等会按当前外观档解析色）。
+    // 已带 runs 的旧载荷（同步兜底 / 测试）走零变化快路径。
+    let runs: [TiebaFeedBitmapJob.Run]
+    if !job.runs.isEmpty {
+      runs = job.runs
+    } else if let runsProvider = job.runsProvider {
+      var built: [TiebaFeedBitmapJob.Run] = []
+      traits.performAsCurrent {
+        built = runsProvider()
+      }
+      guard !isCancelled(), !built.isEmpty else { return nil }
+      runs = built
+    } else {
+      return nil
+    }
 
     let renderer = UIGraphicsImageRenderer(
       size: job.size,
@@ -109,7 +124,7 @@ public enum TiebaFeedGraphics {
             cg.setFillColor(bg.resolvedColor(with: traits).cgColor)
             cg.fill(CGRect(origin: .zero, size: job.size))
           }
-          draw(job, isCancelled: isCancelled)
+          draw(job, runs: runs, isCancelled: isCancelled)
         }
       }, completionActions: { context in
         // 要点 2：**提交前可取消**。位图是在这里（currentImage）才真正分配的 ——
@@ -126,9 +141,13 @@ public enum TiebaFeedGraphics {
 
   /// 逐段绘制。每段之间查一次取消（分段取消检查点，对应
   /// CHECK_CANCELLED_AND_RETURN_NIL，ASDisplayNode+AsyncDisplay.mm:216-219）。
-  private static func draw(_ job: TiebaFeedBitmapJob, isCancelled: () -> Bool) {
+  private static func draw(
+    _ job: TiebaFeedBitmapJob,
+    runs: [TiebaFeedBitmapJob.Run],
+    isCancelled: () -> Bool
+  ) {
     let canvas = CGRect(origin: .zero, size: job.size)
-    for run in job.runs {
+    for run in runs {
       if isCancelled() { return }
       let frame = run.frame
       guard run.attributed.length > 0, frame.intersects(canvas),

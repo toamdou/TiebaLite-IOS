@@ -302,6 +302,8 @@ extension TiebaPostRowView {
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
+    guard lastAppliedPalette != palette else { return }
+    lastAppliedPalette = palette
     self.palette = palette
     titleLabel.textColor = palette.text
     // 正文颜色烘在 attributed 里（palette.text / 链接 palette.primary + 下划线），与 titleLabel 同法：

@@ -126,8 +126,14 @@ final class TiebaGIFPlayer {
     /// 的一块可回收内存。登记与注销同寿命于视图（一图一个播放器），无高频写入。
     static var livePlayers: [WeakBox] = []
 
+    /// 清掉已释放播放器的弱盒：livePlayers 只在 init/pause 结算/内存告警时遍历，
+    /// 老代码只在 init 清，长会话里反复进出帖子页会积一堆 nil 盒。
+    static func pruneDeadLivePlayers() {
+        livePlayers.removeAll { $0.player == nil }
+    }
+
     init() {
-        Self.livePlayers.removeAll { $0.player == nil }
+        Self.pruneDeadLivePlayers()
         Self.livePlayers.append(WeakBox(player: self))
     }
 
@@ -142,6 +148,7 @@ final class TiebaGIFPlayer {
         // 08-08：共享池先整份清掉。它可能被多个实例引用，只清单个播放器的私有缓存
         // 根本碰不到那批位图（在屏实例的 `frames` 指向的是共享池）。
         TiebaGIFFrameShare.shared.purgeAllCaches()
+        pruneDeadLivePlayers()
         for box in livePlayers {
             guard let player = box.player else { continue }
             if player.imageView?.window == nil {

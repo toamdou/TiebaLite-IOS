@@ -183,7 +183,9 @@ final class TiebaAudioPillView: UIView {
     mediaToken = TiebaThreadMediaCoordinator.shared.register(
       key: mediaKey,
       owner: self,
-      pause: { [weak self] in self?.pause() }
+      pause: { [weak self] in self?.pause() },
+      isPlaying: { [weak self] in self?.isActive ?? false },
+      modalResume: { [weak self] in self?.resumeFromModalIfNeeded() }
     )
     TiebaAudioSession.register(
       id: mediaKey,
@@ -407,6 +409,14 @@ final class TiebaAudioPillView: UIView {
       TiebaThreadMediaCoordinator.shared.activate(key: mediaKey)
     }
     setNeedsLayout()
+  }
+
+  /// 图片查看器等模态关闭后恢复：仅模态打开时正在播的实例会走到这里。
+  private func resumeFromModalIfNeeded() {
+    guard !isActive, !src.isEmpty, window != nil,
+          UIApplication.shared.applicationState == .active,
+          TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
+    play()
   }
 
   /// 行重配后不再显示语音时调用（隐藏不等于暂停）。

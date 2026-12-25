@@ -564,6 +564,9 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   }
 
   private func updateScrollGateFromScrollView(_ scrollView: UIScrollView) {
+    // 每次偏移变化先记活动时间：程序化 setContentOffset(animated:) 期间 isDragging /
+    // isDecelerating 都为 false，不记的话画布会回落主线程同步排版。
+    TiebaFeedScrollGate.shared.noteScrollActivity()
     let dragging = scrollView.isDragging
     let decelerating = scrollView.isDecelerating
     guard dragging != lastGateDragging || decelerating != lastGateDecelerating else { return }

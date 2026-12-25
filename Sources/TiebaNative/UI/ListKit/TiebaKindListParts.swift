@@ -276,6 +276,11 @@ final class TiebaKindListPostCell: UICollectionViewCell {
     return rowView.convert(rect, to: nil)
   }
 
+  /// 转场源图：该格当前已加载的位图（免查看器全窗扫描）。
+  func image(at index: Int) -> UIImage? {
+    rowView.image(at: index)
+  }
+
   func playEntrance(index: Int) {
     rowView.playEntrance(index: index)
   }
