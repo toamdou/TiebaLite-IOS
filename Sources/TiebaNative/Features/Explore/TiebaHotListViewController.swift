@@ -20,8 +20,14 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   var topAnchorGeneration = 0
   /// Dynamic Type 登记：字号档变化时重测 cell/header 并重载。
   var contentSizeRegistration: UITraitChangeRegistration?
+  /// 应用内字号/外观档偏好订阅（设置页改字号后返回/在屏时即时重载热榜）。
+  var typographyObservation: TiebaPreferenceObservation?
+  var lastTypographyGeneration: UInt64 = 0
   /// 上次布局宽度：宽度变化时让组合布局按新宽度重算居中列。
   private var lastLayoutWidth: CGFloat = 0
+  var lastAppliedInsetsTop: CGFloat = -1
+  var lastAppliedInsetsBottom: CGFloat = -1
+  var lastAppliedColumnInset: CGFloat = -1
 
   var topics: [TiebaFeedAPI.Hot.Topic] = []
   var tabs: [TiebaFeedAPI.Hot.Tab] = []
@@ -93,6 +99,17 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaHotListViewController, _: UITraitCollection) in
       controller.contentSizeDidChange()
+    }
+    lastTypographyGeneration = TiebaTypography.generation
+    typographyObservation = TiebaPreferenceChange.observe(keys: [
+      TiebaTypography.bodySizeKey,
+      TiebaTypography.uiSizeKey,
+      TiebaTypography.followsBodyKey,
+      TiebaListAppearance.key,
+    ]) { [weak self] in
+      MainActor.assumeIsolated {
+        self?.reloadForTypographyChangeIfNeeded()
+      }
     }
     showState(.loading)
     reload()

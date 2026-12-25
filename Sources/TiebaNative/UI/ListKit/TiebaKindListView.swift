@@ -61,6 +61,20 @@ public final class TiebaKindListContentView: UIView {
   public var headerSpec: [String: Any]? {
     didSet {
       guard !TiebaKindListContentView.specEquals(headerSpec, oldValue) else { return }
+      // 用户主页头支持原地更新（applySpec 已处理选中段/统计），切 tab 不再销毁重建
+      // 30+ 子视图/约束与头像请求；其余页头类型仍走重建。
+      if let header = headerContentView as? TiebaUserProfileHeaderView,
+        let newSpec = headerSpec,
+        let oldKind = oldValue.flatMap({ TiebaSimpleRowParser.string($0["kind"]) }),
+        let newKind = TiebaSimpleRowParser.string(newSpec["kind"]),
+        oldKind == "userProfile", newKind == "userProfile"
+      {
+        header.updateSpec(newSpec)
+        headerHeightCache = nil
+        geometryInvalidations.invalidate()
+        updateVisibleHeader()
+        return
+      }
       rebuildHeader()
     }
   }
@@ -73,12 +87,49 @@ public final class TiebaKindListContentView: UIView {
     }
   }
 
+  /// 页脚从 0 增高后待补偿的滚动量（原本贴底时让 spinner 进入视口；滚动中延到停稳）。
+  var pendingFooterRevealDelta: CGFloat = 0
+
   public var footerState: TiebaKindFooterState = .hidden {
     didSet {
       guard footerState != oldValue else { return }
-      // 页脚高是在布局趟现取的（makeGeometry → footerHeight），失效晚到本次
-      // runloop 末尾不影响这一帧；入队去重见 TiebaGeometryInvalidationQueue。
-      geometryInvalidations.invalidate()
+      let oldHeight = TiebaKindFooterView.height(for: oldValue)
+      let newHeight = TiebaKindFooterView.height(for: footerState)
+      // footer 长在末行下方：停下/停在旧底部时只涨 contentSize，新页脚会落在视口外
+      // （spinner 永远看不见）。先记下变更前是否贴底，布局后把 offset 抬同样高度。
+      let viewportBottom = collectionView.contentOffset.y + collectionView.bounds.height
+      let wasAtBottom =
+        collectionView.bounds.height > 0
+        && viewportBottom >= collectionView.contentSize.height
+          + collectionView.adjustedContentInset.bottom - 1
+      reachEndGateDirty = true
+      // 页脚高是在布局趟现取的（makeGeometry → footerHeight）。只即时失效页脚 +
+      // 标脏布局（由 UIKit 在本轮 commit 前布局）；不重算行几何、不在此同步
+      // layoutIfNeeded（本回调链可能来自 willDisplay/layout，重入布局会乱）。
+      if let layout = collectionView.collectionViewLayout as? TiebaRowListLayout {
+        layout.invalidateFooter()
+        collectionView.setNeedsLayout()
+      } else {
+        geometryInvalidations.invalidate()
+      }
+      if newHeight > oldHeight, wasAtBottom {
+        let delta = newHeight - oldHeight
+        if isTouchInteractionActive {
+          pendingFooterRevealDelta += delta
+        } else {
+          DispatchQueue.main.async { [weak self] in
+            guard let self, self.footerState != .hidden else { return }
+            if self.isTouchInteractionActive {
+              self.pendingFooterRevealDelta += delta
+            } else {
+              self.pendingFooterRevealDelta += delta
+              self.revealPendingFooterIfNeeded()
+            }
+          }
+        }
+      } else if newHeight < oldHeight || newHeight == 0 {
+        pendingFooterRevealDelta = 0
+      }
       updateVisibleFooter()
     }
   }
@@ -406,8 +457,11 @@ public final class TiebaKindListContentView: UIView {
       // 同 dataSource cellProvider：注册闭包由 UIKit 侧持有，宿主析构后仍可能被调一次。
       guard let self else { return }
       Self.prepareCellForReuse(cell)
-      cell.onTap = { [weak self] point in
-        self?.handleTap(at: indexPath, point: point)
+      cell.onTap = { [weak self, weak cell] point in
+        guard let self, let cell,
+          let current = self.collectionView.indexPath(for: cell)
+        else { return }
+        self.handleTap(at: current, point: point)
       }
       cell.applyPalette(self.palette)
       let model = self.simpleModel(at: item.index)
@@ -428,17 +482,31 @@ public final class TiebaKindListContentView: UIView {
       [weak self] cell, indexPath, item in
       guard let self else { return }
       Self.prepareCellForReuse(cell)
-      cell.onTap = { [weak self] point in
-        self?.handleTap(at: indexPath, point: point)
+      // 回调时按 cell 现查真实下标：同页删除/筛选后 UIKit 会复用原 cell 且不重新
+      // 调 provider，捕获的创建期 indexPath 会指向旧行。
+      cell.onTap = { [weak self, weak cell] point in
+        guard let self, let cell,
+          let current = self.collectionView.indexPath(for: cell)
+        else { return }
+        self.handleTap(at: current, point: point)
       }
-      cell.onRowMenuAction = { [weak self] action in
-        self?.handleRowMenuAction(action, at: indexPath)
+      cell.onRowMenuAction = { [weak self, weak cell] action in
+        guard let self, let cell,
+          let current = self.collectionView.indexPath(for: cell)
+        else { return }
+        self.handleRowMenuAction(action, at: current)
       }
-      cell.onMediaMenuAction = { [weak self] mediaIndex, action in
-        self?.handleMediaMenuAction(action, mediaIndex: mediaIndex, at: indexPath)
+      cell.onMediaMenuAction = { [weak self, weak cell] mediaIndex, action in
+        guard let self, let cell,
+          let current = self.collectionView.indexPath(for: cell)
+        else { return }
+        self.handleMediaMenuAction(action, mediaIndex: mediaIndex, at: current)
       }
-      cell.onMediaOpen = { [weak self] mediaIndex in
-        self?.openViewerFromPreview(at: indexPath, mediaIndex: mediaIndex)
+      cell.onMediaOpen = { [weak self, weak cell] mediaIndex in
+        guard let self, let cell,
+          let current = self.collectionView.indexPath(for: cell)
+        else { return }
+        self.openViewerFromPreview(at: current, mediaIndex: mediaIndex)
       }
       cell.applyPalette(self.palette.base)
       // [精简] 族内下标改从**自持页记录**取（subIndex(at:)）：共享存储的页记录被整页淘汰
@@ -462,8 +530,11 @@ public final class TiebaKindListContentView: UIView {
       [weak self] cell, indexPath, item in
       guard let self else { return }
       Self.prepareCellForReuse(cell)
-      cell.onPostEvent = { [weak self] event in
-        self?.onPostEvent?(indexPath.item, event)
+      cell.onPostEvent = { [weak self, weak cell] event in
+        guard let self, let cell,
+          let current = self.collectionView.indexPath(for: cell)
+        else { return }
+        self.onPostEvent?(current.item, event)
       }
       cell.applyPalette(self.palette)
       cell.apply(pageKey: item.pageKey, index: item.index)

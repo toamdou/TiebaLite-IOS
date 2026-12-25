@@ -199,6 +199,7 @@ extension TiebaSearchViewController {
     prefetchingPage = 0
     requestSeq += 1
     isLoading = false
+    loadMoreAwaitingLand = false
     isUserRefresh = false
     list.endRefreshing()
     // 翻页被取消（切 tab/离屏/改排序）时不能让页脚停在 .loading。
@@ -222,6 +223,7 @@ extension TiebaSearchViewController {
     forumHits = []
     userHits = []
     prefetched = nil
+    loadMoreAwaitingLand = false
     list.footerState = .none
   }
 
@@ -369,7 +371,12 @@ extension TiebaSearchViewController {
   }
 
   func runSearch(reset: Bool) {
-    guard !keyword.isEmpty else { return }
+    guard !keyword.isEmpty else {
+      if !reset, list.footerState == .loading {
+        list.footerState = activeTab == .thread && hasMore ? .more : .none
+      }
+      return
+    }
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
     // 新请求取消旧搜索/预取；旧回包按 requestSeq 丢弃。
@@ -380,6 +387,10 @@ extension TiebaSearchViewController {
     prefetchSeq += 1
     prefetchingPage = 0
     if reset {
+      loadMoreAwaitingLand = false
+      if list.footerState == .loading {
+        list.footerState = activeTab == .thread && hasMore ? .more : .none
+      }
       page = 1
       prefetched = nil
     }
@@ -420,7 +431,8 @@ extension TiebaSearchViewController {
       guard let self else { return }
       defer {
         if seq == self.requestSeq {
-          self.isLoading = false
+          // 翻页成功时 isLoading 保持到真正 land（发布收口），避免测量期再次触底重发。
+          if !self.loadMoreAwaitingLand { self.isLoading = false }
           self.isUserRefresh = false
           self.list.endRefreshing()
           self.hideInlineLoading()
@@ -445,7 +457,8 @@ extension TiebaSearchViewController {
             )
           }
           page = requestPage
-          hasMore = result.hasMore
+          // 翻页空页直接收口，避免 has_more 失真时触底循环请求。
+          hasMore = result.hasMore && (reset || !result.hits.isEmpty)
         // 吧/人两桶不分页，**不写 hasMore**：它跨 tab 共享，这里清零会把贴桶的分页游标
         // 一起抹掉——切回贴 tab 后页脚变 .none、loadMore 直接被拒（走查 D10-2）。
         // 两桶的页脚本来就由 target == .thread 判定压成 .none，不需要它参与。
@@ -470,14 +483,19 @@ extension TiebaSearchViewController {
           if currentCount == 0 {
             showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
           } else {
-            list.footerState = target == .thread && hasMore ? .more : .none
+            if !reset, target == .thread { self.loadMoreAwaitingLand = true }
             // 设页完成后再显示：新页落位前不露出上一 tab 的旧结果。
             // 新词/换 tab/状态→列表回到顶部；仅已有结果上的刷新/排序保留滚动位。
             publish(
               fresh: true,
               reveal: true,
               resetOffset: reset && !hadResults
-            )
+            ) { [weak self] in
+              guard let self, seq == self.requestSeq else { return }
+              self.loadMoreAwaitingLand = false
+              if !reset { self.isLoading = false }
+              self.list.footerState = target == .thread && self.hasMore ? .more : .none
+            }
           }
           if reset, isUserRefresh { TiebaSceneHaptics.fire("toggle") }
         }
@@ -492,6 +510,8 @@ extension TiebaSearchViewController {
         } else if target == activeTab {
           // 已有结果时保留旧内容：翻页失败留可点重试页脚（同 KindList 口径），
           // 刷新失败则恢复原分页状态并弹行内错误药丸（可下拉重试）。
+          self.loadMoreAwaitingLand = false
+          self.isLoading = false
           if !reset, target == .thread {
             list.footerState = .retry
           } else {
@@ -539,9 +559,15 @@ extension TiebaSearchViewController {
       threadHits.append(contentsOf: dedupedThreads(
         visibleThreadHits(ready.hits), excluding: Set(threadHits.map(\.id))))
       page = ready.page
-      hasMore = ready.hasMore
-      list.footerState = ready.hasMore ? .more : .none
-      publish(fresh: true)
+      hasMore = ready.hasMore && !ready.hits.isEmpty
+      isLoading = true
+      loadMoreAwaitingLand = true
+      publish(fresh: true) { [weak self] in
+        guard let self else { return }
+        self.loadMoreAwaitingLand = false
+        self.isLoading = false
+        self.list.footerState = self.hasMore ? .more : .none
+      }
       return
     }
     list.footerState = .loading
@@ -552,6 +578,7 @@ extension TiebaSearchViewController {
   func prefetchNextPageIfNeeded(visibleEnd: Int, total: Int) {
     guard activeTab == .thread, hasMore, !isLoading, total > 0 else { return }
     guard total - visibleEnd <= 4 else { return }
+    guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     let next = page + 1
     if let prefetched, prefetched.page == next,
       prefetched.keyword == keyword, prefetched.order == order
@@ -573,6 +600,7 @@ extension TiebaSearchViewController {
           if self.prefetchingPage == next { self.prefetchingPage = 0 }
         }
       }
+      guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
       guard let result = try? await TiebaSearchAPI.threads(
         keyword: word, page: next, order: sortOrder
       ) else { return }
@@ -642,13 +670,18 @@ extension TiebaSearchViewController {
   /// 本页只提供行源与"新页落地后要不要露出列表"。
   /// - Parameter resetOffset: reveal 前把列表滚回顶部（新词/换 tab/状态→列表）；
   ///   为 false 且 reveal 时保留当前偏移（已有结果上的刷新/排序/追加）。
-  func publish(fresh: Bool, reveal: Bool = false, resetOffset: Bool = false) {
+  func publish(
+    fresh: Bool,
+    reveal: Bool = false,
+    resetOffset: Bool = false,
+    afterLand: (@MainActor () -> Void)? = nil
+  ) {
     let preservedOffset: CGFloat? = (reveal && !resetOffset)
       ? list.collectionView.contentOffset.y
       : nil
-    var onLanded: (@MainActor () -> Void)?
+    var revealHandler: (@MainActor () -> Void)?
     if reveal {
-      onLanded = { [weak self] in
+      revealHandler = { [weak self] in
         guard let self else { return }
         // 编辑态（历史/建议区）只静默换页，不能把列表顶到历史区上面；退出编辑后
         // updateChrome 会按 currentState=nil 显示新页。
@@ -677,7 +710,10 @@ extension TiebaSearchViewController {
     }
     driver.publishTypedRows(
       fresh: fresh,
-      onLanded: onLanded,
+      onLanded: {
+        revealHandler?()
+        afterLand?()
+      },
       makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
     )
   }

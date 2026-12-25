@@ -58,6 +58,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var loadGeneration = 0
   var isLoading = false
   var isLoadingMore = false
+  /// 翻页数据到位后等列表真正 land 再收 footer / 释放 isLoadingMore。
+  var loadMoreAwaitingLand = false
   /// 分页请求序号：每次 loadMore / reload 自增，旧任务收尾不得清掉新任务的 loading 态或写页脚。
   var paginationSeq = 0
   /// 首屏重拉任务：刷新/重试时取消旧任务，回包按 loadGeneration 丢弃。
@@ -110,6 +112,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
       keys: [
         "entranceAnimation",
         "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+        "searchCardTwoLine", "cardContentFlush",
         "filterAdThreads", "filterDeletedThreads", "filterReplyFeedCards",
         TiebaListAppearance.key,
         TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,

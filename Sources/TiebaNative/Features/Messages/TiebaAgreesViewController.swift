@@ -22,6 +22,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private var page = 1
   private var isLoading = false
   private var isLoadingMore = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（见 MessageList 同名字段）。
+  private var loadMoreAwaitingLand = false
   private var isUserRefresh = false
   private var reloadRequested = false
   private var listGeneration = 0
@@ -230,6 +232,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     loadMoreTask?.cancel()
     loadMoreTask = nil
     isLoadingMore = false
+    loadMoreAwaitingLand = false
     let hadItems = !visibleItems.isEmpty
     if !hadItems { showState(.loading) } else {
       // 取消在途翻页后必须把页脚从 .loading 收回，否则首屏回源失败会永久卡在加载态。
@@ -265,7 +268,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         let hadRows = !self.visibleItems.isEmpty
         self.items = result.items
         self.itemsUID = requestUID
-        let nextCursor = result.nextAgreeId ?? self.items.last?.agreeId ?? 0
+        let reportedCursor = result.nextAgreeId ?? 0
+        let nextCursor = reportedCursor > 0 ? reportedCursor : (self.items.last?.agreeId ?? 0)
         self.nextAgreeId = nextCursor
         self.hasMore = result.hasMore && nextCursor > 0
         self.page = targetPage + 1
@@ -324,15 +328,6 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let generation = listGeneration
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
-      var didFail = false
-      defer {
-        // 首屏换代后旧代翻页任务不得清掉新一代的 isLoadingMore / 页脚（避免并发重复翻页）。
-        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
-        if let self, generation == self.listGeneration {
-          self.isLoadingMore = false
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
-        }
-      }
       do {
         let result = try await TiebaMessageExtraAPI.agrees(
           lastAgreeId: cursor,
@@ -349,7 +344,10 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         for item in result.items where known.insert(item.agreeId).inserted {
           fresh.append(item)
         }
-        let nextCursor = result.nextAgreeId ?? result.items.last?.agreeId ?? cursor
+        let reportedCursor = result.nextAgreeId ?? 0
+        let nextCursor = reportedCursor > 0
+          ? reportedCursor
+          : (result.items.last?.agreeId ?? (fresh.last?.agreeId ?? cursor))
         self.page = targetPage + 1
         self.hasMore = result.hasMore && !fresh.isEmpty && nextCursor > 0
           && nextCursor != cursor
@@ -357,13 +355,16 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         self.items.append(contentsOf: fresh)
         self.lastLoadedAt = Date()
         self.applyFilter()
+        self.loadMoreAwaitingLand = true
         self.publish(fresh: false)
         self.storeCache(for: requestKey)
       } catch {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        didFail = true
+        self.isLoadingMore = false
+        self.loadMoreAwaitingLand = false
+        self.list.footerState = .retry
         TiebaStatusPill.shared.show(
           message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
         )
@@ -398,6 +399,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       onLanded: { [weak self] in
         guard let self else { return }
         onLanded?()
+        if self.loadMoreAwaitingLand {
+          self.loadMoreAwaitingLand = false
+          self.isLoadingMore = false
+          self.list.footerState = self.hasMore ? .more : .none
+        }
         self.restorePendingOffsetIfNeeded()
       },
       makeRows: { [weak self] () -> [TiebaTypedKindRow] in

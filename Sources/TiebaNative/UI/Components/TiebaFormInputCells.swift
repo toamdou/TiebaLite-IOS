@@ -561,11 +561,17 @@ final class TiebaFormProgressCell: TiebaFormBaseCell {
     // 复用池里的进度条带上一行的残留值：apply 恒 animated:true，会从残留值插值到新值，
     // 用户看到一段与实际进度无关的补涨/回退（与 avatar 行的复位纪律对齐）。
     bar.setProgress(0, animated: false)
+    lastProgress = -1
   }
+
+  private var lastProgress: Float = -1
 
   func apply(_ row: TiebaFormRow, context: TiebaFormCellContext) {
     let value = Float(min(max(row.progress, 0), 1))
-    bar.setProgress(value, animated: true)
+    if value != lastProgress {
+      lastProgress = value
+      bar.setProgress(value, animated: true)
+    }
     bar.progressTintColor = row.override ?? context.tint
   }
 }
@@ -724,7 +730,7 @@ final class TiebaFormDateCell: TiebaFormBaseCell {
   private let titleLabel = UILabel()
   private let picker = UIDatePicker()
   private var onPick: ((String) -> Void)?
-  private var reported = ""
+  private var reported: String?
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)

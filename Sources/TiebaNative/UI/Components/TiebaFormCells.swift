@@ -673,12 +673,10 @@ enum TiebaFormCellCaches {
 
 /// SF Symbol → 配置好的 UIImage（cell 内共用；无效名返回 nil，UIKit 画占位不崩）。
 enum TiebaFormSymbol {
+  @MainActor
   static func image(_ name: String?, pointSize: CGFloat, weight: UIImage.SymbolWeight = .regular) -> UIImage? {
     guard let name, !name.isEmpty else { return nil }
-    return UIImage(
-      systemName: name,
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
-    )
+    return TiebaSymbols.image(name, pointSize: pointSize, weight: weight)
   }
 }
 

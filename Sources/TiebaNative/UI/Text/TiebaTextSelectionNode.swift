@@ -59,7 +59,17 @@ private func tiebaTextSelectionGenerateImage(_ size: CGSize, opaque: Bool = fals
 /// inverted = 右手柄（大圆在下方）。**这条分支上游走的是 y 向上的上下文**（mirror），
 /// 九宫格的"拉伸行"（topCap 之后那一行）必须正好落在 2pt 竖线上；少了镜像，那一行会落在
 /// 12pt 大圆里 → 尾部手柄的杆被横向拉成 ≈10.3pt 的粗带（头部 2.00pt，用户报"尾部太粗"，见 43 号文档）。
+/// 手柄位图缓存：形状只有「颜色 × 直径 × 左右手」几档，滚动新建 cell 不该每次
+/// 都跑两遍 UIGraphicsImageRenderer（每行 2 次离屏渲染，首屏/翻页瞬间集中爆发）。
+private enum TiebaTextSelectionKnobCache {
+    nonisolated(unsafe) static let images = NSCache<NSString, UIImage>()
+}
+
 private func tiebaTextSelectionGenerateKnobImage(color: UIColor, diameter: CGFloat, inverted: Bool = false) -> UIImage? {
+    let cacheKey = "knob|\(color.hashValue)|\(diameter)|\(inverted)" as NSString
+    if let cached = TiebaTextSelectionKnobCache.images.object(forKey: cacheKey) {
+        return cached
+    }
     let f: (CGSize, CGContext) -> Void = { size, context in
         context.clear(CGRect(origin: CGPoint(), size: size))
         context.setFillColor(color.cgColor)
@@ -68,11 +78,16 @@ private func tiebaTextSelectionGenerateKnobImage(color: UIColor, diameter: CGFlo
         context.fillEllipse(in: CGRect(origin: CGPoint(x: (size.width - 2.0) / 2.0, y: size.width + 2.0), size: CGSize(width: 2.0, height: 2.0)))
     }
     let size = CGSize(width: 12.0, height: 12.0 + 2.0 + 2.0)
+    let image: UIImage?
     if inverted {
-        return tiebaTextSelectionGenerateImage(size, verticalMirror: true, rotatedContext: f)?.stretchableImage(withLeftCapWidth: Int(size.width / 2.0), topCapHeight: Int(size.height) - (Int(size.width) + 1))
+        image = tiebaTextSelectionGenerateImage(size, verticalMirror: true, rotatedContext: f)?.stretchableImage(withLeftCapWidth: Int(size.width / 2.0), topCapHeight: Int(size.height) - (Int(size.width) + 1))
     } else {
-        return tiebaTextSelectionGenerateImage(size, rotatedContext: f)?.stretchableImage(withLeftCapWidth: Int(size.width / 2.0), topCapHeight: Int(size.width) + 1)
+        image = tiebaTextSelectionGenerateImage(size, rotatedContext: f)?.stretchableImage(withLeftCapWidth: Int(size.width / 2.0), topCapHeight: Int(size.width) + 1)
     }
+    if let image {
+        TiebaTextSelectionKnobCache.images.setObject(image, forKey: cacheKey)
+    }
+    return image
 }
 // MARK: - 主题 / 文案 / 动作（全部参数注入，不带上游 App 的主题树与本地化）
 
@@ -208,6 +223,7 @@ public final class TiebaTextSelectionNode: UIView {
     public let highlightAreaView: UIView
 
     private var currentRange: (Int, Int)?
+    private var hasActiveSelection = false
     private var currentRects: [CGRect]?
 
     /// 相邻行选择矩形之间允许被"补平"的最大缝（pt）。
@@ -341,6 +357,7 @@ public final class TiebaTextSelectionNode: UIView {
             TiebaSceneHaptics.fire("long-press")
             self.displayMenu()
             self.recognizer?.isSelecting = true
+            self.hasActiveSelection = true
             self.updateIsActive(true)
         }
         recognizer.clearSelection = { [weak self] in
@@ -404,6 +421,7 @@ public final class TiebaTextSelectionNode: UIView {
         let range = NSRange(location: location, length: upper - location)
         self.currentRange = (range.lowerBound, range.upperBound)
         self.updateSelection(range: range, animateIn: true)
+        self.hasActiveSelection = true
         self.updateIsActive(true)
         if displayMenu {
             self.displayMenu()
@@ -598,6 +616,7 @@ public final class TiebaTextSelectionNode: UIView {
     }
 
     private func dismissSelection() {
+        self.hasActiveSelection = false
         self.currentRange = nil
         self.recognizer?.isSelecting = false
         self.updateSelection(range: nil, animateIn: false)
@@ -606,6 +625,10 @@ public final class TiebaTextSelectionNode: UIView {
 
     /// 外部要求收选择（例如列表开始滚动、页面切走）。
     public func cancelSelection() {
+        // 常规 apply/布局趟每行都会调一次；没有选区时不再走 dismissMenu / 图层清理。
+        guard hasActiveSelection || currentRange != nil || recognizer?.isSelecting == true else {
+            return
+        }
         self.dismissSelection()
         self.updateIsActive(false)
     }

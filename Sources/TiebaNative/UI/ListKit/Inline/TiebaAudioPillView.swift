@@ -150,12 +150,16 @@ final class TiebaAudioPillView: UIView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil { cancelDownload() }
+    if window == nil {
+      cancelDownload()
+      pause()
+    }
   }
 
   func configure(src: String, duration: Double, palette: TiebaFeedRowPalette) {
-    // 同一条语音播放中：只更新配色，不复位进度（原地重发布不打断播放）。
-    if self.src == src, mediaKey == "a:\(src)", isActive {
+    // 同一条语音（播放中或未播放）原地重配：只更新配色/时长，不注销重注册协调器与
+    // AudioSession（点赞/投票等局部更新不再抖动会话）。
+    if self.src == src, mediaKey == "a:\(src)" {
       fallbackDuration = duration
       applyPalette(palette)
       return

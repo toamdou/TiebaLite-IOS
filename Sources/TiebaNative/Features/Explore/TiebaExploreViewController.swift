@@ -25,7 +25,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private let concern = TiebaExploreFeedViewController(segment: .concern)
   private let hot = TiebaHotListViewController()
   private let square = TiebaSquareViewController()
-  private var segments: [UIViewController] { [personalized, concern, hot, square] }
+  private lazy var segments: [UIViewController] = [personalized, concern, hot, square]
+  private var typographyObservation: TiebaPreferenceObservation?
 
   private var activeIndex = 0
   private var lastPagerSize: CGSize = .zero
@@ -38,8 +39,12 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   /// 悬浮玻璃胶囊占据的视觉高度（含上下呼吸留白）；子页将 safeAreaTop + headerHeight 算入 contentInsetTop。
   /// 随分段控件 Dynamic Type 字号高度自适应（默认 52pt，大字号下自动增高，避免子页首行被胶囊盖住）。
-  private var headerHeight: CGFloat {
-    max(52, ceil(segmented.intrinsicContentSize.height) + 8)
+  /// 缓存：纵向滚动回调每帧会读，不能每帧测量 4 个按钮的 intrinsicContentSize。
+  private var cachedHeaderHeight: CGFloat = 52
+  private var headerHeight: CGFloat { cachedHeaderHeight }
+  private func updateHeaderHeight() {
+    let next = max(52, ceil(segmented.intrinsicContentSize.height) + 8)
+    if abs(next - cachedHeaderHeight) > 0.5 { cachedHeaderHeight = next }
   }
   /// Dynamic Type 登记：字号档变化时更新分段高度与子页顶部 inset。
   private var contentSizeRegistration: UITraitChangeRegistration?
@@ -59,6 +64,7 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     setupPager()
     setupFloatingChrome()
     attachChildIfNeeded(at: 0)
+    updateHeaderHeight()
     updateChildInsets()
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
@@ -66,9 +72,22 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
       UITraitAccessibilityContrast.self,
     ]) { (controller: TiebaExploreViewController, _: UITraitCollection) in
       controller.segmented.applyTheme()
+      controller.updateHeaderHeight()
       controller.applyTopScrim()
       controller.view.setNeedsLayout()
       controller.updateChildInsets()
+    }
+    typographyObservation = TiebaPreferenceChange.observe(keys: [
+      TiebaTypography.bodySizeKey,
+      TiebaTypography.uiSizeKey,
+      TiebaTypography.followsBodyKey,
+    ]) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self else { return }
+        self.segmented.applyTheme()
+        self.updateHeaderHeight()
+        self.updateChildInsets()
+      }
     }
   }
 
@@ -112,6 +131,8 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     segmented.applyTheme()
+    updateHeaderHeight()
+    updateChildInsets()
     applyTopScrim()
     for child in segments where child.parent === self {
       if let feed = child as? TiebaExploreFeedViewController {

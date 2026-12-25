@@ -459,9 +459,9 @@ final class TiebaForumMembersViewController: UIViewController, TiebaNativeScreen
         guard !Task.isCancelled, let self else { return }
         self.rankItems = refresh
           ? Array(items.prefix(Self.maxRankItems))
-          : Array((self.rankItems + items).suffix(Self.maxRankItems))
+          : Array((self.rankItems + items).prefix(Self.maxRankItems))
         self.rankPage = page
-        self.rankHasMore = !items.isEmpty
+        self.rankHasMore = !items.isEmpty && self.rankItems.count < Self.maxRankItems
         self.rankState = self.rankItems.isEmpty ? .empty : .content
       } catch {
         guard !Task.isCancelled, let self else { return }
@@ -1331,7 +1331,7 @@ final class RankFooterView: UICollectionReusableView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    spinner.hidesWhenStopped = false
+    spinner.hidesWhenStopped = true
     button.addTarget(self, action: #selector(loadMoreTapped), for: .touchUpInside)
     let stack = UIStackView(arrangedSubviews: [spinner, button])
     stack.axis = .horizontal

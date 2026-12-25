@@ -37,10 +37,10 @@ enum TiebaSocialAPI {
       retryRead: true
     )
     let data = (body["data"] as? [String: Any]) ?? body
-    let list = TiebaJSON.list(data, ["user_list", "black_list", "list"])
+    let list = TiebaJSON.list(data, ["user_perm_list", "user_list", "black_list", "list"])
     return list.map { raw in
       var user = BlacklistUser()
-      user.uid = TiebaJSON.string(raw, "id", "uid") ?? ""
+      user.uid = TiebaJSON.string(raw, "id", "uid", "user_id") ?? ""
       user.portrait = TiebaSimpleRowParser.cleanPortrait(TiebaJSON.string(raw, "portrait") ?? "")
       user.userName = TiebaJSON.string(raw, "name", "user_name") ?? ""
       user.nickName = TiebaJSON.string(raw, "name_show", "nick_name_new", "nickName") ?? ""

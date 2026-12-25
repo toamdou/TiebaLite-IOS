@@ -227,6 +227,8 @@ final class TiebaHttpClient: @unchecked Sendable {
   /// 冷启动 TCP + TLS 1.3 + HTTP/2 ALPN 预连接：首屏之后在后台对贴吧主 API 域名发一次
   /// 极轻量 HEAD 探针，把 DNS 解析与 TLS 握手提前消化，用户首次点进贴吧/帖子直接复用热连接。
   func prewarmConnections() {
+    // 投机预热：后台/低电量/蜂窝/低数据模式不发起；闸门未过时不记 done，后续仍可预热。
+    guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     let shouldRun = prewarmed.withLock { done -> Bool in
       guard !done else { return false }
       done = true

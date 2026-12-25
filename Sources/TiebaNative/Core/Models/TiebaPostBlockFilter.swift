@@ -16,6 +16,10 @@ struct TiebaPostBlockFilter: Sendable {
   /// 整页测量里是 O(行 × 段 × 词 × 长度)；合成一条后与词数无关（实测 20 词 11.5ms → 0.41ms/64 行）。
   var whitelistLiterals: NSRegularExpression?
   var blacklistLiterals: NSRegularExpression?
+  /// 用户屏蔽的 uid / 用户名集合（命中判定 O(1)，避免逐行线性扫用户数组）。
+  var blockedUids: Set<String> = []
+  var blockedNames: Set<String> = []
+  /// 屏蔽用户列表（调用方用它判「有没有屏蔽用户」/展示列表；命中判定走上面两个 Set）。
   var users: [(uid: String, name: String)] = []
 
   /// 词表为空（正则词与字面量都没有）⇒ 调用方可早退，省掉一次正则扫描。
@@ -66,7 +70,10 @@ struct TiebaPostBlockFilter: Sendable {
     filter.blacklistLiterals = TiebaBlockStore.compiledLiteralAlternation(
       stored.filter { $0.isRegex != true && !$0.isWhitelist }.map(\.keyword)
     )
-    filter.users = TiebaBlockStore.users().map { ($0.uid, $0.username ?? "") }
+    let users = TiebaBlockStore.users().map { ($0.uid, $0.username ?? "") }
+    filter.users = users
+    filter.blockedUids = Set(users.map(\.0).filter { !$0.isEmpty })
+    filter.blockedNames = Set(users.map(\.1).filter { !$0.isEmpty })
     return filter
   }
 
@@ -85,6 +92,7 @@ struct TiebaPostBlockFilter: Sendable {
   }
 
   func isUserBlocked(uid: String, name: String) -> Bool {
-    users.contains { $0.uid == uid || (!name.isEmpty && $0.name == name) }
+    if !uid.isEmpty, blockedUids.contains(uid) { return true }
+    return !name.isEmpty && blockedNames.contains(name)
   }
 }

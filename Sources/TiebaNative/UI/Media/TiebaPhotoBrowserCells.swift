@@ -263,17 +263,20 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     if cachedDisplay != nil {
       // 命中展示档：缩略图这一级直接跳过（apply(isThumb:) 也会被 fullImageReady 挡住，
       // 跑了只是白下载一次缩略图）。
-    } else if let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
-      thumbTask = Task { [weak self] in
-        guard let container = try? await TiebaPhotoBrowserImageLoader.load(thumbRequest, isGif: false) else {
-          return
-        }
-        DispatchQueue.main.async {
-          self?.apply(container: container, isThumb: true, isGif: false, generation: generation)
+    } else {
+      // 有 thumbUrl 时旧实现只加载缩略图、不转 spinner：缩略图慢/失败期间整屏纯黑，
+      // 看起来像"约 1s 后图片才突然出现"。只有已有垫图（转场 seedImage）才不转圈。
+      if imageView.image == nil { spinner.startAnimating() }
+      if let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
+        thumbTask = Task { [weak self] in
+          guard let container = try? await TiebaPhotoBrowserImageLoader.load(thumbRequest, isGif: false) else {
+            return
+          }
+          DispatchQueue.main.async {
+            self?.apply(container: container, isThumb: true, isGif: false, generation: generation)
+          }
         }
       }
-    } else {
-      spinner.startAnimating()
     }
     loadFull(
       item: item,

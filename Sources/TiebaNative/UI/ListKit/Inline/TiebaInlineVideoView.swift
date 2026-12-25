@@ -106,27 +106,32 @@ final class TiebaInlineVideoView: UIView {
 
   func configure(video: TiebaThreadVideo, preferences: TiebaPostPreferences) {
     let nextKey = "v:\(video.src)"
-    // 点赞等原地重发布会用同一模型重配：同一条视频播放中则保持播放（不重挂海报）。
-    if mediaKey == nextKey, isPlaying {
+    // 点赞等原地重发布会用同一模型重配：同一条视频（无论是否正在播放）且自动播放
+    // 偏好未变时保持现状，不重贴海报/重注册协调器/重排自动播放。
+    if mediaKey == nextKey {
+      let nextAutoplay = preferences.videoAutoplay
       self.video = video
+      if isPlaying || autoplay == nextAutoplay {
+        return
+      }
+      autoplay = nextAutoplay
+      if !autoplay {
+        cancelPendingAutoplay()
+      } else {
+        scheduleAutoplayIfNeeded()
+      }
       return
     }
-    if mediaKey != nextKey {
-      // 换成另一条视频：旧播放器/观察者/句柄全部收掉（原实现只换 key，旧播放器还在）。
-      cancelPendingAutoplay()
-      if let mediaToken {
-        TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
-        self.mediaToken = nil
-      }
-      teardownPlayer()
-      isPlaying = false
-      userStarted = false
-      TiebaAudioSession.deactivateIfIdle()
-    } else if let mediaToken {
-      // 同一条视频重新配置：先注销旧句柄再注册，避免同实例残留两个 token。
+    // 换成另一条视频：旧播放器/观察者/句柄全部收掉（原实现只换 key，旧播放器还在）。
+    cancelPendingAutoplay()
+    if let mediaToken {
       TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
       self.mediaToken = nil
     }
+    teardownPlayer()
+    isPlaying = false
+    userStarted = false
+    TiebaAudioSession.deactivateIfIdle()
     self.video = video
     self.autoplay = preferences.videoAutoplay
     mediaKey = nextKey
@@ -160,6 +165,8 @@ final class TiebaInlineVideoView: UIView {
     cancelPendingAutoplay()
     guard autoplay, !userStarted, player == nil,
           !TiebaReduceMotion.isEnabled,
+          !ProcessInfo.processInfo.isLowPowerModeEnabled,
+          TiebaNuke.allowsOpportunisticNetworkWork,
           UIApplication.shared.applicationState == .active,
           TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
     // 行还没上屏（预取期 bounds 为零/无 window）：等下一次 runloop 再看，别提前建播放器。

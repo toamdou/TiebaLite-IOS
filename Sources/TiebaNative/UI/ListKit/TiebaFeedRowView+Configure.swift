@@ -63,6 +63,10 @@ extension TiebaFeedRowView {
     resetBlockVisibility()
     configuredIdentity = nil
     accessibilityElements = nil
+    // 旧行位图/文本画布一并清掉：滚动中复用若走后台烘焙，绝不能让上一行位图残留在新行上。
+    textCanvas.clear()
+    lastRenderedThreadId = nil
+    displayedLikeCount = nil
   }
 
   /// 块级可见性复位（不动图片与横滑带的在途任务/滚动位置）：

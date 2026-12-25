@@ -30,6 +30,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var hasMore = false
   var isLoading = false
   var isLoadingMore = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（避免 spinner 先消失、行后到）。
+  var loadMoreAwaitingLand = false
   var isUserRefresh = false
   var loadSeq = 0
   var likeGeneration: [String: Int] = [:]

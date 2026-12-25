@@ -321,6 +321,13 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
   // MARK: - 数据
 
+  /// 原地更新 spec（用户主页切 tab 时只换选中段/统计，不再销毁重建整个页头）。
+  func updateSpec(_ newSpec: [String: Any]) {
+    guard !TiebaKindListContentView.specEquals(spec, newSpec) else { return }
+    spec = newSpec
+    applySpec()
+  }
+
   private func applySpec() {
     let text = palette.base.text
     let secondary = palette.base.textSecondary

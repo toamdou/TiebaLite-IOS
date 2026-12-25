@@ -7,15 +7,25 @@ extension TiebaHotListViewController {
   func applyInsets() {
     let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
     let bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
+    // 骨架与列表同列：iPad 居中列（≤700pt）时左右留白同步加列外边距。
+    let width = collectionView.bounds.width > 0 ? collectionView.bounds.width : view.bounds.width
+    let columnInset = max((width - TiebaHotMetrics.maxContentWidth) / 2, 0)
+    // 布局趟/安全区回调会反复进来：值没变时不再写 contentInset（避免触发多余滚动/布局事务）。
+    if abs(top - lastAppliedInsetsTop) < 0.01,
+      abs(bottom - lastAppliedInsetsBottom) < 0.01,
+      abs(columnInset - lastAppliedColumnInset) < 0.01
+    {
+      return
+    }
+    lastAppliedInsetsTop = top
+    lastAppliedInsetsBottom = bottom
+    lastAppliedColumnInset = columnInset
     collectionView.contentInset.top = top
     collectionView.contentInset.bottom = bottom
     let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     if collectionView.verticalScrollIndicatorInsets != indicatorInsets {
       collectionView.verticalScrollIndicatorInsets = indicatorInsets
     }
-    // 骨架与列表同列：iPad 居中列（≤700pt）时左右留白同步加列外边距。
-    let width = collectionView.bounds.width > 0 ? collectionView.bounds.width : view.bounds.width
-    let columnInset = max((width - TiebaHotMetrics.maxContentWidth) / 2, 0)
     stateView.skeletonInsets = UIEdgeInsets(
       top: top, left: 16 + columnInset, bottom: 0, right: 16 + columnInset
     )
@@ -424,8 +434,18 @@ private enum TiebaHotMetrics {
   static let bodyIndent: CGFloat = 10
 
   /// 计算属性（不是 static let）：static let 会在进程内首次访问时把六个字号档解析死，
-  /// 之后改 Dynamic Type 新建的 cell 仍拿旧档字体。
-  static var fonts: Fonts { Fonts() }
+  /// 之后改 Dynamic Type 新建的 cell 仍拿旧档字体。按字号 generation 缓存结果，
+  /// 稳定期每次 configure 不再重复取六次字体。
+  nonisolated(unsafe) private static var cachedFonts: (generation: UInt64, value: Fonts)?
+  static var fonts: Fonts {
+    let generation = TiebaTypography.generation
+    if let cached = cachedFonts, cached.generation == generation {
+      return cached.value
+    }
+    let value = Fonts()
+    cachedFonts = (generation, value)
+    return value
+  }
 
   /// 与动态流同源的纯 systemBackground 内容面（chrome 玻璃不进入列表）。
   static var palette: TiebaFeedRowPalette {

@@ -82,6 +82,7 @@ extension TiebaKvStore {
       memoryCache.removeAll(keepingCapacity: true)
       memoryCacheOrder.removeAll(keepingCapacity: true)
     }
+    l1Epoch &+= 1
     recordLegacyImportClearLocked(prefix: prefix)
     // “清除全部数据”还必须清掉同库里的派生缓存；否则页面缓存/吧头像表会在
     // 用户明确清数据后继续提供旧内容（账号隔离挡不住同一账号的旧页面）。
@@ -312,6 +313,7 @@ extension TiebaKvStore {
     TiebaStatementCaches.uninstall(for: db)
     memoryCache.removeAll(keepingCapacity: true)
     memoryCacheOrder.removeAll(keepingCapacity: true)
+    l1Epoch &+= 1
     sqlite3_close_v2(db)
   }
 

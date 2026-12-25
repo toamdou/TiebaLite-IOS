@@ -47,6 +47,8 @@ final class TiebaRowListLayout: UICollectionViewLayout {
   /// .invalidatedItemIndexPaths`，由 `invalidateLayout(with:)` 收集）。`prepare()` 消费
   /// 一次即清空；空集合 = 走整表重建路径（与原行为一致）。
   private var pendingInvalidatedItems: Set<IndexPath> = []
+  /// 只重建页脚（触底加载当帧出现 spinner）：不重算行属性。
+  private var footerNeedsRebuild = false
 
   /// 强失效：下一次布局趟的 `prepare()` 必然重建（即使几何与上次逐位相同）。
   ///
@@ -65,6 +67,13 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     invalidateLayout()
   }
 
+  /// 仅页脚高度变化（.more ↔ .loading/.retry/.none）：下一次 prepare 只更新页脚属性与
+  /// contentSize，行属性原地保留，供滚动中即时显示加载动画。
+  func invalidateFooter() {
+    footerNeedsRebuild = true
+    invalidateLayout()
+  }
+
   /// 行级（精准）失效：UIKit 把「只点名了部分行」的上下文交给布局时，收集点名行，
   /// 由 `prepare()` 做"点名行变高 → 其后行顺移"的局部重建（见 applyPreciseRebuild）。
   ///
@@ -74,6 +83,7 @@ final class TiebaRowListLayout: UICollectionViewLayout {
   override func invalidateLayout(with context: UICollectionViewLayoutInvalidationContext) {
     if context.invalidateEverything || context.invalidateDataSourceCounts {
       pendingInvalidatedItems.removeAll()
+      footerNeedsRebuild = false
     } else if let items = context.invalidatedItemIndexPaths, !items.isEmpty {
       pendingInvalidatedItems.formUnion(items)
     }
@@ -84,10 +94,25 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     super.prepare()
     let input = geometryProvider?() ?? TiebaRowListLayoutInput()
     let forceRebuild = needsRebuild
+    let footerOnly = footerNeedsRebuild
+    footerNeedsRebuild = false
     // 点名集合是一次性的：这一趟要么用掉，要么降级整表重建后作废。
     let pendingItems = pendingInvalidatedItems
     pendingInvalidatedItems.removeAll()
     needsRebuild = false
+    if footerOnly, !forceRebuild, pendingItems.isEmpty,
+       !preparedInput.isEmpty,
+       itemAttributes.count == input.heights.count,
+       input.heights == preparedInput.heights,
+       input.itemWidth == preparedInput.itemWidth,
+       input.horizontalInset == preparedInput.horizontalInset,
+       input.containerWidth == preparedInput.containerWidth,
+       input.headerHeight == preparedInput.headerHeight
+    {
+      preparedInput = input
+      rebuildSupplementaryViews(input: input)
+      return
+    }
     if forceRebuild || pendingItems.isEmpty {
       applyFullRebuild(input: input, forceRebuild: forceRebuild)
     } else if !applyPreciseRebuild(input: input, pendingItems: pendingItems) {
@@ -119,6 +144,19 @@ final class TiebaRowListLayout: UICollectionViewLayout {
     }
     let heights = input.heights
     let count = heights.count
+    // 只改页脚/容器宽（行高、行宽、缩进、页头高逐位未变）：结构属性仍可整段留用，
+    // 只重建 supplementary 与 contentSize（.more ↔ .loading 不再 O(N) 造属性）。
+    if !forceRebuild,
+      !previous.isEmpty,
+      itemAttributes.count == count,
+      previous.heights == heights,
+      previous.itemWidth == input.itemWidth,
+      previous.horizontalInset == input.horizontalInset,
+      previous.headerHeight == input.headerHeight
+    {
+      rebuildSupplementaryViews(input: input)
+      return
+    }
     // 纯追加（行宽/内缩/页头高不变 且 旧行高逐位未变）：前缀行的属性对象留用，
     // 只给新增尾部造属性——这是相对"整页重建"省下的那一笔。
     let reuse: Int
@@ -305,10 +343,15 @@ final class TiebaRowListLayout: UICollectionViewLayout {
           high = mid
         }
       }
-      var index = low
-      while index < itemAttributes.count, itemAttributes[index].frame.minY < rect.maxY {
-        result.append(itemAttributes[index])
-        index += 1
+      if low < itemAttributes.count,
+        itemAttributes[low].frame.maxY > rect.minY,
+        itemAttributes[low].frame.minY < rect.maxY
+      {
+        var index = low
+        while index < itemAttributes.count, itemAttributes[index].frame.minY < rect.maxY {
+          result.append(itemAttributes[index])
+          index += 1
+        }
       }
     }
     if let footerAttributes, footerAttributes.frame.intersects(rect) {

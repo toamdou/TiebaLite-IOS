@@ -33,6 +33,8 @@ extension TiebaExploreFeedViewController {
     reloadTask?.cancel()
     isLoading = true
     isLoadingMore = false
+    loadMoreAwaitingLand = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     lastLoadError = nil
     // 刷新期间保留旧内容（stale-while-revalidate）；只有完全无内容时才显示骨架。
     if items.isEmpty { showState(.loading) }
@@ -56,10 +58,11 @@ extension TiebaExploreFeedViewController {
         }
         self.pageTag = result.pageTag
         self.items = result.items
-        self.hasMore = result.hasMore
+        self.hasMore = result.hasMore && !result.items.isEmpty
         self.page = 2
         self.lastLoadedAt = Date()
         self.isLoadingMore = false
+        self.loadMoreAwaitingLand = false
         self.footerRetryNeedsRefresh = false
         TiebaFeedAPI.saveSnapshot(self.items, segment: self.segment.rawValue)
         self.publishFresh()
@@ -112,9 +115,12 @@ extension TiebaExploreFeedViewController {
       var didFail = false
       defer {
         if generation == self.loadGeneration, seq == self.paginationSeq {
-          self.isLoadingMore = false
           self.paginationTask = nil
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+          if didFail {
+            self.isLoadingMore = false
+            self.loadMoreAwaitingLand = false
+            self.list.footerState = .retry
+          }
         }
       }
       do {
@@ -123,7 +129,6 @@ extension TiebaExploreFeedViewController {
         else { return }
         self.page = targetPage + 1
         self.pageTag = result.pageTag
-        self.hasMore = result.hasMore
         // 防重复行：跨页重复/抖动按 id 去重后再追加。
         var seen = Set(self.items.map(\.id))
         let fresh = result.items.filter { item in
@@ -131,6 +136,9 @@ extension TiebaExploreFeedViewController {
           return seen.insert(item.id).inserted
         }
         if !fresh.isEmpty { self.items.append(contentsOf: fresh) }
+        // 翻页空页（或全是重复行）直接收口，避免 has_more 失真时触底循环请求。
+        self.hasMore = result.hasMore && !fresh.isEmpty
+        self.loadMoreAwaitingLand = true
         self.publishFresh()
       } catch {
         guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
@@ -154,7 +162,9 @@ extension TiebaExploreFeedViewController {
     paginationTask = nil
     isLoading = false
     isLoadingMore = false
+    loadMoreAwaitingLand = false
     isUserRefresh = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
   }
 
   struct FetchResult {
@@ -242,8 +252,11 @@ extension TiebaExploreFeedViewController {
     let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
     let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
+    let searchCardTwoLine = TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
+    let cardContentFlush = TiebaPreferenceSnapshot.bool("cardContentFlush", default: true)
     return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)#\(expandedIds.count)"
+      + "#\(searchCardTwoLine)#\(cardContentFlush)"
       + "#\(TiebaBlockStore.changeVersion)#\(filterAds)#\(filterDeleted)#\(filterReply)"
       + "#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
   }
@@ -272,14 +285,28 @@ extension TiebaExploreFeedViewController {
     publishFresh()
   }
 
+  /// 翻页成功后 footer 保持 .loading，等后台测量真正落地再由 onLanded 收口。
+  func settleLoadMoreFooterIfNeeded() {
+    guard loadMoreAwaitingLand else { return }
+    loadMoreAwaitingLand = false
+    isLoadingMore = false
+    list.footerState = hasMore ? .more : .none
+  }
+
   func publishFresh() {
     lastRowSignature = rowSignature()
-    driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+    driver.publishTypedFeed(
+      fresh: true,
+      onLanded: { [weak self] in self?.settleLoadMoreFooterIfNeeded() },
+      makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
   func publishInPlace() {
     lastRowSignature = rowSignature()
-    driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+    driver.publishTypedFeed(
+      fresh: false,
+      onLanded: { [weak self] in self?.settleLoadMoreFooterIfNeeded() },
+      makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
   func makeTypedInputs() -> [TiebaTypedFeedRowInput] {

@@ -132,13 +132,19 @@ public extension TiebaFont {
     /// 本方法给**已经在用 TiebaSimpleText 可缩放字体**的调用点"只换数字宽度"（表单版本号/
     /// 计数、导航栏时间），不重建字号链，也不重复乘一次 Dynamic Type。
     static func tabular(_ font: UIFont) -> UIFont {
+        let key = "tabular:\(font.fontName):\(font.pointSize):\(font.fontDescriptor.symbolicTraits.rawValue)"
+        if let cached = self.cache.withLock({ $0[key] }) {
+            return cached
+        }
         let descriptor = font.fontDescriptor.addingAttributes([
             UIFontDescriptor.AttributeName.featureSettings: [
                 [UIFontDescriptor.FeatureKey.type: kNumberSpacingType,
                  UIFontDescriptor.FeatureKey.selector: kMonospacedNumbersSelector]
             ]
         ])
-        return UIFont(descriptor: descriptor, size: font.pointSize)
+        let result = UIFont(descriptor: descriptor, size: font.pointSize)
+        self.cache.withLock { $0[key] = result }
+        return result
     }
 
     /// 清空字体描述符缓存（内存告警回调调用；UIFont 不可变，丢缓存后按需重建即可）。

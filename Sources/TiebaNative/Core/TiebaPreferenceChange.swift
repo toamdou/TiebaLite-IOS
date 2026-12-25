@@ -53,6 +53,14 @@ private final class TiebaPreferenceHandlerBox: @unchecked Sendable {
   }
 }
 
+private final class TiebaPreferenceKeyHandlerBox: @unchecked Sendable {
+  let handler: (String) -> Void
+
+  init(_ handler: @escaping (String) -> Void) {
+    self.handler = handler
+  }
+}
+
 enum TiebaPreferenceChange {
   private static let keyUserInfoKey = "key"
 
@@ -96,6 +104,25 @@ enum TiebaPreferenceChange {
       guard let changed = note.userInfo?[keyUserInfoKey] as? String else { return }
       guard changed.isEmpty || keys.contains(changed) else { return }
       box.handler()
+    }
+    return TiebaPreferenceObservation(observer: observer)
+  }
+
+  /// 同 observe(keys:)，但把本次变化的键（全量刷新时为空串）交给回调：
+  /// 需要区分「只影响 chrome 的键」与「影响行模型几何的键」的页面用。
+  static func observeKey(
+    keys: [String],
+    _ handler: @escaping (String) -> Void
+  ) -> TiebaPreferenceObservation {
+    let box = TiebaPreferenceKeyHandlerBox(handler)
+    let observer = NotificationCenter.default.addObserver(
+      forName: .tiebaPreferenceDidChange,
+      object: nil,
+      queue: .main
+    ) { note in
+      guard let changed = note.userInfo?[keyUserInfoKey] as? String else { return }
+      guard changed.isEmpty || keys.contains(changed) else { return }
+      box.handler(changed)
     }
     return TiebaPreferenceObservation(observer: observer)
   }

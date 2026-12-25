@@ -49,7 +49,8 @@ extension TiebaSimpleRowModel {
         lineHeight: lineHeight,
         height: height,
         text: trimmed,
-        lines: max(lines, 1)
+        lines: max(lines, 1),
+        singleLineWidth: TiebaSimpleText.singleLineWidth(trimmed, font: font)
       )
     }
 

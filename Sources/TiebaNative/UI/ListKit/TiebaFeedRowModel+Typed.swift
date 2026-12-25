@@ -284,7 +284,9 @@ extension TiebaFeedRowModel {
       + TiebaFeedRowLayout.chipGap
       + chipTextWidth
       + 4
-    let forumAvatarURL = TiebaRowDict.avatarURL(item.resolvedForumAvatar())
+    let forumAvatarURL: URL? = (showsForumChip || item.forumIdentity || !item.forumAvatar.isEmpty)
+      ? TiebaRowDict.avatarURL(item.resolvedForumAvatar())
+      : nil
     let cleanForum = forumName.hasSuffix("吧") ? String(forumName.dropLast()) : forumName
     let forumChipInitial = cleanForum.first.map(String.init) ?? "吧"
 

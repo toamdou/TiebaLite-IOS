@@ -361,6 +361,14 @@ private final class TiebaTopicForumChipView: UIControl {
 
   private(set) var forumName = ""
 
+  // 上次真正写入的配置：页头因等级/签到/排序等业务态刷新而反复 applySpec 时，
+  // 胶囊名字/头像/配色通常完全没变，直接早退，既不重建占位也不重拉头像。
+  private var hasConfigured = false
+  private var configuredAvatarURL: URL?
+  private var configuredSurface: UIColor?
+  private var configuredTextColor: UIColor?
+  private var configuredChipColor: UIColor?
+
   override init(frame: CGRect) {
     super.init(frame: frame)
     layer.cornerRadius = TiebaDesignSystem.Radius.media
@@ -387,6 +395,22 @@ private final class TiebaTopicForumChipView: UIControl {
   }
 
   func configure(forum: (name: String, avatar: URL?), colors: TiebaTopicHeaderColors) {
+    let securedAvatar = forum.avatar.map { TiebaNuke.secureURL($0) }
+    if hasConfigured,
+      forumName == forum.name,
+      configuredAvatarURL == securedAvatar,
+      configuredSurface?.isEqual(colors.surfaceSecondary) == true,
+      configuredTextColor?.isEqual(colors.text) == true,
+      configuredChipColor?.isEqual(colors.chip) == true
+    {
+      return
+    }
+    let avatarChanged = !hasConfigured || configuredAvatarURL != securedAvatar
+    hasConfigured = true
+    configuredAvatarURL = securedAvatar
+    configuredSurface = colors.surfaceSecondary
+    configuredTextColor = colors.text
+    configuredChipColor = colors.chip
     forumName = forum.name
     backgroundColor = colors.surfaceSecondary
     nameLabel.text = forum.name
@@ -396,27 +420,34 @@ private final class TiebaTopicForumChipView: UIControl {
     accessibilityTraits = .button
     accessibilityLabel = "\(forum.name)吧"
 
-    avatarView.image = nil
-    avatarView.isHidden = forum.avatar == nil
-    // 有头像要加载才扫；没有头像 URL 时占位是**静态兜底图标**（不是加载中），不扫。
-    placeholderView.isSuspended = forum.avatar == nil
     placeholderView.contentView.backgroundColor = colors.chip
     placeholderIcon.image = UIImage(
       systemName: "person.2.fill",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular)
     )
     placeholderIcon.tintColor = colors.textDisabled
-    if let url = forum.avatar {
-      var options = ImageLoadingOptions()
-      options.pipeline = TiebaNuke.pipeline
-      options.transition = nil
-      options.isProgressiveRenderingEnabled = false
-      options.processors = [
-        TiebaNuke.resizeProcessor(targetPixelSize: CGSize(width: 20, height: 20)),
-      ]
-      // 图落地即停微光（占位已被盖住，不停就是白烧帧）。
-      loadImage(with: TiebaNuke.secureURL(url), options: options, into: avatarView) { [weak self] _ in
-        self?.placeholderView.isSuspended = true
+    if avatarChanged {
+      // 换头像/清头像先取消在途请求：否则旧请求跑完会把旧图写进隐藏或已换名的头像位。
+      cancelRequest(for: avatarView)
+      avatarView.image = nil
+      avatarView.isHidden = securedAvatar == nil
+      // 有头像要加载才扫；没有头像 URL 时占位是**静态兜底图标**（不是加载中），不扫。
+      placeholderView.isSuspended = securedAvatar == nil
+      if let url = securedAvatar {
+        let scale = max(traitCollection.displayScale, 1)
+        let side = TiebaTopicHeaderLayout.chipAvatar
+        var options = ImageLoadingOptions()
+        options.pipeline = TiebaNuke.pipeline
+        options.transition = nil
+        options.isProgressiveRenderingEnabled = false
+        options.processors = [
+          TiebaNuke.resizeProcessor(
+            targetPixelSize: CGSize(width: side * scale, height: side * scale)),
+        ]
+        // 图落地即停微光（占位已被盖住，不停就是白烧帧）。
+        loadImage(with: url, options: options, into: avatarView) { [weak self] _ in
+          self?.placeholderView.isSuspended = true
+        }
       }
     }
     setNeedsLayout()

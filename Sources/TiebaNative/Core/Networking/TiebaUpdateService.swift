@@ -215,6 +215,7 @@ final class TiebaUpdateService {
   /// 启动自动检测入口：24h 节流（UserDefaults 持久化，跨启动生效）；手动
   /// 「检查更新」仍直接调用 check()，不受节流影响。
   func autoCheckIfNeeded() async {
+    guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     let defaults = UserDefaults.standard
     let now = Date().timeIntervalSince1970
     let last = defaults.double(forKey: Self.lastAutoCheckDefaultsKey)

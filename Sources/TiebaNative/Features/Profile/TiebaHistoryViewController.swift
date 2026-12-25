@@ -106,7 +106,18 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     ]) { (controller: TiebaHistoryViewController, _: UITraitCollection) in
       controller.handleContentSizeChange()
     }
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppDidEnterBackground),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
     reload()
+  }
+
+  @objc private func handleAppDidEnterBackground() {
+    // 后台取消投机回填请求；可见内容已在本地，回前台后滚动会重新排队。
+    cancelBackfill()
   }
 
   private func handleContentSizeChange() {
@@ -155,6 +166,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   isolated deinit {
+    NotificationCenter.default.removeObserver(self)
     reloadTask?.cancel()
     backfillDebounceTask?.cancel()
     for task in backfillTasks.values { task.cancel() }
@@ -555,6 +567,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   /// 可见区间变化：先停留防抖（滚动中只保留最后一次），再替换未开始的旧队列。
   private func backfillVisible(start: Int, end: Int) {
+    guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     let lower = max(start, 0)
     let upper = min(end, pageRows.count - 1)
     guard lower <= upper else { return }
@@ -593,6 +606,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   /// 有界并发（最多 2 个）从队列取任务；每个任务收尾再泵下一个。
   private func pumpBackfill() {
+    guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     while backfillActive < backfillMaxConcurrency, !backfillPending.isEmpty {
       let entry = backfillPending.removeFirst()
       let threadId = entry.threadId

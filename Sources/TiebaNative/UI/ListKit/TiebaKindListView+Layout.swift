@@ -8,6 +8,18 @@ import Nuke
 
 extension TiebaKindListContentView: UICollectionViewDelegate {
 
+  public func collectionView(
+    _ collectionView: UICollectionView,
+    didEndDisplayingSupplementaryView view: UICollectionReusableView,
+    forElementOfKind elementKind: String,
+    at indexPath: IndexPath
+  ) {
+    // 页脚滚出视口后清掉弱引用：否则 updateVisibleFooter 会改到已回收的旧 footer。
+    if elementKind == TiebaKindFooterView.elementKind, visibleFooterView === view {
+      visibleFooterView = nil
+    }
+  }
+
   /// 在"不惊动 didScroll 回调"的前提下改滚动位置。
   func withoutScrollCallbacks(_ body: () -> Void) {
     let previous = ignoreDidScroll
@@ -38,6 +50,13 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// 语义不变：强失效要的是"属性一定重建"，而合并后的那一次仍早于当帧 CA commit，
   /// setPage 返回后的那一帧拿到的就是新几何。
   func refreshGeometry() {
+    if isTouchInteractionActive {
+      // 翻页/追加页的行高已在后台测量完成；滚动期不能像主题/表头类失效那样顺延到
+      // 减速停稳（否则新行要等 ~1s 滚停后才出现）。这里只做属性数组重建并同步落一趟
+      // 布局，锚点补偿保留当前可见行位置，不打断滚动。
+      applyGeometryInvalidation(rebuild: true)
+      return
+    }
     geometryInvalidations.invalidateAndRebuild()
   }
 
@@ -507,11 +526,23 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     onScrollAnimationEnd?()
   }
 
+  /// 页脚长大后把视口抬到新底部（只在原本贴底/停在旧底部时累积，见 footerState didSet）。
+  func revealPendingFooterIfNeeded() {
+    let delta = pendingFooterRevealDelta
+    pendingFooterRevealDelta = 0
+    guard delta > 0, footerState != .hidden else { return }
+    collectionView.layoutIfNeeded()
+    withoutScrollCallbacks {
+      collectionView.contentOffset.y += delta
+    }
+  }
+
   private func finishScrollInteraction() {
     updateScrollGate(dragging: false, decelerating: false)
     lastScrollSampleTime = 0
     smoothedScrollVelocityY = 0
     setFlinging(false)
+    if pendingFooterRevealDelta > 0 { revealPendingFooterIfNeeded() }
     if ignoreDidScroll == false {
       deliverOnScroll(collectionView, force: true)
       updateReachEnd()

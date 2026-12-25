@@ -67,7 +67,7 @@ final class TiebaForumAvatarView: UIView {
       loadedInitial = prefix
       initialLabel.text = prefix
     }
-    if url == loadedURL, (!url.isEmpty && imageView.image != nil) || url.isEmpty {
+    if url == loadedURL, !url.isEmpty, imageView.image != nil {
       return
     }
     loadedURL = url
@@ -91,6 +91,14 @@ final class TiebaForumAvatarView: UIView {
       guard let self, self.loadedURL == url, case .success = result else { return }
       self.initialLabel.isHidden = true
     }
+  }
+
+  /// 取消在途头像请求并清图（行复用/离屏时调用，避免旧请求继续下载解码）。
+  func cancelImageWork() {
+    cancelRequest(for: imageView)
+    imageView.image = nil
+    loadedURL = ""
+    initialLabel.isHidden = false
   }
 
   /// 当前已加载的头像位图（原生查看器转场权威源，避免整窗视图树扫描）。

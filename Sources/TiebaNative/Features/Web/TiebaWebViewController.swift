@@ -51,6 +51,7 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   private let url: String
   private let webView: WKWebView
   private var isLoading = true
+  private var isPageVisible = false
   private var canGoBack = false
   private var canGoForward = false
   private var currentURL = ""
@@ -108,11 +109,28 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     setUpToolbar()
     setUpWebView()
     setUpLoadingChrome()
+    for name in [
+      UIApplication.didEnterBackgroundNotification,
+      UIApplication.willEnterForegroundNotification,
+    ] {
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(handleAppLifecycleChange),
+        name: name,
+        object: nil
+      )
+    }
     updateChrome()
+  }
+
+  isolated deinit {
+    NotificationCenter.default.removeObserver(self)
   }
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    isPageVisible = true
+    updateToolbarSpinner()
     guard !didPerformInitialNavigation else { return }
     didPerformInitialNavigation = true
     let raw = url
@@ -127,6 +145,7 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    isPageVisible = true
     // SafariVC 覆盖再回来：观察者重新装上（load 时装过一次），加载态骨架恢复呼吸。
     if didLoadOnce { installCookieObserver() }
     loadingOverlay.setPulsing(isLoading)
@@ -134,11 +153,23 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     updateChrome()
   }
 
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    isPageVisible = false
+    updateToolbarSpinner()
+  }
+
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
+    isPageVisible = false
     // WKHTTPCookieStore 是进程级单例、强引用观察者，离屏必须摘（同登录页 WebView）。
     removeCookieObserver()
     loadingOverlay.setPulsing(false)
+    updateToolbarSpinner()
+  }
+
+  @objc private func handleAppLifecycleChange() {
+    updateToolbarSpinner()
   }
 
   override func viewDidLayoutSubviews() {
@@ -317,8 +348,7 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     loadingBar.backgroundColor = theme.tint
     loadingOverlay.accentColor = theme.tint
     titleLabel.text = pageTitle.isEmpty ? "加载中…" : pageTitle
-    spinner.isHidden = !isLoading
-    if isLoading { spinner.startAnimating() } else { spinner.stopAnimating() }
+    updateToolbarSpinner()
     loadingOverlay.isHidden = !isLoading
     loadingBar.isHidden = !isLoading
     loadingOverlay.setPulsing(isLoading)
@@ -326,6 +356,18 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     backButton.alpha = canGoBack ? 1 : 0.3
     forwardButton.alpha = canGoForward ? 1 : 0.3
     forwardButton.isEnabled = canGoForward
+  }
+
+  /// 工具栏转圈只在加载中 + 页面可见 + 前台旋转；离屏/后台立即停表。
+  private func updateToolbarSpinner() {
+    spinner.isHidden = !isLoading
+    let shouldSpin = isLoading && isPageVisible && viewIfLoaded?.window != nil
+      && UIApplication.shared.applicationState == .active
+    if shouldSpin {
+      if !spinner.isAnimating { spinner.startAnimating() }
+    } else if spinner.isAnimating {
+      spinner.stopAnimating()
+    }
   }
 
   /// 导航状态同步（原 onNavigationStateChange：canGoBack/canGoForward/currentUrl/title）。

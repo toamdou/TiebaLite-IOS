@@ -135,6 +135,8 @@ extension TiebaUserProfileViewController {
     TiebaSceneHaptics.fire("segment")
     activeTab = value
     isLoadingMore = false
+    loadMoreAwaitingLand = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     list.scrollToTop(animated: false)
     syncHeader()
     // 换 tab 不立即清空：旧 tab 内容保留并压暗（或无内容时显示加载占位行），
@@ -162,7 +164,6 @@ extension TiebaUserProfileViewController {
     listLoadTask = Task { @MainActor [weak self] in
       guard let self else { return }
       await self.loadList(reset: false)
-      if !Task.isCancelled { self.isLoadingMore = false }
     }
   }
 
@@ -186,6 +187,7 @@ extension TiebaUserProfileViewController {
     pendingReload = false
     isLoading = false
     isLoadingMore = false
+    loadMoreAwaitingLand = false
     listLoading = false
     isUserRefresh = false
     list.alpha = 1

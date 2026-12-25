@@ -287,59 +287,69 @@ public nonisolated struct TiebaTypedSimpleRow: Hashable, Sendable {
     self.colors = colors
   }
 
-  /// 强类型 64 位内容指纹（零字典遍历，直接混排字段 + 排版世代）。
+  /// 强类型 64 位内容指纹（行族统一 Mixer：字符串走 persistentHashValue + splitmix64
+  /// 雪崩收尾，覆盖全部参与渲染/点击语义的字段；改字段集必须升版本号）。
   public var stableFingerprint: UInt64 {
-    var h: UInt64 = 0xcbf29ce484222325
-    @inline(__always) func mix(_ v: UInt64) {
-      h ^= v
-      h &*= 0x100000001b3
+    var m = TiebaRowDiff.Mixer()
+    @inline(__always) func optStr(_ s: String?) {
+      if let s { m.mix(UInt64(0xfe)); m.mix(s) } else { m.mix(UInt64(0xfd)) }
     }
-    @inline(__always) func mixStr(_ s: String) {
-      for b in s.utf8 { mix(UInt64(b)) }
-      mix(0xff)
+    @inline(__always) func optBool(_ b: Bool?) {
+      if let b { m.mix(UInt64(0xfc)); m.mix(b ? UInt64(1) : UInt64(0)) }
+      else { m.mix(UInt64(0xfb)) }
     }
-    @inline(__always) func mixOptStr(_ s: String?) {
-      if let s { mixStr(s) } else { mix(0xfe) }
+    m.mix(UInt64(0x53494d504c45)) // "SIMPLE" domain tag
+    m.mix(UInt64(3)) // 字段集版本
+    m.mix(TiebaTypography.textGeneration)
+    m.mix(TiebaTypography.generation)
+    m.mix(TiebaListAppearance.generation)
+    m.mix(variant.rawValue)
+    m.mix(a11y)
+    m.mix(title)
+    m.mix(subtitle)
+    m.mix(badge)
+    m.mix(name)
+    m.mix(content)
+    m.mix(threadTitle)
+    m.mix(time)
+    m.mix(count)
+    m.mix(avatar)
+    m.mix(avatarInitial)
+    m.mix(icon)
+    m.mix(isUnread ? UInt64(1) : UInt64(0))
+    m.mix(showsChevron ? UInt64(1) : UInt64(0))
+    @inline(__always) func optD(_ d: Double?) {
+      if let d { m.mix(UInt64(0xfc)); m.mix(d) } else { m.mix(UInt64(0xfb)) }
     }
-    @inline(__always) func mixOptD(_ d: Double?) {
-      if let d { mix(d.bitPattern) } else { mix(0xfd) }
-    }
-    mix(0x53494d504c45) // "SIMPLE" domain tag
-    mix(TiebaTypography.textGeneration)
-    mix(TiebaListAppearance.generation)
-    mixStr(variant.rawValue)
-    mixStr(a11y)
-    mixStr(title)
-    mixStr(subtitle)
-    mixStr(badge)
-    mixStr(name)
-    mixStr(content)
-    mixStr(threadTitle)
-    mixStr(time)
-    mixStr(count)
-    mixStr(avatar)
-    mixStr(avatarInitial)
-    mixStr(icon)
-    mix(isUnread ? 1 : 0)
-    mix(showsChevron ? 1 : 0)
-    mixOptD(marginH)
-    mixOptD(marginV)
-    mixOptD(marginTop)
-    mixOptD(marginBottom)
-    mixOptD(paddingH)
-    mixOptD(paddingV)
-    mixOptD(gap)
-    mixOptD(radius)
-    mixOptD(borderWidth)
-    mixOptD(avatarSize)
-    mixOptD(titleSize)
-    mixOptD(subtitleSize)
-    mixOptD(contentSize)
-    mixOptStr(colors.bg)
-    mixOptStr(colors.borderColor)
-    mixOptStr(colors.badgeBg)
-    mixOptStr(colors.iconColor)
-    return h
+    optD(marginH); optD(marginV); optD(marginTop); optD(marginBottom)
+    optD(paddingH); optD(paddingV); optD(gap); optD(radius); optD(borderWidth)
+    optD(avatarSize); optD(chevronSize); optD(chevronWeight); optD(subtitleMarginTop)
+    optD(badgePaddingH); optD(badgePaddingV); optD(badgeRadius); optD(badgeSpacing)
+    optD(iconSize); optD(iconBox); optD(iconBoxRadius); optD(bodyGap); optD(headerGap)
+    optD(dotWidth); optD(dotHeight); optD(dotSpacing)
+    optD(chipPaddingH); optD(chipPaddingV); optD(chipRadius)
+    optD(titleSize); optD(titleWeight); optD(titleLineHeight)
+    optD(subtitleSize); optD(subtitleWeight); optD(subtitleLineHeight)
+    optD(badgeSize); optD(badgeWeight); optD(badgeLineHeight)
+    optD(nameSize); optD(nameWeight); optD(nameLineHeight)
+    optD(contentSize); optD(contentWeight); optD(contentLineHeight)
+    optD(threadTitleSize); optD(threadTitleWeight); optD(threadTitleLineHeight)
+    optD(timeSize); optD(timeWeight); optD(timeLineHeight)
+    optD(countSize); optD(countWeight); optD(countLineHeight)
+    if let contentLines { m.mix(UInt64(0xfc)); m.mix(Int64(contentLines)) }
+    else { m.mix(UInt64(0xfb)) }
+    optStr(colors.bg)
+    optStr(colors.borderColor)
+    optStr(colors.chevronColor)
+    optStr(colors.badgeColor)
+    optStr(colors.badgeBg)
+    optStr(colors.unreadDotColor)
+    optStr(colors.iconColor)
+    optStr(colors.dotColor)
+    optStr(colors.chipBg)
+    optStr(colors.chipTextColor)
+    optStr(colors.iconBg)
+    return m.value
   }
 }
 

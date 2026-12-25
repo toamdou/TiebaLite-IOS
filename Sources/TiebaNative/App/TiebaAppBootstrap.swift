@@ -297,6 +297,7 @@ public final class TiebaAppBootstrap {
         TiebaFeedRowTextCanvas.invalidateCache()
         TiebaSymbols.clearMemoryCache()
         TiebaSkeletonBoneView.clearMemoryCache()
+        TiebaThreadSnapshots.clear()
         TiebaGIFPlayer.purgeFrameCachesForMemoryWarning()
       }
     }

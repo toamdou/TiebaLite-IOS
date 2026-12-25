@@ -15,6 +15,10 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
   private let divider = UIView()
   private var parentHeight: CGFloat = 0
   private var showsEmpty = false
+  private weak var configuredModel: TiebaPostRowModel?
+  private var configuredTotal: Int = -1
+  private var configuredShowsEmpty = false
+  private var configuredHasModel = false
   private var traitRegistration: UITraitChangeRegistration?
 
   private static let minSectionHeight: CGFloat = 32
@@ -88,6 +92,18 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
   var currentHeight: CGFloat { totalHeight(forWidth: bounds.width) }
 
   func configure(model: TiebaPostRowModel?, totalCount: Int, showsEmpty: Bool) {
+    // 普通翻页落地父楼模型/条数/空态都没变：不重设子视图、不触发额外布局。
+    if configuredHasModel == (model != nil),
+      configuredModel === model,
+      configuredTotal == totalCount,
+      configuredShowsEmpty == showsEmpty
+    {
+      return
+    }
+    configuredHasModel = model != nil
+    configuredModel = model
+    configuredTotal = totalCount
+    configuredShowsEmpty = showsEmpty
     guard let model else {
       parentHeight = 0
       self.showsEmpty = false
@@ -196,6 +212,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private var lastPublishedModels: [TiebaPostRowModel] = []
   private var lastPublishedFingerprints: [String: String] = [:]
   private var lastPublishedWidth: CGFloat = 0
+  /// 上一轮已发布行 id（过滤后与 rowPosts 同序）：appendOnly 前缀判定不再每次 map 全页。
+  private var lastPublishedPostIds: [String] = []
 
   /// 骨架首行内白与楼中楼 8pt 节奏同源（基类默认值即 8，这里显式声明来源）。
   override var skeletonInsetTop: CGFloat { TiebaDesignSystem.Space.s }
@@ -462,9 +480,12 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       var didFail = false
       defer {
         if let self, generation == self.loadGeneration {
-          self.isLoadingMore = false
-          // 代际不符 = 期间已整页替换：footer 交给新代际的 apply。
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+          // 成功保持 isLoadingMore 到后台测量真正 land（publish land 收口）；失败显示 .retry。
+          if didFail {
+            self.isLoadingMore = false
+            self.loadMoreAwaitingLand = false
+            self.list.footerState = .retry
+          }
         }
       }
       do {
@@ -475,6 +496,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           page: targetPage
         )
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
+        self.loadMoreAwaitingLand = true
         self.apply(page, replacing: false, generation: generation)
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
@@ -534,7 +556,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       showState(.empty)
       return
     }
-    list.footerState = subPosts.isEmpty ? .hidden : (hasMore ? .more : .none)
+    // 翻页先保持 .loading，待后台测量落地后再切 footer 终态。
+    if replacing {
+      list.footerState = subPosts.isEmpty ? .hidden : (hasMore ? .more : .none)
+    }
     // 只有整页替换才换页键；loadMore 同页键追加，避免重绑可见子回复。
     publish(fresh: replacing || trimmed)
   }
@@ -545,6 +570,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     parentModel = nil
     lastPublishedModels = []
     lastPublishedFingerprints = [:]
+    lastPublishedPostIds = []
     lastPublishedWidth = 0
   }
 
@@ -572,6 +598,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private final class PreparedSubpostsPage: @unchecked Sendable {
     var models: [TiebaPostRowModel] = []
     var posts: [TiebaThreadPost] = []
+    var postIds: [String] = []
     var parent: TiebaPostRowModel?
     var identities: [TiebaRowDiff.Entry.Identity] = []
     var fingerprints: [String: String] = [:]
@@ -583,8 +610,10 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 页键 / 宽度闸门 / 发布序号 / 回主守卫归 `TiebaRowPageDriver.publishPrepared`。
   override func publish(fresh: Bool) {
     let source = subPosts
-    // 纯追加判据同帖子页：新行以已发布行为前缀（只比 id）⇒ 不换页键 ⇒ 不整页 reload。
-    let previousIds = rowPosts.map(\.id)
+    // 纯追加判据同帖子页：新行以已发布行为前缀（只比 id），复用上一次已缓存的 id 列表
+    // 不再每次发布 map 整页；完整模型/指纹计算在后台 prepare 里做。
+    let previousPostIds = lastPublishedPostIds
+    let previousIds = previousPostIds
     let appendOnly =
       !previousIds.isEmpty
       && source.count >= previousIds.count
@@ -622,15 +651,20 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       }()
       var models: [TiebaPostRowModel] = []
       var kept: [TiebaThreadPost] = []
+      var keptIds: [String] = []
       var identities: [TiebaRowDiff.Entry.Identity] = []
       var fingerprints: [String: String] = [:]
       var indexById: [String: Int] = [:]
       for post in source {
         if Task.isCancelled { return }
         if hideBlocked {
-          if blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName) { continue }
-          // U+FE0F 变体选择符可插进关键词中间绕过匹配，与行内文本过滤同口径先剥掉。
-          if blockFilter.isContentBlocked(post.plainText.strippedEmoji) { continue }
+          if blockFilter.users.isEmpty == false,
+            blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName)
+          { continue }
+          // U+FE0F 变体选择符可插进关键词中间绕过屏蔽词，与行内文本过滤同口径先剥掉。
+          if blockFilter.isEmpty == false,
+            blockFilter.isContentBlocked(post.plainText.strippedEmoji)
+          { continue }
         }
         let fingerprint = TiebaPostRowFingerprint.make(post)
         fingerprints[post.id] = fingerprint
@@ -649,6 +683,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         {
           models.append(prev)
           kept.append(post)
+          keptIds.append(post.id)
           identities.append(identity)
           indexById[post.id] = models.count - 1
           continue
@@ -670,6 +705,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           compactReply: true
         ))
         kept.append(post)
+        keptIds.append(post.id)
         identities.append(identity)
         indexById[post.id] = models.count - 1
       }
@@ -703,29 +739,50 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       if Task.isCancelled { return }
       box.models = models
       box.posts = kept
+      box.postIds = keptIds
       box.parent = parent
       box.identities = identities
       box.fingerprints = fingerprints
       box.indexById = indexById
     } land: { [weak self] key in
       guard let self else { return }
+      let oldParent = self.parentModel
+      let wasShowingEmpty = oldParent != nil && self.rowPosts.isEmpty
       self.rowPosts = box.posts
       self.rowIdentities = box.identities
       self.rowIndexById = box.indexById
       self.lastPublishedModels = box.models
       self.lastPublishedFingerprints = box.fingerprints
       self.lastPublishedWidth = self.driver.publishedWidth
-      self.applyParentContext(model: box.parent, invalidateHeader: false)
+      self.lastPublishedPostIds = box.postIds
+      // 后台准备期间用户点了「展开全文」：不能让迟到的折起模型把父楼折回去。
+      let landedParent: TiebaPostRowModel? = {
+        if self.parentContextExpanded, let parent = box.parent, parent.contextExpanded == false {
+          return parent.expandedContext()
+        }
+        return box.parent
+      }()
+      let nowShowingEmpty = landedParent != nil && box.posts.isEmpty
+      let headerNeedsInvalidate = oldParent !== landedParent || wasShowingEmpty != nowShowingEmpty
+      self.applyParentContext(model: landedParent, invalidateHeader: false)
       TiebaPostRowMetrics.shared.prepare(pageKey: key, models: box.models)
       TiebaKindRowPages.shared.publish(
         pageKey: key,
         kinds: Array(repeating: .post, count: box.models.count)
       )
       self.list.setPage(pageKey: key, identities: box.identities)
-      if box.models.isEmpty {
+      if self.loadMoreAwaitingLand {
+        self.loadMoreAwaitingLand = false
+        self.isLoadingMore = false
+        self.list.footerState = box.models.isEmpty ? .hidden : (self.hasMore ? .more : .none)
+      } else if box.models.isEmpty {
         self.list.footerState = .hidden
+      } else if self.list.footerState == .loading {
+        self.list.footerState = self.hasMore ? .more : .none
       }
-      self.list.invalidateHeaderHeightPreservingAnchor()
+      if headerNeedsInvalidate {
+        self.list.invalidateHeaderHeightPreservingAnchor()
+      }
       self.showList()
       self.applyInsets()
       // 异步落地时重新检查：用户期间若开始拖动/已滚走，不要强行把列表拽回顶部。

@@ -157,7 +157,10 @@ extension TiebaThreadViewController {
       showState(.empty)
     } else {
       showList()
-      list.footerState = posts.isEmpty ? .empty : (hasMore ? .more : .none)
+      // 翻页成功先保持 .loading，等后台行测量真正落地后再切终态，避免 spinner 提前消失。
+      if replacing {
+        list.footerState = posts.isEmpty ? .empty : (hasMore ? .more : .none)
+      }
       // 切排序/只看楼主是换了一批回复行：落地后滚回回复顶部，别停在旧深滚动位。
       if replacing, keepMain {
         pendingScrollRepliesToTop = true
@@ -168,7 +171,7 @@ extension TiebaThreadViewController {
       // 可见 GIF 从第 0 帧重播、滚动位置可能弹动）。
       // 同页键 + 行数变化走的是另一条路（TiebaKindListView.setPage 的 isSamePage 分支）：
       // diff 追加 + 可见行重配 → 页码等行内内容照样刷新，但 cell 不重建。
-      publish(fresh: (replacing && !keepMain) || trimmed)
+      publishPage(fresh: (replacing && !keepMain) || trimmed)
     }
     floatingBar.configure(
       hasAgree: thread?.hasAgree ?? false,
@@ -202,32 +205,18 @@ extension TiebaThreadViewController {
     var indexById: [String: Int] = [:]
   }
 
-  /// publish 的统一实现。
-  ///
-  /// - Parameter samePageAppend: true = 走 `TiebaRowPageDriver.appendPrepared` 同页增量
-  ///   入口（首屏尾批）：页键不变、不做 fresh/appendOnly 判定；false = 常规
-  ///   `publishPrepared`（fresh 换键 / appendOnly 判据都归它）。
-  func publish(fresh: Bool, samePageAppend: Bool) {
+  /// 整页发布：后台一次把主贴 + 回复全部测量完成再落地，骨架保持到首屏完整内容就绪。
+  /// 不做「主贴 + 前 4 楼先落地、其余楼层再追加」的两段发布——两段会让用户先看到
+  /// 半页回复再闪一下补齐，骨架直出完整内容更稳。
+  func publishPage(fresh: Bool) {
     // 行来源 = 钉住的主贴（第 0 行）+ 回复；主贴卡与回复工具栏只挂在第 0 行上。
-    // 不在这里先拼出整页 source（O(N) 数组分配），只在首屏两段发布时取头部前缀，
-    // 完整 source 留到后台 prepare 里拼。
+    // 不在主线程先拼整页 source，完整 source 留到后台 prepare 里拼。
     let mainSource = mainPost
     let postsSource = posts
     let totalCount = (mainSource == nil ? 0 : 1) + postsSource.count
-    // [B5] 首屏两段发布（见 scheduleFirstScreenTailAppend）：首次填充整页时第一段只发
-    // 「主贴 + 前 4 楼」，骨架据此先撤；其余楼层后台测完后经同页增量入口补齐。
-    if fresh { cancelFirstScreenStaging() }
-    let staging = fresh && !hasLandedFirstPage && totalCount > firstScreenHeadCount
-    if staging { firstScreenStagingActive = true }
-    let headCount = firstScreenHeadCount
-    let stagingPrefix: [TiebaThreadPost]? = staging
-      ? Array(((mainSource.map { [$0] } ?? []) + postsSource).prefix(headCount))
-      : nil
-    let generation = loadGeneration
     // 纯追加判据：新行以旧行**逐行为前缀**（只比 id）。直接比已缓存的上一轮 id 列表，
     // 不再每次发布先 map 出整页 id 数组；完整的模型字典/指纹计算在后台 prepare 里做。
     let appendOnly: Bool = {
-      guard !staging else { return false }
       let previousIds = lastPublishedPostIds
       guard !previousIds.isEmpty, totalCount >= previousIds.count else { return false }
       var index = 0
@@ -268,9 +257,7 @@ extension TiebaThreadViewController {
     let prepare: @Sendable (String, CGFloat) -> Void = { key, width in
       guard !Task.isCancelled else { return }
       let source: [TiebaThreadPost]
-      if let stagingPrefix {
-        source = stagingPrefix
-      } else if let mainSource {
+      if let mainSource {
         source = [mainSource] + postsSource
       } else {
         source = postsSource
@@ -291,9 +278,13 @@ extension TiebaThreadViewController {
         //（放大头像、注入标题、挂主帖工具栏）并躲过下面的 hideBlocked 过滤 —— 与 apply() 同口径。
         let isMain = mainId.map { $0 == post.id } ?? false
         if hideBlocked, !isMain {
-          if blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName) { continue }
+          if blockFilter.users.isEmpty == false,
+            blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName)
+          { continue }
           // U+FE0F 变体选择符可插进关键词中间绕过匹配，与行内文本过滤同口径先剥掉。
-          if blockFilter.isContentBlocked(post.plainText.strippedEmoji) { continue }
+          if blockFilter.isEmpty == false,
+            blockFilter.isContentBlocked(post.plainText.strippedEmoji)
+          { continue }
         }
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
         let fingerprint = TiebaPostRowFingerprint.make(post)
@@ -350,7 +341,6 @@ extension TiebaThreadViewController {
     }
     let land: @MainActor (String) -> Void = { [weak self] key in
       guard let self else { return }
-      self.hasLandedFirstPage = true
       self.rowPosts = box.posts
       self.rowIdentities = box.identities
       self.rowIndexById = box.indexById
@@ -367,6 +357,13 @@ extension TiebaThreadViewController {
       TiebaKindRowPages.shared.publish(
         pageKey: key, kinds: Array(repeating: .post, count: box.models.count))
       self.list.setPage(pageKey: key, identities: box.identities)
+      if self.loadMoreAwaitingLand {
+        self.loadMoreAwaitingLand = false
+        self.isLoadingMore = false
+        self.list.footerState = self.posts.isEmpty ? .empty : (self.hasMore ? .more : .none)
+      } else if self.list.footerState == .loading {
+        self.list.footerState = self.posts.isEmpty ? .empty : (self.hasMore ? .more : .none)
+      }
       // 主贴行（下标 0）的模型实例没换，重配时 apply 直接返回 —— 页码必须显式只刷工具栏，
       // 否则翻页后工具栏还停在上一个页码。
       self.list.refreshToolbar(index: 0)
@@ -376,61 +373,8 @@ extension TiebaThreadViewController {
         self.floatingBar.resetAtTop()
       }
       self.refreshMediaVisibility()
-      // [B5] 头批（主贴 + 前 4 楼）已上屏：让帧后把其余楼层经同页增量入口补齐。
-      if staging {
-        self.scheduleFirstScreenTailAppend(headKey: key, generation: generation)
-      }
     }
-    if samePageAppend {
-      driver.appendPrepared(prepare: prepare, land: land)
-    } else {
-      driver.publishPrepared(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
-    }
-  }
-
-  /// 首屏第一段发布的行数：有主贴卡时 = 主贴 + 前 4 楼；深链没有主贴时 = 前 4 楼。
-  private var firstScreenHeadCount: Int {
-    (mainPost == nil ? 0 : 1) + Self.firstScreenReplyHeadCount
-  }
-
-  /// 当前行来源 = 钉住的主贴（第 0 行）+ 回复。首屏两段发布与尾批校验共用。
-  private var threadPageSource: [TiebaThreadPost] {
-    (mainPost.map { [$0] } ?? []) + posts
-  }
-
-  /// 取消渐进发布（下一趟 fresh 发布直接对齐全量）。
-  func cancelFirstScreenStaging() {
-    firstScreenTailTask?.cancel()
-    firstScreenTailTask = nil
-    firstScreenStagingActive = false
-  }
-
-  /// 首屏尾批（两段发布的第二段）：头批已上屏、让过一帧后，把**其余楼层**交给
-  /// `TiebaRowPageDriver.appendPrepared` 同页增量入口 —— 后台 prepare 按内容指纹/宽度
-  /// 复用头批模型（不重测），只测新增行；落地时 diffable 只在尾部 insert，既有行不重建、
-  /// 滚动位置不动。尾批的 prepare/land 就是"按当前数据源造整页"，因此它同时成为 driver
-  /// 的 `lastPrepared`（旋转/分屏的同页重推仍会整页重建，不会只剩头批那几行）。
-  ///
-  /// 为什么不一次发全量：一次 publish 的 prepare 在后台把整页所有行测完才 land，首屏
-  /// 16 楼 = 主贴正文 + 15 楼正文的 CoreText 串行排版，几十到上百毫秒；骨架要等它
-  /// land 才撤。两段后首帧只要 5 行就能出，剩余楼层在用户看首屏的同时补齐。
-  private func scheduleFirstScreenTailAppend(headKey: String, generation: Int) {
-    guard firstScreenStagingActive, firstScreenTailTask == nil else { return }
-    firstScreenTailTask = Task { @MainActor [weak self] in
-      try? await Task.sleep(for: Self.firstScreenFrameDelay)
-      guard let self else { return }
-      defer {
-        self.firstScreenTailTask = nil
-        self.firstScreenStagingActive = false
-      }
-      // 期间数据被整页替换（切排序/只看楼主/返回重载）：本轮作废，由新代际自己发。
-      guard !Task.isCancelled,
-            generation == self.loadGeneration,
-            self.pageKey == headKey,
-            self.threadPageSource.count > self.firstScreenHeadCount
-      else { return }
-      self.publish(fresh: false, samePageAppend: true)
-    }
+    driver.publishPrepared(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
   }
 
   /// 用容器宽预置 driver 的宽度闸门（首帧布局趟之前就位：数据先到时不必等布局再

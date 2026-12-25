@@ -38,9 +38,10 @@ extension TiebaPostRowPlan {
     self.role = role
     let isReply = role == .reply
     let isContext = role == .context
-    // 测量可能在后台队列：不读 UIApplication；用行字体实际 pointSize 判断是否进入
-    // accessibility 级大字号（AX1 起 nameFont≈25pt；常规极大档仍 <20pt 左右）。
-    let isAX = TiebaPostRowLayout.nameFont.pointSize >= 20
+    // 测量可能在后台队列：不读 UIApplication；只用**系统** Dynamic Type 倍率判断是否
+    // 进入 accessibility 级大字号（AX1 起 15pt≈25pt；不能乘应用内正文滑杆倍率，否则
+    // 普通用户把正文调到 23pt 就被误切进 AX 堆叠布局）。
+    let isAX = TiebaSimpleText.scaledFont(size: 15, weight: .semibold, scale: 1).pointSize >= 20
     // 上下文（楼中楼页的父楼）与回复同尺：40pt 主贴头像会让父楼的昵称/正文
     // 比下面的楼中楼整体右移 18pt，两段内容对不齐。
     // 楼中楼页的子回复再收一档（30pt 头像 / 56pt 内容列）：与父楼 36pt 形成主次差，

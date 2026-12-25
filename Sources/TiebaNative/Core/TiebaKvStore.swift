@@ -186,6 +186,9 @@ final class TiebaKvStore: @unchecked Sendable {
   static let memoryCacheCapacity = 256
   var memoryCache: [String: String?] = [:]
   var memoryCacheOrder: [String] = []
+  /// L1 失效世代：clear/连接作废时 +1；在途读回填前要求世代未变，避免锁外解码
+  /// 期间已被清掉/重置的旧值又被写回缓存。
+  var l1Epoch: UInt64 = 0
 
   /// 旧 MMKV 导入状态（见文件头）。idle → running → done / failed 单向流转；
   /// failed 本进程不重试（下次启动再来），但 lookup 会如实报 unavailable。
@@ -220,27 +223,30 @@ final class TiebaKvStore: @unchecked Sendable {
     enum Step {
       case cached(String?)
       case unavailable
-      case raw(RawKeyReadOutcome, LegacyImportState)
+      case raw(RawKeyReadOutcome, LegacyImportState, epoch: UInt64)
     }
     let step: Step = lock.withLock {
       if let cached = memoryCache[key] {
         return .cached(cached)
       }
       guard let db = openLocked() else { return .unavailable }
-      return .raw(readRawKeyLocked(db, key: key), legacyImportState)
+      return .raw(readRawKeyLocked(db, key: key), legacyImportState, epoch: l1Epoch)
     }
     switch step {
     case .cached(let value):
       return value
     case .unavailable:
       return nil
-    case .raw(let outcome, let stateAtRead):
+    case .raw(let outcome, let stateAtRead, let epochAtRead):
       // gzip/base64 解码在锁外做（大值解压不再阻塞全局 KV 锁）。
       let value: String?
+      var provenMissing = false
       switch outcome {
       case .missing:
         value = nil
+        provenMissing = true
       case .unreadable:
+        // 行在但读不出来 ≠ 确证缺失：不写 L1（否则一次瞬时故障会被记成永久 nil）。
         value = nil
       case .raw(let raw):
         value = Self.decodeValue(raw)
@@ -248,9 +254,11 @@ final class TiebaKvStore: @unchecked Sendable {
       return lock.withLock {
         // 解码期间并发写可能已把更新值放进 L1：以更新值为准，不用旧读结果倒退覆盖。
         if let cached = memoryCache[key] { return cached }
+        // 解码期间清空/连接重建过：不把旧读结果写回新世代缓存。
+        guard l1Epoch == epochAtRead else { return value }
         // 解码期间旧 MMKV 导入可能刚好完成：状态变化时不缓存这次可能过期的 miss。
         if legacyImportState == stateAtRead,
-          value != nil || stateAtRead == .done || stateAtRead == .idle
+          value != nil || (provenMissing && (stateAtRead == .done || stateAtRead == .idle))
         {
           cacheMemoryValueLocked(key: key, value: value)
         }

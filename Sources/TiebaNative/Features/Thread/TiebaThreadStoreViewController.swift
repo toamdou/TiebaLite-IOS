@@ -20,6 +20,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var hasMore = false
   private var isLoading = false
   private var isLoadingMore = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（见 MessageList 同名字段）。
+  private var loadMoreAwaitingLand = false
   private var loadSeq = 0
   private var appeared = false
   private var removed: (item: TiebaTypedFeedItem, index: Int)?
@@ -272,6 +274,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     loadMoreTask?.cancel()
     loadMoreTask = nil
     isLoadingMore = false
+    loadMoreAwaitingLand = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     reloadTask = Task { @MainActor [weak self] in
       defer {
         // 仅当前代际收尾：旧请求被登出/重载取消后不得清掉新请求的 loading/刷新态。
@@ -341,27 +345,24 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       guard let self else { return }
-      var didFail = false
-      defer {
-        self.isLoadingMore = false
-        if seq == self.loadSeq {
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
-        }
-      }
       do {
         let target = self.page + 1
         let result = try await TiebaProfileAPI.favorites(page: target)
-        // reload 在这段 await 期间完成过 → 这一页属于旧数据集，丢掉（defer 会把页脚收回）。
+        // reload 在这段 await 期间完成过 → 这一页属于旧数据集，丢掉（reload 已复位页脚）。
         guard !Task.isCancelled, seq == self.loadSeq else { return }
         self.page = target
-        self.hasMore = result.hasMore
+        // 翻页空页直接收口，避免服务端 has_more 失真时触底循环请求。
+        self.hasMore = result.hasMore && !result.items.isEmpty
         self.items.append(contentsOf: self.decorate(result.items))
+        self.loadMoreAwaitingLand = true
         // 分页同页键重推（换页键会整页重测）。
         self.publish(fresh: false)
         self.ensureAvatars()
       } catch {
         guard !Task.isCancelled, seq == self.loadSeq else { return }
-        didFail = true
+        self.isLoadingMore = false
+        self.loadMoreAwaitingLand = false
+        self.list.footerState = .retry
         self.pill.showResult(success: false, text: "加载失败")
       }
     }
@@ -425,7 +426,15 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   // MARK: - 强类型发布
 
   private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
-    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] () -> [TiebaTypedKindRow] in
+    driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
+      guard let self else { return }
+      onLanded?()
+      if self.loadMoreAwaitingLand {
+        self.loadMoreAwaitingLand = false
+        self.isLoadingMore = false
+        self.list.footerState = self.hasMore ? .more : .none
+      }
+    }) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
       if items.isEmpty { return emptyRows() }
       let options = TiebaTypedFeedRowOptions.current(

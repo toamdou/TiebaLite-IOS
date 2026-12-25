@@ -17,6 +17,9 @@ final class TiebaMessageListViewController: UIViewController {
   private var hasMore = true
   private var isLoading = false
   private var isLoadingMore = false
+  /// 翻页数据已落地但列表后台测量尚未完成：footer 与 isLoadingMore 保持到真正 land，
+  /// 避免 spinner 先消失（甚至先显示“没有更多了”）再冒出新行。
+  private var loadMoreAwaitingLand = false
   private var isUserRefresh = false
   /// B2：首屏在飞时收到的 reload（下拉刷新/tab 重按/陈旧补拉）合并成一次补拉，
   /// 由在飞首屏收尾后重入；旧实现在 `reload()` 里先无条件 `pn = 0`，而 `load()`
@@ -263,6 +266,7 @@ final class TiebaMessageListViewController: UIViewController {
     loadMoreTask?.cancel()
     loadMoreTask = nil
     isLoadingMore = false
+    loadMoreAwaitingLand = false
     let hadItems = !visibleItems.isEmpty
     if !hadItems { showState(.loading) } else {
       // 取消在途翻页后必须把页脚从 .loading 收回，否则首屏回源失败会永久卡在加载态。
@@ -355,16 +359,6 @@ final class TiebaMessageListViewController: UIViewController {
     let generation = listGeneration
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
-      var didFail = false
-      defer {
-        // 首屏在翻页期间换代（reload/刷新）时，footer 与 isLoadingMore 都归新首屏收尾；
-        // 旧代不得把新一代刚置上的 isLoadingMore 清掉（否则同页可并发再发一次翻页请求）。
-        // 翻页失败只留一颗可点的「重试」页脚（.more 态触底自动加载，无按钮）。
-        if let self, generation == self.listGeneration {
-          self.isLoadingMore = false
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
-        }
-      }
       do {
         let result = try await TiebaMessageAPI.list(tab: tab, pn: target)
         // 旧响应在首屏换代后才回来：整包丢弃，不改 pn、不 append（否则旧数据会被
@@ -374,9 +368,11 @@ final class TiebaMessageListViewController: UIViewController {
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
         self.pn = target + 1
-        self.hasMore = result.hasMore
+        // 翻页空页直接收口，避免 has_more 失真时触底反复请求下一页。
+        self.hasMore = result.hasMore && !result.items.isEmpty
         self.items.append(contentsOf: result.items)
         self.applyFilter()
+        self.loadMoreAwaitingLand = true
         // 分页同页键重推：换页键会整页重测（旧行的度量缓存全白做）。
         self.publish(fresh: false)
         self.storeCache(for: requestKey)
@@ -384,7 +380,9 @@ final class TiebaMessageListViewController: UIViewController {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        didFail = true
+        self.isLoadingMore = false
+        self.loadMoreAwaitingLand = false
+        self.list.footerState = .retry
         TiebaStatusPill.shared.show(
           message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
         )
@@ -424,6 +422,11 @@ final class TiebaMessageListViewController: UIViewController {
       onLanded: { [weak self] in
         guard let self else { return }
         onLanded?()
+        if self.loadMoreAwaitingLand {
+          self.loadMoreAwaitingLand = false
+          self.isLoadingMore = false
+          self.list.footerState = self.hasMore ? .more : .none
+        }
         self.restorePendingOffsetIfNeeded()
       },
       makeRows: { [weak self] () -> [TiebaTypedKindRow] in

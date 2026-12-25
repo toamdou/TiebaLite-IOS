@@ -80,6 +80,12 @@ final class TiebaShimmerMaskView: UIView {
       name: UIAccessibility.reduceMotionStatusDidChangeNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleDecorationGateChange),
+      name: .NSProcessInfoPowerStateDidChange,
+      object: nil
+    )
   }
 
   deinit {
@@ -123,6 +129,7 @@ final class TiebaShimmerMaskView: UIView {
   private func updateAnimation() {
     let shouldRun = hasVisibleHierarchy() && !isSuspended
       && TiebaMotionWiring.allowsDecorativeMotion
+      && !ProcessInfo.processInfo.isLowPowerModeEnabled
       && UIApplication.shared.applicationState == .active
     guard shouldRun else {
       highlightLayer.removeAnimation(forKey: "shimmer")

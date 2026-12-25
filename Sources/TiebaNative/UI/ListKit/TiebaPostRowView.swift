@@ -68,11 +68,6 @@ final class TiebaPostRowView: UIView {
   let likeIcon = UIImageView()
   let likeLabel = UILabel()
   let menuButton = UIButton(type: .system)
-  // F-C 点踩：与赞同构（图标 + 计数），在操作组里排在赞右侧。动作走宿主协议
-  //（TiebaPostRowInlineActionHost），不新增 TiebaPostRowEvent case（该文件不在本队写域）。
-  let disagreeIcon = UIImageView()
-  let disagreeLabel = UILabel()
-  let disagreeControl = UIControl()
   // F-B 投票卡：浅底圆角容器 + 题目 + 选项行 + 底部元信息。选项行是自绘控件
   //（底色进度 + 文本 + 占比），帧由 plan 给，子帧 = plan 绝对帧 - 卡片原点。
   let pollCardView = UIView()
@@ -154,9 +149,6 @@ final class TiebaPostRowView: UIView {
   var hasConfiguredMenuIcon = false
   var observedToolbarSeeLz: Bool?
   var observedToolbarSort: TiebaThreadSort?
-  /// F-C 点踩：与 observedIsAgree 同口径，只在踩态/计数变化时播一只弹簧。
-  var observedIsDisagree: Bool?
-  var observedDisagreeText = ""
   /// F-B 投票：上一次的已选集合，投票结果变化时给整张卡一个合成层脉冲（Reduce Motion 下跳过）。
   var observedPolledIndexes: [Int]?
   /// iPad 指针悬停：只挂在交互控件上，不改变触摸/滚动；强引用交给行视图持有。
@@ -172,7 +164,8 @@ final class TiebaPostRowView: UIView {
     applyFlatSurface()
     clipsToBounds = true
     buildSubviews()
-    installRowBlankLongPress()
+    // 长按空白菜单/标题菜单按角色与标题是否存在在 apply 时按需安装：
+    // 回复行没有标题、hero 行没有空白菜单，避免每个新 cell 预建无用交互与手势。
     // E7：正文链接的 VoiceOver 树只在旁白开启时构建；开关切换时补建/清空一次。
     // 通知改由列表容器统一监听后分发到在屏行（此前每个楼层各挂一条 observer，
     // 预取/复用的行也各自占一次主队列回调）。
@@ -187,7 +180,7 @@ final class TiebaPostRowView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
   /// 首次 apply 可能发生在行还没接进 VC 视图树时（diffable 预配/离屏复用），
-  /// 那时取不到宿主会把投票卡与踩按钮隐藏；接入窗口后按当前模型补一次可见性。
+  /// 那时取不到宿主会把投票卡隐藏；接入窗口后按当前模型补一次可见性。
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil {
@@ -195,13 +188,6 @@ final class TiebaPostRowView: UIView {
     }
     guard window != nil, let model else { return }
     let plan = model.plan
-    let isHotReply = plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20
-    layoutInlineExtension(
-      model: model,
-      plan: plan,
-      isHotReply: isHotReply,
-      quietActionColor: isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
-    )
     layoutPoll(model: model, plan: plan)
     extendImageLoadWindow(offsetX: imageScrollView.contentOffset.x)
   }

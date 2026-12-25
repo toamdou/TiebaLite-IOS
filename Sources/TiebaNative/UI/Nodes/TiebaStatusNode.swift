@@ -136,9 +136,10 @@ public final class TiebaStatusNode: UIView {
     /// 避免祖先 isHidden 的视图仍在渲染服务器上空转。
     private var isVisibilitySuspended = false
 
-    /// 当前是否允许动画（挂窗 + 未隐藏 + 未被宿主挂起）。
+    /// 当前是否允许动画（挂窗 + 未隐藏 + 未被宿主挂起 + 前台）。
     private var allowsAnimations: Bool {
         !isVisibilitySuspended && window != nil && !isHidden
+            && UIApplication.shared.applicationState == .active
     }
 
     public override var isHidden: Bool {
@@ -218,6 +219,19 @@ public final class TiebaStatusNode: UIView {
             name: UIAccessibility.reduceMotionStatusDidChangeNotification,
             object: nil
         )
+        // 前后台/激活切换：后台停掉 display link 与无限 CA 动画，回前台按可见性恢复。
+        for name in [
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.didBecomeActiveNotification,
+            UIApplication.willEnterForegroundNotification,
+        ] {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleReduceMotionChange),
+                name: name,
+                object: nil
+            )
+        }
     }
 
     isolated deinit {

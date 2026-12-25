@@ -57,7 +57,23 @@ enum TiebaFollowedForums {
   }
 
   private static let lock = NSLock()
-  nonisolated(unsafe) private static var memory: CacheEntry?
+  nonisolated(unsafe) private static var memory: CacheEntry? {
+    didSet { rebuildAvatarIndexLocked() }
+  }
+  /// forumName → avatar 索引（随 memory 写入在同锁内重建，resolvedForumAvatar 查询 O(1)）。
+  nonisolated(unsafe) private static var avatarByName: [String: String] = [:]
+  private static func rebuildAvatarIndexLocked() {
+    guard let memory else {
+      avatarByName = [:]
+      return
+    }
+    var map: [String: String] = [:]
+    map.reserveCapacity(memory.forums.count)
+    for forum in memory.forums where !forum.forumName.isEmpty && !forum.avatar.isEmpty {
+      if map[forum.forumName] == nil { map[forum.forumName] = forum.avatar }
+    }
+    avatarByName = map
+  }
   nonisolated(unsafe) private static var inflight: InflightFetch?
   /// 本会话内已签到的吧：服务端列表 is_sign 滞后时不让勾号回退（旧实现同款合并）。
   /// **按天 + 按账号作用域**：进程跨天活着（后台挂一夜）时，昨天的集合会让今天的
@@ -263,6 +279,13 @@ enum TiebaFollowedForums {
         generation: generation
       )
     }
+  }
+
+  /// O(1) 查关注吧头像（resolvedForumAvatar 的行热路径入口，不再逐行锁内线性扫数组）。
+  static func avatar(forForumName name: String) -> String? {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    return lock.withLock { avatarByName[trimmed] ?? avatarByName[name] }
   }
 
   /// 当前内存列表（签到完成后就地刷新用）：没有内存条目 → nil（调用方回落到重拉）。

@@ -101,8 +101,8 @@ class TiebaPostListPageController: UIViewController {
       name: TiebaSession.didChangeNotification,
       object: nil
     )
-    preferenceObservation = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
-      self?.handlePreferenceDidChange()
+    preferenceObservation = TiebaPreferenceChange.observeKey(keys: Self.preferenceKeys) { [weak self] key in
+      self?.handlePreferenceDidChange(changedKey: key)
     }
     // iOS Settings 里改字号的实时回归：只重排当前行模型/量高，不重建数据源。
     contentSizeRegistration = registerForTraitChanges([
@@ -151,6 +151,8 @@ class TiebaPostListPageController: UIViewController {
   var hasMore = false
   var isLoading = false
   var isLoadingMore = false
+  /// 翻页数据到位后等列表后台测量真正 land 再收 footer / 释放 isLoadingMore。
+  var loadMoreAwaitingLand = false
   var isUserRefresh = false
   /// 当前刷新/翻页任务句柄（子类用 `[weak self]` 启动；新请求或离开页面时取消）。
   var reloadTask: Task<Void, Never>?
@@ -177,6 +179,12 @@ class TiebaPostListPageController: UIViewController {
     TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
     TiebaTypography.followsBodyKey, TiebaTypography.titleSizeKey,
     TiebaTypography.legacyScaleKey, TiebaListAppearance.key,
+  ]
+
+  /// 只影响页面 chrome（顶栏吧名 / 浮条 / 入场动画），不影响任何行模型几何：
+  /// 命中这些键时只刷 chrome，不整页丢模型复用并后台重测。
+  static let chromeOnlyPreferenceKeys: Set<String> = [
+    "showShortcutInThread", "entranceAnimation", "threadShowForumName",
   ]
 
   // MARK: - 子类差异（覆写）
@@ -255,9 +263,20 @@ class TiebaPostListPageController: UIViewController {
     refreshPreferences()
   }
 
-  /// 偏好广播（设置页写盘即时触发）：与 viewWillAppear 同一判据，在屏/栈内页面不等返回。
-  private func handlePreferenceDidChange() {
-    guard isViewLoaded, syncPreferenceState() else { return }
+  /// 偏好广播（设置页写盘即时触发）：与 viewWillAppear 同一判据，但离屏/被覆盖页不立刻
+  /// 整页丢复用重测（由 viewWillAppear 的 syncPreferenceState 补推），chrome-only 键不触发重推。
+  private func handlePreferenceDidChange(changedKey: String) {
+    guard isViewLoaded, viewIfLoaded?.window != nil else { return }
+    if changedKey.isEmpty == false, Self.chromeOnlyPreferenceKeys.contains(changedKey) {
+      // 消费签名并只刷新 chrome（浮条/入场/顶栏吧名），不丢弃行模型。
+      _ = syncPreferenceState()
+      refreshPagePreferences()
+      applyInsets()
+      applyChromeVisibility()
+      (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+      return
+    }
+    guard syncPreferenceState() else { return }
     discardReuseMemoForAppearance()
     refreshPagePreferences()
     applyPalette()
@@ -269,7 +288,10 @@ class TiebaPostListPageController: UIViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    TiebaThreadMediaCoordinator.shared.setVisibleKeys(nil)
+    // 从子页/查看器返回：重算可见集并明确上报（nil 语义是"未接入=全部可见"，会让
+    // 离屏视频被当成可见而自动起播；清缓存后再刷新才能恢复真实可见性）。
+    mediaVisibleKeys.removeAll()
+    refreshMediaVisibility()
     if let host = parent as? TiebaRouteHostViewController { host.syncNativeScreenChrome() }
   }
 
@@ -509,6 +531,7 @@ class TiebaPostListPageController: UIViewController {
     // 旧代际的翻页任务已作废：立即放开翻页闸门；旧任务收尾时按代际丢弃，
     // 不能再把新代际正在进行的翻页标志清掉（否则重复触底发两页）。
     isLoadingMore = false
+    loadMoreAwaitingLand = false
     // 被取消的翻页不会走自己的 defer 复位页脚；不恢复会永久停在 .loading。
     if wasLoadingMore, !list.isHidden {
       list.footerState = hasMore ? .more : .none

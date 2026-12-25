@@ -44,13 +44,18 @@ enum TiebaPreferenceSnapshot {
   //   - 本仓不存在绕过这里直写偏好键的路径；跨进程不适用（无扩展写共享库）。
   private static let cacheLock = NSLock()
   nonisolated(unsafe) private static var cache: [String: String?] = [:]
+  /// 读缓存失效世代：使「锁外解析期间被清空」的在途读结果不再回填旧值。
+  nonisolated(unsafe) private static var cacheEpoch: UInt64 = 0
 
   /// 清空读缓存（KV 层全清/偏好前缀清空后必须调用，否则旧值在进程内复活）。
   static func invalidateCache() {
     // 先把已排队但尚未落盘的偏好写刷完，避免清缓存后读到旧 KV 值（或在 reset
     // 之后被迟到的旧写盖回）。调用点都是显式重置/迁移收尾，等待很短。
     writeQueue.sync {}
-    cacheLock.withLock { cache.removeAll() }
+    cacheLock.withLock {
+      cache.removeAll()
+      cacheEpoch &+= 1
+    }
     // 读缓存清了，字号与外观档快照也必须重解析（否则"恢复默认"后停在旧档）。
     TiebaTypography.reload()
     TiebaListAppearance.reload()
@@ -68,7 +73,10 @@ enum TiebaPreferenceSnapshot {
       }
     }
     if let failure { throw failure }
-    cacheLock.withLock { cache.removeAll() }
+    cacheLock.withLock {
+      cache.removeAll()
+      cacheEpoch &+= 1
+    }
     TiebaTypography.reload()
     TiebaListAppearance.reload()
     // 全量恢复默认后广播刷新：在屏页面与派生偏好观察者按新值重读（空串 = 全量）。
@@ -76,10 +84,18 @@ enum TiebaPreferenceSnapshot {
   }
 
   /// 取偏好键的原始存储串（JSON 字面量形态；逐键优先，旧整份 JSON 兜底）。
+  /// 双查模式：锁内只查内存缓存，慢 I/O（SQLite 点查 / gzip 解码）在锁外做，
+  /// 回填前校验世代与并发写，避免一次冷读把全进程偏好访问堵在 cacheLock 后面。
   static func rawValue(_ key: String) -> String? {
-    cacheLock.withLock {
-      if let cached = cache[key] { return cached }
-      let resolved = resolveRawValue(key)
+    let cached: String?? = cacheLock.withLock {
+      cache.index(forKey: key).map { cache[$0].value }
+    }
+    if let cached { return cached }
+    let epoch = cacheLock.withLock { cacheEpoch }
+    let resolved = resolveRawValue(key)
+    return cacheLock.withLock {
+      if cacheEpoch != epoch { return resolved }
+      if let index = cache.index(forKey: key) { return cache[index].value }
       cache[key] = resolved
       return resolved
     }
@@ -155,22 +171,26 @@ enum TiebaPreferenceSnapshot {
   private static func store(_ key: String, _ encoded: Data) throws {
     // JSONEncoder 输出恒为 UTF-8：String(decoding:) 不产生第二错误分支。
     let value = String(decoding: encoded, as: UTF8.self)
-    cacheLock.withLock { cache[key] = value }
+    let kvKey = keyPrefix + key
+    // 同一临界区完成「L1 赋值 + 入队」：并发写同一键时，落盘顺序与内存值顺序一致，
+    // 不会出现 A 后写缓存却先入队、最终磁盘落在 v1 而内存是 v2。
+    cacheLock.withLock {
+      cache[key] = value
+      writeQueue.async {
+        do {
+          try TiebaKvStore.shared.set(key: kvKey, value: value)
+        } catch {
+          log.error(
+            "preference write failed \(key, privacy: .public): \(String(describing: error), privacy: .public)"
+          )
+        }
+      }
+    }
     // 字号 / 外观档键：**先**刷新快照（世代 +1）再广播。顺序不能反——广播是同步的，
     // 订阅者在回调里读 TiebaTypography / TiebaListAppearance 时必须已经拿到新值与新
     // 世代（见两处文件头）。顺序与字号同款。
     if TiebaTypography.isTypographyKey(key) { TiebaTypography.reload() }
     if TiebaListAppearance.isAppearanceKey(key) { TiebaListAppearance.reload() }
-    let kvKey = keyPrefix + key
-    writeQueue.async {
-      do {
-        try TiebaKvStore.shared.set(key: kvKey, value: value)
-      } catch {
-        log.error(
-          "preference write failed \(key, privacy: .public): \(String(describing: error), privacy: .public)"
-        )
-      }
-    }
     // 唯一写入点即广播点：在屏页面订阅后立刻刷新（不再等"下次出现时现读"）。
     TiebaPreferenceChange.post(key)
   }

@@ -18,6 +18,7 @@ extension TiebaKindListContentView {
     // [精简] 自持当前页记录：种类/顺序/行数不再取决于共享存储有没有被别的屏挤掉。
     // 共享存储里没有（发布晚到 / 已被整页 LRU 挤掉）时**同页保留已自持的那份** —— 否则
     // 一次同页重推（setPage 的常见调用形态）就会把自持的页记录又抹掉，等于没自持。
+    let previousPageKinds = currentPage?.kinds
     if let record = TiebaKindRowPages.shared.page(pageKey: pageKey) {
       currentPage = record
     } else if previousKey != pageKey {
@@ -29,6 +30,10 @@ extension TiebaKindListContentView {
       syncPagePin()
       // 记住的行高是"上一页的行"的：换页必须清，否则新页的第 i 行会顶着旧页第 i 行的高度。
       rememberedHeights.removeAll(keepingCapacity: true)
+      // 换页后旧页的延迟预取下标与 Nuke 在途预取都不再属于当前内容：
+      // 留着会被映射到新页同下标行（预取错图/白耗流量）或占用预取预算。
+      deferredPrefetchIndexes.removeAll(keepingCapacity: true)
+      prefetcher.stopPrefetching()
     }
     reachEndGateDirty = true
     if !isSamePage {
@@ -40,6 +45,16 @@ extension TiebaKindListContentView {
     // 行数取自页记录（[精简] 优先本列表自持的 currentPage）：度量被 LRU 淘汰时仍要画出
     // 等量占位行（行高走兜底），不能靠度量缓存的行数。
     let count = currentPage?.count ?? 0
+    // 同页、同行数、同行种类、逐位内容身份完全一致：diffable 与几何都不会有任何变化，
+    // 跳过整页快照/强制失效（高频重复 setPage 是滚动卡顿来源之一）。仍补一次页脚露出。
+    if isSamePage, count == previousItemCount, count > 0,
+       previousPageKinds == currentPage?.kinds,
+       identities.count == count, previousIdentities.count == count,
+       identities == previousIdentities {
+      flushPendingReveal()
+      lastReconfiguredWidth = itemWidth
+      return
+    }
     // 纯追加时保留旧帧高前缀：滚动到底加载下一页不再重查前 N 行。
     let canReuseFrameHeightPrefix =
       isSamePage

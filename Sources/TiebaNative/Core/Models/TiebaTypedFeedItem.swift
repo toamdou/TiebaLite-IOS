@@ -206,9 +206,10 @@ public nonisolated struct TiebaTypedFeedItem: Codable, Hashable, Sendable {
   public func resolvedForumAvatar() -> String {
     if !forumAvatar.isEmpty { return forumAvatar }
     if !forumName.isEmpty,
-       let cached = TiebaFollowedForums.currentSnapshot()?.first(where: { $0.forumName == forumName }),
-       !cached.avatar.isEmpty {
-      return cached.avatar
+      let cached = TiebaFollowedForums.avatar(forForumName: forumName),
+      !cached.isEmpty
+    {
+      return cached
     }
     return ""
   }
@@ -386,65 +387,97 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     self.flushContent = flushContent
   }
 
-  /// 零字典遍历的 64 位内容指纹（直接混排强类型字段，比递归字典哈希快 ~30x）。
+  /// 64 位内容指纹（行族统一 Mixer：persistentHashValue + splitmix64；覆盖全部参与
+  /// 渲染/点击语义的字段；改字段集必须升版本号）。
   public var stableFingerprint: UInt64 {
-    var h: UInt64 = 0xcbf29ce484222325
-    @inline(__always) func mix(_ value: UInt64) {
-      h ^= value
-      h &*= 0x100000001b3
+    var m = TiebaRowDiff.Mixer()
+    @inline(__always) func optStr(_ s: String?) {
+      if let s { m.mix(UInt64(0xfe)); m.mix(s) } else { m.mix(UInt64(0xfd)) }
     }
-    @inline(__always) func mixStr(_ s: String) {
-      for b in s.utf8 { mix(UInt64(b)) }
-      mix(0xff)
+    @inline(__always) func optBool(_ b: Bool?) {
+      if let b { m.mix(UInt64(0xfc)); m.mix(b ? UInt64(1) : UInt64(0)) }
+      else { m.mix(UInt64(0xfb)) }
     }
-    mix(TiebaTypography.textGeneration)
-    mix(TiebaListAppearance.generation)
-    mixStr(item.id)
-    mixStr(item.threadId)
-    mixStr(item.title)
-    mixStr(item.abstractText)
-    mixStr(item.authorNameShow)
-    mixStr(item.authorPortrait)
-    mixStr(item.forumName)
-    mixStr(item.forumAvatar)
-    mix(item.zanNum.bitPattern)
-    mix(item.replyNum.bitPattern)
-    mix(item.shareNum.bitPattern)
-    mix(item.createTime.bitPattern)
-    mix(item.lastTime.bitPattern)
-    mix(item.hasAgree ? 1 : 0)
-    mix(expanded ? 1 : 0)
-    mix(item.isGood ? 1 : 0)
-    mix(item.isTop ? 1 : 0)
-    mix(item.isVideo ? 1 : 0)
-    mix(item.forumIdentity ? 1 : 0)
-    mix(item.showForumPill ? 1 : 0)
-    mix(UInt64(item.mediaList.count))
-    for m in item.mediaList {
-      mixStr(m.src)
-      mix(m.width.bitPattern)
-      mix(m.height.bitPattern)
+    @inline(__always) func optD(_ d: Double?) {
+      if let d { m.mix(UInt64(0xfc)); m.mix(d) } else { m.mix(UInt64(0xfb)) }
     }
-    if let origin = item.originThread {
-      mixStr(origin.threadId)
-      mixStr(origin.forumName)
-      mixStr(origin.title)
-      mixStr(origin.contentText)
+    m.mix(UInt64(0x46454544)) // "FEED" domain tag
+    m.mix(UInt64(2)) // 字段集版本
+    m.mix(TiebaTypography.textGeneration)
+    m.mix(TiebaListAppearance.generation)
+    let it = item
+    m.mix(it.id)
+    m.mix(it.threadId)
+    m.mix(it.firstPostId)
+    m.mix(it.postId)
+    m.mix(it.isAd ? UInt64(1) : UInt64(0))
+    m.mix(it.isDeleted ? UInt64(1) : UInt64(0))
+    m.mix(it.title)
+    m.mix(it.abstractText)
+    m.mix(it.forumId)
+    m.mix(it.forumName)
+    m.mix(it.forumAvatar)
+    m.mix(it.authorId)
+    m.mix(it.authorName)
+    m.mix(it.authorNameShow)
+    m.mix(it.authorPortrait)
+    m.mix(it.authorLevelId)
+    m.mix(it.authorIP)
+    m.mix(it.replyNum)
+    m.mix(it.viewNum)
+    m.mix(it.lastTime)
+    m.mix(it.createTime)
+    m.mix(it.isTop ? UInt64(1) : UInt64(0))
+    m.mix(it.isGood ? UInt64(1) : UInt64(0))
+    m.mix(it.isVideo ? UInt64(1) : UInt64(0))
+    m.mix(it.videoPoster)
+    m.mix(UInt64(it.mediaList.count))
+    for media in it.mediaList {
+      m.mix(media.src)
+      m.mix(media.smallSrc)
+      m.mix(media.originSrc)
+      m.mix(media.width)
+      m.mix(media.height)
+      m.mix(media.isLongPic ? UInt64(1) : UInt64(0))
+      m.mix(media.showOriginalBtn ? UInt64(1) : UInt64(0))
     }
-    mix(options.hideMedia ? 1 : 0)
-    mix(options.showIpLocation ? 1 : 0)
-    mix(options.showBothUsername ? 1 : 0)
-    mix(options.fontScale.bitPattern)
-    mixStr(options.timestampStyle)
-    mix(options.imageGridLayout ? 1 : 0)
-    mix(options.imageContextMenu ? 1 : 0)
-    mix(options.cardContextMenu ? 1 : 0)
-    mix(options.hideActions ? 1 : 0)
-    mixStr(timeType)
-    mixStr(highlightQuery)
-    mix(searchCard ? 1 : 0)
-    mix(flushContent ? 1 : 0)
-    return h
+    m.mix(it.zanNum)
+    m.mix(it.shareNum)
+    m.mix(it.hasAgree ? UInt64(1) : UInt64(0))
+    m.mix(it.isShareThread ? UInt64(1) : UInt64(0))
+    if let origin = it.originThread {
+      m.mix(UInt64(0xfc))
+      m.mix(origin.threadId)
+      m.mix(origin.forumName)
+      m.mix(origin.title)
+      m.mix(origin.contentText)
+      m.mix(origin.isDeleted ? UInt64(1) : UInt64(0))
+    } else {
+      m.mix(UInt64(0xfb))
+    }
+    m.mix(it.forumIdentity ? UInt64(1) : UInt64(0))
+    m.mix(it.showForumPill ? UInt64(1) : UInt64(0))
+    optBool(it.showIpLocationOverride)
+    m.mix(options.hideMedia ? UInt64(1) : UInt64(0))
+    m.mix(options.showIpLocation ? UInt64(1) : UInt64(0))
+    m.mix(options.showBothUsername ? UInt64(1) : UInt64(0))
+    m.mix(options.fontScale)
+    m.mix(options.timestampStyle)
+    m.mix(UInt64(options.closeMenuOptions.count))
+    for option in options.closeMenuOptions { m.mix(option) }
+    m.mix(options.imageGridLayout ? UInt64(1) : UInt64(0))
+    m.mix(options.imageContextMenu ? UInt64(1) : UInt64(0))
+    m.mix(options.cardContextMenu ? UInt64(1) : UInt64(0))
+    m.mix(options.hideActions ? UInt64(1) : UInt64(0))
+    m.mix(expanded ? UInt64(1) : UInt64(0))
+    m.mix(timeType)
+    m.mix(highlightQuery)
+    m.mix(searchCard ? UInt64(1) : UInt64(0))
+    m.mix(flushContent ? UInt64(1) : UInt64(0))
+    // 行模型 init 还直接读这两个全局偏好（不在 options 里）；不纳入指纹会命中旧模型。
+    m.mix(TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true) ? UInt64(1) : UInt64(0))
+    m.mix(TiebaPreferenceSnapshot.bool("cardContentFlush", default: true) ? UInt64(1) : UInt64(0))
+    return m.value
   }
 
   /// 整页强类型内容身份（同指纹按出现序号区分，零 [String: Any] 分配）。

@@ -108,6 +108,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 贴 tab 还有下一页吗。**只由贴桶写**：吧/人两桶不分页，而它跨 tab 共享（走查 D10-2）。
   var hasMore = false
   var isLoading = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（避免 spinner 先消失、行后到）。
+  var loadMoreAwaitingLand = false
   var requestSeq = 0
   /// 转场期间拿到的行宽（转场结束才交给驱动，见 viewDidLayoutSubviews / viewDidAppear）。
   private var pendingWidth: CGFloat = 0
@@ -204,6 +206,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       controller.handleContentSizeChange()
     }
     lastPreferenceSignature = preferenceSignature()
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleAppDidEnterBackground),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
       "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
       TiebaListAppearance.key,
@@ -226,12 +234,22 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   }
 
   isolated deinit {
+    NotificationCenter.default.removeObserver(self)
     searchTask?.cancel()
     prefetchTask?.cancel()
     suggestTask?.cancel()
     uidMatchTask?.cancel()
     historyTask?.cancel()
     for task in likeTasks.values { task.cancel() }
+  }
+
+  @objc private func handleAppDidEnterBackground() {
+    // 后台取消投机联想/下一页预取；用户已提交的搜索任务保持不动。
+    suggestTask?.cancel()
+    suggestTask = nil
+    prefetchTask?.cancel()
+    prefetchTask = nil
+    prefetchingPage = 0
   }
 
   override func viewDidAppear(_ animated: Bool) {

@@ -38,6 +38,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
   private var page = 1
   private var hasMore = false
   private var isLoading = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（避免 spinner 先消失、行后到）。
+  private var loadMoreAwaitingLand = false
   private var requestSeq = 0
   private var isUserRefresh = false
   private var historyExpanded = true
@@ -347,6 +349,7 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     searchTask = nil
     requestSeq += 1
     isLoading = false
+    loadMoreAwaitingLand = false
     isUserRefresh = false
     list.endRefreshing()
     keyword = ""
@@ -412,7 +415,9 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
     guard !forumName.isEmpty else {
       isUserRefresh = false
       isLoading = false
+      loadMoreAwaitingLand = false
       list.endRefreshing()
+      if !reset { list.footerState = hasMore ? .more : .none }
       if reset {
         showState(.custom(
           image: "exclamationmark.triangle",
@@ -423,9 +428,16 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
       }
       return
     }
-    guard !keyword.isEmpty else { return }
+    guard !keyword.isEmpty else {
+      if !reset { list.footerState = hasMore ? .more : .none }
+      return
+    }
     // 新搜索/切排序筛选/切 tab 都作废旧请求（取消 + 代际双保险），避免旧响应落地。
     searchTask?.cancel()
+    if reset {
+      loadMoreAwaitingLand = false
+      if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
+    }
     // 下一页页码只在成功后提交：失败不回退就会跳过一页（page 保持原值可重试）。
     let requestPage = reset ? 1 : page + 1
     requestSeq += 1
@@ -447,7 +459,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
       guard let self else { return }
       defer {
         if seq == self.requestSeq {
-          self.isLoading = false
+          // 翻页成功时 isLoading 保持到真正 land（onLanded 收口），避免测量期再次触底重发。
+          if !self.loadMoreAwaitingLand { self.isLoading = false }
           self.list.endRefreshing()
           self.isUserRefresh = false
         }
@@ -474,8 +487,17 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
         self.page = requestPage
         // 翻页空页直接收口，避免 has_more 失真时触底循环请求；到上限也收口。
         self.hasMore = !capped && result.hasMore && (reset || !result.hits.isEmpty)
+        if !reset { self.loadMoreAwaitingLand = true }
         self.driver.publishTypedRows(
           fresh: true,
+          onLanded: { [weak self] in
+            guard let self, seq == self.requestSeq else { return }
+            if !reset {
+              self.loadMoreAwaitingLand = false
+              self.isLoading = false
+            }
+            self.list.footerState = self.hasMore ? .more : .none
+          },
           makeRows: { [weak self] in self?.makeTypedRows() ?? [] }
         )
         // 编辑中（用户重新聚焦搜索框）：结果先留在后台，别把历史区顶成列表/空态，
@@ -493,7 +515,6 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
             }
           }
         } else {
-          self.list.footerState = self.hasMore ? .more : .none
           if editing {
             self.historyView.isHidden = false
           } else {
@@ -519,6 +540,8 @@ final class TiebaForumSearchViewController: UIViewController, TiebaNativeScreen 
           ))
         } else {
           // 翻页失败保留可点重试页脚；刷新失败保留旧结果不擦除，只复位页脚并提示。
+          self.loadMoreAwaitingLand = false
+          self.isLoading = false
           self.list.footerState = reset ? (self.hasMore ? .more : .none) : .retry
           self.pill.showResult(success: false, text: message)
         }

@@ -140,6 +140,7 @@ extension TiebaForumViewController {
     loadingBoards.removeAll()
     loadMoreToken &+= 1
     isLoadingMore = false
+    loadMoreAwaitingBoard = nil
     loadMoreBoard = nil
     loadMoreTask?.cancel()
     loadMoreTask = nil

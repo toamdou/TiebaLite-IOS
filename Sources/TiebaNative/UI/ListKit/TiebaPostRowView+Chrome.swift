@@ -21,11 +21,6 @@ extension TiebaPostRowView {
       style: .circle(nil)
     ))
     pointerInteractions.append(TiebaPointerInteraction(
-      view: disagreeControl,
-      customInteractionView: disagreeIcon,
-      style: .circle(nil)
-    ))
-    pointerInteractions.append(TiebaPointerInteraction(
       view: subPostsControl,
       customInteractionView: subPostsBox,
       style: .default
@@ -71,15 +66,14 @@ extension TiebaPostRowView {
       // 只有停稳且真正在屏的图才发 HEAD（并发上限与网络闸门由 TiebaNuke 列表探测兜底）。
       try? await Task.sleep(for: .milliseconds(300))
       guard !Task.isCancelled else { return }
-      // 滚动中继续让位（最多再等 ~600ms）：避免甩动期把一屏 HEAD 排进连接池。
-      var scrollWaits = 0
-      while scrollWaits < 3 {
-        guard let self, !Task.isCancelled else { return }
+      // 滚动期间持续让位（取消即退出）：长甩动不再被 3 次上限截断后仍把 HEAD
+      // 排进连接池；停稳后 200ms 内继续，离屏/复用会 cancel 任务。
+      while !Task.isCancelled {
+        guard let self else { return }
         if !TiebaFeedScrollGate.shared.isScrolling(in: self) { break }
         try? await Task.sleep(for: .milliseconds(200))
-        guard !Task.isCancelled else { return }
-        scrollWaits += 1
       }
+      guard !Task.isCancelled else { return }
       guard let self, let view,
             self.gifProbeGenerations[probeKey] == generation,
             self.model?.pageKey == modelPageKey,

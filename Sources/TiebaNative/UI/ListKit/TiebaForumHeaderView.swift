@@ -45,6 +45,12 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private var spec: [String: Any] = [:]
   private var palette: TiebaSimpleRowPalette = .default
   private var heightCache: (width: CGFloat, category: UIContentSizeCategory, height: CGFloat)?
+  /// 已写入按钮配置的胶囊字体（Dynamic Type/界面字号不变时不重写 5 个按钮配置）。
+  private var appliedCapsuleFont: UIFont?
+  /// 排序菜单只依赖 sortType：相同值复用同一个 UIMenu，避免每次 updateHeader 重建。
+  private var appliedSortMenuType: Int?
+  /// 上次写入的卡片 bounds（阴影路径只随尺寸重算，滚动/主题刷新不重建）。
+  private var shadowPathBounds: CGRect = .zero
   /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
   private var traitRegistration: UITraitChangeRegistration?
 
@@ -626,10 +632,13 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       sortButton.accessibilityLabel = "帖子排序"
       sortButton.accessibilityValue = sortType == 1 ? "按发帖时间" : "按回复时间"
       sortButton.accessibilityHint = "打开排序菜单"
-      sortButton.menu = UIMenu(children: [
-        sortAction(title: "按回复时间", value: 0, selected: sortType == 0),
-        sortAction(title: "按发帖时间", value: 1, selected: sortType == 1),
-      ])
+      if appliedSortMenuType != sortType {
+        appliedSortMenuType = sortType
+        sortButton.menu = UIMenu(children: [
+          sortAction(title: "按回复时间", value: 0, selected: sortType == 0),
+          sortAction(title: "按发帖时间", value: 1, selected: sortType == 1),
+        ])
+      }
     }
     if tab == 2 {
       let label = TiebaSimpleRowParser.nonEmpty(spec["classifyLabel"]) ?? ""
@@ -658,16 +667,15 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       config?.baseForegroundColor = palette.base.text
       classifyButton.configuration = config
     }
-    heightCache = nil
-    invalidateIntrinsicContentSize()
-    setNeedsLayout()
+    // applyAccessibleLayout() 开头已清 heightCache/失效尺寸与布局，此处不重复触发。
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     // 氛围光宽度跟随卡片实际尺寸：init 里 applySpec 时 bounds 还是零，
     // 旋转 / 分屏改宽也不会重新 applySpec，不在这里更新就会停在 0 或旧宽度。
-    if card.bounds.width > 1 {
+    if card.bounds.width > 1, card.bounds != shadowPathBounds {
+      shadowPathBounds = card.bounds
       ambientGlowLayer.frame = CGRect(
         x: 0,
         y: 0,
@@ -721,15 +729,19 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
         targetStack.addArrangedSubview(button)
       }
     }
-    // 胶囊按钮标题字体随 Dynamic Type / 界面字号刷新（transformer 写进现有配置）。
+    // 胶囊按钮标题字体随 Dynamic Type / 界面字号刷新（transformer 写进现有配置）；
+    // 字体相同就不重写 5 个按钮配置（每次写都会触发布局/配置解析）。
     let capsuleFont = TiebaSimpleText.font(size: 13, weight: .semibold)
-    let capsuleTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var out = incoming
-      out.font = capsuleFont
-      return out
-    }
-    for button in [followButton, followedChip, signButton, signedChip, classifyButton] {
-      button.configuration?.titleTextAttributesTransformer = capsuleTransformer
+    if appliedCapsuleFont != capsuleFont {
+      appliedCapsuleFont = capsuleFont
+      let capsuleTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var out = incoming
+        out.font = capsuleFont
+        return out
+      }
+      for button in [followButton, followedChip, signButton, signedChip, classifyButton] {
+        button.configuration?.titleTextAttributesTransformer = capsuleTransformer
+      }
     }
     // 分段控件本身即可访问（UISegmentedControl 原生支持 VoiceOver），
     // 这里刷新随 Dynamic Type 缩放的标题字体，并把控件/行最小高一起按行高抬高

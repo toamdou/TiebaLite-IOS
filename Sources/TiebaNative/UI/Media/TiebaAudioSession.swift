@@ -2,6 +2,7 @@
 // 播放前必须切到 .playback；播完注销并把被抢占的音乐交还。
 import AVFoundation
 import Foundation
+import UIKit
 
 @MainActor
 enum TiebaAudioSession {
@@ -112,6 +113,18 @@ enum TiebaAudioSession {
         @unknown default:
           break
         }
+      }
+    }
+
+    // 后台不续播语音：没有锁屏控制入口的后台音频只会持续占着音频硬件耗电。
+    center.addObserver(
+      forName: UIApplication.didEnterBackgroundNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      MainActor.assumeIsolated {
+        let playing = handles.values.filter { $0.isPlaying() }
+        for handle in playing { handle.pause() }
       }
     }
 

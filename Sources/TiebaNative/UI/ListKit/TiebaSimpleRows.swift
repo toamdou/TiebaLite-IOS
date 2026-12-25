@@ -62,6 +62,9 @@ nonisolated struct TiebaSimpleTextBlock {
   /// 测量时用的行数上限。**绘制必须用同一个值**（N4：消息正文按 2 行测量、label 却是 numberOfLines=1 ⇒
   /// 第二行不画，UILabel 再把单行垂直居中在 2 行高的 frame 里，下方空出一整行）。
   let lines: Int
+  /// 单行文字宽（测量期一次算好）：badge / count chip 等布局只做算术，
+  /// 绘制期 layoutSubviews 不再反复调用 NSString.size 同步测量。
+  let singleLineWidth: CGFloat
 }
 
 // MARK: - 行变体载荷（H12）

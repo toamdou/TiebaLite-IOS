@@ -127,7 +127,8 @@ enum TiebaPostRowText {
       }
       // [接线 TiebaEmoji] U+FE0F（变体选择符）不可见，却能被插进关键词中间绕过屏蔽词
       //（「广\u{FE0F}告」）；strippedEmoji 正是去掉全部 U+FE0F，匹配前先归一化。
-      if blockFilter.isContentBlocked(segmentText(segment).strippedEmoji) {
+      // 默认未配屏蔽词时 blockFilter.isEmpty 早退：省掉每段 strippedEmoji 字符串分配 + 正则 range。
+      if !blockFilter.isEmpty, blockFilter.isContentBlocked(segmentText(segment).strippedEmoji) {
         if !build.hasBlockedTip { build.hasBlockedTip = true }
         continue
       }
@@ -446,7 +447,9 @@ final class TiebaEmoticonCache: @unchecked Sendable {
   static let shared = TiebaEmoticonCache()
 
   private let lock = NSLock()
-  private var placeholderCache: (size: CGFloat, image: UIImage)?
+  /// 按尺寸缓存占位图：正文(20pt)与楼中楼(17pt)同页交替测量时不再每个尺寸都重渲染；
+  /// 上限 4 防异常字号无限增长。渲染放锁外，不阻塞其它后台测量线程。
+  private var placeholderCache: [CGFloat: UIImage] = [:]
 
   private init() {}
 
@@ -457,16 +460,19 @@ final class TiebaEmoticonCache: @unchecked Sendable {
   }
 
   func placeholder(size: CGFloat) -> UIImage {
-    lock.withLock {
-      if let placeholderCache, placeholderCache.size == size { return placeholderCache.image }
-      let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
-      let image = renderer.image { context in
-        UIColor.systemGray5.setFill()
-        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
-      }
-      placeholderCache = (size, image)
-      return image
+    if let cached = lock.withLock({ placeholderCache[size] }) {
+      return cached
     }
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+    let image = renderer.image { context in
+      UIColor.systemGray5.setFill()
+      context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+    }
+    lock.withLock {
+      if placeholderCache.count >= 4 { placeholderCache.removeAll(keepingCapacity: true) }
+      placeholderCache[size] = image
+    }
+    return image
   }
 
   /// 完成回调在主线程（Nuke 闭包固定 MainActor），且**每个请求都会回调**：命中

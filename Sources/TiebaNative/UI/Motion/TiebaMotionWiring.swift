@@ -64,7 +64,11 @@ enum TiebaMotionWiring {
   /// 复用/离屏前的按压复位：清掉 TiebaLiquidAnimation 的弹簧并回正 layer.transform。
   /// 触点被列表回收时不一定能收到 touchCancel，不复位的话复用行会停在 0.97 的缩态。
   static func resetPressFeedback(_ view: UIView) {
-    view.layer.removeAnimation(forKey: "tieba.liquid.press")
-    view.layer.transform = CATransform3DIdentity
+    let layer = view.layer
+    guard layer.animationKeys()?.isEmpty == false || !CATransform3DIsIdentity(layer.transform) else {
+      return
+    }
+    layer.removeAnimation(forKey: "tieba.liquid.press")
+    layer.transform = CATransform3DIdentity
   }
 }

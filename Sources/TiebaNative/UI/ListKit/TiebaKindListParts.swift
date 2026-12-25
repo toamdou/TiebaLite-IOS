@@ -330,6 +330,24 @@ final class TiebaKindFooterView: UICollectionReusableView {
   private let button = UIButton(type: .system)
   private let contentStack = UIStackView()
   private var onTap: (() -> Void)?
+  private var isConfiguredLoading = false
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    spinner.stopAnimating()
+    isConfiguredLoading = false
+    onTap = nil
+  }
+
+  /// footer 离窗（滚动出屏 / 复用池）停表；回窗且当前是 loading 再转，避免离屏空转耗电。
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil {
+      spinner.stopAnimating()
+    } else if isConfiguredLoading {
+      spinner.startAnimating()
+    }
+  }
 
   /// 页脚文案唯一字阶：四态同档，翻页切换时字号不跳（D3-4：原先 loading/more 走
   /// footnote 13 semibold、none/empty 走 caption1 12 medium，同级状态两套字阶肉眼可见）。
@@ -394,6 +412,7 @@ final class TiebaKindFooterView: UICollectionReusableView {
     onTap: @escaping () -> Void
   ) {
     self.onTap = onTap
+    isConfiguredLoading = (state == .loading)
     spinner.color = palette.base.primary
     let textColor = palette.base.textTertiary
     // 三态（.loading / .retry / .none，含 .empty）统一渲染：先整体复位——spinner 停、

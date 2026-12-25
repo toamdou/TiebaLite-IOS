@@ -55,15 +55,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var lastPublishedPostIds: [String] = []
   var lastPublishedWidth: CGFloat = 0
   var lastPublishedToolbar = ""
-  /// 首屏尾批任务（B5 两段发布的第二段）。
-  var firstScreenTailTask: Task<Void, Never>?
-  /// 首屏两段发布是否处于「头批已发、尾批未发」的窗口（首次填充时短暂为 true）。
-  var firstScreenStagingActive = false
   /// 切排序/只看楼主成功后，下一次落地要把列表滚回回复顶部（而不是停在旧深滚动位）。
   var pendingScrollRepliesToTop = false
-  /// 首个页面是否已落地：渐进发布只发生在它之前（之后的 fresh 换页说明已有内容、
-  /// 骨架早撤了，再做截断只会让已渲染的列表闪一下缺行）。
-  var hasLandedFirstPage = false
   /// 显示设置（现读偏好；布局路径不重复查 KV）。
   private var showShortcut = true
   /// 控制浮条入场只在该次 appear 后触发一次，避免 viewWillAppear 的
@@ -107,7 +100,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   isolated deinit {
-    firstScreenTailTask?.cancel()
     if let moreSignalToken {
       TiebaThreadMoreSignal.shared.remove(moreSignalToken)
     }
@@ -157,7 +149,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     ])
     floatingBar.onAction = { [weak self] action in self?.handleBarAction(action) }
     moreSignalToken = TiebaThreadMoreSignal.shared.observe { [weak self] threadId, action in
-      guard let self, threadId.isEmpty || threadId == self.threadId else { return }
+      guard let self, self.viewIfLoaded?.window != nil,
+        threadId.isEmpty || threadId == self.threadId else { return }
       // sheet 在自身 viewDidDisappear（收起转场结束）后才会发动作，这里直接执行。
       self.handleMoreAction(action)
     }
@@ -188,13 +181,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     super.viewWillDisappear(animated)
   }
 
-  override func viewDidDisappear(_ animated: Bool) {
-    super.viewDidDisappear(animated)
-    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
-      cancelFirstScreenStaging()
-    }
-  }
-
   /// 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
   override func refreshPreferences() {
     showShortcut = TiebaPreferenceSnapshot.bool("showShortcutInThread", default: true)
@@ -203,7 +189,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   override func sessionDidChange() {
     // 收藏态/赞踩/屏蔽等账号相关展示不能跨号沿用：清空当前内容与在途首屏发布，
     // 由 base 重新按新账号拉取（旧账号响应按代际丢弃）。
-    cancelFirstScreenStaging()
     // 行模型烘进了账号相关字段（canDelete）/当前色板：换号后必须丢复用重测。
     discardReuseMemoForAppearance()
     pendingAnchorRecoveryNotice = false
@@ -346,8 +331,12 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       var didFail = false
       defer {
         if let self, generation == self.loadGeneration {
-          self.isLoadingMore = false
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+          // 成功保持 isLoadingMore 到后台测量真正 land（publish land 收口），避免测量期重复触底。
+          if didFail {
+            self.isLoadingMore = false
+            self.loadMoreAwaitingLand = false
+            self.list.footerState = .retry
+          }
         }
       }
       do {
@@ -360,6 +349,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           preferCache: preferCache
         )
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
+        self.loadMoreAwaitingLand = true
         self.apply(page, replacing: false, generation: generation)
       } catch {
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
@@ -387,15 +377,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 本方法只剩两件事：`prepare` 里造模型 + 整页测量，`land` 里落地（页记录 / setPage /
   /// 工具栏刷新 / 媒体可见性）。
   override func publish(fresh: Bool) {
-    publish(fresh: fresh, samePageAppend: false)
+    publishPage(fresh: fresh)
   }
-
-  // MARK: - 首屏两段发布（B5）
-
-  /// 首屏第一段发布的回复数（不含主贴）：主贴 + 前 4 楼先落地，骨架据此先撤。
-  static let firstScreenReplyHeadCount = 4
-  /// 尾批让帧间隔（约一帧 @60Hz）：把控制权交回布局/CA 提交，尾批测量不与首帧抢核。
-  static let firstScreenFrameDelay: Duration = .milliseconds(16)
 
   // MARK: - 列表事件
 

@@ -34,16 +34,24 @@ extension TiebaPostRowView {
     // 就是一次完整排版（TextNode 的 CoreText 排版），是这行最贵的一笔；主题色变
     // 走 applyPalette 另一条路。换行/换模型/reuse 都会让 token 失配。
     if appliedModel === model { return }
-    let previousIsAgree = observedIsAgree
-    let previousLikeText = observedLikeText
-    appliedModel = model
     let oldRole = self.model?.plan.role
     let rowChanged = self.model?.pageKey != model.pageKey || self.model?.index != model.index
     if rowChanged {
-      // 换行：作废旧表情到达回调的合并代次，避免上一行的延迟升级贴到新行。
+      // 换行：作废旧表情到达回调的合并代次，避免上一行的延迟升级贴到新行；
+      // 同时清空上一行观察态，避免原地换模型把旧值当成"本行上一次"误播动画。
       emojiCallbackGeneration += 1
       emojiUpgradeScheduled = false
+      observedIsAgree = nil
+      observedLikeText = ""
+      observedPolledIndexes = nil
+      observedToolbarSeeLz = nil
+      observedToolbarSort = nil
+      titleMenu = nil
+      titleMenuInteraction?.dismissMenu()
     }
+    let previousIsAgree = observedIsAgree
+    let previousLikeText = observedLikeText
+    appliedModel = model
     let paletteChanged = self.palette != model.palette
     self.model = model
     if paletteChanged || oldRole != model.plan.role {
@@ -76,22 +84,18 @@ extension TiebaPostRowView {
     avatarControl.frame = plan.avatarFrame
     titleLabel.isHidden = plan.titleFrame == nil
     if let titleFrame = plan.titleFrame {
+      installTitleInteractionIfNeeded()
       titleLabel.frame = titleFrame
-      // 行高与 plan 测量同源；AX 下 titleFont.lineHeight 会随 Dynamic Type 增长，
-      // 不能继续用固定的 28pt titleLineHeight 去压多行标题。
-      titleLabel.attributedText = model.titleText.map { titleText in
-        TiebaSimpleText.makeAttributed(
-          text: titleText.string,
-          font: TiebaPostRowLayout.titleFont,
-          lineHeight: plan.titleLineHeight > 0
-            ? plan.titleLineHeight
-            : TiebaPostRowLayout.titleLineHeight,
-          truncating: false
-        )
-      }
+      // 直接复用模型里已构造好的标题富文本（同一 font/lineHeight/换行策略），不再
+      // 每次 apply 现场重建 paragraph + attributed 串。
+      titleLabel.attributedText = model.titleText
       titleLabel.textColor = model.palette.text
     } else {
       titleLabel.attributedText = nil
+    }
+    // 长按空白处菜单（复制内容/分享链接）只服务回复与父楼；hero 不需要。
+    if plan.role == .reply || plan.role == .context {
+      installRowBlankLongPress()
     }
     configureAvatar(model: model, frame: plan.avatarFrame)
     let voiceOver = UIAccessibility.isVoiceOverRunning
@@ -116,10 +120,6 @@ extension TiebaPostRowView {
       : .byTruncatingTail
     nameLabel.text = model.nameText
     nameLabel.textColor = model.palette.text
-    let authorName = model.post.authorName.tiebaWithoutReplacementCharacters
-    if model.preferences.showBothUsername, !authorName.isEmpty, authorName != model.nameText {
-      nameLabel.text = "\(model.nameText) @\(authorName)"
-    }
     metaLabel.frame = plan.metaFrame
     var displayedMeta = model.metaText
     if plan.role == .reply, model.post.floor > 0 {
@@ -220,8 +220,6 @@ extension TiebaPostRowView {
       menuButton.tintColor = TiebaAccessibleColors.icon
     }
 
-    layoutInlineExtension(model: model, plan: plan, isHotReply: isHotReply, quietActionColor: quietActionColor)
-
     let likeStateChanged = previousIsAgree != nil && previousIsAgree != model.post.isAgree
     let likeCountChanged = previousIsAgree != nil && previousLikeText != model.likeText
     observedIsAgree = model.post.isAgree
@@ -243,24 +241,19 @@ extension TiebaPostRowView {
       textNode.lineSpacing = plan.contentLineSpacing
       textNode.maximumNumberOfLines = plan.contentMaxLines
       textNode.attributedText = currentText
-      // 测量期已有一份完整 CoreText layout：宽度/文本一致就只贴结果，滚动中不再重排。
-      // E7：文本是否仍是同一份先比**指针**（未升级的富文本与 plan 里存的是同一个对象），
-      // 指针不同才退化成 isEqual 深比较 —— 长贴正文上每行跑一次全串比较是可测的主线程开销。
-      if let layout = model.plan.contentLayout,
-        abs(layout.constrainedSize.width - frame.width) < 0.5,
-        let text = currentText
+      // 测量期/表情升级期都各有一份完整 CoreText layout：宽度/文本一致就只贴结果，
+      // 滚动与复用不再重排。文本身份先比指针，不同才退化成 isEqual 深比较。
+      if let text = currentText,
+        let layout = model.layoutForContent(text: text, width: frame.width)
       {
-        let cachedMatchesText = layout.attributedString === text
-          || layout.attributedString?.isEqual(to: text) == true
-        if cachedMatchesText {
-          textNode.apply(cachedLayout: layout)
-        } else {
-          // 兜底：宽度变化或表情升级后文本变了，才重新排版。
-          // 约束高度不参与行数判定：行数只看 maximumNumberOfLines（0 = 不限行），与 measureBody 同口径。
-          _ = textNode.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
-        }
+        textNode.apply(cachedLayout: layout)
       } else {
+        // 兜底：宽度变化或文本变了才重新排版，并把结果回存给后续重配复用。
+        // 约束高度不参与行数判定：行数只看 maximumNumberOfLines（0 = 不限行），与 measureBody 同口径。
         _ = textNode.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
+        if currentText != nil {
+          model.storeUpgradedContentLayout(textNode.cachedLayout)
+        }
       }
       installTextAccessibility()
     } else {
@@ -340,14 +333,7 @@ extension TiebaPostRowView {
     updateToolbarPills(observeState: false)
     videoView?.applyPalette(palette)
     audioView?.applyPalette(palette)
-    // F-B/F-C：投票卡与踩按钮的颜色都在配置时现取 palette，主题切换后重贴一次。
     if let model {
-      layoutInlineExtension(
-        model: model,
-        plan: model.plan,
-        isHotReply: model.plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20,
-        quietActionColor: model.palette.primary
-      )
       layoutPoll(model: model, plan: model.plan)
     }
   }
@@ -401,6 +387,9 @@ extension TiebaPostRowView {
     //（复制到别人的内容），先撤菜单再清状态。
     rowBlankMenu = nil
     rowBlankMenuInteraction?.dismissMenu()
+    titleMenu = nil
+    titleMenuInteraction?.dismissMenu()
+    avatarView?.cancelImageWork()
     // 复用楼层可能跨越了外观档切换：先按当前档刷不透明声明。
     applyFlatSurface()
     // 复用复位契约（TiebaEntrance 文件头）：只清自持状态、不清 layer 上的在途入场动画，
@@ -410,8 +399,6 @@ extension TiebaPostRowView {
     appliedModel = nil
     observedIsAgree = nil
     observedLikeText = ""
-    observedIsDisagree = nil
-    observedDisagreeText = ""
     observedPolledIndexes = nil
     pollCardView.isHidden = true
     for control in pollOptionViews {
@@ -419,7 +406,7 @@ extension TiebaPostRowView {
     }
     observedToolbarSeeLz = nil
     observedToolbarSort = nil
-    var pressControls: [UIControl] = [menuButton, likeControl, disagreeControl, subPostsControl]
+    var pressControls: [UIControl] = [menuButton, likeControl, subPostsControl]
     if toolbarPillsInstalled { pressControls += [seeLzButton, sortButton] }
     for control in pressControls {
       TiebaInteractiveMotion.reset(control)
@@ -462,7 +449,7 @@ extension TiebaPostRowView {
       view.prepareForGIFReuse()
       view.image = nil
       view.alpha = 1
-      view.clipsToBounds = false
+      view.clipsToBounds = true
     }
     for view in imagePlaceholderViews { view.isHidden = true }
     for node in subPostTextNodes { node.attributedText = nil }
@@ -598,9 +585,11 @@ extension TiebaPostRowView {
     if self.assignedText !== texts.text {
       self.assignedText = texts.text
       self.textNode.attributedText = texts.text
-      // 表情是附件（尺寸由 run delegate 定），换图不改行高，但必须重排一次才会重画。
+      // 表情是附件（尺寸由 run delegate 定），换图不改行高，但必须重排一次才会重画；
+      // 排好的 layout 回存模型，滚出再滚回/同页重配直接贴，不再同步重排。
       if self.textNode.bounds.width > 0 {
         _ = self.textNode.updateLayout(CGSize(width: self.textNode.bounds.width, height: .greatestFiniteMagnitude))
+        current.storeUpgradedContentLayout(self.textNode.cachedLayout)
       }
       self.installTextAccessibility()
     }
@@ -612,6 +601,7 @@ extension TiebaPostRowView {
       node.attributedText = next
       if node.bounds.width > 0 {
         _ = node.updateLayout(CGSize(width: node.bounds.width, height: .greatestFiniteMagnitude))
+        current.storeUpgradedSubPostLayout(node.cachedLayout, at: idx)
       }
     }
   }

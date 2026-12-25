@@ -17,15 +17,10 @@ extension TiebaPostRowView {
     host.postRow(self, didRequestPollVoteFor: model.post.id, optionIndex: sender.optionIndex)
   }
 
-  @objc func handleDisagree() {
-    guard let model, let host = inlineActionHost else { return }
-    host.postRow(self, didRequestDisagreeFor: model.post.id)
-  }
-
   /// 行内可点击件统一“按下 0.94、松手弹簧收口”。只挂 UIControl 触摸事件，
   /// 不参与滚动路径，也不在 apply/layout 里创建动画。
   func installPressFeedback() {
-    attachPressFeedback(to: [likeControl, disagreeControl, subPostsControl, menuButton])
+    attachPressFeedback(to: [likeControl, subPostsControl, menuButton])
   }
 
   func attachPressFeedback(to controls: [UIControl]) {

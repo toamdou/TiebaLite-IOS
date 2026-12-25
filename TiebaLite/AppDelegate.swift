@@ -48,11 +48,14 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UIWindowSceneDelegate {
     // 冷启动深链在壳建好之后再派发（原生解析）。
     if let url = connectionOptions.urlContexts.first?.url {
       _ = TiebaNavigator.shared.open(url: url)
-    } else if let raw = ProcessInfo.processInfo.environment["TIEBA_UI_ROUTE"],
+    }
+    #if DEBUG
+    if connectionOptions.urlContexts.first?.url == nil,
+      let raw = ProcessInfo.processInfo.environment["TIEBA_UI_ROUTE"],
       let url = URL(string: raw)
     {
       // 无头 UI 验证通道：从 simctl launch 的 SIMCTL_CHILD_TIEBA_UI_ROUTE 直达页面，
-      // 绕过 SpringBoard 对外部自定义 scheme 的“是否打开”系统确认。生产环境无该变量。
+      // 绕过 SpringBoard 对外部自定义 scheme 的“是否打开”系统确认。仅 DEBUG 编译。
       DispatchQueue.main.async {
         if raw.hasPrefix("tab:") {
           TiebaNavigator.shared.selectTab(Int(raw.dropFirst(4)) ?? 0)
@@ -66,6 +69,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UIWindowSceneDelegate {
         }
       }
     }
+    #endif
 
     // 通知冷启动：scene 的 connectionOptions.notificationResponse 与
     // UNUserNotificationCenterDelegate 是两条并行投递通道（iOS 13+ scene 应用），

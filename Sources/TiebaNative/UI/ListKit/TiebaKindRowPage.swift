@@ -343,7 +343,9 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
   }
 
   /// 整页缓存（LRU + 在显页跳过）：与其余三族度量缓存共用 TiebaPageStore。
-  private let pages = TiebaPageStore<String, Entry>(pinKey: { $0 })
+  /// 页记录很轻（每种行几字节），与 feed/simple 页索引同为 32；沿用 8 会让在显页之外
+  /// 的页记录比其度量索引更早被淘汰（混合页/回看时缺少行种类）。
+  private let pages = TiebaPageStore<String, Entry>(maxPages: 32, pinKey: { $0 })
 
   private init() {}
 
@@ -380,7 +382,7 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
     containerWidth: CGFloat,
     identities: [TiebaRowDiff.Entry.Identity]
   ) {
-    guard !pageKey.isEmpty, containerWidth > 0 else { return }
+    guard !pageKey.isEmpty, containerWidth > 0, identities.count == rows.count else { return }
     let kinds = rows.map(\.kind)
     let page = TiebaKindRowPage(pageKey: pageKey, kinds: kinds)
     var feedInputs: [TiebaTypedFeedRowInput] = []

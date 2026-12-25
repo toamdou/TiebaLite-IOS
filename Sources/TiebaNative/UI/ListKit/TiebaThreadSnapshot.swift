@@ -58,4 +58,9 @@ enum TiebaThreadSnapshots {
     cached = nil
     return snapshot
   }
+
+  /// 内存告警/明确放弃转场时释放：单槽可能长期持有已解码缩略图（不消费不清）。
+  static func clear() {
+    cached = nil
+  }
 }

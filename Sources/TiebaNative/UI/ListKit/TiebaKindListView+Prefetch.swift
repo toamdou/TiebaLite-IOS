@@ -209,12 +209,23 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
       let attributes = collectionView.collectionViewLayout.layoutAttributesForElements(in: rect),
       attributes.isEmpty == false
     else { return nil }
-    return attributes
-      .sorted { lhs, rhs in
-        abs(lhs.frame.minY - offsetY) < abs(rhs.frame.minY - offsetY)
+    // 只取 cell：查询区间可能顺带命中页脚，页脚的 indexPath.item 也是 0，混进来会被
+    // 当成第 0 行预热。layout 返回的顺序就是 y 升序，直接头/尾截取无需排序分配。
+    let maxRows = Self.maxBitmapPrewarmRows
+    var result: [IndexPath] = []
+    result.reserveCapacity(maxRows)
+    if downward {
+      for attr in attributes where attr.representedElementCategory == .cell {
+        result.append(IndexPath(item: attr.indexPath.item, section: 0))
+        if result.count == maxRows { break }
       }
-      .prefix(Self.maxBitmapPrewarmRows)
-      .map { IndexPath(item: $0.indexPath.item, section: 0) }
+    } else {
+      for attr in attributes.reversed() where attr.representedElementCategory == .cell {
+        result.append(IndexPath(item: attr.indexPath.item, section: 0))
+        if result.count == maxRows { break }
+      }
+    }
+    return result.isEmpty ? nil : result
   }
 
   /// 放闸/停稳后只把当前可见窗口排进下一 runloop 的预取队；真正启动统一由
@@ -268,12 +279,30 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
     var selected: [Int] = []
     var seen = Set<Int>()
+    var visibleMax = Int.min
     for path in collectionView.indexPathsForVisibleItems {
+      visibleMax = max(visibleMax, path.item)
       if seen.insert(path.item).inserted, selected.count < Self.maxSettledPrefetchRows {
         selected.append(path.item)
       }
     }
-    for index in deferredPrefetchIndexes.sorted() {
+    // 延迟队列按距当前可见窗口（下方最近优先）的距离消费，不再按行下标升序把
+    // 预算喂给已经滚过的上方旧行；越界旧下标顺带丢弃。
+    let count = itemCount
+    let target = visibleMax == Int.min ? 0 : visibleMax
+    let sortedDeferred = deferredPrefetchIndexes
+      .filter { $0 >= 0 && $0 < count }
+      .sorted { lhs, rhs in
+        func distance(_ index: Int) -> Int {
+          // 优先前方（下方）行：下方距离按 1×，上方旧行按 2×+1 折价。
+          if index >= target { return index - target }
+          return (target - index) * 2 + 1
+        }
+        let dl = distance(lhs)
+        let dr = distance(rhs)
+        return dl == dr ? lhs < rhs : dl < dr
+      }
+    for index in sortedDeferred {
       if selected.count >= Self.maxSettledPrefetchRows { break }
       if seen.insert(index).inserted {
         selected.append(index)

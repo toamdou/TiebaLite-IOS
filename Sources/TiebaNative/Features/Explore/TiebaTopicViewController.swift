@@ -40,6 +40,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var hasMore = false
   private var isLoading = false
   private var isLoadingMore = false
+  /// 翻页数据到位后等列表真正 land 再收 footer / 释放 isLoadingMore。
+  private var loadMoreAwaitingLand = false
   private var isUserRefresh = false
   /// 页脚 .retry 的来源：true = 刷新失败（点重试走 reload），false = 翻页失败（走 loadMore）。
   private var footerRetryNeedsRefresh = false
@@ -123,8 +125,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       controller.view.setNeedsLayout()
       guard !controller.threads.isEmpty else { return }
       controller.lastRowSignature = controller.rowSignature()
-      controller.driver.publishTypedFeed(
-        fresh: true, makeInputs: { [weak controller] in controller?.makeTypedInputs() ?? [] })
+      controller.publishFeed(fresh: true)
     }
     // 偏好广播订阅：隐藏媒体/显示 IP/图片网格/字号任一变 → 页头重排；行指纹变了
     // 再整页重推（与 viewWillAppear 同一判据），不用等用户离开再回来。
@@ -142,7 +143,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       }
       guard !self.threads.isEmpty, self.rowSignature() != self.lastRowSignature else { return }
       self.lastRowSignature = self.rowSignature()
-      self.driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+      self.publishFeed(fresh: true)
     }
     reload()
   }
@@ -214,7 +215,20 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   /// 同页原地重测：展开/收起长文不跳滚动位置。
   private func publishInPlace() {
     lastRowSignature = rowSignature()
-    driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+    publishFeed(fresh: false)
+  }
+
+  /// 翻页 footer 保持 .loading 到后台测量落地，避免发布异步窗口 spinner 提前消失。
+  private func publishFeed(fresh: Bool) {
+    driver.publishTypedFeed(
+      fresh: fresh,
+      onLanded: { [weak self] in
+        guard let self, self.loadMoreAwaitingLand else { return }
+        self.loadMoreAwaitingLand = false
+        self.isLoadingMore = false
+        self.list.footerState = self.hasMore ? .more : .none
+      },
+      makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -225,7 +239,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // 指纹变了才整页重测（fresh: true）。
     guard !threads.isEmpty, rowSignature() != lastRowSignature else { return }
     lastRowSignature = rowSignature()
-    driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+    publishFeed(fresh: true)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -247,6 +261,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     reloadTask = nil
     paginationTask?.cancel()
     paginationTask = nil
+    isLoadingMore = false
+    loadMoreAwaitingLand = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     for task in likeTasks.values { task.cancel() }
     likeTasks.removeAll()
     driver.cancelPendingPublish()
@@ -267,6 +284,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     reloadTask?.cancel()
     isLoading = true
     isLoadingMore = false
+    loadMoreAwaitingLand = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     if threads.isEmpty { showState(.loading) }
     reloadTask = Task { @MainActor [weak self] in
       guard let self else { return }
@@ -285,12 +304,12 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         guard !Task.isCancelled, generation == self.loadGeneration else { return }
         self.detail = result
         self.threads = self.visibleThreads(result.threads)
-        self.hasMore = result.hasMore
+        self.hasMore = result.hasMore && !self.threads.isEmpty
         self.page = 2
         self.isLoadingMore = false
+        self.loadMoreAwaitingLand = false
         self.list.headerSpec = self.headerSpec(for: result)
-        self.driver.publishTypedFeed(
-          fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+        self.publishFeed(fresh: true)
         self.lastRowSignature = self.rowSignature()
         self.footerRetryNeedsRefresh = false
         if self.threads.isEmpty {
@@ -304,6 +323,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       } catch {
         guard !Task.isCancelled, generation == self.loadGeneration else { return }
         let message = TiebaErrorCopy.message(for: error)
+        self.isLoadingMore = false
+        self.loadMoreAwaitingLand = false
         if self.threads.isEmpty {
           self.list.footerState = .none
           self.showError(message)
@@ -336,11 +357,13 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       var didFail = false
       defer {
         if generation == self.loadGeneration, seq == self.paginationSeq {
-          self.isLoadingMore = false
           self.paginationTask = nil
-          // 三态统一（与吧页/发现页同口径）：成功还有下一页 = .more，翻到头 = .none，
-          // 这次失败 = .retry（页脚那颗药丸只在失败态出现，点它重试）。
-          self.list.footerState = didFail ? .retry : (self.hasMore ? .more : .none)
+          // 成功由 onLanded 落地后收口（保持 spinner 到新行真正上屏）；失败立刻显示 .retry。
+          if didFail {
+            self.isLoadingMore = false
+            self.loadMoreAwaitingLand = false
+            self.list.footerState = .retry
+          }
         }
       }
       do {
@@ -350,15 +373,16 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
         else { return }
         self.page = targetPage + 1
-        self.hasMore = result.hasMore
         var seen = Set(self.threads.map(\.id))
         let fresh = self.visibleThreads(result.threads).filter { item in
           guard !item.id.isEmpty else { return true }
           return seen.insert(item.id).inserted
         }
         if !fresh.isEmpty { self.threads.append(contentsOf: fresh) }
-        self.driver.publishTypedFeed(
-          fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+        // 翻页空页（或全是重复行）直接收口，避免 has_more 失真时触底循环请求。
+        self.hasMore = result.hasMore && !fresh.isEmpty
+        self.loadMoreAwaitingLand = true
+        self.publishFeed(fresh: true)
       } catch {
         guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
         else { return }
@@ -656,7 +680,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     guard threads.indices.contains(index) else { return }
     threads[index].hasAgree = liked
     threads[index].zanNum = max(0, threads[index].zanNum + (liked ? 1 : -1))
-    driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+    publishFeed(fresh: false)
   }
 
   private func blockAuthor(_ index: Int) {
@@ -682,7 +706,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     if threads.isEmpty {
       showEmpty()
     } else {
-      driver.publishTypedFeed(fresh: true, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
+      publishFeed(fresh: true)
     }
   }
 

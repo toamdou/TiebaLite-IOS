@@ -47,8 +47,9 @@ enum TiebaHapticsCatalog {
   static let preferenceKeys = ["hapticsSceneStyles", "hapticsWaveforms", "hapticsRealtimeStyles"]
 
   /// 覆盖表解析：坏 JSON/非对象 → 空表（与消费侧同一宽容度）。
+  /// 存量值是「JSON 字符串的 JSON 字面量」（外层多一层引号），先经 string(_:) 解码。
   static func overrides(_ key: String) -> [String: String] {
-    guard let raw = TiebaPreferenceSnapshot.rawValue(key),
+    guard let raw = TiebaPreferenceSnapshot.string(key),
       let data = raw.data(using: .utf8),
       let object = try? JSONSerialization.jsonObject(with: data),
       let table = object as? [String: Any]

@@ -89,9 +89,10 @@ enum TiebaSession {
       return cached.uid
     }
     let stored = TiebaKvStore.shared.get(key: activeIdKey) ?? ""
-    guard !stored.isEmpty else { return snapshotUid }
-    activeUidCache.withLock { $0 = ActiveUidCacheEntry(uid: stored, snapshotUid: snapshotUid) }
-    return stored
+    let resolved = stored.isEmpty ? snapshotUid : stored
+    // 空值也缓存（uid=""），未登录/active_id 缺失时不必每次都回 KV 查一遍。
+    activeUidCache.withLock { $0 = ActiveUidCacheEntry(uid: resolved, snapshotUid: snapshotUid) }
+    return resolved
   }
 
   /// 失效 activeUid 缓存（任何写/删 active_id、切号、清快照的路径都要调用）。
@@ -111,11 +112,9 @@ enum TiebaSession {
     }
   }
 
-  /// 该 uid 是否当前活跃账号：active_id 优先，缺失时回落快照 uid（与 activeUid 同判据）。
+  /// 该 uid 是否当前活跃账号：与 activeUid 同一判据（复用其带失效的缓存，少一次 KV 点查）。
   private static func isActiveAccount(uid: String) -> Bool {
-    let stored = TiebaKvStore.shared.get(key: activeIdKey) ?? ""
-    if !stored.isEmpty { return stored == uid }
-    return TiebaBackgroundSnapshot.shared.uid == uid
+    activeUid == uid
   }
 
   // MARK: - 账号读取

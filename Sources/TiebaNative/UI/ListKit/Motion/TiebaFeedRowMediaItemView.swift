@@ -133,6 +133,7 @@ final class TiebaFeedRowMediaItemView: UIView {
   }
 
   func prepareForReuse() {
+    configuredInputs = nil
     gifProbeGeneration += 1
     gifProbeTask?.cancel()
     gifProbeTask = nil
@@ -165,6 +166,24 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 禁用态由 delegate 首行 guard 短路，零手势开销的目标不变。
   private func syncContextMenuInteraction() {}
 
+  /// 上次 configure 的完整输入：同页重配（点赞/展开/主题刷）逐字段相同则只更新回调早退，
+  /// 不重置占位 shimmer、不取消并重启 GIF HEAD 探测任务（一屏只重贴文案却白跑一批 Task/HEAD）。
+  private struct ConfiguredInputs: Equatable {
+    let displayURL: URL?
+    let animatedURL: URL?
+    let originURL: URL?
+    let isLong: Bool
+    let width: Double
+    let height: Double
+    let isVideoPoster: Bool
+    let remainingCount: Int
+    let cornerRadius: CGFloat
+    let contentMode: Int
+    let imageContextMenu: Bool
+    let contextMenuIndex: Int
+  }
+  private var configuredInputs: ConfiguredInputs?
+
   func configure(
     media: TiebaFeedRowMedia?,
     isVideoPoster: Bool,
@@ -176,6 +195,27 @@ final class TiebaFeedRowMediaItemView: UIView {
     onMenuAction: ((Int, String) -> Void)?,
     onPreviewCommit: ((Int) -> Void)?
   ) {
+    let inputs = ConfiguredInputs(
+      displayURL: media?.url,
+      animatedURL: media?.animatedURL,
+      originURL: media?.originURL,
+      isLong: media?.isLong == true,
+      width: media?.width ?? 0,
+      height: media?.height ?? 0,
+      isVideoPoster: isVideoPoster,
+      remainingCount: remainingCount,
+      cornerRadius: cornerRadius,
+      contentMode: contentMode.rawValue,
+      imageContextMenu: imageContextMenu,
+      contextMenuIndex: contextMenuIndex
+    )
+    if inputs == configuredInputs {
+      mediaIndex = contextMenuIndex
+      self.onMenuAction = onMenuAction
+      self.onPreviewCommit = onPreviewCommit
+      return
+    }
+    configuredInputs = inputs
     if imageView.layer.cornerRadius != cornerRadius {
       imageView.layer.cornerRadius = cornerRadius
     }

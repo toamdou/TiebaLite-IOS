@@ -119,6 +119,7 @@ final class TiebaGeometryInvalidationQueue {
   }
 
   private func enqueueItems(_ indexPaths: [IndexPath], rebuild: Bool) {
+    guard !indexPaths.isEmpty else { return }
     requestCount += 1
     if rebuild {
       itemsNeedRebuild = true
@@ -150,8 +151,9 @@ final class TiebaGeometryInvalidationQueue {
         // 全表强失效是行级请求的超集：一次落地，不再额外做行级失效。
         self.apply(true)
       } else if fullInvalidate {
-        // 整表弱失效会重查所有在屏属性（含本批的行级请求）：一次落地。
-        self.apply(false)
+        // 整表弱失效会重查所有在屏属性；但若本批同时出现过行级强请求（属性必须重建），
+        // 必须升级成整表强失效，否则布局输入恰好等值时行级重建会被丢掉。
+        self.apply(itemsRebuild)
       } else if let applyItems = self.applyItems {
         // 只有行级请求：精准失效，不升级成整表重建。
         self.itemFlushCount += 1

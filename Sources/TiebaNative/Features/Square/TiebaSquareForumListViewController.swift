@@ -50,6 +50,8 @@ final class TiebaSquareForumListViewController: UIViewController {
   private var page = 1
   private var hasMore = false
   private var isLoading = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（避免 spinner 先消失、行后到）。
+  private var loadMoreAwaitingLand = false
   private var loaded = false
   private var requestSeq = 0
   private var chipButtons: [UIButton] = []
@@ -351,6 +353,8 @@ final class TiebaSquareForumListViewController: UIViewController {
     loadTask?.cancel()
     loadMoreTask?.cancel()
     isLoading = true
+    loadMoreAwaitingLand = false
+    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     let targetClass = className
     let requestUID = TiebaSquareCaches.currentUID()
     loadedAccountUID = requestUID
@@ -396,7 +400,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         self.items = result.items
         self.reconcileFollowState(with: result.items)
         self.page = 1
-        self.hasMore = result.hasMore
+        self.hasMore = result.hasMore && !result.items.isEmpty
         self.loaded = true
         self.footerRetryNeedsReload = false
         self.storeCache(for: key)
@@ -449,7 +453,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       defer {
-        if let self, seq == self.requestSeq {
+        if let self, seq == self.requestSeq, !self.loadMoreAwaitingLand {
           self.isLoading = false
         }
       }
@@ -462,15 +466,17 @@ final class TiebaSquareForumListViewController: UIViewController {
         else { return }
         self.items.append(contentsOf: result.items)
         self.page = next
-        self.hasMore = result.hasMore
+        self.hasMore = result.hasMore && !result.items.isEmpty
         self.footerRetryNeedsReload = false
         self.storeCache(for: requestKey)
-        self.list.footerState = result.hasMore ? .more : .none
+        self.loadMoreAwaitingLand = true
         self.publish(fresh: false)
       } catch {
         guard !Task.isCancelled, let self, seq == self.requestSeq,
           TiebaSquareCaches.currentUID() == requestUID
         else { return }
+        self.loadMoreAwaitingLand = false
+        self.isLoading = false
         self.footerRetryNeedsReload = false
         self.list.footerState = .retry
         self.showPill(success: false, text: TiebaErrorCopy.message(for: error))
@@ -485,6 +491,11 @@ final class TiebaSquareForumListViewController: UIViewController {
       fresh: fresh,
       onLanded: { [weak self] in
         guard let self else { return }
+        if self.loadMoreAwaitingLand {
+          self.loadMoreAwaitingLand = false
+          self.isLoading = false
+          self.list.footerState = self.hasMore ? .more : .none
+        }
         if reveal {
           self.stateView.isHidden = true
           self.list.isHidden = false

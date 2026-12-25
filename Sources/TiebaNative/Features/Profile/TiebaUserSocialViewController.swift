@@ -15,6 +15,8 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
   private var hasMore = false
   private var isLoading = false
   private var isLoadingMore = false
+  /// 翻页数据到位后等列表真正 land 再收 footer（见 MessageList 同名字段）。
+  private var loadMoreAwaitingLand = false
   private var loadSeq = 0
   /// 当前加载任务：离屏/关闭/释放时取消，任务在 await 期间不强持有页面。
   private var loadTask: Task<Void, Never>?
@@ -153,9 +155,14 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
       if reset {
         loadSeq += 1
         pendingReset = true
+        isLoadingMore = false
+        loadMoreAwaitingLand = false
+        if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
         if users.isEmpty { showState(.loading) }
       } else {
         // 翻页入口已把页脚置 .loading：被在途请求挡回时收回，避免永久转圈。
+        isLoadingMore = false
+        loadMoreAwaitingLand = false
         list.footerState = hasMore ? .more : .none
       }
       list.endRefreshing()
@@ -165,6 +172,11 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
       list.endRefreshing()
       showState(.error("缺少用户 ID"))
       return
+    }
+    if reset {
+      isLoadingMore = false
+      loadMoreAwaitingLand = false
+      if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     }
     isLoading = true
     if reset { loadSeq += 1 }
@@ -198,23 +210,36 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
           self.users.append(contentsOf: result.items)
           self.page = target
         }
-        self.hasMore = result.hasMore
+        // 翻页空页直接收口，避免 has_more 失真时触底反复请求下一页。
+        self.hasMore = result.hasMore && (reset || !result.items.isEmpty)
         // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
         self.list.revealWhenReady { [weak self] in
           self?.stateView.isHidden = true
           self?.list.isHidden = false
         }
-        // 分页同页键重推；刷新/切段才换页键。
-        self.publish(fresh: reset)
+        // 分页同页键重推；刷新/切段才换页键。翻页成功必须等 land 后再收 footer。
+        if reset {
+          self.publish(fresh: true) { [weak self] in
+            guard let self else { return }
+            self.list.footerState = self.hasMore ? .more : .none
+          }
+        } else {
+          self.loadMoreAwaitingLand = true
+          self.publish(fresh: false)
+        }
       } catch {
         guard let self, !Task.isCancelled, seq == self.loadSeq else { return }
         let message = TiebaErrorCopy.message(for: error)
         if self.users.isEmpty {
+          self.isLoadingMore = false
+          self.loadMoreAwaitingLand = false
           self.list.footerState = .none
           self.showState(.error(message))
         } else {
           // 失败也要复位页脚：加载更多的入口把页脚设成了 .loading，没人复位就会
           // 永远停在转圈上；翻页失败改留一颗可点的「重试」（footerTap → loadMore）。
+          self.isLoadingMore = false
+          self.loadMoreAwaitingLand = false
           self.list.footerState = reset ? (self.hasMore ? .more : .none) : .retry
           TiebaStatusPill.shared.show(
             message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
@@ -226,9 +251,19 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  private func publish(fresh: Bool) {
-    list.footerState = hasMore ? .more : .none
-    driver.publishTypedRows(fresh: fresh) { [weak self] () -> [TiebaTypedKindRow] in
+  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    driver.publishTypedRows(
+      fresh: fresh,
+      onLanded: { [weak self] in
+        guard let self else { return }
+        if self.loadMoreAwaitingLand {
+          self.loadMoreAwaitingLand = false
+          self.isLoadingMore = false
+          self.list.footerState = self.hasMore ? .more : .none
+        }
+        onLanded?()
+      }
+    ) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
       let theme = TiebaTypedSimpleRowColors.currentTheme()
       return users.isEmpty ? emptyRows(theme: theme) : users.map { .simple(row($0, theme: theme)) }
@@ -313,7 +348,6 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     // reload(reset:) 同步启动 loadTask（isLoading 随之为 true 挡住重复翻页）；
     // 不额外包一层 Task，避免离屏取消 loadTask 后外层任务又把请求发出去。
     reload(reset: false)
-    isLoadingMore = false
   }
 
   @objc private func handleSegmentChange() {
@@ -322,6 +356,8 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen {
     list.scrollToTop(animated: false)
     users = []
     hasMore = false
+    isLoadingMore = false
+    loadMoreAwaitingLand = false
     list.footerState = .none
     // 新段清空后直接进入加载态（reload 在途时挂起重载也会先显示 loading），
     // 不能先 publish 空行把「暂无粉丝/关注」当新段结果闪出来。

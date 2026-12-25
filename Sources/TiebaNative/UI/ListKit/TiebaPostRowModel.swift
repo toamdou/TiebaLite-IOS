@@ -32,19 +32,9 @@ enum TiebaPostRowIdentity {
   }
 
   private nonisolated static func postFingerprint(_ post: TiebaThreadPost) -> String {
-    var images = ""
-    for image in post.images {
-      images += "|\(image.src)|\(image.bigSrc)|\(image.originSrc)|\(image.width)|\(image.height)"
-    }
-    // 点踩/投票也是行内容态：状态变了 identity 必须变，否则 setPage 的 diffable
-    // 认为这一行没动、不重配（投票/踩就看不到更新）。投票指纹只取"是否已投 + 票数 +
-    // 总参与 + 已选集合"，题目/选项文本本身是帖子级数据、不变。
-    let poll = post.poll.map { poll in
-      let options = poll.options.map { "\($0.index):\($0.num)" }.joined(separator: ",")
-      return "\(poll.isPolled)|\(poll.totalNum)|\(poll.totalPoll)|"
-        + "\(poll.polledIndexes.map(String.init).joined(separator: ","))|\(options)"
-    } ?? "-"
-    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.displayName)|\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(poll)|\(post.subPostNum)|\(post.plainText)|\(images)"
+    // 与行模型复用/发布同源指纹，避免身份与模型指纹两套口径（帖子内容/子楼/媒体/
+    // 账号态任一变化都必须让 diffable 看见）。
+    TiebaPostRowFingerprint.make(post)
   }
 }
 
@@ -109,8 +99,15 @@ final class TiebaPostRowModel: @unchecked Sendable {
   /// nonisolated(unsafe)+锁：写发生在主线程的表情回调，读可能来自行视图的贴模型。
   private let upgradeLock = NSLock()
   nonisolated(unsafe) private var upgraded: (text: NSAttributedString?, subs: [NSAttributedString?])?
-  /// 已经嵌进富文本的表情 src 集合。用来判断"这次回调有没有真的带来新表情"。
-  nonisolated(unsafe) private var embeddedEmoticons: Set<String> = []
+  /// 已经嵌进富文本的表情 src 集合（正文 / 每条楼中楼分开记）：判断这次回调带来了
+  /// 哪一部分的新表情，只重建真正变化的那部分。suppose body 与 sub 含同名表情，
+  /// 到达时两部分都会各自判定变化并重建。
+  nonisolated(unsafe) private var embeddedTextEmoticons: Set<String> = []
+  nonisolated(unsafe) private var embeddedSubEmoticons: [Set<String>] = []
+  /// 表情升级后重排出的 layout（按文本身份+宽度校验）：模型被再次绑定时直接贴，
+  /// 避免滚回已升级楼层时又在主线程同步跑一次 CoreText。
+  nonisolated(unsafe) private var upgradedContentLayout: TiebaTextNodeLayout?
+  nonisolated(unsafe) private var upgradedSubPostLayouts: [TiebaTextNodeLayout?] = []
 
   var contentText: NSAttributedString? { upgraded?.text ?? cachedText }
   var subPostTexts: [NSAttributedString?] { upgraded?.subs ?? cachedSubTexts }
@@ -126,7 +123,9 @@ final class TiebaPostRowModel: @unchecked Sendable {
     let all = self.allEmoticonSources
     upgradeLock.lock()
     defer { upgradeLock.unlock() }
-    return all.filter { !embeddedEmoticons.contains($0) }
+    var embedded = embeddedTextEmoticons
+    for part in embeddedSubEmoticons { embedded.formUnion(part) }
+    return all.filter { !embedded.contains($0) }
   }
 
   /// 本行引用的全部表情 src（不可变，锁外也能算）。
@@ -134,27 +133,52 @@ final class TiebaPostRowModel: @unchecked Sendable {
     textBuild.missingEmoticons + subPostBuilds.flatMap(\.missingEmoticons)
   }
 
-  /// 表情图到达后重建正文 + 楼中楼（尺寸不变，行高不变）。**结果缓存回模型**。
+  /// 表情图到达后按部分重建正文 / 楼中楼（尺寸不变，行高不变）。**结果缓存回模型**。
   ///
-  /// 重建条件：这次回调**确实带来了新表情**。两个极端都要避开 ——
+  /// 重建条件：这一部分**确实带来了新表情**。两个极端都要避开 ——
   ///   · "首个回调即固化"：后到的表情永远进不来（原来的写法）；
   ///   · "每次回调都重建"：一行 N 个表情白重建 N−1 次正文（正文排版是列表里最贵的一笔）。
-  /// 所以按"已到达集合是否变化"来判：变了才重建，没变直接复用上次结果。
+  /// 正文与每条楼中楼分别比较到达集合：只有正文表情到达时才重建正文，某条楼中楼
+  /// 表情到达时只重建那一条，不连带重建整页楼中楼。
   func upgradeTexts() -> (text: NSAttributedString?, subs: [NSAttributedString?]) {
     // 纯缓存读，放锁外算，避免在持锁期间做 ImageCache 查询。
-    let arrived = Set(self.allEmoticonSources.filter { TiebaEmoticonCache.shared.image(src: $0) != nil })
+    let arrivedText = Set(
+      textBuild.missingEmoticons.filter { TiebaEmoticonCache.shared.image(src: $0) != nil })
+    let arrivedSubs: [Set<String>] = subPostBuilds.map { build in
+      Set(build.missingEmoticons.filter { TiebaEmoticonCache.shared.image(src: $0) != nil })
+    }
 
     upgradeLock.lock()
     defer { upgradeLock.unlock() }
-    // 到达集合与已嵌入集合一致：没有任何新表情可嵌，直接复用（没升级过就走原始
-    // 建模型时的 cachedText/cachedSubTexts，同样不做一次白重建）。只有集合真变了
-    // 才重建正文 + 楼中楼（正文排版是列表里最贵的一笔）。
-    if arrived == embeddedEmoticons {
+    if embeddedSubEmoticons.count != subPostBuilds.count {
+      embeddedSubEmoticons = Array(repeating: [], count: subPostBuilds.count)
+    }
+    let textChanged = arrivedText != embeddedTextEmoticons
+    var changedSubs: [Int] = []
+    for idx in subPostBuilds.indices where arrivedSubs[idx] != embeddedSubEmoticons[idx] {
+      changedSubs.append(idx)
+    }
+    // 没有任何新表情可嵌：直接复用（没升级过就走原始建模型时的 cachedText/cachedSubTexts）。
+    guard textChanged || !changedSubs.isEmpty else {
       if let upgraded { return upgraded }
       return (text: cachedText, subs: cachedSubTexts)
     }
-    embeddedEmoticons = arrived
-    let built = (text: rebuiltText() ?? cachedText, subs: rebuiltSubTexts())
+    embeddedTextEmoticons = arrivedText
+    for idx in changedSubs { embeddedSubEmoticons[idx] = arrivedSubs[idx] }
+    var nextText = upgraded?.text ?? cachedText
+    if textChanged {
+      nextText = rebuiltText() ?? cachedText
+    }
+    var nextSubs = upgraded?.subs ?? cachedSubTexts
+    if !changedSubs.isEmpty {
+      if nextSubs.count < cachedSubTexts.count {
+        nextSubs = cachedSubTexts
+      }
+      for idx in changedSubs where nextSubs.indices.contains(idx) {
+        nextSubs[idx] = rebuiltSubText(at: idx) ?? cachedSubTexts[idx]
+      }
+    }
+    let built = (text: nextText, subs: nextSubs)
     upgraded = built
     return built
   }
@@ -169,21 +193,91 @@ final class TiebaPostRowModel: @unchecked Sendable {
     ).attributed
   }
 
+  /// 表情图到达后重建单条楼中楼预览（尺寸不变、行高不变）。
+  private func rebuiltSubText(at index: Int) -> NSAttributedString? {
+    guard post.subPosts.indices.contains(index) else { return nil }
+    let sub = post.subPosts[index]
+    let content = TiebaPostRowText.buildContent(
+      sub.content,
+      preferences: preferences,
+      blockFilter: blockFilter,
+      palette: palette,
+      isSubPost: true
+    ).build.attributed
+    return TiebaPostRowText.subPostLine(
+      name: sub.displayName,
+      content: content,
+      palette: palette,
+      scale: Double(preferences.fontScaleClamped)
+    )
+  }
+
   /// 表情图到达后重建楼中楼预览（subPostTexts 是建模型时固化的占位图版本）；
   /// 尺寸不变、行高不变。
   func rebuiltSubTexts() -> [NSAttributedString?] {
-    let subScale = Double(preferences.fontScaleClamped)
-    return post.subPosts.map {
-      let content = TiebaPostRowText.buildContent(
-        $0.content,
-        preferences: preferences,
-        blockFilter: blockFilter,
-        palette: palette,
-        isSubPost: true
-      ).build.attributed
-      return TiebaPostRowText.subPostLine(
-        name: $0.displayName, content: content, palette: palette, scale: subScale)
+    post.subPosts.indices.map { rebuiltSubText(at: $0) }
+  }
+
+  // MARK: - 表情升级后 layout 回存（避免复用/重配时主线程二次 CoreText）
+
+  private func layoutMatches(
+    _ layout: TiebaTextNodeLayout,
+    text: NSAttributedString,
+    width: CGFloat
+  ) -> Bool {
+    abs(layout.constrainedSize.width - width) < 0.5
+      && (layout.attributedString === text || layout.attributedString?.isEqual(to: text) == true)
+  }
+
+  func layoutForContent(text: NSAttributedString, width: CGFloat) -> TiebaTextNodeLayout? {
+    if let layout = plan.contentLayout, layoutMatches(layout, text: text, width: width) {
+      return layout
     }
+    upgradeLock.lock()
+    let cached = upgradedContentLayout
+    upgradeLock.unlock()
+    if let layout = cached, layoutMatches(layout, text: text, width: width) {
+      return layout
+    }
+    return nil
+  }
+
+  func layoutForSubPost(
+    text: NSAttributedString,
+    width: CGFloat,
+    index: Int
+  ) -> TiebaTextNodeLayout? {
+    if plan.subPostLayouts.indices.contains(index),
+      let layout = plan.subPostLayouts[index],
+      layoutMatches(layout, text: text, width: width)
+    {
+      return layout
+    }
+    upgradeLock.lock()
+    let cached = upgradedSubPostLayouts.indices.contains(index)
+      ? upgradedSubPostLayouts[index] : nil
+    upgradeLock.unlock()
+    if let layout = cached, layoutMatches(layout, text: text, width: width) {
+      return layout
+    }
+    return nil
+  }
+
+  func storeUpgradedContentLayout(_ layout: TiebaTextNodeLayout?) {
+    upgradeLock.lock()
+    upgradedContentLayout = layout
+    upgradeLock.unlock()
+  }
+
+  func storeUpgradedSubPostLayout(_ layout: TiebaTextNodeLayout?, at index: Int) {
+    upgradeLock.lock()
+    if upgradedSubPostLayouts.count != post.subPosts.count {
+      upgradedSubPostLayouts = Array(repeating: nil, count: post.subPosts.count)
+    }
+    if upgradedSubPostLayouts.indices.contains(index) {
+      upgradedSubPostLayouts[index] = layout
+    }
+    upgradeLock.unlock()
   }
 
   /// 同一份输入换宽度重测（同步补测用）。刻意**重跑 init** 而不是按比例缩放高度：
@@ -305,7 +399,17 @@ final class TiebaPostRowModel: @unchecked Sendable {
     let displayName = post.displayName
       .tiebaWithoutReplacementCharacters
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    self.nameText = displayName.isEmpty ? "吧友" : displayName
+    let baseName = displayName.isEmpty ? "吧友" : displayName
+    // "显示两个用户名"必须并入测量串：否则 plan 按单用户名测宽/测高，视图再拼
+    // "@作者" 就会截断或裁行（测多少画多少不变量）。
+    let authorName = post.authorName
+      .tiebaWithoutReplacementCharacters
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+    self.nameText =
+      preferences.showBothUsername && !authorName.isEmpty
+        && authorName != baseName && authorName != displayName
+      ? "\(baseName) @\(authorName)"
+      : baseName
     self.levelShortText =
       preferences.showLevelBadge && post.authorLevel > 0 ? "Lv.\(post.authorLevel)" : nil
     // 头衔（User.level_name，随作者下发）：只在开关打开且徽标在时接在 Lv 后面。
@@ -382,7 +486,8 @@ final class TiebaPostRowModel: @unchecked Sendable {
       palette: model.palette,
       forumName: model.forumName,
       containerWidth: model.containerWidth,
-      title: model.titleText?.string ?? "",
+      title: model.sourceTitle,
+      heroThreadId: model.heroThreadId,
       compactReply: model.compactReply,
       contextExpanded: model.contextExpanded
     )

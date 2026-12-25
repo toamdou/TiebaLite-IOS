@@ -94,6 +94,10 @@ final class TiebaForegroundNotifier {
 
   private func poll(force: Bool = false) {
     guard !polling, UIApplication.shared.applicationState == .active else { return }
+    // 自动消息同步也是投机网络：低电量/离线/低数据模式跳过，等条件恢复再由前台触发。
+    guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+    let network = TiebaNetworkMonitor.shared.snapshot()
+    guard network.isConnected, !network.isConstrained else { return }
     let snapshot = TiebaBackgroundSnapshot.shared
     let uid = snapshot.uid
     if uid != lastKnownUid {

@@ -29,6 +29,7 @@ extension TiebaForumViewController {
   func invalidateLoadMore() {
     loadMoreToken &+= 1
     isLoadingMore = false
+    loadMoreAwaitingBoard = nil
     loadMoreTask?.cancel()
     loadMoreTask = nil
     if let tab = loadMoreBoard {
@@ -254,7 +255,8 @@ extension TiebaForumViewController {
     tab: Int,
     page: Int,
     timeType: String,
-    userInitiated: Bool = false
+    userInitiated: Bool = false,
+    settleLoadMoreAfterLand: Bool = false
   ) {
     ensureBoardStorage()
     guard boards.indices.contains(tab),
@@ -300,15 +302,19 @@ extension TiebaForumViewController {
       updateHeader()
     }
     if tab == currentTab {
-      if makeTypedInputs().isEmpty {
-        publish(fresh: page == 1)
+      if settleLoadMoreAfterLand || loadMoreAwaitingBoard == tab {
+        // 翻页成功：数据已进 buckets，但行还在后台测量；footer 与 isLoadingMore 保持到
+        // publish 真正 land（避免 spinner 先消失 / “没有更多了”先于新行出现）。
+        loadMoreAwaitingBoard = tab
+      } else {
+        boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
+      }
+      let hasRows = !makeTypedInputs().isEmpty
+      publish(fresh: page == 1)
+      if !hasRows {
         // 分页就绪后空态不再全屏盖住吧头/吸顶栏（板块可继续切）。
         if !pagingBuilt { showState(.empty) }
       } else {
-        boardLists[tab]?.content.footerState = hasMores[tab] ? .more : .none
-        // 分页只看同页键重推（pageSeq 只在刷新/切 tab 的 fresh 发布里动），
-        // 否则每次加载更多都换页键整页重测。
-        publish(fresh: page == 1)
         showList()
       }
     }
@@ -344,24 +350,6 @@ extension TiebaForumViewController {
     boardLists[tab]?.content.footerState = .loading
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
-      guard let self else { return }
-      // [用户口径 2026-10-06] 正常态（.more）不显示「加载更多」药丸 —— 触底即自动加载就够了。
-      // 只有**这次翻页失败**才把页脚置成 .retry（那颗药丸现在只在失败态出现），
-      // 否则用户停在这一屏没有任何再试一次的入口。
-      var didFail = false
-      defer {
-        if token == self.loadMoreToken {
-          self.isLoadingMore = false
-          self.loadMoreTask = nil
-          self.loadMoreBoard = nil
-        }
-        // 页脚是所有 tab 共享的：请求期间切了 tab 就别拿旧 tab 的结果覆写它
-        //（会把有更多内容的新 tab 置成"没有更多了"，只剩触底自动加载）。
-        if token == self.loadMoreToken, tab == self.currentTab, seq == self.loadSeqs[tab],
-           self.hasMores.indices.contains(tab) {
-          self.boardLists[tab]?.content.footerState = didFail ? .retry : (self.hasMores[tab] ? .more : .none)
-        }
-      }
       do {
         let result = try await TiebaForumBoardAPI.page(
           board: board,
@@ -372,19 +360,25 @@ extension TiebaForumViewController {
           preferCache: preferCache,
           sortOverride: pageSemantics.sort
         )
-        guard !Task.isCancelled, token == self.loadMoreToken,
+        guard !Task.isCancelled, let self, token == self.loadMoreToken,
               tab == self.currentTab, seq == self.loadSeqs[tab]
         else {
           return
         }
-        self.apply(result, tab: tab, page: next, timeType: pageSemantics.timeType)
+        self.apply(
+          result, tab: tab, page: next, timeType: pageSemantics.timeType,
+          settleLoadMoreAfterLand: true
+        )
       } catch {
-        guard !Task.isCancelled, token == self.loadMoreToken,
+        guard !Task.isCancelled, let self, token == self.loadMoreToken,
               tab == self.currentTab, seq == self.loadSeqs[tab]
         else {
           return
         }
-        didFail = true
+        self.isLoadingMore = false
+        self.loadMoreBoard = nil
+        self.loadMoreAwaitingBoard = nil
+        self.boardLists[tab]?.content.footerState = .retry
         TiebaStatusPill.shared.show(message: self.message(from: error), style: .error)
       }
     }
@@ -418,6 +412,7 @@ extension TiebaForumViewController {
     loadMoreTask = nil
     loadMoreToken &+= 1
     isLoadingMore = false
+    loadMoreAwaitingBoard = nil
     loadMoreBoard = nil
     for task in loadTasks.values { task.cancel() }
     loadTasks.removeAll()
@@ -649,18 +644,33 @@ extension TiebaForumViewController {
     filteredInputs(for: currentTab)
   }
 
-  func publish(fresh: Bool) {
+  func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
     ensureBoardStorage()
     guard boards.indices.contains(currentTab), buckets.indices.contains(currentTab) else { return }
     let inputs = makeTypedInputs()
     let driver = driver(for: currentTab)
+    let tab = currentTab
     // 驱动按首次布局宽度测量；若创建时视图宽度还没落定，这里补一次宽度登记，
     // 否则 publish 会被宽度闸门暂存后永远等不到下一次 viewDidLayoutSubviews（列表整屏空白）。
     let columnWidth = forumColumnWidth(for: view.bounds.width)
     if columnWidth > 0, driver.publishedWidth <= 0 {
       driver.updateWidth(columnWidth)
     }
-    driver.publishTypedFeed(fresh: fresh) { inputs }
+    driver.publishTypedFeed(
+      fresh: fresh,
+      onLanded: { [weak self] in
+        guard let self else { return }
+        if self.loadMoreAwaitingBoard == tab {
+          self.loadMoreAwaitingBoard = nil
+          self.isLoadingMore = false
+          self.loadMoreBoard = nil
+          if self.hasMores.indices.contains(tab) {
+            self.boardLists[tab]?.content.footerState = self.hasMores[tab] ? .more : .none
+          }
+        }
+        onLanded?()
+      }
+    ) { inputs }
   }
 
   /// 点击/菜单/预热路径的强类型读取口：命中发布期写好的缓存直接复用。

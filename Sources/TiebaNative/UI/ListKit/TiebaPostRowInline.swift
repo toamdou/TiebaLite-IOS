@@ -100,10 +100,16 @@ enum TiebaInteractiveMotion {
 
   /// 复用/换行时清掉按压态，避免下一行继承缩小的 transform。
   static func reset(_ view: UIView) {
-    view.layer.removeAnimation(forKey: pressKey)
-    view.layer.removeAnimation(forKey: pulseKey)
-    view.layer.removeAnimation(forKey: springKey)
-    view.layer.transform = CATransform3DIdentity
+    let layer = view.layer
+    // 绝大多数复用 cell 根本没播过按压/脉冲：无动画且 transform 已是单位阵时直接返回，
+    // 省掉每次复用的 removeAnimation/属性写入事务。
+    guard layer.animationKeys()?.isEmpty == false || !CATransform3DIsIdentity(layer.transform) else {
+      return
+    }
+    layer.removeAnimation(forKey: pressKey)
+    layer.removeAnimation(forKey: pulseKey)
+    layer.removeAnimation(forKey: springKey)
+    layer.transform = CATransform3DIdentity
   }
 }
 
@@ -127,9 +133,8 @@ func tiebaPostLoadImage(
   )
 }
 
-/// 显示档取图（aspectFill 视图专用）：位图 = 视图尺寸下的裁切结果，圆角也烘焙在
-/// 像素里，所以视图侧不需要 clipsToBounds（省掉每帧一次离屏合成），也不会把长图
-/// 解成远超显示尺寸的位图。视图必须已经摆好最终 frame（尺寸即入参来源）。
+/// 显示档取图（aspectFill 视图专用）：位图 = 视图尺寸下的裁切结果，不会把长图
+/// 解成远超显示尺寸的位图；圆角由视图层硬件裁切。视图必须已经摆好最终 frame（尺寸即入参来源）。
 @MainActor
 func tiebaPostLoadDisplayImage(
   _ url: URL?,
@@ -165,8 +170,7 @@ func tiebaPostLoadDisplayImage(
   }
 }
 
-/// 单图 fit 显示档（aspectFit 视图专用）：fit 缩放 + 圆角烘焙进位图（见
-/// TiebaNuke.fitDisplayProcessor），视图侧不再 clipsToBounds。
+/// 单图 fit 显示档（aspectFit 视图专用）：fit 缩放，圆角由视图层裁切。
 @MainActor
 func tiebaLoadFitDisplayImage(
   _ url: URL?,

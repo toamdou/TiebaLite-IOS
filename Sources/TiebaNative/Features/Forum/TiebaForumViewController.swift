@@ -15,7 +15,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   let forumName: String
   let routeForumId: String
 
-  let list = TiebaKindListContentView()
   let stateView = TiebaStateContentView()
   let stateHeaderHost = UIView()
   var stateHeader: TiebaForumHeaderView?
@@ -83,6 +82,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var isLoadingMore = false
   /// 当前在途翻页所属板块：切板/刷新取消翻页时据此复位对应板块的页脚（避免停在 .loading）。
   var loadMoreBoard: Int?
+  /// 翻页数据已落地但列表后台测量尚未完成：等当前板块发布真正 land 再收 footer。
+  var loadMoreAwaitingBoard: Int?
   /// 在途请求集合：同一份**语义**（tab/page/sort/classify）请求不重复发（见 load 的开头守卫）。
   /// sort/classifyId 必须进键：切排序/切分类后同一 (tab, page) 已是另一份请求，
   /// 只按 (tab, page) 去重会把新请求静默吞掉、旧请求随后按旧语义落地。
@@ -230,7 +231,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateHeaderHost.isHidden = true
     fab.tintColor = TiebaSimpleRowPalette.default.base.text
-    for subview in [list, stateHeaderHost, stateView, fab] as [UIView] {
+    for subview in [stateHeaderHost, stateView, fab] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -308,6 +309,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     loadMoreTask?.cancel()
     loadMoreTask = nil
     loadMoreBoard = nil
+    loadMoreAwaitingBoard = nil
     for task in loadTasks.values { task.cancel() }
     loadTasks.removeAll()
     for task in likeTasks.values { task.cancel() }

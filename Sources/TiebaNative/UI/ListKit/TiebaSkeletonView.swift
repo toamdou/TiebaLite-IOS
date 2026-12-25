@@ -707,6 +707,7 @@ final class TiebaSkeletonList: UIView {
       UIApplication.willEnterForegroundNotification,
       UIAccessibility.reduceMotionStatusDidChangeNotification,
       TiebaMotionWiring.decorationGateDidChange,
+      .NSProcessInfoPowerStateDidChange,
     ] {
       center.addObserver(self, selector: #selector(handleVisibilitySignal), name: name, object: nil)
     }
@@ -794,6 +795,7 @@ final class TiebaSkeletonList: UIView {
     let shouldRun = TiebaMotionWiring.allowsDecorativeMotion
       && !isSuspended
       && !isHidden
+      && !ProcessInfo.processInfo.isLowPowerModeEnabled
       && UIApplication.shared.applicationState == .active
       && hasVisibleHierarchy
     guard shouldRun else {

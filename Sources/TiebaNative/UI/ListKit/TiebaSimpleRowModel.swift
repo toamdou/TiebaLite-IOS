@@ -234,6 +234,8 @@ public final class TiebaSimpleRowView: UIView {
   public func prepareForReuse() {
     model = nil
     isPressFeedbackEnabled = false
+    accessibilityLabel = nil
+    accessibilityTraits = []
     resetContent()
     // 复位行视图自身的按压态：复用瞬间若手指仍按在旧行上，本视图会被换上新
     // 模型，必须把 layer.transform 与在途的 tieba.liquid.press 动画一起清掉，
@@ -383,6 +385,7 @@ public final class TiebaSimpleRowView: UIView {
   private func resetContent() {
     cancelRequest(for: avatarView)
     labelTextCache.removeAll(keepingCapacity: true)
+    authorHitFrames.removeAll(keepingCapacity: true)
     avatarView.image = nil
     avatarInitialLabel.text = nil
     avatarInitialLabel.isHidden = true
@@ -626,8 +629,7 @@ public final class TiebaSimpleRowView: UIView {
     // 等级徽章内联在标题右侧（bawu userNameRow：Text + 6pt gap + 徽章）。
     var badgeWidth: CGFloat = 0
     if let badge = model.badgeBlock {
-      badgeWidth = TiebaSimpleText.singleLineWidth(badge.text, font: badge.font)
-        + model.badgePaddingH * 2
+      badgeWidth = badge.singleLineWidth + model.badgePaddingH * 2
     }
     if let title = model.titleBlock {
       let titleWidth = max(textWidth - (badgeWidth > 0 ? badgeWidth + model.badgeSpacing : 0), 0)
@@ -733,8 +735,7 @@ public final class TiebaSimpleRowView: UIView {
 
     var chipWidth: CGFloat = 0
     if let chip = model.countChipBlock {
-      chipWidth = TiebaSimpleText.singleLineWidth(chip.text, font: chip.font)
-        + model.countChipPaddingH * 2
+      chipWidth = chip.singleLineWidth + model.countChipPaddingH * 2
       let chipHeight = chip.height + model.countChipPaddingV * 2
       countChipView.frame = CGRect(
         x: contentX + contentWidth - chipWidth,

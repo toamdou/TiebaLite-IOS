@@ -42,7 +42,10 @@ public enum TiebaMonotonicTime {
         guard let bootTime = bootTime else {
             return Date().timeIntervalSince1970
         }
-        return bootTime + (Date().timeIntervalSince1970 - bootTime)
+        // 开机时刻 + 本次开机的单调秒数：不再用 Date() 抵消 bootTime（那等于墙钟，
+        // 系统校时/改时间会跳变）。systemUptime 不受墙钟调整影响；排除休眠时最多
+        // 让快照显得更旧（触发一次过期回源），不会把旧数据当新数据。
+        return bootTime + ProcessInfo.processInfo.systemUptime
     }
 
     /// 读 sysctl(CTL_KERN, KERN_BOOTTIME)。取不到或值非法返回 nil。
@@ -69,10 +72,9 @@ extension TiebaMonotonicTime {
         let wallClock = Date().timeIntervalSince1970
         assert(bootTime <= wallClock, "开机时刻不可能在未来")
         assert(bootTime > 978_307_200, "开机时刻早于 2001 年，说明 sysctl 取值有误")
-        // 「开机时刻 + 已开机秒数」必须落在墙钟附近：这一步同时校验了 sysctl 取到的开机秒数没有畸形。
+        // 快照时间只需单调递增，不再要求与墙钟 1s 内一致（systemUptime 不含休眠）。
         let sampled = now
         assert(sampled >= bootTime, "以开机时刻为锚的时间戳不可能早于开机时刻")
-        assert(abs(sampled - wallClock) < 1, "锚定时间戳与墙钟偏差超过 1 秒，说明开机秒数有误")
         assert(now >= sampled, "单调时钟不许回退")
         return true
     }

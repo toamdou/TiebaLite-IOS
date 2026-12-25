@@ -14,19 +14,6 @@ import NukeExtensions
 extension TiebaPostRowView {
   // MARK: 子视图装配
 
-  /// 点踩已从全应用移除（用户要求「整个应用删除点踩按钮」）：控件与图标常隐藏，
-  /// 不再参与贴帧/脉冲/无障碍，保留本函数作为装配钩子（调用点不动）。
-  func layoutInlineExtension(
-    model: TiebaPostRowModel,
-    plan: TiebaPostRowPlan,
-    isHotReply: Bool,
-    quietActionColor: UIColor
-  ) {
-    disagreeControl.isHidden = true
-    disagreeIcon.isHidden = true
-    disagreeLabel.isHidden = true
-  }
-
   /// F-B：投票卡的贴帧与状态。宿主不支持（楼中楼父卡）或帖内无投票时整卡隐藏。
   /// 只在已选集合变化时给整张卡一只合成层脉冲，不做逐帧/约束动画。
   func layoutPoll(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
@@ -102,16 +89,12 @@ extension TiebaPostRowView {
     }
   }
 
-  func buildSubviews() {
-    addSubview(cardView)
-    // 主贴卡标题（卡顶第一块，见 TiebaPostRowPlan 的标题块）：行高/行数/截断都在
-    // 段落样式里（makeAttributed），这里只管行数与颜色（颜色现取色板，与占位卡同款）。
-    titleLabel.numberOfLines = TiebaPostRowLayout.titleLineLimit
-    titleLabel.isHidden = true
-    titleLabel.accessibilityTraits = .header
-    // 标题是 UILabel（不是 TextNode），默认 isUserInteractionEnabled = false，
-    // 于是「长按标题复制」完全打不到。这里给它挂一套自己的编辑菜单交互：
-    // 长按出「复制标题」，与正文的选词菜单同观感、同触感。
+  /// 标题长按「复制标题」交互：仅在有标题的角色/行首次 apply 时安装一次。
+  /// 标题是 UILabel（不是 TextNode），默认 isUserInteractionEnabled = false，
+  /// 于是「长按标题复制」完全打不到。这里挂一套自己的编辑菜单交互：
+  /// 长按出「复制标题」，与正文的选词菜单同观感、同触感。
+  func installTitleInteractionIfNeeded() {
+    guard titleMenuInteraction == nil else { return }
     titleLabel.isUserInteractionEnabled = true
     let titlePress = UILongPressGestureRecognizer(
       target: self,
@@ -122,6 +105,14 @@ extension TiebaPostRowView {
     let titleMenuInteraction = UIEditMenuInteraction(delegate: self)
     titleLabel.addInteraction(titleMenuInteraction)
     self.titleMenuInteraction = titleMenuInteraction
+  }
+
+  func buildSubviews() {
+    addSubview(cardView)
+    // 标题交互（长按复制）按需安装：回复行没有标题，不在每条新 cell 预建手势+编辑菜单。
+    titleLabel.numberOfLines = TiebaPostRowLayout.titleLineLimit
+    titleLabel.isHidden = true
+    titleLabel.accessibilityTraits = .header
     addSubview(titleLabel)
     addSubview(avatarControl)
     avatarControl.addTarget(self, action: #selector(handleAvatar), for: .touchUpInside)
@@ -303,18 +294,6 @@ extension TiebaPostRowView {
     subPostsMoreLabel.numberOfLines = 1
     addSubview(subPostsMoreLabel)
 
-    // F-C 点踩（与赞同一个操作组）：只在宿主支持行内动作时显示（见 layoutInlineExtension）。
-    disagreeIcon.isAccessibilityElement = false
-    disagreeIcon.contentMode = .scaleAspectFit
-    // M-B ⑤：点踩计数等宽数字。
-    disagreeLabel.font = TiebaFont.tabular(TiebaPostRowLayout.actionFont)
-    disagreeLabel.isAccessibilityElement = false
-    addSubview(disagreeIcon)
-    addSubview(disagreeLabel)
-    addSubview(disagreeControl)
-    disagreeControl.addTarget(self, action: #selector(handleDisagree), for: .touchUpInside)
-    disagreeControl.accessibilityTraits = .button
-
     // F-B 投票卡容器：与楼中楼预览同档的浅底圆角容器（只分层，不叠描边）。
     pollCardView.isHidden = true
     pollCardView.layer.cornerRadius = TiebaPostRowLayout.pollCardRadius
@@ -386,8 +365,14 @@ extension TiebaPostRowView {
     layoutImagePlaceholders(model: model, plan: plan)
     guard let frame = plan.imagesFrame, !model.imagesHidden else {
       imageBadge.isHidden = true
-      cancelImageWorkForOffscreen()
-      imageLoadRowKey = ""
+      // 纯文字楼层每次 apply 都遍历复用池取消请求/回收 GIF 是纯浪费：仅在确有
+      // 已加载/在途记录时才清理。
+      if imageLoadRowKey.isEmpty == false || loadedImageIndexes.isEmpty == false
+        || imageLoadWindow.isEmpty == false || gifProbeTasks.isEmpty == false
+      {
+        cancelImageWorkForOffscreen()
+        imageLoadRowKey = ""
+      }
       return
     }
     // 行身份（页键 + 下标 + 几何/档位）：同行重配（点赞/表情升级）保留窗口与已加载图，
@@ -430,11 +415,11 @@ extension TiebaPostRowView {
     while imageViews.count < shownCount {
       let view = TiebaGIFImageView()
       view.contentMode = .scaleAspectFill
-      // 圆角由图片管线烘焙进位图（见 tiebaPostLoadDisplayImage）：这里只留
-      // cornerRadius 给占位底色，不再 clipsToBounds（否则每帧一次离屏合成）。
-      // GIF 档例外：帧不烘焙圆角，tiebaLoadGifImage 里临时开 clipsToBounds。
+      // 圆角由叶子视图层硬件裁切（displayProcessor 不再把圆角烘进位图）；
+      // 图片格没有子视图，不会触发带子视图圆角容器的离屏合成。
       view.layer.cornerRadius = TiebaPostRowLayout.imageRadius
       view.layer.cornerCurve = .continuous
+      view.layer.masksToBounds = true
       view.isUserInteractionEnabled = true
       view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleImageTap(_:))))
       view.addInteraction(UIContextMenuInteraction(delegate: self))
@@ -579,8 +564,8 @@ extension TiebaPostRowView {
       loadedImageIndexes.insert(index)
       // 只暂停：新显示档还没到，先让上一帧留在屏幕上，避免中间空一帧闪一下。
       view.gifPlayer.stop()
-      // 上一格可能是 GIF（播放期临时开过 clipsToBounds）：换静态档前恢复硬件圆角口径。
-      view.clipsToBounds = false
+      // GIF/静态图统一由叶子层圆角裁切（GIF 播放期也不改裁切口径）。
+      view.clipsToBounds = true
       // 显示档 = 服务端 cdn_src（对 GIF 即 g=0 静态压缩档，真首帧几十 KB）；
       // 探测到 GIF 再拉 big_cdn_src 动图档起播（见 TiebaNuke「GIF 三档」注）。
       tiebaPostLoadDisplayImage(
@@ -618,6 +603,7 @@ extension TiebaPostRowView {
   }
 
   private func layoutImagePlaceholders(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
+    if plan.imagePlaceholderFrames.isEmpty, imagePlaceholderViews.isEmpty { return }
     while imagePlaceholderViews.count < plan.imagePlaceholderFrames.count {
       let view = TiebaPostPlaceholderView()
       addSubview(view)
@@ -667,19 +653,18 @@ extension TiebaPostRowView {
         if !sameAttributed {
           text.attributedText = attributed
         }
-        // E1/P0-4：测量期已把每条的 TextNode layout 排好放进 plan，展示期宽度/文本一致
-        // 就直接贴结果；只有表情升级（富文本换对象）或宽度变化才同步重排兜底。
-        if let layout = plan.subPostLayouts.indices.contains(index)
-          ? plan.subPostLayouts[index] : nil,
-          let attributed,
-          abs(layout.constrainedSize.width - frame.width) < 0.5,
-          layout.attributedString === attributed
-            || layout.attributedString?.isEqual(to: attributed) == true
+        // E1/P0-4：测量期已把每条的 TextNode layout 排好放进 plan；表情升级后视图
+        // 重排的 layout 也回存模型 —— 宽度/文本一致就直接贴结果，否则才同步重排兜底。
+        if let attributed,
+          let layout = model.layoutForSubPost(text: attributed, width: frame.width, index: index)
         {
           text.apply(cachedLayout: layout)
         } else {
           // 两行截断：行数只看 maximumNumberOfLines = 2（与测量同口径）。
           _ = text.updateLayout(CGSize(width: frame.width, height: .greatestFiniteMagnitude))
+          if attributed != nil {
+            model.storeUpgradedSubPostLayout(text.cachedLayout, at: index)
+          }
         }
       }
     }

@@ -84,6 +84,9 @@ extension TiebaUserProfileViewController {
     if reset { loadSeq += 1 }
     let tab = activeTab
     if reset {
+      isLoadingMore = false
+      loadMoreAwaitingLand = false
+      if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
       page = 1
       if rowsTab != tab {
         // 切到新 tab：旧 tab 内容不视为当前 tab 已加载（失败时不能显示空态）。
@@ -120,19 +123,29 @@ extension TiebaUserProfileViewController {
         rowItems.append(contentsOf: result.items)
         page = targetPage
       }
-      hasMore = result.hasMore
+      hasMore = result.hasMore && (reset || !result.rows.isEmpty)
       // 吧头像补齐（userPost 不下发吧头像）：命中先写回行，未命中异步拉取后重推。
       if tab != "forums" {
         fillCachedForumAvatars()
         ensureForumAvatars(seq: seq, tab: tab)
       }
       // 分页同页键重推（换页键会整页重测）；刷新/切 tab 才换页键。
-      publish(fresh: reset)
-      list.footerState = hasMore ? .more : .none
+      // 翻页成功也必须等后台测量真正 land 后才把 footer 从 .loading 收回并释放 isLoadingMore。
+      if reset {
+        publish(fresh: true) { [weak self] in
+          guard let self else { return }
+          self.list.footerState = self.hasMore ? .more : .none
+        }
+      } else {
+        loadMoreAwaitingLand = true
+        publish(fresh: false)
+      }
     } catch {
       guard !Task.isCancelled, seq == loadSeq, tab == activeTab else { return }
       let message = TiebaErrorCopy.message(for: error)
       if reset {
+        isLoadingMore = false
+        loadMoreAwaitingLand = false
         let canKeepOldContent = rowsTab == tab && (listLoaded || !rows.isEmpty)
         listLoading = false
         list.alpha = 1
@@ -161,6 +174,8 @@ extension TiebaUserProfileViewController {
         )
       } else {
         // 翻页失败：页脚留唯一一颗可点的「重试」（点它 = 再触发一次 loadMore）。
+        isLoadingMore = false
+        loadMoreAwaitingLand = false
         list.footerState = .retry
         TiebaStatusPill.shared.show(message: message, style: .error)
       }
@@ -367,7 +382,15 @@ extension TiebaUserProfileViewController {
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
     driver.publishTypedRows(
       fresh: fresh,
-      onLanded: onLanded
+      onLanded: { [weak self] in
+        guard let self else { return }
+        if self.loadMoreAwaitingLand {
+          self.loadMoreAwaitingLand = false
+          self.isLoadingMore = false
+          self.list.footerState = self.hasMore ? .more : .none
+        }
+        onLanded?()
+      }
     ) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
       return displayRows()

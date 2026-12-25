@@ -116,8 +116,21 @@ extension TiebaHotListViewController {
   func contentSizeDidChange() {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    lastTypographyGeneration = TiebaTypography.generation
     collectionView.collectionViewLayout.invalidateLayout()
     collectionView.reloadData()
+  }
+
+  /// 应用内字号/界面字号/外观档变更：旧字体在屏 cell 会被新 generation key 的高度缓存
+  /// 污染，必须重配字体并重载（世代未变则不动，避免重复无谓 reload）。
+  func reloadForTypographyChangeIfNeeded() {
+    guard isViewLoaded else { return }
+    let generation = TiebaTypography.generation
+    guard generation != lastTypographyGeneration else { return }
+    lastTypographyGeneration = generation
+    collectionView.collectionViewLayout.invalidateLayout()
+    collectionView.reloadData()
+    refreshHeaderReloadingState()
   }
 
   /// 主题变化：页面底、刷新控件、状态视图与页头/行色一起重刷（由 Explore 转发）。
@@ -134,6 +147,7 @@ extension TiebaHotListViewController {
   /// 页面聚焦（tab 选中/从二级页返回）：不拉网络，只做可见行预热与布局复查。
   func handleFocus() {
     guard isViewLoaded else { return }
+    reloadForTypographyChangeIfNeeded()
     refilterThreadsIfNeeded()
     collectionView.collectionViewLayout.invalidateLayout()
     scheduleWarmupForVisibleRows()
@@ -159,6 +173,7 @@ extension TiebaHotListViewController {
   /// 页被切到前台：布局可能因离屏期间 trait/字号变化过期，失效一次并预热可见行。
   func handleBecameVisible() {
     guard isViewLoaded else { return }
+    reloadForTypographyChangeIfNeeded()
     collectionView.collectionViewLayout.invalidateLayout()
     scheduleWarmupForVisibleRows()
   }
@@ -299,6 +314,8 @@ extension TiebaHotListViewController {
   /// 删行后的收尾：还有内容刷新列表（名次随之重排），空了给空状态。
   func applyThreadRemoval() {
     if threads.isEmpty {
+      collectionView.reloadData()
+      updateFooterState(.hidden)
       showState(.empty(
         image: "flame",
         text: "暂无热榜内容",
