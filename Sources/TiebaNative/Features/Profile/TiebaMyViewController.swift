@@ -1,4 +1,4 @@
-// 「我的」tab 根屏：原生大标题 + 系统 insetGrouped 分组列表。
+// 「我的」tab 根屏：系统 insetGrouped 分组列表（导航栏隐藏，内容贴状态栏下）。
 // 设计原则：内容层只用系统语义色与原生 cell，强调色只保留一个主题色；
 // 不再自绘英雄卡/环境模糊/彩虹 Bento，避免与系统设置页的语言割裂。
 import UIKit
@@ -15,7 +15,9 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   private let tableView = UITableView(frame: .zero, style: .insetGrouped)
   private let refreshControl = UIRefreshControl()
 
-  var screenPrefersLargeTitle: Bool { true }
+  /// 根屏不显示大标题「我的」，隐藏整条系统导航栏，内容贴到状态栏下。
+  var screenTitle: String? { "" }
+  var screenPrefersNavigationBarHidden: Bool { true }
 
   private var account: TiebaAccountProfile?
   private var profile: TiebaUserProfile?

@@ -64,13 +64,9 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   /// 分段标题：F-G 第三段由「赞我的」换成「收到的赞」（TiebaAgreesViewController）。
   static let segmentTitles = ["回复我的", "提到我的", "收到的赞"]
 
-  // TiebaNativeScreen（C3）：标题「消息」+ 分段移进 navigationItem.titleView。
-  // 子 VC 的 navigationItem 会被导航控制器忽略，由宿主 syncNativeScreenChrome 落地。
-  var screenTitle: String? { "消息" }
+  // TiebaNativeScreen：根屏不显示大标题「消息」，分段留在导航栏 titleView 中间一行。
+  var screenTitle: String? { "" }
   var screenTitleView: UIView? { segmented }
-  // iOS 27 大标题：消息是 tab 根屏，进屏展开「消息」大标题、上滑收成小标题；
-  // 列表容器已改为全屏出血（见 viewDidLoad），首行跟着大标题一起被系统收走。
-  var screenPrefersLargeTitle: Bool { true }
   /// 右栏：私信入口（F-G 只读查看；缺 WS 传输层时页内给边界态，不提供发送）。
   /// 缓存同一实例：宿主按对象身份比较右栏项，每次现造会让 UIKit 每次出现都重建按钮。
   private lazy var privateMessageBarItem: UIBarButtonItem = {
@@ -108,11 +104,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     pager.view.translatesAutoresizingMaskIntoConstraints = false
     addChild(pager)
     container.addSubview(pager.view)
-    // C3：根屏恢复系统可见导航栏后，分段移到 navigationItem.titleView（宿主落地，
-    // 见 screenTitleView），页内不再为它留一行。
-    // iOS 27 大标题：容器改为**全屏出血**（铺到屏幕顶），让列表从大标题下滚过、上滑时
-    // 大标题收成小标题；顶部让位口径统一为系统安全区（含大标题展开高度），见
-    // TiebaMessageListViewController.applyInsets（contentInsetTop = 安全区 + 6）。
+    // 分段放宿主 navigationItem.titleView；容器全屏出血，顶部让位统一为安全区 + 6。
     for subview in [container, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)

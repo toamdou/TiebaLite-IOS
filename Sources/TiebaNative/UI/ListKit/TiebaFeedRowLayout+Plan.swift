@@ -105,7 +105,7 @@ extension TiebaFeedRowLayout {
     let menuButtonFrame: CGRect? = blocks.showsMenu
       ? CGRect(
           x: innerX + geometry.contentWidth - menuButtonSize,
-          y: headerTop,
+          y: headerTop + (headerHeight - menuButtonSize) / 2,
           width: menuButtonSize,
           height: menuButtonSize
         )

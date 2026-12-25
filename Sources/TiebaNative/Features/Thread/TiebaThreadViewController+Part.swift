@@ -3,10 +3,15 @@
 import UIKit
 
 extension TiebaThreadViewController {
+  /// 当前吧名：首包 forumName 为空串时回落快照，避免把快照里的吧名盖掉。
+  private var resolvedForumName: String {
+    let live = thread?.forumName ?? ""
+    return live.isEmpty ? (knownSnapshot?.forumName ?? "") : live
+  }
+
   func forumBarItems() -> [UIBarButtonItem]? {
-    // 数据没落地时用快照（点卡片进帖必写）：否则首包前右侧是空的，首包一到吧按钮
-    // 才"突然"出现（用户实证）。深链无快照时仍等首包。
-    let forumName = thread?.forumName ?? knownSnapshot?.forumName ?? ""
+    // 数据没落地时用快照（点卡片进帖必写）；深链无快照时仍等首包。
+    let forumName = resolvedForumName
     guard !forumName.isEmpty else { return nil }
     let label = "进入\(forumName.tiebaForumDisplayName)"
     let liveAvatar = thread?.forumAvatar ?? ""
@@ -45,9 +50,8 @@ extension TiebaThreadViewController {
     // 头像 + 吧名（issue #8）：只给头像时用户不知道当前是哪个吧，右侧直接带上
     // 吧名文字（随头像一起作为同一个 bar item 点击进吧）。吧名文字可由
     // 「设置 → 贴子 → 帖子页显示吧名」关闭（需求），关闭时只留头像。
-    let showsForumName = showsForumNameForCache
     let item = TiebaThreadForumAvatarItem(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
-    item.setForumName(showsForumName ? forumName : "")
+    item.setForumName(showsForumNameForCache ? forumName : "")
     let button = item.button
     button.accessibilityLabel = label
     button.accessibilityHint = "打开吧主页"
@@ -57,7 +61,7 @@ extension TiebaThreadViewController {
   }
 
   private func openForum() {
-    let name = thread?.forumName ?? knownSnapshot?.forumName ?? ""
+    let name = resolvedForumName
     guard !name.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.forum(name: name, forumId: thread?.forumId ?? ""))

@@ -18,10 +18,6 @@ import UIKit
 public protocol TiebaNativeScreen: UIViewController {
   /// 本屏标题。nil = 用路由表里的标题。
   var screenTitle: String? { get }
-  /// 本屏是否要系统大标题（根栈已统一打开 navigationBar.prefersLargeTitles）。
-  /// 只有 tab 根屏（关注 / 动态 / 消息 / 我的）声明 true：一进屏展开大标题、
-  /// 上滑收成小标题；压栈子页保持默认 false，走系统小标题 + 返回箭头。
-  var screenPrefersLargeTitle: Bool { get }
   /// nil = 跟随导航壳的全局默认（TiebaNavigator.defaultStatusBarStyle）。
   var preferredScreenStatusBarStyle: UIStatusBarStyle? { get }
   /// 本屏自绘的右侧栏按钮（nil = 无）。宿主落到自己的 navigationItem 上；
@@ -57,7 +53,6 @@ public protocol TiebaNativeScreen: UIViewController {
 
 public extension TiebaNativeScreen {
   var screenTitle: String? { nil }
-  var screenPrefersLargeTitle: Bool { false }
   var preferredScreenStatusBarStyle: UIStatusBarStyle? { nil }
   var screenRightBarItems: [UIBarButtonItem]? { nil }
   var screenLeftBarItems: [UIBarButtonItem]? { nil }

@@ -63,7 +63,7 @@ extension TiebaFeedRowView {
     }
     appendMediaAccessibilityElement(for: model, plan: plan, to: &elements)
     if let frame = plan.showMoreFrame, let element = makeTapAccessibilityElement(
-      label: model.expanded ? "收起" : (model.showMoreText.isEmpty ? "显示更多" : model.showMoreText),
+      label: model.showMoreText,
       frame: frame,
       traits: .button,
       hint: nil

@@ -171,7 +171,7 @@ extension TiebaDislikeSheetViewController: UITableViewDataSource, UITableViewDel
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
     tableView.deselectRow(at: indexPath, animated: false)
     let reason = Self.reasons[indexPath.row]
-    if !selected.insert(reason.id).inserted { selected.remove(reason.id) }
+    selected.toggle(reason.id)
     TiebaSceneHaptics.fire("toggle")
     tableView.reloadRows(at: [indexPath], with: .none)
   }

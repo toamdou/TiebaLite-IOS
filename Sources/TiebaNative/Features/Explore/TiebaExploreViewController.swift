@@ -47,10 +47,9 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
   private var lastVerticalScrollOffsetY: CGFloat = 0
   private var accumulatedVerticalDeltaY: CGFloat = 0
 
-  /// 与其余三个 tab 一致：系统可见导航栏 + 标题「动态」，分段胶囊落在栏下。
-  var screenTitle: String? { "动态" }
-  var screenTitleView: UIView? { nil }
-  var screenPrefersLargeTitle: Bool { false }
+  /// 根屏不显示大标题「动态」：整条系统导航栏隐藏，分段胶囊直接贴在状态栏下方。
+  var screenTitle: String? { "" }
+  var screenPrefersNavigationBarHidden: Bool { true }
 
   override func viewDidLoad() {
     super.viewDidLoad()

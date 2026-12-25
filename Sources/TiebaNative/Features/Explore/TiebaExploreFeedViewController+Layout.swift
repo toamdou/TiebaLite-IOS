@@ -8,19 +8,8 @@ import UIKit
 
 extension TiebaExploreFeedViewController {
   func applyInsets() {
-    // Issue #4（顶栏遮挡）：这里原来是常量 `TiebaExploreSurface.pageTopInset`（= 8）。
-    //
-    // 本页的列表 `topAnchor == view.topAnchor`（全屏出血，内容从屏幕最顶开始画），
-    // 所以静止位必须自己把**状态栏 + 导航栏**的高度让出来。写死 8 的后果是：
-    // contentOffset 停在 -8，第一张卡片的顶边落在屏幕顶端 —— 正好压在玻璃导航栏下面，
-    // 也就是用户报的"最上面的帖子被顶栏遮挡"。
-    //
-    // 为什么下拉刷新看起来正常：`UIRefreshControl` 在刷新期间会把 inset 临时撑大
-    // （约 60pt），内容被顶下来，正好躲过栏；刷新结束 inset 收回，遮挡重新出现，
-    // 只是那时用户已经不看第一行了。所以这不是两个 bug，是同一个静止位算错。
-    //
-    // 口径与同仓其它全屏列表一致（Forum:193 / Topic:117 / UserSocial:76 / Subposts:306
-    // 都是 `view.safeAreaInsets.top`）；本页保留原来的 8pt 呼吸感，加在安全区之上。
+    // 列表全屏出血（topAnchor == view.topAnchor），静止位必须让出状态栏 + 顶栏高度，
+    // 再加 8pt 呼吸感；否则首卡会被顶栏遮挡（下拉刷新临时撑大 inset 会掩盖它）。
     let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
     let bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
     list.contentInsetTop = top

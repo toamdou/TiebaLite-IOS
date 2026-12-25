@@ -122,9 +122,8 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func applyInsets() {
-    // iOS 27 大标题：宿主容器全屏出血（不再钉在栏底），本页视图从屏幕顶开始，
-    // 顶部让位 = 系统安全区（含大标题展开高度）+ 6；大标题收起时安全区变小，
-    // viewSafeAreaInsetsDidChange 会重算，不会叠两遍。
+    // 宿主容器全屏出血：视图从屏幕顶开始，顶部让位 = 系统安全区 + 6；
+    // 安全区变化时 viewSafeAreaInsetsDidChange 会重算，不会叠两遍。
     list.contentInsetTop = view.safeAreaInsets.top + 6
     list.contentInsetBottom = view.safeAreaInsets.bottom + 16
     // 列表用 contentInsetAdjustmentBehavior = .never：滚动条内白需与内容内白同步，

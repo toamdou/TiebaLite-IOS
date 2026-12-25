@@ -35,11 +35,8 @@ public final class TiebaRootNavigationController: UINavigationController {
     )
     navigationBar.backIndicatorTransitionMaskImage = navigationBar.backIndicatorImage
     navigationBar.tintColor = .label
-    // iOS 27 大标题：根栈统一打开「大标题」能力开关（4 个 tab 栈 + 外壳栈 + sheet 栈
-    // 共用本类）。具体每屏展开还是收起由 navigationItem.largeTitleDisplayMode 决定：
-    // 根屏 .always / 子页 .never，落在宿主上（见 syncNativeScreenChrome）。
-    // 只开能力、不写任何 UINavigationBarAppearance，字号/材质/折叠动画全交给系统
-    // （Liquid Glass 自动渲染）。
+    // 保留系统导航栏的大标题能力开关（各屏统一 .never，见 syncNativeScreenChrome）；
+    // 不写 UINavigationBarAppearance，材质/折叠动画交给系统 Liquid Glass。
     navigationBar.prefersLargeTitles = true
     interactivePopGestureRecognizer?.isEnabled = true
     interactivePopGestureRecognizer?.delegate = self
@@ -589,11 +586,8 @@ public final class TiebaRouteHostViewController: UIViewController {
   func syncNativeScreenChrome() {
     let child = nativeChild
     child.overrideUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
-    // 大标题姿态：根屏 .always / 子页 .never。压栈的是宿主，UINavigationController 只认
-    // 宿主的 navigationItem，所以姿态必须落在宿主上；不实现协议的宿主按子页（.never）
-    // 处理，避免压栈页把根屏的大标题带进转场。
-    navigationItem.largeTitleDisplayMode =
-      (child as? TiebaNativeScreen)?.screenPrefersLargeTitle == true ? .always : .never
+    // 全仓页面统一小标题；姿态落在宿主 navigationItem 上，避免压栈页带出大标题。
+    navigationItem.largeTitleDisplayMode = .never
     guard let screen = child as? TiebaNativeScreen else { return }
     // 屏声明优先；没声明时回落到路由表标题（如「我的」这类纯静态标题的根屏，
     // 页面里不必重复抄一份字符串）。

@@ -158,7 +158,7 @@ extension TiebaFeedRowView {
       )
     }
     add(model.abstractAttributed, plan.abstractFrame, naturalHeight: plan.naturalAbstractHeight)
-    if model.isCollapsible && !model.expanded, !model.showMoreText.isEmpty {
+    if model.isCollapsible {
       add(
         NSMutableAttributedString(
           string: model.showMoreText,

@@ -275,10 +275,7 @@ extension TiebaFeedRowView {
     include(plan.metaFrame, when: (model.metaAttributed?.length ?? 0) > 0)
     include(plan.titleFrame, when: (model.titleAttributed?.length ?? 0) > 0)
     include(plan.abstractFrame, when: (model.abstractAttributed?.length ?? 0) > 0)
-    include(
-      plan.showMoreTextFrame,
-      when: model.isCollapsible && !model.expanded && !model.showMoreText.isEmpty
-    )
+    include(plan.showMoreTextFrame, when: model.isCollapsible)
     if quoteVisible {
       include(plan.quoteForumFrame, when: (model.quoteForumAttributed?.length ?? 0) > 0)
       include(plan.quoteTitleFrame, when: (model.quoteTitleAttributed?.length ?? 0) > 0)

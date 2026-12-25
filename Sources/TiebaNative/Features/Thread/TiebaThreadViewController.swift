@@ -8,7 +8,6 @@
 import UIKit
 
 final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeScreen {
-  var screenTitle: String? { nil }
   var screenRightBarItems: [UIBarButtonItem]? { forumBarItems() }
 
   let threadId: String

@@ -213,10 +213,9 @@ extension TiebaUserProfileViewController {
     case "avatar":
       openUser(item.authorId)
     case "showMore":
-      let key = rowKey(item)
-      guard expandedKeys.insert(key).inserted else { return }
+      let expanded = expandedKeys.toggle(rowKey(item))
       TiebaSceneHaptics.fire("toggle")
-      input.expanded = true
+      input.expanded = expanded
       rows[contentIndex] = .feed(input)
       publish(fresh: false)
     case "action":

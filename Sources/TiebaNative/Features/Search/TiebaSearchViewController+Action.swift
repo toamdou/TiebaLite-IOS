@@ -59,9 +59,10 @@ extension TiebaSearchViewController {
         default: openThread(thread)
         }
       case "showMore":
-        guard !thread.id.isEmpty, expandedIds.insert(thread.id).inserted else { return }
+        guard !thread.id.isEmpty else { return }
+        expandedIds.toggle(thread.id)
         TiebaSceneHaptics.fire("toggle")
-        // 展开长文是同一结果集内的内容更新：同页键重推，不换页、不丢滚动位。
+        // 展开/收起长文是同一结果集内的内容更新：同页键重推，不换页、不丢滚动位。
         publish(fresh: false)
       case "quote":
         if let quoteId = thread.item.originThread?.threadId, !quoteId.isEmpty {

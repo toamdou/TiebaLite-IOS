@@ -81,9 +81,12 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     // UIKit 的布局是下一趟才 prepare；先手动 prepare 一趟，锚点补偿才能读到点名行变高
     // 后的新 y（否则读到的是旧属性，delta 恒 0，补偿形同虚设）。
     layout.prepare()
-    if let anchor {
-      restoreScrollAnchor(anchor)
-    }
+    // 行级失效不会重算 contentSize：补一次无上下文失效并同步布局，
+    // 让 contentSize / 可见 cell frame 立即跟上（否则展开/收起后底部行滚不到）。
+    layout.invalidateLayout()
+    collectionView.setNeedsLayout()
+    collectionView.layoutIfNeeded()
+    if let anchor { restoreScrollAnchor(anchor) }
   }
 
   /// 把点名行的**新高度**写回帧高缓存并置权威。返回 false = 精确路径不成立（没有可对照
@@ -128,21 +131,18 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// 真正执行几何失效（整表；强失效是弱失效的超集）。
   private func performGeometryInvalidation(rebuild: Bool) {
     reachEndGateDirty = true
-    // 04-07：重建会重算**全部** frame。如果视口上方那几行（补测窗口是「可见 ±4」）的高度
-    // 被修正，`contentOffset` 不变就意味着可见内容整体上下位移 —— 用户看到的是「自己跳了一下」。
-    //
-    // 修法：重建前后各取一次「首个可见行的 minY」，把差值补进 contentOffset。
-    // 锚点行消失（被移除/换页）时退回「首个可见行」策略 —— 取不到就不动，宁可不动也不要乱动。
+    // 重建会重算全部 frame：上方行高修正会让可见内容整体位移，
+    // 用首个可见行 minY 的前后差值补回 contentOffset（取不到则不动）。
     let anchor = rebuild ? scrollAnchorSnapshot() : nil
     if rebuild, let layout = collectionView.collectionViewLayout as? TiebaRowListLayout {
       layout.invalidateAndRebuild()
     } else {
       collectionView.collectionViewLayout.invalidateLayout()
     }
+    // 同步跑一趟集合视图布局，刷新 contentSize 与可见 cell 尺寸，再按锚点补偿滚动位置。
+    collectionView.setNeedsLayout()
+    collectionView.layoutIfNeeded()
     if let anchor {
-      // UIKit 的 prepare 在下一布局趟才跑；不先手动 prepare，restoreScrollAnchor 读到的
-      // 仍是重建前的旧属性 —— delta 恒为 0，锚点补偿形同虚设。
-      collectionView.collectionViewLayout.prepare()
       restoreScrollAnchor(anchor)
     }
   }
@@ -167,8 +167,9 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// `contentOffset` 的写入必须包在 `withoutScrollCallbacks` 里：否则会触发一次虚假
   /// `didScroll`，下游（吸合/上拉加载/埋点）会把它当成用户滚动。
   func restoreScrollAnchor(_ anchor: (index: Int, minY: CGFloat)) {
-    guard collectionView.window != nil else { return }
-    guard anchor.index < collectionView.numberOfItems(inSection: 0) else { return }
+    guard collectionView.window != nil, anchor.index >= 0,
+      anchor.index < currentItemCount
+    else { return }
     guard
       let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
         at: IndexPath(item: anchor.index, section: 0)
@@ -424,7 +425,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   }
 
   /// 行数与数据源同源（`numberOfItems` 在无 section 时会抛，先判段数）。
-  private var currentItemCount: Int {
+  var currentItemCount: Int {
     collectionView.numberOfSections > 0 ? collectionView.numberOfItems(inSection: 0) : 0
   }
 

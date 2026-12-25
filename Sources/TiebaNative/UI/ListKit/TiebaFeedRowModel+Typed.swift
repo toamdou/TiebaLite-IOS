@@ -169,10 +169,10 @@ extension TiebaFeedRowModel {
     }
 
     let truncated = (titleMeasure?.truncated ?? false) || (abstractMeasure?.truncated ?? false)
-    let isCollapsible = expanded ? collapseCandidate : (collapseCandidate && truncated)
-    let showMoreVisible = collapsed && truncated
-    let showMoreText = "加载更多"
-    let showMoreHeight: CGFloat? = showMoreVisible ? lineHeights.subhead + 4 : nil
+    // 展开态也保留「收起」入口才能收回长文；未截断且未展开时不显示入口。
+    let isCollapsible = collapseCandidate && (expanded || truncated)
+    let showMoreText = expanded ? "收起" : "加载更多"
+    let showMoreHeight: CGFloat? = isCollapsible ? lineHeights.subhead + 4 : nil
 
     // ── 媒体 ──
     let media: [TiebaFeedRowMedia] = options.hideMedia ? [] : item.mediaList.map { $0.toRowMedia() }

@@ -211,9 +211,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       + "#\(expandedIds.count)#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
   }
 
-  /// 同页原地重测（「显示更多」展开长文，不跳滚动位置）。
-  /// ⚠️ 发现页（TiebaExploreFeedViewController）有一份同名实现、并被放宽为 internal，
-  /// 但两页**没有继承关系**，跨类调不到 —— 所以本页保留自己这一份（各 3 行，逻辑同构）。
+  /// 同页原地重测：展开/收起长文不跳滚动位置。
   private func publishInPlace() {
     lastRowSignature = rowSignature()
     driver.publishTypedFeed(fresh: false, makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
@@ -537,7 +535,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.forum(name: item.forumName))
     case "showMore":
-      guard !item.id.isEmpty, expandedIds.insert(item.id).inserted else { return }
+      guard !item.id.isEmpty else { return }
+      expandedIds.toggle(item.id)
       TiebaSceneHaptics.fire("toggle")
       publishInPlace()
     case "action":

@@ -64,7 +64,8 @@ extension TiebaExploreFeedViewController {
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.forum(name: item.forumName))
     case "showMore":
-      guard !item.id.isEmpty, expandedIds.insert(item.id).inserted else { return }
+      guard !item.id.isEmpty else { return }
+      expandedIds.toggle(item.id)
       TiebaSceneHaptics.fire("toggle")
       publishInPlace()
     case "action":

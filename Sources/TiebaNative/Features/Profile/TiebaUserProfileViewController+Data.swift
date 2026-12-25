@@ -327,7 +327,7 @@ extension TiebaUserProfileViewController {
     else { return }
     collectionView.layoutIfNeeded()
     let targetIndex = anchor.index + indexShift
-    guard targetIndex >= 0, collectionView.numberOfItems(inSection: 0) > targetIndex,
+    guard targetIndex >= 0, targetIndex < list.currentItemCount,
       let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(
         at: IndexPath(item: targetIndex, section: 0)
       )

@@ -476,7 +476,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       !collectionView.isTracking
     else { return }
     collectionView.layoutIfNeeded()
-    guard anchor.index >= 0, collectionView.numberOfItems(inSection: 0) > anchor.index,
+    guard anchor.index >= 0, anchor.index < list.currentItemCount,
       let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(
         at: IndexPath(item: anchor.index, section: 0)
       )
@@ -699,8 +699,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     case "chip":
       openForum(entry.forumName)
     case "showMore":
-      let key = entryKey(entry)
-      guard expandedKeys.insert(key).inserted else { return }
+      expandedKeys.toggle(entryKey(entry))
       TiebaSceneHaptics.fire("toggle")
       rebuildRows()
       publish(fresh: false)

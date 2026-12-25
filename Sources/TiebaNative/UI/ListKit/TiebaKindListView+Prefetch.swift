@@ -181,7 +181,8 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
 
   /// 前方窗口内的行下标，按「离视口由近到远」排序（预算有限时先烘最近的那几行）。
   private func aheadIndexPaths(_ scrollView: UIScrollView) -> [IndexPath]? {
-    guard collectionView.numberOfItems(inSection: 0) > 0 else { return nil }
+    // 0 section 时 numberOfItems(inSection: 0) 会抛 NSInternalInconsistencyException（真机崩溃栈）。
+    guard currentItemCount > 0 else { return nil }
     let offsetY = scrollView.contentOffset.y
     let viewportHeight = scrollView.bounds.height
     guard viewportHeight > 0 else { return nil }

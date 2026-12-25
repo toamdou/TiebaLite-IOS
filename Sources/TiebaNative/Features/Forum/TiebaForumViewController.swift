@@ -10,7 +10,6 @@ import UIKit
 
 final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var contentSizeRegistration: UITraitChangeRegistration?
-  var screenTitle: String? { nil }
   var screenRightBarItems: [UIBarButtonItem]? { barItems() }
 
   let forumName: String
