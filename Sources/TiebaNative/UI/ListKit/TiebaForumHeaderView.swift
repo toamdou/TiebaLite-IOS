@@ -21,6 +21,10 @@ public enum TiebaForumHeaderAction {
 enum TiebaForumHeaderMetrics {
   static let avatarSize: CGFloat = 44
   static let horizontalInset: CGFloat = 16
+  /// 与吸顶板块栏同宽同边距：左右各 12pt（宽屏同列居中）。
+  static let cardInset: CGFloat = 12
+  /// 与默认板块栏胶囊（46pt 高）一致的圆角半径。
+  static let cardCornerRadius: CGFloat = 23
   /// 关注/签到按钮视觉高（命中区由 TiebaForumHeaderActionButton 外扩到 44）。
   static let actionButtonHeight: CGFloat = 30
 }
@@ -133,9 +137,14 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     applySpec()
   }
 
-  /// 卡片内文本可用宽 = 页头宽 − 通栏左右 16pt 栅格 → 卡片内 16pt 内边距。
+  /// 卡片内文本可用宽 = 页头宽 − 卡片左右外边距 12pt → 卡片内 16pt 内边距。
   private static func textWidth(forHeaderWidth width: CGFloat) -> CGFloat {
-    max(width - TiebaForumHeaderMetrics.horizontalInset * 2 - 32, 1)
+    max(
+      width
+        - TiebaForumHeaderMetrics.cardInset * 2
+        - TiebaForumHeaderMetrics.horizontalInset * 2,
+      1
+    )
   }
 
   /// 页头高 = 该宽度下的自适应内容高（缓存；宽度或 Dynamic Type 档变化即失效）。
@@ -166,9 +175,14 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     root.axis = .vertical
     root.spacing = 0
     root.isLayoutMarginsRelativeArrangement = true
-    // 通栏：左右不留白，内容按 16pt 栅格由 cardStack 对齐（style.txt：撤掉浮动卡片
-    // 的 10pt 错位外框，页头与列表同一列）。
-    root.layoutMargins = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
+    // 与吸顶板块栏同宽同边距的悬浮圆角卡片（左右 12pt、圆角 23pt、同款柔和阴影），
+    // 避免吧名背景通栏直角、下方板块栏却是内缩胶囊的割裂感。
+    root.layoutMargins = UIEdgeInsets(
+      top: 8,
+      left: TiebaForumHeaderMetrics.cardInset,
+      bottom: 8,
+      right: TiebaForumHeaderMetrics.cardInset
+    )
     // 关键：页头挂在全屏列表顶部，"安全区顶部"那段空白由 contentInset.top 承担。
     // 不关这个开关，栈的 layoutMargins.top(0) 会被自动抬进安全区（实测 +59pt），
     // 测量趟与布局趟拿到的安全区不同就出现幻影高度差——差额被 .fill 栈分给某一行，
@@ -183,15 +197,16 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       root.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
 
-    // ── 吧名片：通栏平面、无阴影（style.txt：撤掉 shadowRadius=20 的大阴影浮层） ──
+    // ── 吧名片：内缩悬浮圆角卡片（与板块栏同圆角/同边距/同阴影语言） ──
     card.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    card.layer.cornerRadius = 0
-    card.layer.borderWidth = 0
-    card.layer.shadowOpacity = 0
-    card.layer.shadowRadius = 0
-    card.layer.shadowOffset = .zero
+    card.layer.cornerRadius = TiebaForumHeaderMetrics.cardCornerRadius
+    card.layer.cornerCurve = .continuous
+    card.layer.masksToBounds = false
     ambientGlowLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
     ambientGlowLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+    ambientGlowLayer.cornerRadius = TiebaForumHeaderMetrics.cardCornerRadius
+    ambientGlowLayer.cornerCurve = .continuous
+    ambientGlowLayer.masksToBounds = true
     card.layer.insertSublayer(ambientGlowLayer, at: 0)
     cardStack.axis = .vertical
     cardStack.spacing = 0
@@ -212,8 +227,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     root.addArrangedSubview(card)
     root.setCustomSpacing(8, after: card)
 
-    // 页头底签名发际线（通栏 1px，flat 档把头部与帖子列表分开）。
+    // 圆角悬浮卡片已有阴影分层，不再叠加通栏发际线（通栏线会切出直角割裂圆角）。
     hairline.isUserInteractionEnabled = false
+    hairline.isHidden = true
     hairline.backgroundColor = palette.base.separator
     addSubview(hairline)
 
@@ -475,20 +491,37 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     // 页头只留吧名片（JXPagingView 的 pin section header 承载板块胶囊）。
     let hidesBoardRows = TiebaSimpleRowParser.bool(spec["hideBoardRows"]) ?? false
 
-    // 通栏平面：不再随更新重新铺阴影（style.txt：撤掉大阴影浮层）。
+    // 悬浮圆角卡片：底色/圆角/描边/阴影与吸顶板块栏保持同一套悬浮语言。
     card.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    card.layer.cornerRadius = 0
-    card.layer.borderWidth = 0
-    card.layer.borderColor = UIColor.clear.cgColor
-    card.layer.shadowOpacity = 0
-    card.layer.shadowRadius = 0
-    card.layer.shadowOffset = .zero
-    let glowAlpha: CGFloat = traitCollection.userInterfaceStyle == .dark ? 0.09 : 0.055
+    card.layer.cornerRadius = TiebaForumHeaderMetrics.cardCornerRadius
+    card.layer.cornerCurve = .continuous
+    card.layer.masksToBounds = false
+    let dark = traitCollection.userInterfaceStyle == .dark
+    let scale = max(traitCollection.displayScale, 1)
+    card.layer.borderWidth = 1 / scale
+    card.layer.borderColor = (
+      dark
+        ? UIColor.white.withAlphaComponent(0.10)
+        : UIColor.black.withAlphaComponent(0.055)
+    ).cgColor
+    card.layer.shadowColor = UIColor.black.cgColor
+    card.layer.shadowOpacity = dark ? 0.34 : 0.09
+    card.layer.shadowRadius = 14
+    card.layer.shadowOffset = CGSize(width: 0, height: 4)
+    let glowAlpha: CGFloat = dark ? 0.09 : 0.055
     ambientGlowLayer.colors = [
       palette.base.primary.withAlphaComponent(glowAlpha).cgColor,
       palette.base.primary.withAlphaComponent(0.0).cgColor,
     ]
-    ambientGlowLayer.frame = CGRect(x: 0, y: 0, width: max(card.bounds.width, bounds.width), height: 96)
+    ambientGlowLayer.cornerRadius = TiebaForumHeaderMetrics.cardCornerRadius
+    ambientGlowLayer.cornerCurve = .continuous
+    ambientGlowLayer.masksToBounds = true
+    ambientGlowLayer.frame = CGRect(
+      x: 0,
+      y: 0,
+      width: card.bounds.width,
+      height: min(card.bounds.height, 96)
+    )
     hairline.backgroundColor = palette.base.separator
     let forumName = TiebaSimpleRowParser.nonEmpty(cardSpec["name"])
       ?? TiebaSimpleRowParser.string(spec["forumName"])
@@ -632,12 +665,22 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // 氛围光宽度跟随页头/卡片实际宽度：init 里 applySpec 时 bounds 还是零，
+    // 氛围光宽度跟随卡片实际尺寸：init 里 applySpec 时 bounds 还是零，
     // 旋转 / 分屏改宽也不会重新 applySpec，不在这里更新就会停在 0 或旧宽度。
-    ambientGlowLayer.frame = CGRect(x: 0, y: 0, width: max(card.bounds.width, bounds.width), height: 96)
-    // 通栏 1px 发际线（取代旧的 shadowPath 离屏阴影轮廓）。
-    let thickness = 1 / max(traitCollection.displayScale, 1)
-    hairline.frame = CGRect(x: 0, y: bounds.height - thickness, width: bounds.width, height: thickness)
+    if card.bounds.width > 1 {
+      ambientGlowLayer.frame = CGRect(
+        x: 0,
+        y: 0,
+        width: card.bounds.width,
+        height: min(card.bounds.height, 96)
+      )
+      card.layer.shadowPath = UIBezierPath(
+        roundedRect: card.bounds,
+        cornerRadius: TiebaForumHeaderMetrics.cardCornerRadius
+      ).cgPath
+    }
+    // 旧通栏发际线已停用（保持隐藏，不参与布局/绘制）。
+    hairline.frame = .zero
   }
 
   private func applyAccessibleLayout() {

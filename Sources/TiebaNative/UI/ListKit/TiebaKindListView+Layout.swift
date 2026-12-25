@@ -432,7 +432,11 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     let width = itemWidth
     let count = currentItemCount
     let containerWidth = collectionView.bounds.width
-    guard width > 0, containerWidth > 0 else { return TiebaRowListLayoutInput() }
+    // 数据源尚无 section（首屏骨架/空态切换窗口）时不能产出页头/页脚 supplementary：
+    // UIKit 会按 section 0 校验 layout attributes，索引不存在时轻则告警、老系统直接抛异常。
+    guard width > 0, containerWidth > 0, collectionView.numberOfSections > 0 else {
+      return TiebaRowListLayoutInput()
+    }
     // 行宽来源与 itemWidth / frameHeight 完全同一处（collectionView.bounds.width）
     // ——两边算法必须逐位一致，否则高度查询的宽度闸门拒绝命中：新宽度下查不到行高，
     // 只有可见窗口能当场同步补测，窗口外先沿用上一次的真实高度（不再是假高度）。

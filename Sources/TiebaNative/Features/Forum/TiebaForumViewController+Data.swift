@@ -121,8 +121,21 @@ extension TiebaForumViewController {
   /// 这里先把该 tab 的在途键摘掉，让新请求照发；旧回包是否落地仍只由 loadSeq 判断。
   func invalidateInFlight(tab: Int) {
     let staleKeys = inFlightLoads.filter { $0.tab == tab }
-    for key in staleKeys { inFlightLoadSeqs.removeValue(forKey: key) }
-    inFlightLoads = inFlightLoads.filter { $0.tab != tab }
+    guard !staleKeys.isEmpty else { return }
+    let staleTasks = staleKeys.compactMap { loadTasks[$0] }
+    for task in staleTasks { task.cancel() }
+    for key in staleKeys {
+      inFlightLoadSeqs.removeValue(forKey: key)
+      loadTasks.removeValue(forKey: key)
+    }
+    inFlightLoads.subtract(staleKeys)
+    // 必须推进代际并清掉 loading 标记：旧任务即使取消得晚，也不能再用旧排序/分类
+    // 语义落地；若调用方随后不立刻重发（如切分类时当前不在精品页），也不能把
+    // loadingBoards 卡死导致后续该板块再也发不出首屏请求。
+    loadSeqs[tab] = (loadSeqs[tab] ?? 0) + 1
+    loadingBoards.remove(tab)
+    if tab == currentTab { isUserRefresh = false }
+    boardLists[tab]?.endRefreshing()
   }
 
   func load(tab: Int, page: Int, forceNetwork: Bool = false) {

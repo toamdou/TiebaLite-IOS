@@ -1186,7 +1186,34 @@ extension TiebaForumAPI {
     } else {
       authorId = ""
     }
-    let author: Tieba_User? = thread.hasAuthor ? thread.author : userMap[authorId]
+    // frs/page 实测：thread.author(18) 可能只带扩展/展示字段（154/155），
+    // 真正的昵称/头像/等级在同一响应的 user_list(17) 里，由 author_id(56) 关联。
+    // 之前只要 hasAuthor 就无条件用内嵌对象，结果整页作者都退化成「吧友」且无头像。
+    // 这里合并内嵌与 user_list：优先保留非空基础字段，缺失字段由 user_list 补齐。
+    let embeddedAuthor: Tieba_User? = thread.hasAuthor ? thread.author : nil
+    let mappedAuthor: Tieba_User? = authorId.isEmpty ? nil : userMap[authorId]
+    let author: Tieba_User? = {
+      func hasIdentity(_ user: Tieba_User) -> Bool {
+        user.id != 0
+          || !user.name.isEmpty
+          || !user.nameShow.isEmpty
+          || !user.portrait.isEmpty
+      }
+      var resolved: Tieba_User?
+      if let embeddedAuthor, hasIdentity(embeddedAuthor) { resolved = embeddedAuthor }
+      if let mappedAuthor, hasIdentity(mappedAuthor) {
+        guard var merged = resolved else { return mappedAuthor }
+        if merged.id == 0 { merged.id = mappedAuthor.id }
+        if merged.name.isEmpty { merged.name = mappedAuthor.name }
+        if merged.nameShow.isEmpty { merged.nameShow = mappedAuthor.nameShow }
+        if merged.portrait.isEmpty { merged.portrait = mappedAuthor.portrait }
+        if merged.levelID == 0 { merged.levelID = mappedAuthor.levelID }
+        if merged.ip.isEmpty { merged.ip = mappedAuthor.ip }
+        if merged.ipAddress.isEmpty { merged.ipAddress = mappedAuthor.ipAddress }
+        resolved = merged
+      }
+      return resolved ?? mappedAuthor ?? embeddedAuthor
+    }()
     let authorName = (author?.name ?? "")
       .tiebaWithoutReplacementCharacters
       .trimmingCharacters(in: .whitespacesAndNewlines)

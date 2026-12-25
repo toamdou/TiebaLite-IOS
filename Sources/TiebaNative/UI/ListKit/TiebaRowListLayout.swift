@@ -231,6 +231,8 @@ final class TiebaRowListLayout: UICollectionViewLayout {
   private func rebuildSupplementaryViews(input: TiebaRowListLayoutInput) {
     headerAttributes = nil
     footerAttributes = nil
+    // 宿主数据源必须已有 section 0，否则任何 supplementary 属性都是非法 index path。
+    guard (collectionView?.numberOfSections ?? 0) > 0 else { return }
     if input.headerHeight > 0 {
       let header = UICollectionViewLayoutAttributes(
         forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
