@@ -123,7 +123,7 @@ final class TiebaSettingsViewController: TiebaFormPageController {
             "/pref/autoCheckUpdate", "自动检测更新", "启动时检查 GitHub 最新 Release（关于页可手动检查）",
             "arrow.triangle.2.circlepath", "#4477E0", on: autoCheckUpdate, dark: dark
           ),
-          iconRow("/settings/more", "更多设置", "缓存与数据、外部链接、日志与关于", "ellipsis.circle", "#8E8E93", dark: dark),
+          iconRow("/settings/more", "更多设置", "缓存与数据、系统应用设置与关于", "ellipsis.circle", "#8E8E93", dark: dark),
         ]
       ),
     ]

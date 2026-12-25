@@ -158,6 +158,13 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         footer: "系统应用设置可管理通知、权限与后台任务。",
         rows: [
           TiebaFormRow(
+            id: "about",
+            kind: .link,
+            title: "关于 贴吧Lite",
+            subtitle: "版本信息、检查更新与仓库致谢",
+            icon: "info.circle"
+          ),
+          TiebaFormRow(
             id: "systemSettings",
             kind: .button,
             title: "系统应用设置",
@@ -186,9 +193,15 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     case .confirm(let id):
       handleConfirm(id)
     case .press(let id):
-      guard id == "systemSettings" else { return }
-      guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-      UIApplication.shared.open(url)
+      switch id {
+      case "about":
+        TiebaSettingsForm.push(.settingsAbout)
+      case "systemSettings":
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+      default:
+        break
+      }
     default:
       break
     }

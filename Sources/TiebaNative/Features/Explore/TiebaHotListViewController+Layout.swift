@@ -161,6 +161,10 @@ final class TiebaHotListCell: UICollectionViewCell {
     forumLabel.textColor = palette.textSecondary
     forumLabel.numberOfLines = 1
     forumLabel.lineBreakMode = .byTruncatingTail
+    // chip 按内容收窄贴左，多余宽度交给尾部 spacer（不再拉成 140pt 灰条）。
+    forumLabel.setContentHuggingPriority(.required, for: .horizontal)
+    forumLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+    forumChip.setContentHuggingPriority(.required, for: .horizontal)
     forumChip.addSubview(forumLabel)
 
     configureActionIcon(replyIcon, systemImage: "bubble.left")
@@ -179,7 +183,10 @@ final class TiebaHotListCell: UICollectionViewCell {
     replyIcon.tintColor = palette.textTertiary
     agreeIcon.tintColor = palette.textTertiary
 
-    let metaRow = UIStackView(arrangedSubviews: [avatarView, authorLabel, dotLabel, forumChip])
+    let metaSpacer = UIView()
+    metaSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    metaSpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+    let metaRow = UIStackView(arrangedSubviews: [avatarView, authorLabel, dotLabel, forumChip, metaSpacer])
     metaRow.axis = .horizontal
     metaRow.alignment = .center
     metaRow.spacing = 6

@@ -3,6 +3,7 @@
 // 全部为纯函数（无状态、无缓存），测量与绘制共用同一套口径。
 
 import UIKit
+import CoreText
 
 extension TiebaFeedRowLayout {
   /// 一行绘制所需的全部几何。测量与绘制各自调用一次，结果必须完全一致
@@ -30,13 +31,20 @@ extension TiebaFeedRowLayout {
 
   /// 固定行高 + 顶部对齐绘制时，单行文本的**基线**相对框顶的偏移。
   ///
-  /// CoreText 把字形在行盒里垂直居中（行盒高 = lineHeight）：基线位置 =
-  /// 居中留白 + ascent。不同字号的 ascent/descent 不同，同框高下基线会差 1–2pt，
-  /// 于是「名字 17pt + 元信息 13pt」并排时元信息看起来偏高、不居中（issue #16 反馈
-  /// 「发帖于这行字没有与发帖人的名字中线居中对齐」）。让元信息按基线差值下移即可。
-  static func baselineOffsetFromTop(font: UIFont, lineHeight: CGFloat) -> CGFloat {
-    let glyphHeight = font.ascender - font.descender
-    return max((lineHeight - glyphHeight) / 2, 0) + font.ascender
+  /// `NSAttributedString.draw(with: .usesLineFragmentOrigin)` 在段落 min/max 行高固定时
+  /// 把行盒底边贴住 descender：基线 = 行高 + descender（UIFont.descender 为负）。
+  /// 旧公式按「字形盒在行盒内垂直居中」估算，与 TextKit 实际落笔位置差约 2pt，
+  /// 导致据此下移元信息后「回复于 xx 前」整体沉到名字下方。
+  static func drawnBaselineOffsetFromTop(font: UIFont, lineHeight: CGFloat) -> CGFloat {
+    lineHeight + font.descender
+  }
+
+  /// 单行属性串字形墨迹盒相对基线的垂直中心（在基线上方为 +）。
+  /// 用于把不同字号的昵称与元信息按**视觉中心**对齐，而不是按字号不同的基线对齐。
+  static func glyphCenterAboveBaseline(_ attributed: NSAttributedString) -> CGFloat {
+    guard attributed.length > 0 else { return 0 }
+    let line = CTLineCreateWithAttributedString(attributed as CFAttributedString)
+    return CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds]).midY
   }
 
   /// 单图高度：round(clamp(W_c × h/w, 1, 520))（旧实现 heightOf）。

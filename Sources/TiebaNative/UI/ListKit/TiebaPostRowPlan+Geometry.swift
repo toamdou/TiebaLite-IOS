@@ -201,12 +201,15 @@ extension TiebaPostRowPlan {
       : contentX + avatarSide + TiebaPostRowLayout.avatarGap
 
     let actionFont = TiebaPostRowLayout.actionFont
+    // 计数标签实际用等宽数字字体绘制（见 TiebaPostRowView+Layout）：测量必须用同一
+    // 字体，否则「1.1k」这类数字串按比例字体量出的宽度偏窄，UILabel 会被截成「1.…」。
+    let actionCountFont = TiebaFont.tabular(actionFont)
     let likeText = inputs.likeText
     let likeIconSide: CGFloat = 18
     let likeGap: CGFloat = 4
     let likeTextWidth = likeText.isEmpty
       ? 0
-      : TiebaSimpleText.singleLineWidth(likeText, font: actionFont) + 4
+      : TiebaSimpleText.singleLineWidth(likeText, font: actionCountFont) + 4
     let actionHitHeight = max(44, ceil(actionFont.lineHeight) + 8)
     let menuSide = actionHitHeight
     let likeWidth = max(

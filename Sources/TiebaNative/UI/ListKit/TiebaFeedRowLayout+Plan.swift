@@ -153,18 +153,22 @@ extension TiebaFeedRowLayout {
       } else {
         let x = nameCursor + headerTextGap
         let width = max(min(metaNaturalWidth, nameRowRight - x), 0)
-        // 名字（17pt）与元信息（13pt）同框高并排：字号不同 ⇒ 基线差约 1.5pt，
-        // 元信息要按基线差值下移，否则「发帖于…」看起来比名字高、中线不齐。
-        let metaBaselineShift = max(
-          TiebaFeedRowLayout.baselineOffsetFromTop(
-            font: geometry.fonts.displayName, lineHeight: nameRowHeight
-          ) - TiebaFeedRowLayout.baselineOffsetFromTop(
-            font: geometry.fonts.time, lineHeight: nameRowHeight
-          ),
-          0
+        // 名字（16pt）与元信息（12pt）并排：字号不同时按基线对齐会让小字视觉重心偏低。
+        // 这里用两段实际字形墨迹盒的中心对齐：把元信息 frame 顶下移量算成
+        // 「两段中心相对基线之差」减去「两段基线相对框顶之差」，使画出的字形视觉居中。
+        let baselineDifference = TiebaFeedRowLayout.drawnBaselineOffsetFromTop(
+          font: geometry.fonts.time, lineHeight: nameRowHeight
+        ) - TiebaFeedRowLayout.drawnBaselineOffsetFromTop(
+          font: geometry.fonts.displayName, lineHeight: nameRowHeight
         )
+        let metaCenterShift: CGFloat
+        if let nameCenter = blocks.nameGlyphCenter, let metaCenter = blocks.metaGlyphCenter {
+          metaCenterShift = (metaCenter - nameCenter) - baselineDifference
+        } else {
+          metaCenterShift = 0
+        }
         metaFrame = CGRect(
-          x: x, y: nameTop + metaBaselineShift, width: width, height: nameRowHeight
+          x: x, y: nameTop + metaCenterShift, width: width, height: nameRowHeight
         )
         nameCursor = x + width
       }

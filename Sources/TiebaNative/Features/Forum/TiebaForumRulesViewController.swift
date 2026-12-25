@@ -257,7 +257,7 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
       head.append(
         .author(
           name: rules.authorName.isEmpty
-            ? (name.isEmpty ? "本吧吧务团队" : "\(name)吧吧务团队")
+            ? (name.isEmpty ? "本吧管理团队" : "\(name)吧管理团队")
             : rules.authorName,
           portrait: rules.authorPortrait,
           time: rules.publishTime
@@ -279,7 +279,7 @@ final class TiebaForumRulesViewController: UIViewController, TiebaNativeScreen {
       Section(
         title: nil,
         number: 0,
-        rows: [.footer("以上内容来自\(name.isEmpty ? "本" : name)吧吧务团队发布的管理规范")]
+        rows: [.footer("以上内容来自\(name.isEmpty ? "本" : name)吧管理团队发布的管理规范")]
       )
     )
     sections = built

@@ -1176,6 +1176,9 @@ final class RankRowCell: UICollectionViewCell {
     levelBadge.adjustsFontForContentSizeCategory = true
     levelBadge.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     levelBadge.layer.masksToBounds = true
+    // 徽标按内容收窄并贴右：不能让水平栈把隐藏占位槽留下的余量拉伸成横条。
+    levelBadge.setContentHuggingPriority(.required, for: .horizontal)
+    levelBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     placeholderSlot.image = UIImage(
       systemName: "person.fill",
@@ -1240,7 +1243,7 @@ final class RankRowCell: UICollectionViewCell {
     avatar.configure(url: "", initial: displayName)
     nameLabel.text = displayName
     crownView.isHidden = !user.isVip
-    subtitleLabel.text = user.exp > 0 ? "贡献值 \(TiebaForumFormat.count(user.exp))" : (user.level > 0 ? "本吧等级成员" : "本吧吧友")
+    subtitleLabel.text = user.exp > 0 ? "贡献值 \(TiebaForumFormat.count(user.exp))" : (user.level > 0 ? "本吧等级成员" : "吧友")
     let hasLevel = user.level > 0
     levelBadge.isHidden = !hasLevel
     placeholderSlot.isHidden = hasLevel

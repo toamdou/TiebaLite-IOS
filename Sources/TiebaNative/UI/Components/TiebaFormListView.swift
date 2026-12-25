@@ -733,7 +733,14 @@ extension TiebaFormListView: UITableViewDataSource, UITableViewDelegate {
         self?.slidePreviewFont?(row.id, value)
           ?? TiebaSimpleText.scaledFont(
             size: CGFloat(value), weight: .regular, scale: TiebaTypography.uiScale())
-      }
+      },
+      rowWidth: max(
+        0,
+        min(
+          tableView.bounds.width > 0 ? tableView.bounds.width : bounds.width,
+          TiebaLayout.maxContentWidth
+        ) - 32
+      )
     )
     // 一次协议转换代替原来的 10 分支 switch：注册表保证 dequeue 出来的就是映射表里的类，
     // 而映射表里的类全部实现协议（见文件下方一致性扩展）。
@@ -859,6 +866,10 @@ struct TiebaFormCellContext {
   /// slider 行的实时示例字体：入参 = 当前值，出参 = 示例字体。
   /// 由页面决定是正文级还是界面级（表单层不认识字号体系）。
   let previewFont: (Double) -> UIFont
+  /// 行的最终宽度（insetGrouped 卡片宽 = 表宽 - 两侧 16pt 内缩）。
+  /// dequeue 刚拿到 cell 时 bounds 还是占位的 320，行内需要按最终宽度做
+  /// 换行/留白决策（picker 的值区）时以此为准。
+  var rowWidth: CGFloat = 0
 }
 
 /// 表单行 cell 的统一契约。存在的理由是**消除第四份分发事实**：

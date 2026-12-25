@@ -317,6 +317,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     chipAvatarView.clipsToBounds = true
     chipInitialLabel.textAlignment = .center
     chipInitialLabel.textColor = palette.onChip
+    chipInitialLabel.backgroundColor = palette.card
     chipInitialLabel.layer.masksToBounds = true
     chipView.addSubview(chipInitialLabel)
     chipView.addSubview(chipAvatarView)

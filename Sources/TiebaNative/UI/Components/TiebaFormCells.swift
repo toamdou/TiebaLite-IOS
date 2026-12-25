@@ -51,6 +51,15 @@ final class TiebaFormRowCell: UITableViewCell {
   /// apply 算好的分隔线内缩（nil = 不动，保持系统默认）。系统会在布局时重置
   /// separatorInset，所以留到 layoutSubviews 重申一次——不再翻视图树量 label。
   private var resolvedSeparatorInset: UIEdgeInsets?
+  /// picker 行右侧值区占用的内容尾随留白（写入 contentConfiguration 的
+  /// directionalLayoutMargins.trailing），让系统标题/副标题在值区左侧换行，
+  /// 不依赖手写多行 label 量高；layoutSubviews 再据此把覆盖按钮钉在值区。
+  private var pickerReservedTrailing: CGFloat = 0
+  private var pickerTitleLineHeight: CGFloat = 0
+  private var pickerTitleTopInset: CGFloat = 0
+  private var pickerHasSubtitle = false
+  private var pickerValueTrailingInset: CGFloat = 16
+  private var pickerValueGap: CGFloat = 12
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -121,6 +130,12 @@ final class TiebaFormRowCell: UITableViewCell {
     }
     pickerMenuButton.isHidden = true
     pickerMenuButton.isEnabled = true
+    pickerReservedTrailing = 0
+    pickerTitleLineHeight = 0
+    pickerTitleTopInset = 0
+    pickerHasSubtitle = false
+    pickerValueTrailingInset = 16
+    pickerValueGap = 12
     colorWell.isHidden = true
     resolvedSeparatorInset = nil
     var hasImage = false
@@ -166,6 +181,9 @@ final class TiebaFormRowCell: UITableViewCell {
       hasImage = true
     }
 
+    let resolvedTitleFont = row.resolvedTitleWeight == .regular
+      ? row.font
+      : UIFont.tiebaFormFont(row.font, weight: row.resolvedTitleWeight)
     config.text = row.title
     // 标题字体 = **界面级字号**，全种类统一。
     // ⚠️ 这里不能只在 row.kind == .text 时设：其余种类（toggle / link / menu / picker…）
@@ -173,9 +191,7 @@ final class TiebaFormRowCell: UITableViewCell {
     // 不跟应用内界面字号 —— 用户实测「界面字号调大后，深色模式 / 跟随系统外观 这些
     // 行的标题不变大」。row.font 缺省就是 uiFont(.body)，应用倍率 1.0 时与系统默认
     // 逐像素相同，所以这是一处纯增量。
-    config.textProperties.font = row.resolvedTitleWeight == .regular
-      ? row.font
-      : UIFont.tiebaFormFont(row.font, weight: row.resolvedTitleWeight)
+    config.textProperties.font = resolvedTitleFont
     config.textProperties.color = row.disabled
       ? disabledColor
       : (row.kind == .button || row.kind == .confirm ? emphasized : .label)
@@ -189,13 +205,13 @@ final class TiebaFormRowCell: UITableViewCell {
       config.secondaryTextProperties.font = TiebaSimpleText.uiFont(style: .footnote)
       config.secondaryTextProperties.color = row.disabled ? disabledColor : .secondaryLabel
       config.secondaryTextProperties.numberOfLines = 2
+      config.secondaryText = row.subtitle
     }
     if row.kind == .text {
       // 颜色规则与 SwiftUI 的 foregroundStyle 一致：调用方给了就用调用方的，
       // 否则 .label（要次级灰时下发 secondaryLabel token）。
       config.textProperties.color = row.override ?? .label
     }
-    contentConfiguration = config
 
     // 分隔线对齐文字（跳过图标）：图槽宽由 imageProperties.reservedLayoutSize 固定，
     // 文字起点 = 内容左内边距 + 图槽宽 + imageToTextPadding，直接算，不翻视图树。
@@ -205,12 +221,47 @@ final class TiebaFormRowCell: UITableViewCell {
     let imageSlot = hasImage
       ? config.imageProperties.reservedLayoutSize.width + config.imageToTextPadding
       : 0
+    let titleStart = margins.leading + imageSlot
     resolvedSeparatorInset = UIEdgeInsets(
       top: 0,
-      left: margins.leading + imageSlot,
+      left: titleStart,
       bottom: 0,
       right: 0
     )
+
+    // picker：用内容配置的尾随留白给右侧「当前值 + 箭头」让位，系统标题/副标题
+    // 自然在值区左侧换行并由系统计算行高；覆盖按钮再把值画进这块留白里。
+    if row.kind == .picker, !row.options.isEmpty {
+      let selectedLabel = row.options.first { $0.value == row.value }?.label ?? row.value ?? ""
+      let valueFont = row.font
+      let valueWidth = ceil(
+        (selectedLabel as NSString).size(withAttributes: [.font: valueFont]).width)
+      let chevronImage = TiebaSymbols.image(
+        "chevron.up.chevron.down", pointSize: 13, weight: .medium)
+      let chevronBlock = ceil(chevronImage?.size.width ?? 14) + 6
+      // 6pt 余量覆盖按钮内部 titlePadding / 符号宽取整，避免刚好差 1pt 把
+      // 两字值（"热门"/"关注"）直接截成一个省略号。
+      let naturalReserved = 16 + chevronBlock + valueWidth + 12 + 6
+      let rowWidth =
+        context.rowWidth > 0
+        ? context.rowWidth
+        : (bounds.width > 0 ? bounds.width : (window?.bounds.width ?? UIScreen.main.bounds.width))
+      let titleWidth = ceil(
+        (row.title as NSString).size(withAttributes: [.font: resolvedTitleFont]).width)
+      let titleFitReserved = rowWidth - titleStart - titleWidth - 8
+      let minValueShare = rowWidth * 0.40
+      let reserved = min(naturalReserved, max(minValueShare, titleFitReserved))
+      config.directionalLayoutMargins.trailing = reserved
+
+      pickerReservedTrailing = reserved
+      pickerTitleLineHeight = resolvedTitleFont.lineHeight
+      pickerTitleTopInset = margins.top
+      pickerHasSubtitle = row.subtitle?.isEmpty == false
+      pickerValueTrailingInset = 16
+      pickerValueGap = 12
+    }
+
+    contentConfiguration = config
 
     // ── 附件 / 行形态 ──
     switch row.kind {
@@ -248,8 +299,18 @@ final class TiebaFormRowCell: UITableViewCell {
         pickerMenuButton.isEnabled = !row.disabled
         pickerMenuButton.menu = buildMenu(row: row)
         let selectedLabel = row.options.first { $0.value == row.value }?.label ?? row.value
+        let valueFont = row.font
         var buttonConfig = pickerMenuButton.configuration ?? .plain()
         buttonConfig.title = selectedLabel
+        buttonConfig.titleLineBreakMode = .byTruncatingTail
+        buttonConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+          incoming in
+          var updated = incoming
+          updated.font = valueFont
+          return updated
+        }
+        buttonConfig.contentInsets = NSDirectionalEdgeInsets(
+          top: 0, leading: 0, bottom: 0, trailing: pickerValueTrailingInset)
         buttonConfig.baseForegroundColor = row.disabled
           ? .tertiaryLabel
           : (explicitTint ? emphasized : .secondaryLabel)
@@ -258,6 +319,8 @@ final class TiebaFormRowCell: UITableViewCell {
         pickerMenuButton.accessibilityLabel = row.title
         pickerMenuButton.accessibilityValue = selectedLabel
         pickerMenuButton.accessibilityHint = "选择\(row.title)"
+        contentView.bringSubviewToFront(pickerMenuButton)
+        updatePickerButtonLayout(forWidth: bounds.width)
       }
 
     case .button, .confirm:
@@ -464,8 +527,35 @@ final class TiebaFormRowCell: UITableViewCell {
   /// （值由内容配置的度量算出，不做视图树递归；无图标行不动，保持系统默认）。
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard let inset = resolvedSeparatorInset, separatorInset != inset else { return }
-    separatorInset = inset
+    if let inset = resolvedSeparatorInset, separatorInset != inset {
+      separatorInset = inset
+    }
+    updatePickerButtonLayout(forWidth: bounds.width)
+  }
+
+  /// picker 覆盖按钮：首边让到系统标题列右侧（留 12pt 缝），底边按标题首行中心
+  /// 对齐（有副标题时系统标题顶对齐；无副标题时标题垂直居中）。
+  private func updatePickerButtonLayout(forWidth width: CGFloat) {
+    guard !pickerMenuButton.isHidden, width > 0,
+      let config = pickerMenuButton.configuration
+    else { return }
+    let leading = max(0, width - pickerReservedTrailing + pickerValueGap)
+    let targetCenterY: CGFloat
+    if pickerHasSubtitle {
+      targetCenterY = pickerTitleTopInset + pickerTitleLineHeight / 2
+    } else {
+      targetCenterY = bounds.height / 2
+    }
+    let bottom = max(0, bounds.height - 2 * targetCenterY)
+    if abs(config.contentInsets.leading - leading) > 0.5
+      || abs(config.contentInsets.bottom - bottom) > 0.5
+      || abs(config.contentInsets.trailing - pickerValueTrailingInset) > 0.5
+    {
+      var updated = config
+      updated.contentInsets = NSDirectionalEdgeInsets(
+        top: 0, leading: leading, bottom: bottom, trailing: pickerValueTrailingInset)
+      pickerMenuButton.configuration = updated
+    }
   }
 
   @objc private func colorWellChanged() {

@@ -55,6 +55,10 @@ nonisolated struct TiebaFeedRowBlocks {
   let chipWidth: CGFloat?
   let actionHeight: CGFloat?
   let displayNameWidth: CGFloat
+  /// 昵称 / 元信息实际字形墨迹盒相对基线的垂直中心（供并排时按视觉中心对齐；
+  /// 没有元信息的行只用昵称，不需要计算）。计算在模型侧用实际属性串量得。
+  let nameGlyphCenter: CGFloat?
+  let metaGlyphCenter: CGFloat?
   let handleWidth: CGFloat?
   let timeWidth: CGFloat?
   let ipWidth: CGFloat?

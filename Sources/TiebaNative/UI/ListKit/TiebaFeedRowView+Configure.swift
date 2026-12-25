@@ -219,6 +219,8 @@ extension TiebaFeedRowView {
     quoteCard.layer.borderColor = UIColor.clear.cgColor
     chipView.backgroundColor = palette.chip
     chipLabel.textColor = palette.onChip
+    chipInitialLabel.backgroundColor = palette.card
+    chipInitialLabel.textColor = palette.onChip
     refreshMenuButtonTint()
     for item in stripItems {
       item.palette = palette
@@ -450,6 +452,7 @@ extension TiebaFeedRowView {
     chipLabel.isHidden = false
     chipInitialLabel.text = String(model.forumChipInitial.prefix(2)).uppercased()
     chipInitialLabel.textColor = palette.onChip
+    chipInitialLabel.backgroundColor = palette.card
     if !isSameRowReconfigure {
       tiebaLoadRowImage(
         url: model.forumAvatarURL,

@@ -152,6 +152,21 @@ extension TiebaFeedRowModel {
         lineHeight: lineHeights.subhead
       )
     }
+    let nameGlyphCenter: CGFloat?
+    let metaGlyphCenter: CGFloat?
+    if metaAttributed != nil {
+      let nameAttr = TiebaFeedRowLayout.makeAttributed(
+        text: displayName,
+        font: fonts.displayName,
+        color: .label,
+        lineHeight: lineHeights.subhead
+      )
+      nameGlyphCenter = TiebaFeedRowLayout.glyphCenterAboveBaseline(nameAttr)
+      metaGlyphCenter = metaAttributed.map(TiebaFeedRowLayout.glyphCenterAboveBaseline)
+    } else {
+      nameGlyphCenter = nil
+      metaGlyphCenter = nil
+    }
 
     let truncated = (titleMeasure?.truncated ?? false) || (abstractMeasure?.truncated ?? false)
     let isCollapsible = expanded ? collapseCandidate : (collapseCandidate && truncated)
@@ -356,6 +371,8 @@ extension TiebaFeedRowModel {
       chipWidth: showsForumChip ? chipWidth : nil,
       actionHeight: actionHeight,
       displayNameWidth: TiebaRowText.singleLineWidth(displayName, font: fonts.displayName),
+      nameGlyphCenter: nameGlyphCenter,
+      metaGlyphCenter: metaGlyphCenter,
       handleWidth: nil,
       timeWidth: metaText.map { TiebaRowText.singleLineWidth($0, font: fonts.time) },
       ipWidth: nil,
