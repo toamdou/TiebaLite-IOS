@@ -1,7 +1,7 @@
 // TiebaListAppearance —— 列表外观档（卡片 / 扁平）
 //
 // 【最新规范 2026-12】默认卡片档：
-//   · 页面背景 = 系统分组背景（亮浅灰 / 暗系统暗底；自定义主题底优先）；
+//   · 页面背景 = 纯白（亮色 #FFFFFF / 暗色系统黑底；自定义主题底优先）；
 //   · 主卡片 = elevated / 白表面，圆角 16（Radius.card），最多一层 1px 细边框或极轻阴影；
 //   · 卡片水平边距 16、垂直边距 12、卡内边距 16；媒体圆角固定 10（Radius.media）；
 //   · 不再依赖通栏发际线作为主要层级手段（发际线只保留给存量 `.flat` 可选风格）。
@@ -96,8 +96,8 @@ nonisolated enum TiebaListAppearance {
   /// 行底圆角（扁平 = 0；卡片 = 16）。
   static var cardRadius: CGFloat { isFlat ? 0 : TiebaDesignSystem.Radius.card }
 
-  /// 页面底色：卡片档 = 主题分组背景（亮浅灰 / 暗系统暗底，自定义主题底优先）；
-  /// 扁平档 = 主题页面底（亮纯白 / 暗系统底）。
+  /// 页面底色：卡片档 = 主题页面底（亮纯白 / 暗系统黑底，自定义主题底优先）；
+  /// 扁平档 = 主题页面底（同一口径）。
   static var pageBackground: UIColor {
     let theme = TiebaChromeTheme.current
     return isFlat ? theme.pageBackground : theme.groupedBackground

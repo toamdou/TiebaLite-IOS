@@ -63,6 +63,8 @@ extension TiebaFeedRowView {
     }
     resetBlockVisibility()
     configuredIdentity = nil
+    loadedAvatarURL = nil
+    loadedChipAvatarURL = nil
     accessibilityElements = nil
     // 旧行位图/文本画布一并清掉：滚动中复用若走后台烘焙，绝不能让上一行位图残留在新行上。
     textCanvas.clear()
@@ -295,7 +297,8 @@ extension TiebaFeedRowView {
       avatarInitialLabel.layer.cornerRadius = avatarRadius
     }
     avatarView.isHidden = false
-    if !isSameRowReconfigure {
+    if !isSameRowReconfigure || loadedAvatarURL != model.avatarURL {
+      loadedAvatarURL = model.avatarURL
       tiebaLoadRowImage(
         url: model.avatarURL,
         maxPixel: TiebaFeedRowLayout.avatarSize * max(traitCollection.displayScale, 1),
@@ -462,7 +465,8 @@ extension TiebaFeedRowView {
     chipInitialLabel.text = String(model.forumChipInitial.prefix(2)).uppercased()
     chipInitialLabel.textColor = palette.onChip
     chipInitialLabel.backgroundColor = palette.card
-    if !isSameRowReconfigure {
+    if !isSameRowReconfigure || loadedChipAvatarURL != model.forumAvatarURL {
+      loadedChipAvatarURL = model.forumAvatarURL
       tiebaLoadRowImage(
         url: model.forumAvatarURL,
         maxPixel: TiebaFeedRowLayout.chipAvatarSize * max(traitCollection.displayScale, 1),

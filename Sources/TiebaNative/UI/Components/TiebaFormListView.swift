@@ -412,7 +412,7 @@ final class TiebaFormListView: UIView {
     tableView.estimatedSectionHeaderHeight = 28
     tableView.sectionFooterHeight = UITableView.automaticDimension
     tableView.estimatedSectionFooterHeight = 28
-    // 卡片底 = 主题分组底（默认 = systemGroupedBackground；自定义主题跟主题底），
+    // 卡片底 = 主题页面底（默认 = systemBackground 纯白/黑；自定义主题跟主题底），
     // 卡片 = 次级分组底。视图自身底色与表底一致：iPad 收窄到 700pt 居中后，
     // 两侧露出的仍是同一页面底色，看不出接缝。
     applyThemeAppearance()

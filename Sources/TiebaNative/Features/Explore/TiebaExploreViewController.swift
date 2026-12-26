@@ -256,10 +256,12 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   private func updateHeaderTypography() {
     // 固定 44–48pt 顶栏内字号封顶（Dynamic Type 仍跟随，但不把栏撑破裁字）。
-    let base = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.heading, weight: .semibold)
-    headerTitleLabel.font = UIFontMetrics(forTextStyle: .title2)
-      .scaledFont(for: base, maximumPointSize: 26)
+    headerTitleLabel.font = TiebaSimpleText.cappedFont(
+      size: TiebaDesignSystem.Typography.heading,
+      weight: .semibold,
+      maximumPointSize: 26,
+      textStyle: .title2
+    )
   }
 
   private func applyHeaderColors() {

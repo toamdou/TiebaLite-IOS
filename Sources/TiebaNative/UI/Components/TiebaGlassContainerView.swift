@@ -141,7 +141,7 @@ extension TiebaGlassContainerView {
       let view = UIVisualEffectView(effect: nil)
       // tint 是给玻璃用的半透明染色；回退必须去掉 alpha 成实心底色，
       // 否则仍会透出底层内容（与不降透明时一样的对比度问题）。
-      view.contentView.backgroundColor = tint?.withAlphaComponent(1) ?? .secondarySystemBackground
+      view.contentView.backgroundColor = tint?.withAlphaComponent(1) ?? .systemBackground
       return view
     }
     if #available(iOS 26.0, *) {

@@ -9,8 +9,7 @@
 // 前台）时运行（旧实现 2026-09-12 发热审查的同款治理，避免后台空转）。
 //
 // 占位色 = surfaceTertiary（systemGray5）。禁用 surfaceSecondary /
-// secondarySystemBackground —— 亮色下两者与页面背景同为 #F2F2F7，骨架块
-// 贴在背景上完全隐形（历史上"骨架屏消失"的根因）。
+// secondarySystemBackground（亮色下接近纯白页面底，骨架块容易发虚隐形）。
 
 import UIKit
 

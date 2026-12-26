@@ -185,6 +185,10 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   private var styleRegistration: UITraitChangeRegistration?
   /// 已配置的 (pageKey#index)：主题重刷走 configure 但不能重置图片带滚动位置。
   var configuredIdentity: String?
+  /// 已发起加载的作者/吧头像 URL：同行重配时相同 URL 不重发（避免闪），但补齐后
+  /// 从 nil/旧值变为新 URL 必须重新加载（个人主页吧头像异步回填依赖这条）。
+  var loadedAvatarURL: URL?
+  var loadedChipAvatarURL: URL?
   /// 上次绘制的点赞数/帖子 id：同一帖计数变化时播跳动（旧实现 numPop 的判据）。
   var displayedLikeCount: Double?
   var lastRenderedThreadId: String?

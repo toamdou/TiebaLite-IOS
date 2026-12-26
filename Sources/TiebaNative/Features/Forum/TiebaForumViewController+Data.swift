@@ -745,8 +745,10 @@ extension TiebaForumViewController {
       "loggedIn": isLoggedIn,
       "sortType": sortType,
       "hasClassifies": !classifies.isEmpty,
-      // 一级分段并入 Hero 底部（取真实 boards / 回退三档），不再隐藏旧分段行。
+      // 一级分段由吸顶板块栏统一承载；分页页头只保留排序/分类 context，
+      // 避免 Hero 与吸顶栏同时出现两排相同的板块标签。
       "hideBoardRows": false,
+      "hidePrimaryTabs": pagingBuilt,
       "primaryTitles": boards.map(\.title),
       "primaryBoardIndexes": Array(boards.indices),
       // 排序/分类入口由当前板块语义派生：最新档给排序，精品档给分类。

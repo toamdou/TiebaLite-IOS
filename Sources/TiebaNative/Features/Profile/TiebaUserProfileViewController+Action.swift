@@ -5,7 +5,9 @@ extension TiebaUserProfileViewController {
   // MARK: - 顶栏（单一「更多」菜单）
 
   func moreBarItems() -> [UIBarButtonItem] {
-    refreshMoreMenuIfNeeded()
+    // 宿主读取 screenRightBarItems 时不能反向 syncNativeScreenChrome，否则
+    // host sync → getter → refresh → host sync 在 detail 未到（item 为 nil）时无限递归。
+    refreshMoreMenuIfNeeded(notifyHost: false)
     guard let item = cachedMoreBarItem else { return [] }
     item.tintColor = TiebaChromeTheme.current.navTint
     return [item]
@@ -22,14 +24,17 @@ extension TiebaUserProfileViewController {
     ].joined(separator: "|")
   }
 
-  func refreshMoreMenuIfNeeded(force: Bool = false) {
+  func refreshMoreMenuIfNeeded(force: Bool = false, notifyHost: Bool = true) {
     let sig = moreMenuSignature()
-    guard force || sig != cachedMoreMenuSignature || cachedMoreBarItem == nil else { return }
+    // 只按签名判重：detail 未到时缓存 item 合法地是 nil，不能用 `item == nil`
+    // 当作变化信号，否则每次同步都会重建并触发宿主回调。
+    guard force || sig != cachedMoreMenuSignature else { return }
     cachedMoreMenuSignature = sig
     cachedMoreBarItem = makeMoreBarItem()
-    if isViewLoaded, parent is TiebaRouteHostViewController {
-      (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+    guard notifyHost, isViewLoaded, let host = parent as? TiebaRouteHostViewController else {
+      return
     }
+    host.syncNativeScreenChrome()
   }
 
   private func makeMoreBarItem() -> UIBarButtonItem? {

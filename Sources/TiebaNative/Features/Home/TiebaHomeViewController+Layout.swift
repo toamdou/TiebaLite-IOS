@@ -42,7 +42,7 @@ extension TiebaHomeViewController {
     let columnFill = headerColumnGuide.widthAnchor.constraint(
       equalTo: headerRow.widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
     columnFill.priority = UILayoutPriority(999)
-    let searchHeight = headerSearchButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    let searchHeight = headerSearchButton.heightAnchor.constraint(equalToConstant: 44)
     searchHeight.priority = .required
 
     NSLayoutConstraint.activate([
@@ -54,7 +54,9 @@ extension TiebaHomeViewController {
       headerRow.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
       headerRow.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
       headerRow.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor, constant: -8),
-      headerRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      // 顶栏行高必须显式定死：row 只有 >=44 时 headerContainer 的高度/row 高度
+      // 都是自由变量，Auto Layout 会把 row 拉满整屏并把 collectionView 压成 0 高。
+      headerRow.heightAnchor.constraint(equalToConstant: 44),
 
       headerHairline.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
       headerHairline.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
@@ -81,8 +83,11 @@ extension TiebaHomeViewController {
 
   /// 顶部字体/占位随应用内字号与 Dynamic Type 刷新；配置重写不重建按钮。
   func updateHeaderTypography() {
-    headerTitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.heading, weight: .semibold)
+    headerTitleLabel.font = TiebaSimpleText.cappedFont(
+      size: TiebaDesignSystem.Typography.heading,
+      weight: .semibold,
+      maximumPointSize: 26
+    )
     let accessibility = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     var config = UIButton.Configuration.filled()
     config.title = accessibility ? "搜索" : "搜吧、搜贴、搜人"
@@ -102,8 +107,12 @@ extension TiebaHomeViewController {
     config.titleLineBreakMode = .byTruncatingTail
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
       var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(
-        size: TiebaDesignSystem.Typography.action, weight: .regular)
+      outgoing.font = TiebaSimpleText.cappedFont(
+        size: TiebaDesignSystem.Typography.action,
+        weight: .regular,
+        maximumPointSize: 18,
+        textStyle: .footnote
+      )
       return outgoing
     }
     headerSearchButton.configuration = config

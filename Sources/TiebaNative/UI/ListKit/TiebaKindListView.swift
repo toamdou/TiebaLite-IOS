@@ -97,11 +97,18 @@ public final class TiebaKindListContentView: UIView {
       let newHeight = TiebaKindFooterView.height(for: footerState)
       // footer 长在末行下方：停下/停在旧底部时只涨 contentSize，新页脚会落在视口外
       // （spinner 永远看不见）。先记下变更前是否贴底，布局后把 offset 抬同样高度。
+      let adjusted = collectionView.adjustedContentInset
       let viewportBottom = collectionView.contentOffset.y + collectionView.bounds.height
+      // 短内容页（内容 + 上下内白仍不足一屏）在顶部时也满足「贴底」几何式：
+      // 页脚从 0 长出来绝不能把 contentOffset 抬高，否则会把页头/首行顶进导航栏。
+      let contentFitsViewport =
+        collectionView.contentSize.height + adjusted.top + adjusted.bottom
+        <= collectionView.bounds.height + 0.5
       let wasAtBottom =
         collectionView.bounds.height > 0
+        && !contentFitsViewport
         && viewportBottom >= collectionView.contentSize.height
-          + collectionView.adjustedContentInset.bottom - 1
+          + adjusted.bottom - 1
       reachEndGateDirty = true
       // 页脚高是在布局趟现取的（makeGeometry → footerHeight）。只即时失效页脚 +
       // 标脏布局（由 UIKit 在本轮 commit 前布局）；不重算行几何、不在此同步

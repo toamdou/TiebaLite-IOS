@@ -520,6 +520,7 @@ private final class TiebaBawuMemberCell: UITableViewCell {
   private let nameLabel = UILabel()
   private let roleTag = TiebaForumTagView()
   private let metaLabel = UILabel()
+  private let metaSpacer = UIView()
   private let metaRow = UIStackView()
   private let trailingLabel = UILabel()
   private let chevronView = UIImageView()
@@ -546,11 +547,14 @@ private final class TiebaBawuMemberCell: UITableViewCell {
     metaLabel.textColor = TiebaAccessibleColors.metadata
     metaLabel.numberOfLines = 0
     metaLabel.lineBreakMode = .byWordWrapping
+    metaSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    metaSpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
     metaRow.axis = .horizontal
     metaRow.alignment = .center
     metaRow.spacing = TiebaDesignSystem.Space.s
     metaRow.addArrangedSubview(roleTag)
     metaRow.addArrangedSubview(metaLabel)
+    metaRow.addArrangedSubview(metaSpacer)
     textStack.axis = .vertical
     textStack.alignment = .fill
     textStack.spacing = TiebaDesignSystem.Space.xs

@@ -24,7 +24,7 @@ public enum TiebaForumHeaderAction {
 
 /// 吧页统一表面（Hero / 吸顶板块栏 / 帖子流 / 骨架共用，避免多层背景承托与灰带）。
 nonisolated enum TiebaForumSurface {
-  /// 唯一主背景：主题分组底（亮浅灰 / 暗系统底 / 自定义主题底优先）。
+  /// 唯一主背景：主题页面底（亮纯白 / 暗系统黑底 / 自定义主题底优先）。
   static var pageBackground: UIColor { TiebaChromeTheme.current.groupedBackground }
 
   /// 统一细分割线：1 物理像素、alpha 0.10（增强对比 0.18），亮暗自适应。
@@ -412,9 +412,12 @@ final class TiebaForumCompactTitleView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   private static func titleFont() -> UIFont {
-    let base = TiebaSimpleText.font(size: TiebaDesignSystem.Typography.title, weight: .semibold)
-    let metrics = UIFontMetrics(forTextStyle: .headline)
-    return metrics.scaledFont(for: base, maximumPointSize: 24)
+    TiebaSimpleText.cappedFont(
+      size: TiebaDesignSystem.Typography.title,
+      weight: .semibold,
+      maximumPointSize: 24,
+      textStyle: .headline
+    )
   }
 
   override var intrinsicContentSize: CGSize {
@@ -504,6 +507,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   // 一级分段（热门/最新/精品，取自真实 boards / 回退）+ 行尾上下文排序/分类入口
   private let primaryRow = UIStackView()
   private let primaryTabs = TiebaForumPrimaryTabsView()
+  private let primarySpacer = UIView()
   private let contextRow = UIStackView()
   private let sortButton = TiebaForumHitTargetButton(type: .system)
   private let classifyChip = TiebaForumHitTargetButton(type: .system)
@@ -749,7 +753,13 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     contextRow.addArrangedSubview(sortButton)
     contextRow.addArrangedSubview(classifyChip)
     contextRow.addArrangedSubview(classifyButton)
+    // 分页加载后一级分段由吸顶板块栏承担，Hero 只保留右对齐的排序/分类入口；
+    // spacer 吃掉剩余宽度，避免 contextRow 被横向 stack 拉满。
+    primarySpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    primarySpacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+    primarySpacer.isHidden = true
     primaryRow.addArrangedSubview(primaryTabs)
+    primaryRow.addArrangedSubview(primarySpacer)
     primaryRow.addArrangedSubview(contextRow)
     root.addArrangedSubview(primaryRow)
 
@@ -983,7 +993,8 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       titles = rawTitles
       indexes = rawIndexes.count == rawTitles.count ? rawIndexes : Array(0..<rawTitles.count)
     }
-    primaryTabs.isHidden = titles.isEmpty || hidesBoardRows
+    let hidePrimaryTabs = TiebaSimpleRowParser.bool(spec["hidePrimaryTabs"]) ?? false
+    primaryTabs.isHidden = titles.isEmpty || hidesBoardRows || hidePrimaryTabs
     primaryTabs.applyColors(
       accent: palette.base.primary,
       unselected: TiebaChromeTheme.current.unselectedControl
@@ -1043,6 +1054,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     }
     let showsContextRow = showSort || !classifyChip.isHidden || showsClassifyButton
     contextRow.isHidden = !showsContextRow
+    primarySpacer.isHidden = !(primaryTabs.isHidden && showsContextRow)
     primaryRow.isHidden = primaryTabs.isHidden && contextRow.isHidden
     applyRootMargins()
   }

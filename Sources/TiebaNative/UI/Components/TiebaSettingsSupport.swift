@@ -11,7 +11,7 @@ import os
 enum TiebaThemePalette {
   static let defaultCustomPrimary = "#4477E0"
   /// `background(themeName:isDark:)` 的默认档取值（applyTheme 据此判断是否需要覆盖列表底）。
-  static let defaultLightBackgroundHex = "#F2F2F7"
+  static let defaultLightBackgroundHex = "#FFFFFF"
   static let defaultDarkBackgroundHex = "#000000"
 
   /// 强调色（用作 tint 填充、文字/链接与图标着色）。
@@ -158,7 +158,7 @@ enum TiebaSettingsForm {
       traits.userInterfaceStyle == .dark ? darkBackground : lightBackground
     }
     // 只有主题显式给了非默认底色（暗夜蓝 / 暗夜灰等）才覆盖列表页底色；
-    // 默认档留 nil，扁平/卡片继续分别用 systemBackground / systemGroupedBackground。
+    // 默认档留 nil，亮色继续用 systemBackground 纯白、深色用系统黑底。
     let lightPageOverride = lightBackgroundHex == TiebaThemePalette.defaultLightBackgroundHex
       ? nil : lightBackground
     let darkPageOverride = darkBackgroundHex == TiebaThemePalette.defaultDarkBackgroundHex

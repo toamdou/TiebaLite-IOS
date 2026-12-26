@@ -274,7 +274,7 @@ final class TiebaMiniPagePreviewView: UIView {
   func apply(_ style: TiebaThemeMiniStyle) {
     currentStyle = style
     let backgroundHex = TiebaThemePalette.background(
-      themeName: style.themeName, isDark: style.isDark) ?? (style.isDark ? "#000000" : "#F2F2F7")
+      themeName: style.themeName, isDark: style.isDark) ?? (style.isDark ? "#000000" : "#FFFFFF")
     let background = TiebaFormColor.hex(backgroundHex) ?? (style.isDark ? .black : .white)
     let accentHex = TiebaThemePalette.accent(
       themeName: style.themeName,

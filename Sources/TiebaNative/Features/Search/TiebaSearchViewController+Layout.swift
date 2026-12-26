@@ -10,9 +10,8 @@ private func searchChromeFont(
   weight: UIFont.Weight,
   maximum: CGFloat
 ) -> UIFont {
-  let base = TiebaSimpleText.font(size: size, weight: weight)
-  return UIFontMetrics(forTextStyle: TiebaSimpleText.textStyle(for: size))
-    .scaledFont(for: base, maximumPointSize: maximum)
+  TiebaSimpleText.cappedFont(
+    size: size, weight: weight, maximumPointSize: maximum)
 }
 
 extension TiebaSearchViewController {

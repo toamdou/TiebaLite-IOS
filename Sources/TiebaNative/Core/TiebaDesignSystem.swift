@@ -22,7 +22,7 @@
 //     32 是宽屏大区块；4 / 8 / 12 分别承担图标与文字、同组信息、卡内区块。
 //
 // ── 表面层级（最多三层）──
-//   1 页面背景 = 主题 groupedBackground（亮浅灰 / 暗系统暗底）；
+//   1 页面背景 = 主题 groupedBackground（亮纯白 #FFFFFF / 暗系统黑底）；
 //   2 主卡片 = 白 / elevated surface，圆角 16，最多一层细边框或极轻阴影；
 //   3 内嵌区域 = secondary / nested surface，圆角 10，无阴影。
 //   亮暗、增强对比统一由 TiebaChromeTheme 的语义色按 trait 解析，页面只调 helper。

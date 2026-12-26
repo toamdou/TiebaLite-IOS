@@ -15,9 +15,8 @@ private func forumSearchChromeFont(
   weight: UIFont.Weight,
   maximum: CGFloat
 ) -> UIFont {
-  let base = TiebaSimpleText.font(size: size, weight: weight)
-  return UIFontMetrics(forTextStyle: TiebaSimpleText.textStyle(for: size))
-    .scaledFont(for: base, maximumPointSize: maximum)
+  TiebaSimpleText.cappedFont(
+    size: size, weight: weight, maximumPointSize: maximum)
 }
 
 final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
@@ -289,6 +288,8 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     summaryBar.addSubview(summaryLabel)
     summaryBar.addSubview(summaryTrailingStack)
     summaryBar.addSubview(summaryHairline)
+    // 先在共同祖先下挂载，再激活 summaryBar ↔ contentHost 的外部约束。
+    contentHost.addSubview(summaryBar)
 
     let columnFill = summaryColumnGuide.widthAnchor.constraint(
       equalTo: summaryBar.widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
@@ -345,7 +346,6 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     list.pageBackgroundOverride = TiebaListAppearance.pageBackground
     list.showsSimpleRowHairlines = true
 
-    contentHost.addSubview(summaryBar)
     contentHost.addSubview(list)
     contentHost.addSubview(stateView)
     contentHost.addSubview(historyView)

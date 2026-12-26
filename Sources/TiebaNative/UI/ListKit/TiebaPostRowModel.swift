@@ -436,7 +436,9 @@ final class TiebaPostRowModel: @unchecked Sendable {
         text: title,
         font: TiebaPostRowLayout.titleFont(scale: titleScale),
         lineHeight: TiebaPostRowLayout.titleLineHeight(scale: titleScale),
-        truncating: TiebaPostRowLayout.titleLineLimit > 0
+        // 多行标题必须按字换行：段落样式 .byTruncatingTail 会让 TextKit/UILabel
+        // 只排 1 行（与 meta 同因）；截断由 numberOfLines=3 + 行高上限负责。
+        truncating: false
       )
       : nil
     // plan 只依赖上面这些已就位的值（自身尚未初始化完，不能把 self 传出去）。

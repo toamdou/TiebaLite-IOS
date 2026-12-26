@@ -225,12 +225,12 @@ final class TiebaForumBoardsBarView: UIView {
 
   private static func measureFont(selected: Bool) -> UIFont {
     let weight: UIFont.Weight = selected ? .semibold : .medium
-    let base = TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: weight)
-    let resolved = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-      for: base,
-      maximumPointSize: max(maxPillFontSize, base.pointSize)
+    return TiebaSimpleText.cappedFont(
+      size: TiebaDesignSystem.Typography.action,
+      weight: weight,
+      maximumPointSize: maxPillFontSize,
+      textStyle: .footnote
     )
-    return resolved
   }
 
   @objc private func handleButtonTap(_ sender: UIButton) {

@@ -136,6 +136,26 @@ nonisolated enum TiebaSimpleText {
     }
   }
 
+  /// 固定高度栏/胶囊的封顶字体入口：基准字号先乘应用内界面字号，再交给
+  /// `UIFontMetrics` 只缩放一次，避免把已缩放字体再次送进 UIFontMetrics
+  /// （系统会抛 "A scaled font returned by UIFontMetrics should not be used to
+  /// create another scaled font." 并终止进程）。
+  /// - Parameter textStyle: 缺省按基准字号推断，与 `scaledFont` 同一映射表。
+  static func cappedFont(
+    size: CGFloat,
+    weight: UIFont.Weight,
+    maximumPointSize: CGFloat,
+    textStyle: UIFont.TextStyle? = nil
+  ) -> UIFont {
+    let appScaled = max(size * max(TiebaTypography.uiScale(), 0.1), 1)
+    let base = UIFont.systemFont(ofSize: appScaled, weight: weight)
+    let style = textStyle ?? Self.textStyle(for: size)
+    return UIFontMetrics(forTextStyle: style).scaledFont(
+      for: base,
+      maximumPointSize: max(maximumPointSize, appScaled)
+    )
+  }
+
   /// 行高：旧实现给了显式 lineHeight → ×UIFontMetrics；未给（旧实现走字体默认行高）
   /// → font.lineHeight 向上取整，避免 UILabel 末行被裁半像素。
   /// - Parameter scale: 应用内倍率。**必须**与构造 font 时用的那一级一致

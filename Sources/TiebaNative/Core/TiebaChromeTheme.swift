@@ -29,7 +29,7 @@ public struct TiebaChromeTheme: Sendable {
   public var background: UIColor
   public var dark: Bool
   /// 显式自定义页面底色（仅在主题色板为某一深浅档指定了非默认背景时非 nil）。
-  /// 默认主题留 nil：列表页继续用系统语义底（扁平=systemBackground / 卡片=systemGroupedBackground），
+  /// 默认主题留 nil：列表页统一用 systemBackground（亮色纯白 / 深色系统黑），
   /// 自定义底（暗夜蓝 / 暗夜灰等）则让列表与窗口/导航壳同色，避免半截系统灰。
   public var lightPageBackgroundOverride: UIColor?
   public var darkPageBackgroundOverride: UIColor?
@@ -228,13 +228,15 @@ public struct TiebaChromeTheme: Sendable {
     return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
   }
 
-  /// 分组列表页底色（按当前 trait 解析）：自定义主题底优先，否则 systemGroupedBackground。
+  /// 页面/分组列表页底色（按当前 trait 解析）：自定义主题底优先，否则 systemBackground。
+  /// 亮色恒为纯白 #FFFFFF（不再使用 systemGroupedBackground 的灰底，避免整页发脏）；
+  /// 深色为系统黑底。卡片层级由细边框/发丝线区分，不靠页面灰底衬托。
   public var groupedBackground: UIColor {
     guard lightPageBackgroundOverride != nil || darkPageBackgroundOverride != nil else {
-      return .systemGroupedBackground
+      return .systemBackground
     }
-    let light = lightPageBackgroundOverride ?? UIColor.systemGroupedBackground
-    let dark = darkPageBackgroundOverride ?? UIColor.systemGroupedBackground
+    let light = lightPageBackgroundOverride ?? UIColor.systemBackground
+    let dark = darkPageBackgroundOverride ?? UIColor.systemBackground
     return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
   }
 

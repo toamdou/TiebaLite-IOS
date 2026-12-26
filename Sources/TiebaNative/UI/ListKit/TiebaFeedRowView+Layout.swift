@@ -203,7 +203,9 @@ extension TiebaFeedRowView {
       let text = plan.chipTextFrame
     {
       chipAvatarView.frame = avatar.offsetBy(dx: -chipFrame.minX, dy: -chipFrame.minY)
-      chipInitialLabel.frame = chipAvatarView.bounds
+      // 首字与头像同为 chipView 的直接子视图：必须取头像的 frame 而非 bounds，
+      // 否则首字圆片落在 chipView 原点（贴药丸左上角、缺 padding），头像没加载时错位明显。
+      chipInitialLabel.frame = chipAvatarView.frame
       chipLabel.frame = text.offsetBy(dx: -chipFrame.minX, dy: -chipFrame.minY)
     } else {
       chipAvatarView.frame = .zero

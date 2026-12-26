@@ -194,7 +194,10 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
   func ensure(entries: [(key: String, name: String)], onUpdate: @escaping @MainActor () -> Void) {
     Task.detached(priority: .utility) { [weak self] in
       guard let self else { return }
-      guard await Self.isApplicationActive() else { return }
+      // 冷启动/深链直达时首屏数据返回可能早于 scene 进入 active（applicationState
+      // 仍为 inactive）；旧实现直接 return，头像补齐被永久丢弃，页面只剩首字占位。
+      // 等一会 active 再补齐，仍非前台才放弃。
+      guard await Self.waitForApplicationActive() else { return }
       guard Self.hasUsableBackfillNetwork() else { return }
       await self.loadStoreIfNeeded()
       let now = ProcessInfo.processInfo.systemUptime
@@ -273,6 +276,22 @@ final class TiebaForumAvatarCache: @unchecked Sendable {
       UIApplication.shared.applicationState == .active
         && !ProcessInfo.processInfo.isLowPowerModeEnabled
     }
+  }
+
+  /// 等待 App 真正前台（最多约 3s）：冷启动首屏返回时 applicationState 可能还是
+  /// inactive，不能因此把补齐任务直接丢掉。
+  private static func waitForApplicationActive(maxAttempts: Int = 30) async -> Bool {
+    if await isApplicationActive() { return true }
+    for _ in 0..<maxAttempts {
+      if Task.isCancelled { return false }
+      do {
+        try await Task.sleep(nanoseconds: 100_000_000)
+      } catch {
+        return false
+      }
+      if await isApplicationActive() { return true }
+    }
+    return false
   }
 
   /// 补齐是投机网络任务：只在 Wi-Fi（非昂贵/非按流量计费）且非低数据模式时进行。

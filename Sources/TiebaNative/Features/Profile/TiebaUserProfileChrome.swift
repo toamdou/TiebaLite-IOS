@@ -339,9 +339,19 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
 
     let follow = makeBar(height: 44, radius: TiebaDesignSystem.Radius.media)
     stack.addArrangedSubview(follow)
+    // 固定宽骨块必须包一层 holder：纵向 .fill 栈会要求 arrangedSubview 铺满整列，
+    // 直接把 width == 88 下在它身上会把整列骨架压成 88pt 宽。
     let details = makeBar(height: 14)
-    details.widthAnchor.constraint(equalToConstant: 88).isActive = true
-    stack.addArrangedSubview(details)
+    let detailsHolder = UIView()
+    detailsHolder.translatesAutoresizingMaskIntoConstraints = false
+    detailsHolder.addSubview(details)
+    stack.addArrangedSubview(detailsHolder)
+    NSLayoutConstraint.activate([
+      details.leadingAnchor.constraint(equalTo: detailsHolder.leadingAnchor),
+      details.topAnchor.constraint(equalTo: detailsHolder.topAnchor),
+      details.bottomAnchor.constraint(equalTo: detailsHolder.bottomAnchor),
+      details.widthAnchor.constraint(equalToConstant: 88),
+    ])
     let line = TiebaProfileHairlineView()
     stack.addArrangedSubview(line)
     let stats = UIStackView()
@@ -498,16 +508,36 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
     stack.addArrangedSubview(title)
     let line1 = makeBar(height: 13)
     stack.addArrangedSubview(line1)
+    // 第二行只占 62%：不能把宽度比例约束直接下在 .fill 纵向栈的 arrangedSubview 上
+    // （栈本身要求它铺满 stack 宽，两个 required 约束互相冲突会把整列骨架压窄），
+    // 必须包一层容器再让骨块左对齐取比例宽。
     let line2 = makeBar(height: 13)
-    line2.widthAnchor.constraint(equalTo: stack.widthAnchor, multiplier: 0.62).isActive = true
-    stack.addArrangedSubview(line2)
+    let line2Holder = UIView()
+    line2Holder.translatesAutoresizingMaskIntoConstraints = false
+    line2Holder.addSubview(line2)
+    stack.addArrangedSubview(line2Holder)
+    NSLayoutConstraint.activate([
+      line2Holder.heightAnchor.constraint(equalToConstant: 13),
+      line2.leadingAnchor.constraint(equalTo: line2Holder.leadingAnchor),
+      line2.topAnchor.constraint(equalTo: line2Holder.topAnchor),
+      line2.bottomAnchor.constraint(equalTo: line2Holder.bottomAnchor),
+      line2.widthAnchor.constraint(equalTo: stack.widthAnchor, multiplier: 0.62),
+    ])
     if withMedia {
       let media = makeBar(height: 132, radius: TiebaDesignSystem.Radius.media)
       stack.addArrangedSubview(media)
     }
     let footer = makeBar(height: 12)
-    footer.widthAnchor.constraint(equalToConstant: 140).isActive = true
-    stack.addArrangedSubview(footer)
+    let footerHolder = UIView()
+    footerHolder.translatesAutoresizingMaskIntoConstraints = false
+    footerHolder.addSubview(footer)
+    stack.addArrangedSubview(footerHolder)
+    NSLayoutConstraint.activate([
+      footer.leadingAnchor.constraint(equalTo: footerHolder.leadingAnchor),
+      footer.topAnchor.constraint(equalTo: footerHolder.topAnchor),
+      footer.bottomAnchor.constraint(equalTo: footerHolder.bottomAnchor),
+      footer.widthAnchor.constraint(equalToConstant: 140),
+    ])
     return card
   }
 }
