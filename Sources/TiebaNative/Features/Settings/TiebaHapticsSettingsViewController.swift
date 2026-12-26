@@ -1,10 +1,10 @@
-// TiebaHapticsSettingsViewController —— 振动设置（旧实现）
+// TiebaHapticsSettingsViewController —— 触觉反馈
 //
-// [2026-10 审查 P1] 22 行平铺 → 顶层只留「预设方案」+「按场景微调」二级页。
-// 理由（style.txt 183-192 设置与表单）：设置项一屏 22 行选择器等于把"可调参数"
-// 当成了"主界面"；多数用户只需要"清脆 / 克制 / 关闭"三档之一，逐场景微调是少数
-// 需求，收进二级页。数据结构/白名单清洗与写盘逻辑一字未改（逐场景两档：力度、
-// 波形 + 实时触觉档），只是换了呈现层级。
+// 顶层：「预设方案」单选组（清脆 / 克制 / 关闭，已微调时多出「自定义」档）+
+// 「按场景微调」二级入口；完整保留 TiebaHapticsCatalog 的场景表、三张覆盖表、
+// 预设识别/写入顺序（styles → realtime → waveforms，不短路）、试听触觉与 Toast。
+// 二级页仍保留全部 11 个场景 ×（力度、波形）+ 2 个实时触觉选择器；逐行重复的
+// 长说明收敛到分节 footer（说明不丢），底部「恢复默认」走统一危险确认弹层。
 import UIKit
 
 // MARK: - 场景目录（顶层与二级页共用一份，避免两份读法漂移）
@@ -74,51 +74,20 @@ enum TiebaHapticsCatalog {
     guard let raw, choices.contains(where: { $0.value == raw }) else { return fallback }
     return raw
   }
-}
 
-// MARK: - 顶层：预设方案
-
-final class TiebaHapticsSettingsViewController: TiebaFormPageController {
-  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
-  /// 页面不再在 deinit 里手写 removeObserver。
-  private var prefToken: TiebaPreferenceObservation?
-  /// 当前表单的「自定义」选项是否存在：pref 回调按需 reload 才能同步增删选项。
-  private var showsCustomPresetOption = false
-
-
-  override func viewDidLoad() {
-    super.viewDidLoad()
-    additionalSafeAreaInsets.bottom = 16
-    prefToken = TiebaPreferenceChange.observe(keys: TiebaHapticsCatalog.preferenceKeys) {
-      [weak self] in
-      self?.refreshDisplayedValues()
-    }
-  }
-
-  private func refreshDisplayedValues() {
-    let preset = currentPreset()
-    if (preset == "custom") != showsCustomPresetOption {
-      reload()
-    } else {
-      form.setValue(id: "hapticPreset", value: preset)
-    }
-  }
-
-  // MARK: - 预设
+  // MARK: - 预设识别（顶层页 / 设置首页共用）
 
   /// 预设识别：三表全空 = 清脆（全用系统内置 AHAP）；全 off = 关闭；
   /// 全 light = 克制；其余（用户动过某一项）= 自定义。
-  private func currentPreset() -> String {
-    let styles = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
-    let waveforms = TiebaHapticsCatalog.overrides("hapticsWaveforms")
-    let realtime = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
+  static func currentPreset() -> String {
+    let styles = overrides("hapticsSceneStyles")
+    let waveforms = overrides("hapticsWaveforms")
+    let realtime = overrides("hapticsRealtimeStyles")
     if styles.isEmpty, waveforms.isEmpty, realtime.isEmpty { return "crisp" }
     let scenes = TiebaHapticsCatalog.scenes
     func allScenes(_ value: String) -> Bool {
       scenes.allSatisfy { styles[$0.scene] == value }
     }
-    // 只有三张覆盖表都完整落在同一档才算预设：漏判波形/实时触觉会把
-    // 「自定义」误显示成预设，预设菜单里也就不会再出现「自定义」档。
     if waveforms.isEmpty {
       let realtimeEffects = TiebaHapticsCatalog.realtimeEffects
       func allRealtime(_ value: String) -> Bool {
@@ -130,7 +99,17 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
     return "custom"
   }
 
-  private func presetOptions(showsCustom: Bool) -> [TiebaFormOption] {
+  static func presetShortLabel(_ preset: String) -> String {
+    switch preset {
+    case "crisp": return "清脆"
+    case "gentle": return "克制"
+    case "off": return "关闭"
+    case "custom": return "自定义"
+    default: return preset
+    }
+  }
+
+  static func presetOptions(showsCustom: Bool) -> [(value: String, label: String)] {
     var choices: [(value: String, label: String)] = [
       ("crisp", "清脆（系统内置触觉）"),
       ("gentle", "克制（整体轻一档）"),
@@ -139,14 +118,25 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
     if showsCustom {
       choices.append(("custom", "自定义（已按场景微调）"))
     }
-    return options(choices)
+    return choices
   }
 
-  private func makeTables(for preset: String) -> (styles: [String: String], waveforms: [String: String], realtime: [String: String]) {
+  static func presetDetail(_ preset: String) -> String? {
+    switch preset {
+    case "crisp": return "三张覆盖表清空，使用系统内置 AHAP 触觉"
+    case "gentle": return "所有场景与实时触觉整体调轻一档"
+    case "off": return "场景与实时触觉静音；设置首页「触觉反馈」总开关不受影响"
+    case "custom": return "已在「按场景微调」中修改过力度、波形或实时触觉"
+    default: return nil
+    }
+  }
+
+  static func makeTables(
+    for preset: String
+  ) -> (styles: [String: String], waveforms: [String: String], realtime: [String: String]) {
     let scenes = TiebaHapticsCatalog.scenes
     switch preset {
     case "crisp":
-      // 「跟随默认」= 删键，表保持最小（与旧实现一致）。
       return ([:], [:], [:])
     case "gentle":
       return (
@@ -164,219 +154,215 @@ final class TiebaHapticsSettingsViewController: TiebaFormPageController {
       return ([:], [:], [:])
     }
   }
+}
+
+// MARK: - 顶层：预设方案
+
+final class TiebaHapticsSettingsViewController: TiebaSettingsPageController {
+  override var settingsScreenTitle: String? { "触觉反馈" }
+
+  private var prefToken: TiebaPreferenceObservation?
+  private var showsCustomPresetOption = false
+  private var isApplyingPreset = false
+  private var presetGroup: TiebaSettingsChoiceGroupView?
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    prefToken = TiebaPreferenceChange.observe(keys: TiebaHapticsCatalog.preferenceKeys) {
+      [weak self] in
+      guard let self, !self.isApplyingPreset else { return }
+      self.refreshDisplayedValues()
+    }
+  }
+
+  override func makeSettingsContent() -> [UIView] {
+    presetGroup = nil
+    let preset = TiebaHapticsCatalog.currentPreset()
+    let showsCustom = preset == "custom"
+    showsCustomPresetOption = showsCustom
+    let options = TiebaHapticsCatalog.presetOptions(showsCustom: showsCustom).map { item in
+      TiebaSettingsChoiceGroupView.Option(
+        value: item.value,
+        title: item.label,
+        detail: TiebaHapticsCatalog.presetDetail(item.value)
+      )
+    }
+    let group = TiebaSettingsChoiceGroupView(
+      options: options, selectedValue: preset, fieldTitle: "触觉风格")
+    group.onSelect = { [weak self] value in self?.applyPreset(value) }
+    presetGroup = group
+
+    let presetCard = TiebaSettingsCardView(rows: [group])
+    let presetSection = makeSettingsSection(
+      title: "预设方案",
+      footer: "「清脆」恢复系统内置触觉；「克制」把所有场景、实时触觉整体调轻一档；「关闭」只静音场景覆盖，总开关「触觉反馈」仍在设置首页。选择后立即回放一次以便试听。",
+      card: presetCard
+    )
+
+    let link = TiebaSettingsLinkRow()
+    link.configure(
+      title: "按场景微调",
+      detail: "逐场景调整力度与波形、实时触觉档位",
+      showsChevron: true
+    )
+    link.onTap = { [weak self] in
+      self?.pushLocal(TiebaHapticsSceneSettingsViewController())
+    }
+    let advancedSection = makeSettingsSection(
+      title: "高级",
+      footer: nil,
+      card: TiebaSettingsCardView(rows: [link])
+    )
+    return [presetSection, advancedSection]
+  }
+
+  private func refreshDisplayedValues() {
+    let preset = TiebaHapticsCatalog.currentPreset()
+    if (preset == "custom") != showsCustomPresetOption {
+      reloadSettingsContent(preservingOffset: true)
+    } else {
+      presetGroup?.setSelected(preset, animated: true)
+    }
+  }
 
   private func applyPreset(_ preset: String) {
     guard ["crisp", "gentle", "off"].contains(preset) else { return }
-    let tables = makeTables(for: preset)
+    let tables = TiebaHapticsCatalog.makeTables(for: preset)
+    isApplyingPreset = true
     // 三张表都要写：不能短路（&& 会在第一处失败后跳过其余写入）。
     let styles = TiebaHapticsCatalog.write("hapticsSceneStyles", tables.styles)
     let realtime = TiebaHapticsCatalog.write("hapticsRealtimeStyles", tables.realtime)
     let waveforms = TiebaHapticsCatalog.write("hapticsWaveforms", tables.waveforms)
+    isApplyingPreset = false
     guard styles, realtime, waveforms else {
       reportWriteFailure()
+      refreshDisplayedValues()
       return
     }
-    // 预设菜单选项随 currentPreset 增删「自定义」档，必须重刷 sections 才能更新菜单。
-    reload()
+    reloadSettingsContent(preservingOffset: true)
     if preset != "off" { TiebaSceneHaptics.fire("toggle") }
-  }
-
-  // MARK: - 页面
-
-  override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    let preset = currentPreset()
-    let showsCustom = preset == "custom"
-    showsCustomPresetOption = showsCustom
-    return [
-      TiebaFormSection(
-        title: "预设方案",
-        footer: "「清脆」恢复系统内置触觉；「克制」把所有场景、实时触觉整体调轻一档；「关闭」只静音场景覆盖，总开关「振动反馈」仍在设置首页。选择后立即回放一次以便试听。",
-        rows: [
-          pickerRow(
-            "hapticPreset", "触觉风格",
-            icon: "iphone.radiowaves.left.and.right",
-            value: preset,
-            options: presetOptions(showsCustom: showsCustom),
-            subtitle: "选择后立即回放一次试听；「关闭」只静音场景覆盖，不动总开关"
-          )
-        ]
-      ),
-      TiebaFormSection(
-        title: "高级",
-        rows: [
-          TiebaFormRow(
-            id: "openSceneDetail",
-            kind: .link,
-            title: "按场景微调",
-            subtitle: "逐场景调整力度与波形、实时触觉档位",
-            icon: "slider.horizontal.3"
-          )
-        ]
-      ),
-    ]
-  }
-
-  private func pickerRow(
-    _ id: String, _ title: String, icon: String? = nil, value: String,
-    options: [TiebaFormOption], subtitle: String? = nil
-  ) -> TiebaFormRow {
-    TiebaFormRow(
-      id: id, kind: .picker, title: title, subtitle: subtitle, icon: icon,
-      value: value, options: options)
-  }
-
-  override func handle(_ event: TiebaFormEvent) {
-    switch event {
-    case .pick(let id, let value):
-      if id == "hapticPreset" { applyPreset(value) }
-    case .press(let id):
-      if id == "openSceneDetail" {
-        push(TiebaHapticsSceneSettingsViewController())
-      }
-    default:
-      break
-    }
-  }
-
-  /// 压栈二级页：设置页群都在同一个导航栈里（宿主由路由注入），直接 push 即可；
-  /// 万一将来以模态方式呈现（栈为空），包一层导航控制器保证有返回入口。
-  private func push(_ detail: UIViewController) {
-    if let nav = navigationController {
-      nav.pushViewController(detail, animated: true)
-    } else {
-      present(UINavigationController(rootViewController: detail), animated: true)
-    }
   }
 }
 
-// MARK: - 二级：按场景微调（原 22 行平铺内容）
+// MARK: - 二级：按场景微调
 
-final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
-  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII）。
+final class TiebaHapticsSceneSettingsViewController: TiebaSettingsPageController {
+  override var settingsScreenTitle: String? { "按场景微调" }
+
   private var prefToken: TiebaPreferenceObservation?
+  private var pickerRows: [String: TiebaSettingsPickerRow] = [:]
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    title = "按场景微调"
-    navigationItem.largeTitleDisplayMode = .never
-    additionalSafeAreaInsets.bottom = 16
     prefToken = TiebaPreferenceChange.observe(keys: TiebaHapticsCatalog.preferenceKeys) {
       [weak self] in
       self?.refreshDisplayedValues()
     }
   }
 
-  /// 覆盖表变更后就地回推全部选择器的选中档（清洗规则与 makeSections 共用
-  /// overrides/safe，不维护第二份读法）；本页行结构固定，不整表重建。
+  override func makeSettingsContent() -> [UIView] {
+    pickerRows.removeAll()
+    let styles = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
+    let waveforms = TiebaHapticsCatalog.overrides("hapticsWaveforms")
+    let realtime = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
+
+    let actionSection = makeSettingsSection(
+      title: "操作反馈",
+      footer: "力度：「跟随默认」使用应用内置 AHAP 模式；「关闭」静音该场景；轻/中/强为整体浓淡缩放。波形：改变触觉节奏（内置波形/单次/双脉冲/渐强三连/轻柔），与力度叠加生效。选择后立即回放一次以便试听。",
+      card: TiebaSettingsCardView(
+        rows: sceneRows("action", styles: styles, waveforms: waveforms))
+    )
+
+    let signalSection = makeSettingsSection(
+      title: "切换与结果通知",
+      footer: nil,
+      card: TiebaSettingsCardView(
+        rows: sceneRows("signal", styles: styles, waveforms: waveforms))
+    )
+
+    let realtimeRows = TiebaHapticsCatalog.realtimeEffects.map { effect -> TiebaSettingsPickerRow in
+      let id = "realtime:\(effect.id)"
+      let value = TiebaHapticsCatalog.safe(
+        realtime[effect.id], TiebaHapticsCatalog.realtimeLevels, fallback: "medium")
+      let row = TiebaSettingsPickerRow()
+      row.configure(
+        id: id,
+        title: effect.label,
+        detail: "只在对应手势进行时生效，档位越高反馈越强",
+        options: TiebaHapticsCatalog.realtimeLevels,
+        selectedValue: value
+      )
+      row.onPick = { [weak self] picked in self?.handlePick(id, picked) }
+      pickerRows[id] = row
+      return row
+    }
+    let realtimeSection = makeSettingsSection(
+      title: "实时触觉（手势跟随）",
+      footer: "按档位调整对应手势的实时触觉：长按弹出大图与点赞蓄力。只在对应手势进行时生效；信息流滚动等高频场景刻意未加入。",
+      card: TiebaSettingsCardView(rows: realtimeRows)
+    )
+
+    let resetRow = TiebaSettingsActionRow()
+    resetRow.configure(title: "恢复默认", detail: nil, style: .destructive, showsChevron: false)
+    resetRow.onTap = { [weak self] in self?.confirmReset() }
+    let resetSection = makeSettingsSection(
+      title: "重置",
+      footer: "恢复默认会清除所有场景的自定义覆盖（不影响总开关「触觉反馈」）。",
+      card: TiebaSettingsCardView(rows: [resetRow])
+    )
+
+    return [actionSection, signalSection, realtimeSection, resetSection]
+  }
+
+  private func sceneRows(
+    _ group: String, styles: [String: String], waveforms: [String: String]
+  ) -> [TiebaSettingsPickerRow] {
+    TiebaHapticsCatalog.scenes.filter { $0.group == group }.flatMap { meta -> [TiebaSettingsPickerRow] in
+      let strengthID = "strength:\(meta.scene)"
+      let strength = TiebaSettingsPickerRow()
+      strength.configure(
+        id: strengthID,
+        title: "\(meta.label) · 力度",
+        detail: nil,
+        options: TiebaHapticsCatalog.sceneStyles,
+        selectedValue: TiebaHapticsCatalog.safe(
+          styles[meta.scene], TiebaHapticsCatalog.sceneStyles)
+      )
+      strength.onPick = { [weak self] picked in self?.handlePick(strengthID, picked) }
+      pickerRows[strengthID] = strength
+
+      let waveformID = "waveform:\(meta.scene)"
+      let waveform = TiebaSettingsPickerRow()
+      waveform.configure(
+        id: waveformID,
+        title: "\(meta.label) · 波形",
+        detail: nil,
+        options: TiebaHapticsCatalog.waveforms,
+        selectedValue: TiebaHapticsCatalog.safe(
+          waveforms[meta.scene], TiebaHapticsCatalog.waveforms)
+      )
+      waveform.onPick = { [weak self] picked in self?.handlePick(waveformID, picked) }
+      pickerRows[waveformID] = waveform
+      return [strength, waveform]
+    }
+  }
+
+  /// 覆盖表变更后就地回推全部选择器的选中档（清洗规则与 makeSettingsContent 共用
+  /// overrides/safe）；本页行结构固定，不整表重建。
   private func refreshDisplayedValues() {
     let styles = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
     let waveforms = TiebaHapticsCatalog.overrides("hapticsWaveforms")
     let realtime = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
     for meta in TiebaHapticsCatalog.scenes {
-      form.setValue(
-        id: "strength:\(meta.scene)",
-        value: TiebaHapticsCatalog.safe(styles[meta.scene], TiebaHapticsCatalog.sceneStyles))
-      form.setValue(
-        id: "waveform:\(meta.scene)",
-        value: TiebaHapticsCatalog.safe(waveforms[meta.scene], TiebaHapticsCatalog.waveforms))
+      pickerRows["strength:\(meta.scene)"]?.setValue(
+        TiebaHapticsCatalog.safe(styles[meta.scene], TiebaHapticsCatalog.sceneStyles))
+      pickerRows["waveform:\(meta.scene)"]?.setValue(
+        TiebaHapticsCatalog.safe(waveforms[meta.scene], TiebaHapticsCatalog.waveforms))
     }
     for effect in TiebaHapticsCatalog.realtimeEffects {
-      form.setValue(
-        id: "realtime:\(effect.id)",
-        value: TiebaHapticsCatalog.safe(
+      pickerRows["realtime:\(effect.id)"]?.setValue(
+        TiebaHapticsCatalog.safe(
           realtime[effect.id], TiebaHapticsCatalog.realtimeLevels, fallback: "medium"))
-    }
-  }
-
-  private func pickerRow(
-    _ id: String, _ title: String, icon: String? = nil, value: String,
-    options: [(value: String, label: String)], subtitle: String? = nil
-  ) -> TiebaFormRow {
-    TiebaFormRow(
-      id: id,
-      kind: .picker,
-      title: title,
-      subtitle: subtitle,
-      icon: icon,
-      value: value,
-      options: self.options(options)
-    )
-  }
-
-  private func sceneRows(
-    _ group: String, styles: [String: String], waveforms: [String: String]
-  ) -> [TiebaFormRow] {
-    TiebaHapticsCatalog.scenes.filter { $0.group == group }.flatMap { meta -> [TiebaFormRow] in
-      [
-        pickerRow(
-          "strength:\(meta.scene)", "\(meta.label) · 力度",
-          value: TiebaHapticsCatalog.safe(styles[meta.scene], TiebaHapticsCatalog.sceneStyles),
-          options: TiebaHapticsCatalog.sceneStyles,
-          subtitle: "「跟随默认」用内置 AHAP；「关闭」静音该场景；轻/中/强为整体浓淡缩放"),
-        pickerRow(
-          "waveform:\(meta.scene)", "\(meta.label) · 波形",
-          value: TiebaHapticsCatalog.safe(waveforms[meta.scene], TiebaHapticsCatalog.waveforms),
-          options: TiebaHapticsCatalog.waveforms,
-          subtitle: "改变触觉节奏，与力度档位叠加生效"),
-      ]
-    }
-  }
-
-  override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    let styles = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
-    let waveforms = TiebaHapticsCatalog.overrides("hapticsWaveforms")
-    let realtime = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
-
-    return [
-      TiebaFormSection(
-        title: "操作反馈",
-        footer: "力度：「跟随默认」使用应用内置 AHAP 模式；「关闭」静音该场景；轻/中/强为整体浓淡缩放。波形：改变触觉节奏（内置波形/单次/双脉冲/渐强三连/轻柔），与力度叠加生效。选择后立即回放一次以便试听。",
-        rows: sceneRows("action", styles: styles, waveforms: waveforms)
-      ),
-      TiebaFormSection(
-        title: "切换与结果通知",
-        rows: sceneRows("signal", styles: styles, waveforms: waveforms)
-      ),
-      TiebaFormSection(
-        title: "实时触觉（手势跟随）",
-        footer: "按档位调整对应手势的实时触觉：长按弹出大图与点赞蓄力。只在对应手势进行时生效；信息流滚动等高频场景刻意未加入。",
-        rows: TiebaHapticsCatalog.realtimeEffects.map { effect in
-          pickerRow(
-            "realtime:\(effect.id)", effect.label,
-            value: TiebaHapticsCatalog.safe(
-              realtime[effect.id], TiebaHapticsCatalog.realtimeLevels, fallback: "medium"),
-            options: TiebaHapticsCatalog.realtimeLevels,
-            subtitle: "只在对应手势进行时生效，档位越高反馈越强")
-        }
-      ),
-      TiebaFormSection(
-        footer: "恢复默认会清除所有场景的自定义覆盖（不影响总开关「振动反馈」）。",
-        rows: [
-          TiebaFormRow(
-            id: "resetAll",
-            kind: .confirm,
-            title: "恢复默认",
-            icon: "arrow.counterclockwise",
-            destructive: true,
-            confirmTitle: "恢复默认触觉设置",
-            confirmMessage: "将清除所有场景的自定义力度与波形覆盖，恢复为内置默认（不影响总开关「振动反馈」）。",
-            confirmLabel: "恢复默认"
-          )
-        ]
-      ),
-    ]
-  }
-
-  // MARK: - 动作
-
-  override func handle(_ event: TiebaFormEvent) {
-    switch event {
-    case .pick(let id, let value):
-      handlePick(id, value)
-    case .confirm(let id):
-      if id == "resetAll" { resetAll() }
-    default:
-      break
     }
   }
 
@@ -392,14 +378,20 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
       var table = TiebaHapticsCatalog.overrides("hapticsSceneStyles")
       // 「跟随默认」= 删键，表保持最小（与旧实现一致）。
       if value == "default" { table.removeValue(forKey: key) } else { table[key] = value }
-      guard TiebaHapticsCatalog.write("hapticsSceneStyles", table) else { reportWriteFailure(); return }
+      guard TiebaHapticsCatalog.write("hapticsSceneStyles", table) else {
+        reportWriteFailure()
+        return
+      }
     case "waveform":
       guard TiebaHapticsCatalog.scenes.contains(where: { $0.scene == key }),
         TiebaHapticsCatalog.waveforms.contains(where: { $0.value == value })
       else { return }
       var table = TiebaHapticsCatalog.overrides("hapticsWaveforms")
       if value == "default" { table.removeValue(forKey: key) } else { table[key] = value }
-      guard TiebaHapticsCatalog.write("hapticsWaveforms", table) else { reportWriteFailure(); return }
+      guard TiebaHapticsCatalog.write("hapticsWaveforms", table) else {
+        reportWriteFailure()
+        return
+      }
     case "realtime":
       guard TiebaHapticsCatalog.realtimeEffects.contains(where: { $0.id == key }),
         TiebaHapticsCatalog.realtimeLevels.contains(where: { $0.value == value })
@@ -407,16 +399,30 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
       var table = TiebaHapticsCatalog.overrides("hapticsRealtimeStyles")
       // 「适中」= 默认档：删键保持「清脆 = 三表全空」的预设识别语义。
       if value == "medium" { table.removeValue(forKey: key) } else { table[key] = value }
-      guard TiebaHapticsCatalog.write("hapticsRealtimeStyles", table) else { reportWriteFailure(); return }
+      guard TiebaHapticsCatalog.write("hapticsRealtimeStyles", table) else {
+        reportWriteFailure()
+        return
+      }
     default:
       return
     }
     // 写入成功才回推选中值 + 回放试听（写失败时选择器保持旧档）。
-    form.setValue(id: id, value: value)
+    pickerRows[id]?.setValue(value)
     if prefix == "realtime" {
       TiebaSceneHaptics.fire("toggle")
     } else {
       TiebaSceneHaptics.fire(key)
+    }
+  }
+
+  private func confirmReset() {
+    presentSettingsConfirm(
+      title: "恢复默认触觉设置",
+      message: "将清除所有场景的自定义力度与波形覆盖，恢复为内置默认（不影响总开关「触觉反馈」）。",
+      confirmLabel: "恢复默认",
+      destructive: true
+    ) { [weak self] in
+      self?.resetAll()
     }
   }
 
@@ -431,6 +437,6 @@ final class TiebaHapticsSceneSettingsViewController: TiebaFormPageController {
     }
     TiebaSceneHaptics.fire("action-success")
     TiebaToast.show("已恢复默认触觉设置", success: true)
-    reload()
+    reloadSettingsContent(preservingOffset: true)
   }
 }

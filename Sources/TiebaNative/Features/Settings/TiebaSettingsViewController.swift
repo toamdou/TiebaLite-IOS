@@ -1,185 +1,316 @@
-// TiebaSettingsViewController —— 设置首页（旧实现）
+// TiebaSettingsViewController —— 设置首页
+//
+// 统一中性分组：显示与阅读 / 交互体验 / 账号 / 关于。
+// 全部既有入口（主题、图片与媒体、字体与布局、习惯设置、触觉反馈开关与触觉设置、
+// 隐藏功能（仅解锁后可见）、一键签到、账号管理、编辑资料、屏蔽设置、关于贴吧Lite、
+// 自动检测更新开关、更多设置）都保留在此页；状态副标题现读真实偏好/会话。
 import UIKit
 
-final class TiebaSettingsViewController: TiebaFormPageController {
-  /// 本页两行开关的偏好键（行 id 是 /pref/… 路径，回推要显式给行 id）。
-  private static let preferenceKeys = ["hapticFeedback", "autoCheckUpdate"]
+final class TiebaSettingsViewController: TiebaSettingsPageController {
+  private static let preferenceKeys: [String] = [
+    "lightTheme", "darkTheme", "customPrimaryColor",
+    "followSystemDarkMode", "darkMode",
+    "imageLoadType",
+    TiebaTypography.bodySizeKey, TiebaTypography.titleSizeKey,
+    TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+    TiebaListAppearance.key,
+    "hapticFeedback",
+    "hapticsSceneStyles", "hapticsWaveforms", "hapticsRealtimeStyles",
+    "autoCheckUpdate",
+    "cacheMaxSizeMb",
+    TiebaHiddenFeature.unlockedPreferenceKey,
+    TiebaHiddenFeature.legacyUserPostPreferenceKey,
+  ]
 
-  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
-  /// 页面不再在 deinit 里手写 removeObserver。
+  override var settingsScreenTitle: String? { "设置" }
+
   private var prefToken: TiebaPreferenceObservation?
+  private var sessionObserver: TiebaPreferenceObservation?
 
+  private var linkRows: [String: TiebaSettingsLinkRow] = [:]
+  private var hapticFeedbackRow: TiebaSettingsToggleRow?
+  private var autoCheckUpdateRow: TiebaSettingsToggleRow?
+  private var interactionCard: TiebaSettingsCardView?
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    additionalSafeAreaInsets.bottom = 16
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
-      self?.refreshDisplayedToggles()
+      self?.refreshSettingsValues()
     }
-  }
-
-  /// 行 id 与偏好键逐字不同的仅这两行，回推必须显式给 row（同 handleToggle）。
-  private func refreshDisplayedToggles() {
-    form.setValue(
-      id: "/pref/hapticFeedback",
-      value: TiebaPreferences.bool("hapticFeedback", default: true) ? "1" : "0")
-    form.setValue(
-      id: "/pref/autoCheckUpdate",
-      value: TiebaPreferences.bool("autoCheckUpdate", default: true) ? "1" : "0")
-  }
-
-  private func isDefaultTheme(dark: Bool) -> Bool {
-    TiebaThemePalette.themeName(dark: dark) == "default"
-  }
-
-  private func rowTint(_ color: String, dark: Bool) -> String {
-    isDefaultTheme(dark: dark) ? color : TiebaSettingsForm.tintHex(dark: dark) ?? color
-  }
-
-  /// 行首色块统一画白色符号（TiebaFormRowCell）：底色与白字至少 3:1，浅色/暗色主题
-  /// 下过亮的强调色（亮绿/橙/浅色主题主色）按比例压暗，避免白色图标糊在浅底上。
-  private func accessibleIconTileColor(_ raw: String) -> UIColor? {
-    guard let color = TiebaFormColor.resolve(raw) else { return nil }
-    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-    guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return color }
-    var factor: CGFloat = 1
-    while factor > 0.2 {
-      let candidate = UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: a)
-      if TiebaChromeTheme.contrastRatio(.white, candidate) >= 3 { return candidate }
-      factor -= 0.05
+    let sessionToken = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.refreshSettingsValues() }
     }
-    return UIColor(red: r * 0.2, green: g * 0.2, blue: b * 0.2, alpha: a)
+    sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
   }
 
-  private func iconRow(
-    _ id: String, _ title: String, _ subtitle: String, _ icon: String, _ color: String, dark: Bool
-  ) -> TiebaFormRow {
-    TiebaFormRow(
-      id: id,
-      kind: .link,
-      title: title,
-      subtitle: subtitle,
-      icon: icon,
-      iconTint: accessibleIconTileColor(rowTint(color, dark: dark))
+  // MARK: - 内容
+
+  override func makeSettingsContent() -> [UIView] {
+    linkRows.removeAll()
+    hapticFeedbackRow = nil
+    autoCheckUpdateRow = nil
+    interactionCard = nil
+
+    let displayRows: [UIView] = [
+      makeLinkRow(
+        id: "theme",
+        title: "主题",
+        detail: "实时预览、深浅外观、主题色板与导航栏",
+        status: themeStatus(),
+        route: .settingsTheme
+      ),
+      makeLinkRow(
+        id: "image",
+        title: "图片与媒体",
+        detail: "图片加载、省流量模式、图片布局、水印与视频",
+        status: imageLoadStatus(),
+        route: .settingsImage
+      ),
+      makeLinkRow(
+        id: "readingLayout",
+        title: "字体与布局",
+        detail: "阅读字体、界面字号与列表样式",
+        status: readingLayoutStatus(),
+        firesPressHaptic: true,
+        onTap: { [weak self] in
+          self?.pushLocal(TiebaReadingLayoutSettingsViewController())
+        }
+      ),
+    ]
+
+    let hapticRow = TiebaSettingsToggleRow()
+    hapticRow.configure(
+      id: "hapticFeedback",
+      title: "触觉反馈",
+      detail: "点击、长按、成功 / 失败等操作反馈",
+      isOn: TiebaPreferences.bool("hapticFeedback", default: true),
+      tapsRowToggle: false
     )
-  }
+    hapticRow.onToggle = { [weak self] value in
+      self?.handleToggle(key: "hapticFeedback", value: value)
+    }
+    hapticFeedbackRow = hapticRow
 
-  private func toggleRow(
-    _ id: String, _ title: String, _ subtitle: String, _ icon: String, _ color: String,
-    on: Bool, dark: Bool
-  ) -> TiebaFormRow {
-    TiebaFormRow(
-      id: id,
-      kind: .toggle,
-      title: title,
-      subtitle: subtitle,
-      icon: icon,
-      iconTint: accessibleIconTileColor(rowTint(color, dark: dark)),
-      value: on ? "1" : "0",
-      switchRowTap: false
+    let autoUpdateRow = TiebaSettingsToggleRow()
+    autoUpdateRow.configure(
+      id: "autoCheckUpdate",
+      title: "自动检测更新",
+      detail: "启动时检查 GitHub 最新 Release",
+      isOn: TiebaPreferences.bool("autoCheckUpdate", default: true),
+      tapsRowToggle: false
     )
-  }
+    autoUpdateRow.onToggle = { [weak self] value in
+      self?.handleToggle(key: "autoCheckUpdate", value: value)
+    }
+    autoCheckUpdateRow = autoUpdateRow
 
-  override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    let hapticFeedback = TiebaPreferences.bool("hapticFeedback", default: true)
-    let autoCheckUpdate = TiebaPreferences.bool("autoCheckUpdate", default: true)
+    let hiddenRow = TiebaSettingsLinkRow()
+    hiddenRow.firesPressHaptic = true
+    hiddenRow.configure(
+      title: "隐藏功能",
+      detail: "查看旧回复",
+      status: hiddenFeatureStatus(),
+      showsChevron: true,
+      enabled: TiebaHiddenFeature.isUnlocked
+    )
+    hiddenRow.onTap = { [weak self] in
+      self?.pushLocal(TiebaHiddenFeatureViewController())
+    }
+    linkRows["hiddenFeature"] = hiddenRow
+
+    let interactionRows: [UIView] = [
+      makeLinkRow(
+        id: "habit",
+        title: "习惯设置",
+        detail: "首页与列表、阅读与贴子、媒体与隐私",
+        route: .settingsHabit
+      ),
+      hapticRow,
+      makeLinkRow(
+        id: "haptics",
+        title: "触觉预设与微调",
+        detail: "清脆 / 克制 / 关闭，或逐场景调整力度与波形",
+        status: hapticsStatus(),
+        route: .settingsHaptics
+      ),
+      hiddenRow,
+      makeLinkRow(
+        id: "okSign",
+        title: "一键签到",
+        detail: "自动签到关注的贴吧",
+        route: .settingsOKSign
+      ),
+    ]
+    let interactionCard = TiebaSettingsCardView(rows: interactionRows)
+    interactionCard.setRowHidden(hiddenRow, hidden: !TiebaHiddenFeature.isUnlocked, animated: false)
+    self.interactionCard = interactionCard
+
+    let accountRows: [UIView] = [
+      makeLinkRow(
+        id: "account",
+        title: "账号管理",
+        detail: "登录账号、退出登录",
+        status: TiebaSession.isLoggedIn ? "已登录" : "未登录",
+        route: .account
+      ),
+      makeLinkRow(
+        id: "editProfile",
+        title: "编辑个人资料",
+        detail: "头像、昵称、性别与简介",
+        route: .editProfile
+      ),
+      makeLinkRow(
+        id: "block",
+        title: "屏蔽管理",
+        detail: "屏蔽词、屏蔽用户与云端黑名单",
+        route: .blockSettings
+      ),
+    ]
+
+    let aboutRows: [UIView] = [
+      makeLinkRow(
+        id: "about",
+        title: "关于贴吧Lite",
+        detail: "版本信息、更新日志、开源许可、隐私说明与反馈",
+        status: "v\(TiebaReleaseAPI.currentVersion())",
+        route: .settingsAbout
+      ),
+      autoUpdateRow,
+      makeLinkRow(
+        id: "more",
+        title: "更多设置",
+        detail: "通知、缓存与数据、危险操作与系统应用设置",
+        status: cacheStatus(),
+        route: .settingsMore
+      ),
+    ]
 
     return [
-      TiebaFormSection(
-        title: "外观",
-        rows: [
-          iconRow("/settings/theme", "个性化", "深浅色外观、字号、导航栏样式", "paintpalette.fill", "#AF52DE", dark: dark)
-        ]
-      ),
-      TiebaFormSection(
-        title: "交互与习惯",
-        rows: [
-          iconRow("/settings/habit", "使用习惯", "首页与列表、阅读与贴子、媒体与隐私", "slider.horizontal.3", "#8E8E93", dark: dark),
-          toggleRow(
-            "/pref/hapticFeedback", "振动反馈", "点击、长按、成功/失败等操作反馈",
-            "iphone.radiowaves.left.and.right", "#8E8E93", on: hapticFeedback, dark: dark
-          ),
-          iconRow("/settings/haptics", "振动设置", "预设方案（清脆/克制/关闭）与按场景微调", "waveform", "#FF9500", dark: dark),
-          iconRow("/settings/oksign", "一键签到", "自动签到关注的贴吧", "checkmark.circle", "#34C759", dark: dark),
-        ]
-      ),
-      TiebaFormSection(
-        title: "内容与流量",
-        rows: [
-          iconRow("/settings/image", "图片与流量", "图片加载策略、水印、清晰度与流量", "photo.on.rectangle", "#34C759", dark: dark),
-          iconRow("/settings/block", "屏蔽设置", "屏蔽词、屏蔽用户、云端黑名单", "hand.raised", "#FF9500", dark: dark),
-        ]
-      ),
-      TiebaFormSection(
-        title: "账号与安全",
-        rows: [
-          iconRow("/settings/account", "账号管理", "登录账号、退出登录", "person.circle", "#4477E0", dark: dark)
-        ]
-      ),
-      TiebaFormSection(
-        title: "通用",
-        rows: [
-          toggleRow(
-            "/pref/autoCheckUpdate", "自动检测更新", "启动时检查 GitHub 最新 Release（关于页可手动检查）",
-            "arrow.triangle.2.circlepath", "#4477E0", on: autoCheckUpdate, dark: dark
-          ),
-          iconRow("/settings/more", "更多设置", "缓存与数据、系统应用设置与关于", "ellipsis.circle", "#8E8E93", dark: dark),
-        ]
-      ),
+      makeSettingsSection(
+        title: "显示与阅读", footer: nil, card: TiebaSettingsCardView(rows: displayRows)),
+      makeSettingsSection(title: "交互体验", footer: nil, card: interactionCard),
+      makeSettingsSection(
+        title: "账号", footer: nil, card: TiebaSettingsCardView(rows: accountRows)),
+      makeSettingsSection(
+        title: "关于", footer: nil, card: TiebaSettingsCardView(rows: aboutRows)),
     ]
   }
 
-  // MARK: - 动作
+  private func makeLinkRow(
+    id: String,
+    title: String,
+    detail: String?,
+    status: String? = nil,
+    route: TiebaRoute
+  ) -> TiebaSettingsLinkRow {
+    makeLinkRow(
+      id: id, title: title, detail: detail, status: status,
+      firesPressHaptic: false,
+      onTap: { TiebaSettingsForm.push(route) }
+    )
+  }
 
-  override func handle(_ event: TiebaFormEvent) {
-    switch event {
-    case .press(let id):
-      // 行 id 仍是 /settings/… 字符串（它是表格行的身份），在这里换成类型化路由。
-      switch id {
-      case "/settings/theme":
-        TiebaSettingsForm.push(.settingsTheme)
-      case "/settings/habit":
-        TiebaSettingsForm.push(.settingsHabit)
-      case "/settings/haptics":
-        TiebaSettingsForm.push(.settingsHaptics)
-      case "/settings/oksign":
-        TiebaSettingsForm.push(.settingsOKSign)
-      case "/settings/image":
-        TiebaSettingsForm.push(.settingsImage)
-      case "/settings/block":
-        TiebaSettingsForm.push(.blockSettings)
-      case "/settings/account":
-        TiebaSettingsForm.push(.account)
-      case "/settings/more":
-        TiebaSettingsForm.push(.settingsMore)
-      default:
-        break
-      }
-    case .toggle(let id, let value):
-      handleToggle(id, value)
-    default:
-      break
+  @discardableResult
+  private func makeLinkRow(
+    id: String,
+    title: String,
+    detail: String?,
+    status: String? = nil,
+    firesPressHaptic: Bool,
+    onTap: @escaping () -> Void
+  ) -> TiebaSettingsLinkRow {
+    let row = TiebaSettingsLinkRow()
+    row.firesPressHaptic = firesPressHaptic
+    row.configure(title: title, detail: detail, status: status)
+    row.onTap = onTap
+    linkRows[id] = row
+    return row
+  }
+
+  // MARK: - 状态文案
+
+  private var isDarkNow: Bool {
+    TiebaSettingsForm.isDark(in: self)
+  }
+
+  private func themeStatus() -> String {
+    TiebaThemeCatalog.currentThemeLabel(dark: isDarkNow)
+  }
+
+  private func imageLoadStatus() -> String {
+    TiebaImageSettingsCatalog.loadTypeLabel()
+  }
+
+  private func readingLayoutStatus() -> String {
+    let body = TiebaTypography.snapshot().bodySize
+    return "正文 \(TiebaSettingsStyle.sliderValueText(body))"
+  }
+
+  private func hapticsStatus() -> String {
+    TiebaHapticsCatalog.presetShortLabel(TiebaHapticsCatalog.currentPreset())
+  }
+
+  private func hiddenFeatureStatus() -> String {
+    TiebaHiddenFeature.legacyUserPostEnabled ? "已开启" : "已关闭"
+  }
+
+  private func cacheStatus() -> String {
+    let mb = TiebaPreferences.number("cacheMaxSizeMb", default: 400)
+    return "缓存 \(Int(mb.rounded())) MB"
+  }
+
+  // MARK: - 刷新
+
+  override func refreshSettingsValues() {
+    linkRows["theme"]?.setStatus(themeStatus())
+    linkRows["image"]?.setStatus(imageLoadStatus())
+    linkRows["readingLayout"]?.setStatus(readingLayoutStatus())
+    linkRows["haptics"]?.setStatus(hapticsStatus())
+    linkRows["account"]?.setStatus(TiebaSession.isLoggedIn ? "已登录" : "未登录")
+    linkRows["about"]?.setStatus("v\(TiebaReleaseAPI.currentVersion())")
+    linkRows["more"]?.setStatus(cacheStatus())
+
+    hapticFeedbackRow?.setOn(
+      TiebaPreferences.bool("hapticFeedback", default: true), animated: false)
+    autoCheckUpdateRow?.setOn(
+      TiebaPreferences.bool("autoCheckUpdate", default: true), animated: false)
+
+    let unlocked = TiebaHiddenFeature.isUnlocked
+    if let hiddenRow = linkRows["hiddenFeature"] {
+      hiddenRow.setRowEnabled(unlocked)
+      hiddenRow.setStatus(hiddenFeatureStatus())
+      interactionCard?.setRowHidden(hiddenRow, hidden: !unlocked, animated: true)
     }
   }
 
-  /// ⚠️ 行 id 是 /pref/… 路径，偏好键在斜杠后：写入时显式给 row（不能按 id 同名落库）。
-  private func handleToggle(_ id: String, _ value: Bool) {
-    switch id {
-    case "/pref/hapticFeedback":
-      guard write("hapticFeedback", bool: value, row: id) else { return }
+  // MARK: - 开关
+
+  private func handleToggle(key: String, value: Bool) {
+    switch key {
+    case "hapticFeedback":
+      guard writeBool(key, value) else {
+        let stored = TiebaPreferences.bool(key, default: true)
+        hapticFeedbackRow?.setOn(stored, animated: true)
+        return
+      }
+      // 写盘成功后再补发开启触觉的这一下：写盘前触觉总闸还是关的，会被闸掉。
       TiebaChrome.setHapticChromeHapticsEnabled(value)
       if value {
         TiebaHaptics.warmUp()
-        // 这一发必须留在页面层：写盘前触觉是关着的，cell 层那一发会被偏好闸掉，
-        // 写盘后补发才是「开启触觉时立刻能感到一下」。
         TiebaSceneHaptics.fire("toggle")
       } else {
         TiebaHaptics.shutdown()
       }
-    case "/pref/autoCheckUpdate":
-      guard write("autoCheckUpdate", bool: value, row: id) else { return }
-      // 触觉由行内控件层统一发，页面层不补发（同帧双发手感发糊）。
-      TiebaStatusPill.shared.show(message: value ? "已开启自动检测更新" : "已关闭自动检测更新", style: .success)
+    case "autoCheckUpdate":
+      guard writeBool(key, value) else {
+        let stored = TiebaPreferences.bool(key, default: true)
+        autoCheckUpdateRow?.setOn(stored, animated: true)
+        return
+      }
+      TiebaStatusPill.shared.show(
+        message: value ? "已开启自动检测更新" : "已关闭自动检测更新", style: .success)
     default:
       break
     }

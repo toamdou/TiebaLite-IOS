@@ -1,49 +1,44 @@
-// TiebaAboutViewController —— 「关于」页（旧实现）
+// TiebaAboutViewController —— 关于
 //
-// 整屏原生：视图 = TiebaFormListView（plain UIView，系统表单行），数据与动作全在
-// 本类里（视图逻辑全在原生）。页面结构走 TiebaFormListView，
-// 这里直接挂**纯视图本体**，不需要额外的跨平台适配层。
-//
-// 布局与文案逐字对齐旧实现：
-//   区块 1：hero 行（打包图 AboutIcon.png + 应用名 + Version x）
-//   区块 2「更新」：检查更新按钮 / 结果文字行（发现新版本… | 已是最新版本）/
-//                  失败文字行（检查失败：…）/ 条件出现的 Release 页面按钮
-//   区块 3「仓库与致谢」：5 个仓库按钮
-// 两段 footer 文案与 5 个按钮的标题/图标/URL 全部照搬（见下方常量）。
-//
-// 行为对齐：
-//   - 触觉：每次按钮动作前 hapticForScene('press')（检查更新 / 仓库 / 打开 Release）；
-//   - 检查更新：原生 GitHub 拉取（TiebaUpdateService），点完**总是**弹结果弹窗
-//     （原 handleCheck 的 finally setDialogVisible(true)）；
-//   - 「检查更新」按钮在检查中显示「正在检查…」且连点复用同一次请求；
-//   - 结果状态跨页面存续（服务是单例，与旧实现全局 store 语义一致）；
-//   - 表单染色的「默认主题不染色」规则：从原生 KV 现读 lightTheme/darkTheme，
-//     主题名为 default 时不下发 tint（行图标五彩、按钮走系统蓝）——与
-//     旧实现的表单染色取色逐字同义；主色取导航壳的 themeTint（= colors.primary）。
+// 结构：单一 App 图标 Hero（AboutIcon.png + 贴吧Lite）→ 应用信息卡（版本号 / 更新日志 /
+// 开源许可 / 隐私说明 / 反馈问题）→ 解锁后出现的隐藏功能入口（副标题「查看旧回复：
+// 已开启 / 已关闭」）→ 更新检查（结果文案 / 错误 / Release 链接）。仓库致谢与 GPL-3.0
+// 链接在「开源许可」页；隐私清单说明在「隐私说明」页（均为本地二级页）。
+// 行为完整保留：真实版本号、检查更新结果弹窗、更新服务观察者生命周期、版本号连点 5 次
+// （相邻间隔 ≤ 2 秒）解锁、VoiceOver 自定义操作「解锁隐藏功能」、Toast 文案与
+// DEBUG TIEBA_UI_TEST_OPEN_HIDDEN 自动进入隐藏功能页。
 import QuartzCore
 import UIKit
 
-final class TiebaAboutViewController: UIViewController {
-  // 仓库链：本应用（纯原生）← Kotlin 版（fork）← Kotlin 原版（真正原创）
+final class TiebaAboutViewController: TiebaSettingsPageController {
   private static let repoApp = "https://github.com/toamdou/TiebaLite-IOS"
-  private static let repoKotlinFork = "https://github.com/zcc10086/TiebaLite"
-  private static let repoKotlinOriginal = "https://github.com/HuanCheng65/TiebaLite"
-  private static let repoAiotieba = "https://github.com/Starry-OvO/aiotieba"
-  private static let repoTbclient = "https://github.com/n0099/tbclient.protobuf"
+  private static let issuesURL = "https://github.com/toamdou/TiebaLite-IOS/issues"
 
-  private static let updateFooter = "更新源为 GitHub 仓库（toamdou/TiebaLite-IOS）的 Releases。可在「设置 → 通用 → 自动检测更新」开启启动时自动检查。"
+  private static let updateFooter = "更新源为 GitHub 仓库（toamdou/TiebaLite-IOS）的 Releases。可在「设置 → 关于 → 自动检测更新」开启启动时自动检查。"
   private static let reposFooter = "本应用为纯原生（Swift / UIKit）实现；Kotlin 版（zcc10086/TiebaLite）fork 自 Kotlin 原版（HuanCheng65/TiebaLite），API 协议与交互均以其为参照；协议字段定义参考 aiotieba 项目与 n0099/tbclient.protobuf（贴吧客户端 protobuf 定义合集）。"
+  fileprivate static let licensesURL = "https://github.com/toamdou/TiebaLite-IOS/blob/main/LICENSE"
+  fileprivate static let privacyManifestURL = "https://github.com/toamdou/TiebaLite-IOS/blob/main/TiebaLite/PrivacyInfo.xcprivacy"
+  fileprivate static let repoEntries: [(title: String, url: String)] = [
+    ("本应用 · toamdou/TiebaLite-IOS", repoApp),
+    ("Kotlin 版 · zcc10086/TiebaLite", "https://github.com/zcc10086/TiebaLite"),
+    ("Kotlin 原版 · HuanCheng65/TiebaLite", "https://github.com/HuanCheng65/TiebaLite"),
+    ("aiotieba · Starry-OvO/aiotieba", "https://github.com/Starry-OvO/aiotieba"),
+    ("tbclient.protobuf · n0099", "https://github.com/n0099/tbclient.protobuf"),
+  ]
+  fileprivate static var licensesReposFooter: String { reposFooter }
+
+  override var settingsScreenTitle: String? { "关于" }
 
   private let service = TiebaUpdateService.shared
-  private let form = TiebaFormListView(frame: .zero)
   private var observerToken: UUID?
-  /// 主题类键：外观（染色/深浅）就地重算；本页行结构不随主题变，不整表重建。
   private static let appearanceKeys = ["lightTheme", "darkTheme", "customPrimaryColor"]
-  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），页面不再手写 removeObserver。
   private var prefToken: TiebaPreferenceObservation?
-  /// 隐藏功能解锁/开关变更时刷新区块行（含模态返回时行状态同步）。
   private var hiddenFeaturePrefToken: TiebaPreferenceObservation?
-  private var styleRegistration: UITraitChangeRegistration?
+
+  private var versionRow: TiebaSettingsStaticValueRow?
+  private var hiddenFeatureRow: TiebaSettingsLinkRow?
+  private var hiddenSection: UIView?
+  private var lastHiddenUnlocked = false
 
   isolated deinit {
     if let observerToken {
@@ -59,40 +54,23 @@ final class TiebaAboutViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    additionalSafeAreaInsets.bottom = 16
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    form.translatesAutoresizingMaskIntoConstraints = false
-    form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
     let versionTap = UITapGestureRecognizer(target: self, action: #selector(handleVersionTap(_:)))
     versionTap.numberOfTapsRequired = 1
     // 不吞掉正常行点击/滚动；仅在落点位于版本号文字上时由 delegate 放行。
     versionTap.cancelsTouchesInView = false
     versionTap.delaysTouchesEnded = false
     versionTap.delegate = self
-    form.addGestureRecognizer(versionTap)
-    view.addSubview(form)
-    NSLayoutConstraint.activate([
-      form.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      form.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      form.topAnchor.constraint(equalTo: view.topAnchor),
-      form.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-    reloadSections()
-    // 在屏时主题/主色被别处改写就地重染表单（原来只有出现时现读）。
+    scrollView.addGestureRecognizer(versionTap)
+
+    // 在屏时主题/主色被别处改写就地重算外观。
     prefToken = TiebaPreferenceChange.observe(keys: Self.appearanceKeys) { [weak self] in
-      self?.refreshAppearance()
+      self?.screenThemeDidChange()
     }
     hiddenFeaturePrefToken = TiebaPreferenceChange.observe(
       keys: [TiebaHiddenFeature.unlockedPreferenceKey, TiebaHiddenFeature.legacyUserPostPreferenceKey]
     ) { [weak self] in
       guard let self, self.viewIfLoaded?.window != nil else { return }
-      self.reloadSections()
-    }
-    // 跟随系统时深浅由本页显式下发（form.isDark 会锁死表单自身 trait），
-    // 系统切档后不重算会停在上一档（导航壳只重刷自己）。
-    styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
-      (controller: TiebaAboutViewController, _) in
-      controller.refreshAppearance()
+      self.refreshHiddenFeatureState(animated: true)
     }
   }
 
@@ -132,7 +110,7 @@ final class TiebaAboutViewController: UIViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    // 此时 hero 行已在 window 中：VoiceOver 自定义操作确保挂到可见的版本号标签上。
+    // 此时版本号行已在 window 中：VoiceOver 自定义操作确保挂到可见的版本号标签上。
     configureVersionAccessibility()
     #if DEBUG
     if ProcessInfo.processInfo.environment["TIEBA_UI_TEST_OPEN_HIDDEN"] == "1",
@@ -154,9 +132,8 @@ final class TiebaAboutViewController: UIViewController {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    // 这句不是"现读偏好"：更新结果的文本行随服务状态增删（结构性），且服务观察者
-    // 在离开时会被移除，回到本页必须重挂 + 用最新状态重建一次；外观重算见 refreshAppearance。
-    reloadSections()
+    // 更新结果的文本行随服务状态增删（结构性），且服务观察者在离开时会被移除，
+    // 回到本页必须重挂 + 用最新状态重建一次。
     if let observerToken {
       service.removeObserver(observerToken)
       self.observerToken = nil
@@ -173,183 +150,184 @@ final class TiebaAboutViewController: UIViewController {
     resetUnlockTaps()
   }
 
-  // MARK: - 数据
+  // MARK: - 内容
+
+  override func refreshSettingsValues() {
+    reloadSections()
+  }
 
   private func reloadSections() {
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    form.tintHex = Self.formTintHex()
-    form.isDark = TiebaChromeTheme.current.dark
-    form.sections = buildSections()
+    reloadSettingsContent(preservingOffset: true)
   }
 
-  /// 外观就地重算（行结构不随主题变，不重刷 sections）：深浅/主色从偏好 + 当前
-  /// trait 现算 —— 导航壳的 themeTint 要等 applyTheme 重下发，广播回调里读可能读到旧值。
-  private func refreshAppearance() {
-    let dark = TiebaSettingsForm.isDark(in: self)
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    form.tintHex = Self.formTintHex(dark: dark)
-    form.isDark = dark
+  override func reloadSettingsContent(preservingOffset: Bool = true) {
+    super.reloadSettingsContent(preservingOffset: preservingOffset)
+    configureVersionAccessibility()
   }
 
-  /// 旧实现表单染色取色的原生同义实现：「默认」主题不染色（nil）；其余主题下发
-  /// 导航壳的 themeTint（= colors.primary）。主题名按当前深浅取 lightTheme/darkTheme
-  /// （深浅用导航壳收到的 dark，即旧实现的 isDark，避免被宿主强制 trait 影响判断）。
-  /// 下发前按卡片底收成 ≥4.5:1 的可读前景，避免暗色自定义主题下按钮/链接对比不足。
-  private static func formTintHex(dark: Bool? = nil) -> String? {
-    let isDark = dark ?? TiebaChromeTheme.current.dark
-    let themeName =
-      TiebaPreferenceSnapshot.string(isDark ? "darkTheme" : "lightTheme") ?? "default"
-    guard themeName != "default" else { return nil }
-    guard let raw = TiebaSettingsForm.tintHex(dark: isDark),
-      let base = TiebaFormColor.resolve(raw)
-    else { return TiebaFormListView.hexString(from: TiebaChromeTheme.current.tint) }
-    let traits = UITraitCollection(userInterfaceStyle: isDark ? .dark : .light)
-    let tint = base.resolvedColor(with: traits)
-    let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-    return TiebaFormListView.hexString(
-      from: TiebaChromeTheme.accessibleForeground(from: tint, on: card))
-  }
+  override func makeSettingsContent() -> [UIView] {
+    versionRow = nil
+    hiddenFeatureRow = nil
+    hiddenSection = nil
 
-  private func buildSections() -> [TiebaFormSection] {
+    let hero = TiebaSettingsHeroView()
+    let heroSection = makeSettingsSection(title: nil, footer: nil, card: hero)
+
+    let versionValue = "Version \(TiebaReleaseAPI.currentVersion())"
+    let versionRow = TiebaSettingsStaticValueRow()
+    versionRow.configure(title: "版本号", value: versionValue)
+    versionRow.titleLabel.isAccessibilityElement = false
+    versionRow.valueLabel.isAccessibilityElement = true
+    versionRow.valueLabel.accessibilityLabel = "版本号"
+    versionRow.valueLabel.accessibilityValue = versionValue
+    versionRow.valueLabel.accessibilityTraits = .staticText
+    self.versionRow = versionRow
+
+    let changelogRow = TiebaSettingsLinkRow()
+    changelogRow.configure(
+      title: "更新日志",
+      detail: "在浏览器中查看 GitHub Releases 更新记录",
+      showsChevron: true
+    )
+    changelogRow.onTap = {
+      TiebaLinkOpener.openExternal(TiebaReleaseAPI.releasesPage)
+    }
+
+    let licensesRow = TiebaSettingsLinkRow()
+    licensesRow.configure(
+      title: "开源许可",
+      detail: "GPL-3.0 许可证与开源项目致谢",
+      showsChevron: true
+    )
+    licensesRow.onTap = { [weak self] in
+      self?.pushLocal(TiebaOpenSourceLicensesViewController())
+    }
+
+    let privacyRow = TiebaSettingsLinkRow()
+    privacyRow.configure(
+      title: "隐私说明",
+      detail: "隐私清单与本地数据使用说明",
+      showsChevron: true
+    )
+    privacyRow.onTap = { [weak self] in
+      self?.pushLocal(TiebaPrivacyStatementViewController())
+    }
+
+    let feedbackRow = TiebaSettingsLinkRow()
+    feedbackRow.configure(
+      title: "反馈问题",
+      detail: "在 GitHub Issues 反馈问题与建议",
+      showsChevron: true
+    )
+    feedbackRow.onTap = {
+      TiebaLinkOpener.open(Self.issuesURL)
+    }
+
+    let infoSection = makeSettingsSection(
+      title: nil,
+      footer: nil,
+      card: TiebaSettingsCardView(rows: [
+        versionRow, changelogRow, licensesRow, privacyRow, feedbackRow,
+      ])
+    )
+
+    let unlocked = TiebaHiddenFeature.isUnlocked
+    lastHiddenUnlocked = unlocked
+    let hiddenRow = TiebaSettingsLinkRow()
+    hiddenRow.configure(
+      title: "隐藏功能",
+      detail: hiddenSubtitle(unlocked: unlocked),
+      showsChevron: true
+    )
+    hiddenRow.onTap = { [weak self] in self?.openHiddenFeature() }
+    hiddenFeatureRow = hiddenRow
+    let hiddenCard = TiebaSettingsCardView(rows: [hiddenRow])
+    let hiddenSection = makeSettingsSection(title: nil, footer: nil, card: hiddenCard)
+    hiddenSection.isHidden = !unlocked
+    self.hiddenSection = hiddenSection
+
     let status = service.status
     let release = service.release
     let checking = status == .checking
-
-    var updateRows = [
-      TiebaFormRow(
-        id: "checkUpdate",
-        kind: .button,
-        title: checking ? "正在检查…" : "检查更新",
-        icon: "arrow.triangle.2.circlepath"
-      )
-    ]
+    var updateRows: [UIView] = []
+    let checkRow = TiebaSettingsActionRow()
+    checkRow.configure(
+      title: checking ? "正在检查…" : "检查更新",
+      detail: nil,
+      style: .brand,
+      showsChevron: false
+    )
+    checkRow.onTap = { [weak self] in self?.handleCheck() }
+    updateRows.append(checkRow)
     if status == .done, let release {
-      updateRows.append(TiebaFormRow(
-        id: "updateResult",
-        kind: .text,
-        title: service.hasUpdate
+      let resultRow = TiebaSettingsTextRow()
+      resultRow.configure(
+        text: service.hasUpdate
           ? "发现新版本 v\(release.version)（当前 v\(service.currentVersion)）"
           : "已是最新版本（v\(service.currentVersion)）",
-        textStyle: "subheadline"
-      ))
+        style: .primary
+      )
+      updateRows.append(resultRow)
     }
     if status == .error {
-      // 旧实现传的是 colors.textSecondary（rgba 串）：原生表单解析不了 rgba，
-      // 回落到 .label——这里用等价的系统语义 token，恢复旧实现的次级灰。
-      updateRows.append(TiebaFormRow(
-        id: "updateError",
-        kind: .text,
-        title: "检查失败：\(service.error ?? "网络异常")",
-        override: TiebaAccessibleColors.metadata,
-        textStyle: "footnote"
-      ))
+      let errorRow = TiebaSettingsTextRow()
+      errorRow.configure(
+        text: "检查失败：\(service.error ?? "网络异常")",
+        style: .secondary
+      )
+      updateRows.append(errorRow)
     }
     if release != nil {
-      updateRows.append(TiebaFormRow(
-        id: "openRelease",
-        kind: .button,
+      let openReleaseRow = TiebaSettingsActionRow()
+      openReleaseRow.configure(
         title: "在浏览器中打开 Release 页面",
-        icon: "safari"
-      ))
-    }
-
-    let repoButtons: [(id: String, title: String, icon: String)] = [
-      ("repoApp", "本应用 · toamdou/TiebaLite-IOS", "iphone"),
-      ("repoKotlinFork", "Kotlin 版 · zcc10086/TiebaLite", "arrow.triangle.branch"),
-      ("repoKotlinOriginal", "Kotlin 原版 · HuanCheng65/TiebaLite", "crown.fill"),
-      ("repoAiotieba", "aiotieba · Starry-OvO/aiotieba", "network"),
-      ("repoTbclient", "tbclient.protobuf · n0099", "curlybraces"),
-    ]
-
-    let heroRows = [
-      TiebaFormRow(
-        id: "hero",
-        kind: .hero,
-        title: "贴吧Lite",
-        subtitle: "Version \(TiebaReleaseAPI.currentVersion())",
-        textStyle: "title",
-        // 随包分发的松散图（原读 expo.icon 里的源图，而 .icon 文档只被 actool 编进
-        // Assets.car、源文件不进包 ⇒ 那条路径一直取不到图，hero 行是空的）。
-        imageName: "AboutIcon.png"
+        detail: nil,
+        style: .brand,
+        showsChevron: false
       )
-    ]
-    var sections = [
-      TiebaFormSection(rows: heroRows),
-    ]
-    if TiebaHiddenFeature.isUnlocked {
-      let legacyOn = TiebaHiddenFeature.legacyUserPostEnabled
-      // 解锁行独立成组：与居中 hero 行同组时会继承一条起点不一致的分隔线。
-      sections.append(TiebaFormSection(rows: [
-        TiebaFormRow(
-          id: "hiddenFeature",
-          kind: .link,
-          title: "隐藏功能",
-          subtitle: legacyOn ? "旧版历史动态接口：已开启" : "旧版历史动态接口：已关闭",
-          icon: "clock.arrow.circlepath"
-        )
-      ]))
+      openReleaseRow.onTap = { [weak self] in
+        TiebaLinkOpener.openExternal(
+          self?.service.release?.url ?? TiebaReleaseAPI.releasesPage)
+      }
+      updateRows.append(openReleaseRow)
     }
-    sections.append(
-      TiebaFormSection(
-        title: "更新",
-        footer: Self.updateFooter,
-        rows: updateRows
-      ))
-    sections.append(
-      TiebaFormSection(
-        title: "仓库与致谢",
-        footer: Self.reposFooter,
-        rows: repoButtons.map { item in
-          TiebaFormRow(
-            id: item.id,
-            kind: .button,
-            title: item.title,
-            icon: item.icon
-          )
-        }
-      ))
-    return sections
+    let updateSection = makeSettingsSection(
+      title: "更新",
+      footer: Self.updateFooter,
+      card: TiebaSettingsCardView(rows: updateRows)
+    )
+
+    return [heroSection, infoSection, hiddenSection, updateSection]
+  }
+
+  private func hiddenSubtitle(unlocked: Bool) -> String {
+    guard unlocked else { return "" }
+    return TiebaHiddenFeature.legacyUserPostEnabled ? "查看旧回复：已开启" : "查看旧回复：已关闭"
+  }
+
+  private func refreshHiddenFeatureState(animated: Bool) {
+    let unlocked = TiebaHiddenFeature.isUnlocked
+    hiddenFeatureRow?.setDetail(hiddenSubtitle(unlocked: unlocked))
+    if let hiddenSection {
+      if lastHiddenUnlocked != unlocked {
+        lastHiddenUnlocked = unlocked
+        TiebaSettingsReveal.setHidden(
+          hiddenSection, hidden: !unlocked, in: contentStack, animated: animated)
+      } else {
+        hiddenSection.isHidden = !unlocked
+      }
+    }
+    configureVersionAccessibility()
   }
 
   // MARK: - 动作
 
-  /// 行点击的 press 触觉由表单层统一发（didSelectRowAt），这里不再重复补发。
-  private func handleRowPress(_ id: String) {
-    switch id {
-    case "hiddenFeature":
-      openHiddenFeature()
-    case "checkUpdate":
-      handleCheck()
-    case "openRelease":
-      // 原：openRelease(release?.url || RELEASES_PAGE_URL)，强制系统浏览器。
-      TiebaLinkOpener.openExternal(service.release?.url ?? TiebaReleaseAPI.releasesPage)
-    case "repoApp":
-      openRepo(Self.repoApp)
-    case "repoKotlinFork":
-      openRepo(Self.repoKotlinFork)
-    case "repoKotlinOriginal":
-      openRepo(Self.repoKotlinOriginal)
-    case "repoAiotieba":
-      openRepo(Self.repoAiotieba)
-    case "repoTbclient":
-      openRepo(Self.repoTbclient)
-    default:
-      break
-    }
-  }
-
-  /// 点「检查更新」= 拉一次最新 Release，然后弹窗展示版本与更新日志
-  ///（原 handleCheck：await check() 之后**无条件** setDialogVisible(true)）。
   private func handleCheck() {
     Task { @MainActor [weak self] in
       await self?.service.check()
       guard let self, self.viewIfLoaded?.window != nil else { return }
       self.presentResultDialog()
     }
-  }
-
-  private func openRepo(_ url: String) {
-    TiebaLinkOpener.open(url)
   }
 
   private func openHiddenFeature() {
@@ -389,11 +367,11 @@ final class TiebaAboutViewController: UIViewController {
       return
     }
     TiebaSceneHaptics.fire("action-success")
-    // 解锁偏好变更会经 hiddenFeaturePrefToken 观察者触发一次 reloadSections，
-    // 这里不再重复重载整表。
     let message = "隐藏功能已解锁"
     TiebaToast.show(message, success: true)
     announce(message)
+    refreshHiddenFeatureState(animated: true)
+    configureVersionAccessibility()
   }
 
   private func announce(_ message: String) {
@@ -404,7 +382,7 @@ final class TiebaAboutViewController: UIViewController {
 
   /// VoiceOver 下无法完成「连点版本号 5 次」手势：给版本号文字挂自定义操作作为等价入口。
   private func configureVersionAccessibility() {
-    guard let label = versionLabel(in: form) else { return }
+    guard let label = versionLabel(in: scrollView) else { return }
     if TiebaHiddenFeature.isUnlocked {
       if label.accessibilityCustomActions != nil { label.accessibilityCustomActions = nil }
       return
@@ -424,12 +402,12 @@ final class TiebaAboutViewController: UIViewController {
     lastUnlockTapTime = 0
   }
 
-  /// 命中区：当前可见的 hero 版本号文字（「Version x」）外扩到至少 44pt，方便连续点按。
+  /// 命中区：当前可见的版本号文字（「Version x」）外扩到至少 44pt，方便连续点按。
   private func isVersionLabelHit(_ point: CGPoint) -> Bool {
-    guard let label = versionLabel(in: form) else { return false }
-    let slackX = max(8, (44 - label.bounds.width) / 2)
-    let slackY = max(6, (44 - label.bounds.height) / 2)
-    let rect = label.convert(label.bounds, to: form).insetBy(dx: -slackX, dy: -slackY)
+    guard let label = versionLabel(in: scrollView) else { return false }
+    let slackX = max(TiebaDesignSystem.Space.s, (44 - label.bounds.width) / 2)
+    let slackY = max(TiebaDesignSystem.Space.xs, (44 - label.bounds.height) / 2)
+    let rect = label.convert(label.bounds, to: scrollView).insetBy(dx: -slackX, dy: -slackY)
     return rect.contains(point)
   }
 
@@ -458,14 +436,109 @@ extension TiebaAboutViewController: UIGestureRecognizerDelegate {
     _ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch
   ) -> Bool {
     guard !TiebaHiddenFeature.isUnlocked else { return false }
-    return isVersionLabelHit(touch.location(in: form))
+    return isVersionLabelHit(touch.location(in: scrollView))
   }
 
   func gestureRecognizer(
     _ gestureRecognizer: UIGestureRecognizer,
     shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
   ) -> Bool {
-    // 允许与表格滚动/单元格触摸并存：本手势仅在版本号文字上生效且不取消触摸。
+    // 允许与滚动/单元格触摸并存：本手势仅在版本号文字上生效且不取消触摸。
     true
+  }
+}
+
+// MARK: - 开源许可（本地二级页）
+
+final class TiebaOpenSourceLicensesViewController: TiebaSettingsPageController {
+  override var settingsScreenTitle: String? { "开源许可" }
+
+  override func makeSettingsContent() -> [UIView] {
+    let licenseRow = TiebaSettingsLinkRow()
+    licenseRow.configure(
+      title: "GPL-3.0 许可证全文",
+      detail: "在浏览器中查看仓库 LICENSE",
+      showsChevron: true
+    )
+    licenseRow.onTap = {
+      TiebaLinkOpener.open(TiebaAboutViewController.licensesURL)
+    }
+    let licenseSection = makeSettingsSection(
+      title: "许可证",
+      footer: "本应用以 GNU General Public License v3.0 发布；完整条款见仓库 LICENSE 文件。",
+      card: TiebaSettingsCardView(rows: [licenseRow])
+    )
+
+    let repoRows: [UIView] = TiebaAboutViewController.repoEntries.map { item in
+      let row = TiebaSettingsLinkRow()
+      row.configure(title: item.title, detail: nil, showsChevron: true)
+      row.onTap = { TiebaLinkOpener.open(item.url) }
+      return row
+    }
+    let reposSection = makeSettingsSection(
+      title: "仓库与致谢",
+      footer: TiebaAboutViewController.licensesReposFooter,
+      card: TiebaSettingsCardView(rows: repoRows)
+    )
+    return [licenseSection, reposSection]
+  }
+}
+
+// MARK: - 隐私说明（本地二级页，依据随包 PrivacyInfo.xcprivacy）
+
+final class TiebaPrivacyStatementViewController: TiebaSettingsPageController {
+  override var settingsScreenTitle: String? { "隐私说明" }
+
+  override func makeSettingsContent() -> [UIView] {
+    let statementLabel = UILabel()
+    statementLabel.numberOfLines = 0
+    statementLabel.font = TiebaSettingsStyle.detailFont()
+    statementLabel.textColor = TiebaSettingsStyle.metadata
+    statementLabel.text = """
+      本应用不跟踪用户，也不收集任何数据。
+
+      应用隐私清单（PrivacyInfo.xcprivacy）声明：
+      · NSPrivacyTracking：否
+      · NSPrivacyCollectedDataTypes：空
+      """
+    let statementSection = makeSettingsSection(
+      title: "数据收集与跟踪",
+      footer: "以下内容依据随应用打包的 PrivacyInfo.xcprivacy 整理。",
+      card: TiebaSettingsCardView(content: statementLabel, padding: TiebaDesignSystem.Space.m)
+    )
+
+    let apiTexts = [
+      "UserDefaults（CA92.1）：仅用于在本机保存应用偏好设置与界面状态。",
+      "文件时间戳（C617.1、0A2A.1、3B52.1）：用于读取本地缓存与临时文件的时间信息（如缓存清理与展示）。",
+      "系统启动时间（35F9.1）：用于计算应用内耗时、节流与刷新时间间隔。",
+      "磁盘空间（E174.1、85F4.1）：用于检查可用存储空间并管理图片缓存。",
+    ]
+    let apiRows: [UIView] = apiTexts.map { text in
+      let row = TiebaSettingsTextRow()
+      row.configure(text: text, style: .primary)
+      return row
+    }
+    let apiSection = makeSettingsSection(
+      title: "访问的 API 与用途",
+      footer: "以上均为隐私清单声明的「所需原因 API」，仅用于应用自身功能，不用于跨 App 跟踪或广告。",
+      card: TiebaSettingsCardView(rows: apiRows)
+    )
+
+    let manifestRow = TiebaSettingsLinkRow()
+    manifestRow.configure(
+      title: "查看完整隐私清单（GitHub）",
+      detail: "TiebaLite/PrivacyInfo.xcprivacy",
+      showsChevron: true
+    )
+    manifestRow.onTap = {
+      TiebaLinkOpener.open(TiebaAboutViewController.privacyManifestURL)
+    }
+    let manifestSection = makeSettingsSection(
+      title: "完整隐私清单",
+      footer: "页面内容如与清单不一致，以随应用打包的 PrivacyInfo.xcprivacy 为准。",
+      card: TiebaSettingsCardView(rows: [manifestRow])
+    )
+
+    return [statementSection, apiSection, manifestSection]
   }
 }

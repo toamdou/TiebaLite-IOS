@@ -1,10 +1,13 @@
-// TiebaMoreSettingsViewController —— 更多设置（旧实现）
-// 确认弹窗由表单原生画（actionSheet）；「崩溃与卡顿日志」入口已删（数据源从未
-// 编进 App）。「清除全部数据」会同步清理会话快照、缓存、通知与 Keychain 凭据。
+// TiebaMoreSettingsViewController —— 更多设置
+//
+// 完整保留全部既有项与异步业务：通知检查频率（权限闸门 + 后台调度登记）、
+// 缓存自动清理天数、最大缓存（写偏好 + 立即应用 Nuke 上限）、清除图片缓存、
+// 重置所有设置、清除全部数据（KV / SQLite / Keychain / 通知 / 缓存 / 会话）、
+// 关于入口与系统应用设置。危险操作走统一危险确认弹层；状态副标题现读真实偏好。
 import UIKit
 import UserNotifications
 
-final class TiebaMoreSettingsViewController: TiebaFormPageController {
+final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
   private static let pollOptions: [(value: String, label: String)] = [
     ("30", "每 30 分钟"), ("60", "每 60 分钟"), ("120", "每 120 分钟"),
   ]
@@ -12,8 +15,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     ("0", "关闭"), ("1", "每 1 天"), ("3", "每 3 天"), ("7", "每 7 天"),
     ("15", "每 15 天"), ("30", "每 30 天"),
   ]
-  /// 缓存上限选项：文案里的数字用系统 Int.formatted()（locale 感知，1000 → 1,000），
-  /// 不再手写字符串。四档里只有 1000 这一档的文案会因此变化。
+  /// 缓存上限选项：文案里的数字用系统 Int.formatted()（locale 感知，1000 → 1,000）。
   private static let maxSizeOptions: [(value: String, label: String)] = [100, 200, 400, 1000].map {
     (value: String($0), label: "\($0.formatted()) MB")
   }
@@ -22,44 +24,141 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
   private static let migrationKey = "@tiebalite:unified_migration_v1"
   nonisolated private static let legacyKvDatabase = "ExpoSQLiteStorage"
 
-
-  /// 本页展示的三个偏好键（行 id 与键逐字同名；在屏时被别处改写要即时回推）。
-  private static let preferenceKeys = [
+  private static let preferenceKeys: [String] = [
     "notificationPollMinutes", "cacheAutoCleanDays", "cacheMaxSizeMb",
   ]
 
-  /// 偏好订阅句柄：TiebaPreferenceObservation 释放即自动注销（RAII），
-  /// 页面不再在 deinit 里手写 removeObserver。
+  override var settingsScreenTitle: String? { "更多设置" }
+
   private var prefToken: TiebaPreferenceObservation?
-  /// 清除/重置类操作进行中：行禁用，防止连点重入。
   private var isBusy = false
 
+  private var pollRow: TiebaSettingsPickerRow?
+  private var autoCleanRow: TiebaSettingsPickerRow?
+  private var maxSizeRow: TiebaSettingsPickerRow?
+  private var clearCacheRow: TiebaSettingsActionRow?
+  private var resetAllRow: TiebaSettingsActionRow?
+  private var clearAllRow: TiebaSettingsActionRow?
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    additionalSafeAreaInsets.bottom = 16
-    // 在屏时被别处改写就就地回推行值（本页三个选择器数值都过白名单/数字字面量）。
     prefToken = TiebaPreferenceChange.observe(keys: Self.preferenceKeys) { [weak self] in
-      self?.refreshDisplayedValues()
+      self?.refreshSettingsValues()
     }
   }
 
-  /// 行 id 与偏好键同名，就地回推即可；本页行结构固定（confirm 行不随偏好增删）。
-  private func refreshDisplayedValues() {
-    form.setValue(
+  // MARK: - 内容
+
+  override func makeSettingsContent() -> [UIView] {
+    pollRow = nil
+    autoCleanRow = nil
+    maxSizeRow = nil
+    clearCacheRow = nil
+    resetAllRow = nil
+    clearAllRow = nil
+
+    let poll = TiebaPreferences.string(
+      "notificationPollMinutes", allowed: Self.pollOptions.map(\.value), default: "30")
+    let pollRow = TiebaSettingsPickerRow()
+    pollRow.configure(
       id: "notificationPollMinutes",
-      value: TiebaPreferences.string(
-        "notificationPollMinutes", allowed: Self.pollOptions.map(\.value), default: "30"))
-    form.setValue(
+      title: "消息检查频率",
+      detail: "后台任务检查未读消息的间隔；实际触发时间由系统调度",
+      options: Self.pollOptions,
+      selectedValue: poll
+    )
+    pollRow.onPick = { [weak self] value in self?.handlePollPick(value) }
+    self.pollRow = pollRow
+    let notificationSection = makeSettingsSection(
+      title: "通知",
+      footer: "后台任务检查未读消息的间隔；实际触发由系统统一调度，可能因省电策略延后。回到前台时也会在节流后补查一次。",
+      card: TiebaSettingsCardView(rows: [pollRow])
+    )
+
+    let autoClean = Self.allowedNumber(
+      "cacheAutoCleanDays", options: Self.autoCleanOptions, default: 0)
+    let autoCleanRow = TiebaSettingsPickerRow()
+    autoCleanRow.configure(
       id: "cacheAutoCleanDays",
-      value: TiebaPreferences.numberLiteral(
-        Self.allowedNumber(
-          "cacheAutoCleanDays", options: Self.autoCleanOptions, default: 0)))
-    form.setValue(
+      title: "自动清理缓存",
+      detail: "超过设定天数未使用的图片缓存自动清理",
+      options: Self.autoCleanOptions,
+      selectedValue: TiebaPreferences.numberLiteral(autoClean)
+    )
+    autoCleanRow.onPick = { [weak self] value in self?.handleAutoCleanPick(value) }
+    self.autoCleanRow = autoCleanRow
+
+    let maxSize = Self.allowedNumber(
+      "cacheMaxSizeMb", options: Self.maxSizeOptions, default: 400)
+    let maxSizeRow = TiebaSettingsPickerRow()
+    maxSizeRow.configure(
       id: "cacheMaxSizeMb",
-      value: TiebaPreferences.numberLiteral(
-        Self.allowedNumber(
-          "cacheMaxSizeMb", options: Self.maxSizeOptions, default: 400)))
+      title: "最大缓存大小",
+      detail: "图片缓存占用上限，超出后按最近最少使用自动淘汰",
+      options: Self.maxSizeOptions,
+      selectedValue: TiebaPreferences.numberLiteral(maxSize)
+    )
+    maxSizeRow.onPick = { [weak self] value in self?.handleMaxSizePick(value) }
+    self.maxSizeRow = maxSizeRow
+
+    let clearCacheRow = TiebaSettingsActionRow()
+    clearCacheRow.configure(
+      title: "清除图片缓存", detail: nil, style: .destructive, showsChevron: false,
+      enabled: !isBusy)
+    clearCacheRow.onTap = { [weak self] in self?.confirmClearCache() }
+    self.clearCacheRow = clearCacheRow
+    let dataSection = makeSettingsSection(
+      title: "数据",
+      footer: nil,
+      card: TiebaSettingsCardView(rows: [autoCleanRow, maxSizeRow, clearCacheRow])
+    )
+
+    let resetAllRow = TiebaSettingsActionRow()
+    resetAllRow.configure(
+      title: "重置所有设置", detail: nil, style: .destructive, showsChevron: false,
+      enabled: !isBusy)
+    resetAllRow.onTap = { [weak self] in self?.confirmResetAll() }
+    self.resetAllRow = resetAllRow
+
+    let clearAllRow = TiebaSettingsActionRow()
+    clearAllRow.configure(
+      title: "清除全部数据", detail: nil, style: .destructive, showsChevron: false,
+      enabled: !isBusy)
+    clearAllRow.onTap = { [weak self] in self?.confirmClearAll() }
+    self.clearAllRow = clearAllRow
+    let dangerSection = makeSettingsSection(
+      title: "危险操作",
+      footer: "以下操作不可撤销，请确认后再执行。",
+      card: TiebaSettingsCardView(rows: [resetAllRow, clearAllRow])
+    )
+
+    let aboutRow = TiebaSettingsLinkRow()
+    aboutRow.firesPressHaptic = false
+    aboutRow.configure(
+      title: "关于 贴吧Lite",
+      detail: "版本信息、检查更新与仓库致谢",
+      showsChevron: true
+    )
+    aboutRow.onTap = { TiebaSettingsForm.push(.settingsAbout) }
+
+    let systemRow = TiebaSettingsActionRow()
+    systemRow.configure(
+      title: "系统应用设置",
+      detail: "管理通知、权限等系统设置",
+      style: .brand,
+      showsChevron: false
+    )
+    systemRow.onTap = {
+      guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+      UIApplication.shared.open(url)
+    }
+    let moreSection = makeSettingsSection(
+      title: "更多",
+      footer: "系统应用设置可管理通知、权限与后台任务。",
+      card: TiebaSettingsCardView(rows: [aboutRow, systemRow])
+    )
+
+    return [notificationSection, dataSection, dangerSection, moreSection]
   }
 
   /// 数值偏好白名单清洗：历史脏值/非选项值回退默认档，避免选择器显示不在选项内的数字。
@@ -73,203 +172,122 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
     return value
   }
 
-  override func makeSections(dark: Bool) -> [TiebaFormSection] {
-    let poll = TiebaPreferences.string(
-      "notificationPollMinutes", allowed: Self.pollOptions.map(\.value), default: "30")
-    let autoClean = Self.allowedNumber(
-      "cacheAutoCleanDays", options: Self.autoCleanOptions, default: 0)
-    let maxSize = Self.allowedNumber(
-      "cacheMaxSizeMb", options: Self.maxSizeOptions, default: 400)
-
-    return [
-      TiebaFormSection(
-        title: "通知",
-        footer: "后台任务检查未读消息的间隔；实际触发由系统统一调度，可能因省电策略延后。回到前台时也会在节流后补查一次。",
-        rows: [
-          TiebaFormRow(
-            id: "notificationPollMinutes",
-            kind: .picker,
-            title: "消息检查频率",
-            subtitle: "后台任务检查未读消息的间隔；实际触发时间由系统调度",
-            icon: "bell.badge",
-            value: poll,
-            options: options(Self.pollOptions)
-          )
-        ]
-      ),
-      TiebaFormSection(
-        title: "数据",
-        rows: [
-          TiebaFormRow(
-            id: "cacheAutoCleanDays",
-            kind: .picker,
-            title: "自动清理缓存",
-            subtitle: "超过设定天数未使用的图片缓存自动清理",
-            icon: "clock.arrow.circlepath",
-            value: TiebaPreferences.numberLiteral(autoClean),
-            options: options(Self.autoCleanOptions)
-          ),
-          TiebaFormRow(
-            id: "cacheMaxSizeMb",
-            kind: .picker,
-            title: "最大缓存大小",
-            subtitle: "图片缓存占用上限，超出后按最近最少使用自动淘汰",
-            icon: "externaldrive",
-            value: TiebaPreferences.numberLiteral(maxSize),
-            options: options(Self.maxSizeOptions)
-          ),
-          TiebaFormRow(
-            id: "clearCache",
-            kind: .confirm,
-            title: "清除图片缓存",
-            icon: "trash.fill",
-            destructive: true,
-            disabled: isBusy,
-            confirmTitle: "清除图片缓存",
-            confirmMessage: "图片与吧头像缓存将被清除（可在下次浏览时重新加载）；登录状态和应用设置不会被清除。",
-            confirmLabel: "确定清除"
-          ),
-          TiebaFormRow(
-            id: "resetAll",
-            kind: .confirm,
-            title: "重置所有设置",
-            icon: "arrow.counterclockwise",
-            destructive: true,
-            disabled: isBusy,
-            confirmTitle: "重置所有设置",
-            confirmMessage: "这将恢复默认主题、偏好等，请重启应用以生效。",
-            confirmLabel: "确定重置"
-          ),
-          TiebaFormRow(
-            id: "clearAll",
-            kind: .confirm,
-            title: "清除全部数据",
-            icon: "trash.slash",
-            destructive: true,
-            disabled: isBusy,
-            confirmTitle: "清除全部数据",
-            confirmMessage: "将清除登录状态、设置、历史、屏蔽数据与本地凭据，且不可恢复。",
-            confirmLabel: "确定清除"
-          ),
-        ]
-      ),
-      TiebaFormSection(
-        title: "更多",
-        footer: "系统应用设置可管理通知、权限与后台任务。",
-        rows: [
-          TiebaFormRow(
-            id: "about",
-            kind: .link,
-            title: "关于 贴吧Lite",
-            subtitle: "版本信息、检查更新与仓库致谢",
-            icon: "info.circle"
-          ),
-          TiebaFormRow(
-            id: "systemSettings",
-            kind: .button,
-            title: "系统应用设置",
-            icon: "gear",
-            override: Self.accessibleTint(dark: dark)
-          )
-        ]
-      ),
-    ]
+  override func refreshSettingsValues() {
+    pollRow?.setValue(
+      TiebaPreferences.string(
+        "notificationPollMinutes", allowed: Self.pollOptions.map(\.value), default: "30"))
+    autoCleanRow?.setValue(
+      TiebaPreferences.numberLiteral(
+        Self.allowedNumber("cacheAutoCleanDays", options: Self.autoCleanOptions, default: 0)))
+    maxSizeRow?.setValue(
+      TiebaPreferences.numberLiteral(
+        Self.allowedNumber("cacheMaxSizeMb", options: Self.maxSizeOptions, default: 400)))
   }
 
-  /// 按钮行前景用对比安全版主色（暗色自定义主题的极暗主色提亮后仍可能不足 4.5:1）。
-  private static func accessibleTint(dark: Bool) -> UIColor {
-    let traits = UITraitCollection(userInterfaceStyle: dark ? .dark : .light)
-    let tint = TiebaChromeTheme.current.tint.resolvedColor(with: traits)
-    let card = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-    return TiebaChromeTheme.accessibleForeground(from: tint, on: card)
-  }
+  // MARK: - 选择器
 
-  // MARK: - 动作
-
-  override func handle(_ event: TiebaFormEvent) {
-    switch event {
-    case .pick(let id, let value):
-      handlePick(id, value)
-    case .confirm(let id):
-      handleConfirm(id)
-    case .press(let id):
-      switch id {
-      case "about":
-        TiebaSettingsForm.push(.settingsAbout)
-      case "systemSettings":
-        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
-        UIApplication.shared.open(url)
-      default:
-        break
+  private func handlePollPick(_ value: String) {
+    guard let minutes = Double(value),
+      Self.pollOptions.contains(where: { $0.value == value })
+    else { return }
+    guard writeNumber("notificationPollMinutes", minutes) else {
+      refreshDisplayedValues()
+      return
+    }
+    TiebaSceneHaptics.fire("toggle")
+    // 与启动/回前台注册共用权限闸门：未授权时不为后台检查排程，避免无效唤醒。
+    Task { @MainActor in
+      let status = await TiebaNotificationCenter.shared.permissionStatus()
+      guard TiebaForegroundNotifier.allowsDelivery(status) else {
+        TiebaBackgroundSync.shared.cancelNotificationSync()
+        return
       }
-    default:
-      break
+      do {
+        // 读最新偏好：连续切换时晚到的任务不会把旧间隔写回排期。
+        try TiebaBackgroundSync.shared.registerNotificationPoll(
+          minutes: TiebaForegroundNotifier.preferredBackgroundMinutes)
+      } catch {
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(message: "后台调度登记失败，稍后会自动重试", style: .error)
+      }
     }
   }
 
-  private func handlePick(_ id: String, _ value: String) {
-    switch id {
-    case "notificationPollMinutes":
-      guard let minutes = Double(value), Self.pollOptions.contains(where: { $0.value == value }) else { return }
-      guard write("notificationPollMinutes", number: minutes) else { return }
-      TiebaSceneHaptics.fire("toggle")
-      // 与启动/回前台注册共用权限闸门：未授权时不为后台检查排程，避免无效唤醒。
-      Task { @MainActor in
-        let status = await TiebaNotificationCenter.shared.permissionStatus()
-        guard TiebaForegroundNotifier.allowsDelivery(status) else {
-          TiebaBackgroundSync.shared.cancelNotificationSync()
-          return
-        }
-        do {
-          // 读最新偏好：连续切换时晚到的任务不会把旧间隔写回排期。
-          try TiebaBackgroundSync.shared.registerNotificationPoll(
-            minutes: TiebaForegroundNotifier.preferredBackgroundMinutes)
-        } catch {
-          TiebaSceneHaptics.fire("action-fail")
-          TiebaStatusPill.shared.show(message: "后台调度登记失败，稍后会自动重试", style: .error)
-        }
-      }
-    case "cacheAutoCleanDays":
-      guard Self.autoCleanOptions.contains(where: { $0.value == value }),
-        let days = Double(value)
-      else { return }
-      guard write("cacheAutoCleanDays", number: days) else { return }
-      TiebaSceneHaptics.fire("toggle")
-    case "cacheMaxSizeMb":
-      guard Self.maxSizeOptions.contains(where: { $0.value == value }),
-        let mb = Double(value)
-      else { return }
-      guard write("cacheMaxSizeMb", number: mb) else { return }
-      applyCacheLimit(mb: mb)
-      TiebaSceneHaptics.fire("toggle")
-    default:
-      break
+  private func handleAutoCleanPick(_ value: String) {
+    guard Self.autoCleanOptions.contains(where: { $0.value == value }),
+      let days = Double(value)
+    else { return }
+    guard writeNumber("cacheAutoCleanDays", days) else {
+      refreshDisplayedValues()
+      return
     }
+    TiebaSceneHaptics.fire("toggle")
   }
 
-  private func handleConfirm(_ id: String) {
+  private func handleMaxSizePick(_ value: String) {
+    guard Self.maxSizeOptions.contains(where: { $0.value == value }),
+      let mb = Double(value)
+    else { return }
+    guard writeNumber("cacheMaxSizeMb", mb) else {
+      refreshDisplayedValues()
+      return
+    }
+    applyCacheLimit(mb: mb)
+    TiebaSceneHaptics.fire("toggle")
+  }
+
+  private func refreshDisplayedValues() {
+    refreshSettingsValues()
+  }
+
+  // MARK: - 确认（统一危险确认弹层）
+
+  private func confirmClearCache() {
     guard !isBusy else { return }
-    switch id {
-    case "clearCache":
-      clearImageCache()
-    case "resetAll":
-      resetAllSettings()
-    case "clearAll":
-      clearAllData()
-    default:
-      break
+    presentSettingsConfirm(
+      title: "清除图片缓存",
+      message: "图片与吧头像缓存将被清除（可在下次浏览时重新加载）；登录状态和应用设置不会被清除。",
+      confirmLabel: "确定清除",
+      destructive: true
+    ) { [weak self] in
+      self?.clearImageCache()
+    }
+  }
+
+  private func confirmResetAll() {
+    guard !isBusy else { return }
+    presentSettingsConfirm(
+      title: "重置所有设置",
+      message: "这将恢复默认主题、偏好等，请重启应用以生效。",
+      confirmLabel: "确定重置",
+      destructive: true
+    ) { [weak self] in
+      self?.resetAllSettings()
+    }
+  }
+
+  private func confirmClearAll() {
+    guard !isBusy else { return }
+    presentSettingsConfirm(
+      title: "清除全部数据",
+      message: "将清除登录状态、设置、历史、屏蔽数据与本地凭据，且不可恢复。",
+      confirmLabel: "确定清除",
+      destructive: true
+    ) { [weak self] in
+      self?.clearAllData()
     }
   }
 
   private func setBusy(_ busy: Bool) {
     isBusy = busy
-    reload()
+    clearCacheRow?.setRowEnabled(!busy)
+    resetAllRow?.setRowEnabled(!busy)
+    clearAllRow?.setRowEnabled(!busy)
   }
 
   // MARK: - 缓存
 
-  /// 内存档口径与启动同源（TiebaNuke.memoryLimitBytes，磁盘/4 夹 32–96MB）；
-  /// 两处共用一份公式，避免滑块拖完与重启后上限不一致。
+  /// 内存档口径与启动同源（TiebaNuke.memoryLimitBytes，磁盘/4 夹 32–96MB）。
   private func applyCacheLimit(mb: Double) {
     let bytes = Int(max(0, mb) * 1024 * 1024)
     TiebaNuke.setCacheLimits(
@@ -455,6 +473,7 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
         TiebaForumAvatarCache.clearAll()
         TiebaBlockStore.clearMemoryCache()
         TiebaPageCache.shared.clearDiskCache()
+        TiebaSearchAPI.clearThreadPageCache()
         TiebaMessageCaches.clearAll()
         TiebaSquareCaches.clearAll()
         TiebaVisitHistoryStore.clearFavoriteImagesCache()
@@ -485,5 +504,4 @@ final class TiebaMoreSettingsViewController: TiebaFormPageController {
       self?.setBusy(false)
     }
   }
-
 }
