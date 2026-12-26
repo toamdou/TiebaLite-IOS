@@ -7,7 +7,7 @@ import Foundation
 /// Wrapper for tasks created by `loadData` calls.
 final class TaskLoadData: AsyncPipelineTask<ImageResponse> {
     override func start() {
-        if let data = pipeline.cache.cachedData(for: request) {
+        if let data = lookUpCachedData(for: request) ?? lookUpOriginalData() {
             let container = ImageContainer(image: .init(), data: data)
             let response = ImageResponse(container: container, request: request)
             self.send(value: response, isCompleted: true)
@@ -16,12 +16,20 @@ final class TaskLoadData: AsyncPipelineTask<ImageResponse> {
         }
     }
 
+    /// The fetch in `loadData()` stores the original data under the sanitized key.
+    private func lookUpOriginalData() -> Data? {
+        guard request.thumbnail != nil || !request.processors.isEmpty else {
+            return nil
+        }
+        return lookUpCachedData(for: request.withProcessors([]).withoutThumbnail())
+    }
+
     private func loadData() {
         guard !request.options.contains(.returnCacheDataDontLoad) else {
             return send(error: .dataMissingInCache)
         }
         let request = request.withProcessors([])
-        dependency = pipeline.makeTaskFetchOriginalData(for: request).subscribe(self) { [weak self] in
+        dependency = pipeline.makeTaskFetchOriginalData(for: request, isRecorded: diagnostics != nil).subscribe(self) { [weak self] in
             self?.didReceiveData($0.0, urlResponse: $0.1, isCompleted: $1)
         }
     }

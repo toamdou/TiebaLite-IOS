@@ -13,24 +13,47 @@ extension String {
     /// // prints "50334ee0b51600df6397ce93ceed4728c37fee4e"
     /// ```
     var sha1: String {
-        let digest = Insecure.SHA1.hash(data: Data(self.utf8))
-        let hexCount = Insecure.SHA1Digest.byteCount * 2
-        let bytes = [UInt8](unsafeUninitializedCapacity: hexCount) { buffer, count in
-            var i = 0
-            for byte in digest {
-                buffer[i] = sha1HexChars[Int(byte >> 4)]
-                buffer[i &+ 1] = sha1HexChars[Int(byte & 0x0F)]
-                i &+= 2
+        // Hashes the UTF-8 in place and writes the hex straight into the new
+        // string: no `Data` copy of the key, no array behind the digest's
+        // iterator, and no buffer to copy the hex out of. `withUTF8` only
+        // copies a string that isn't contiguous UTF-8, e.g. a bridged one.
+        var string = self
+        var hasher = Insecure.SHA1()
+        string.withUTF8 { hasher.update(bufferPointer: UnsafeRawBufferPointer($0)) }
+        return hasher.finalize().withUnsafeBytes { digest in
+            String(unsafeUninitializedCapacity: digest.count * 2) { buffer in
+                var i = 0
+                for byte in digest {
+                    buffer[i] = sha1HexChars[Int(byte >> 4)]
+                    buffer[i &+ 1] = sha1HexChars[Int(byte & 0x0F)]
+                    i &+= 2
+                }
+                return i
             }
-            count = hexCount
         }
-        return String(decoding: bytes, as: UTF8.self)
     }
 }
 
 private let sha1HexChars: [UInt8] = Array("0123456789abcdef".utf8)
 
 extension URL {
+    /// The URL with nothing that could carry a secret, for an error message or
+    /// a log: no credentials, and the query and the fragment are replaced with
+    /// a mark, so the reader knows they were there. A `data` URL is the image
+    /// itself, so it's only the scheme.
+    var redactedDescription: String {
+        guard scheme != "data" else { return "data:…" }
+        guard var components = URLComponents(url: self, resolvingAgainstBaseURL: false) else {
+            return "<url>"
+        }
+        let isTruncated = components.query != nil || components.fragment != nil
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+        return (components.string ?? "<url>") + (isTruncated ? "?…" : "")
+    }
+
     var isLocalResource: Bool {
         // URI schemes are case-insensitive (RFC 3986).
         guard let scheme = scheme?.lowercased() else { return false }

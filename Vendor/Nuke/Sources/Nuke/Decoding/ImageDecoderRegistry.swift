@@ -3,13 +3,14 @@
 // Copyright (c) 2015-2026 Alexander Grebenyuk (github.com/kean).
 
 import Foundation
+import os
 
 /// A registry of image codecs.
 public final class ImageDecoderRegistry: Sendable {
     /// A shared registry.
     public static let shared = ImageDecoderRegistry()
 
-    private let state = Mutex(value: State())
+    private let state = OSAllocatedUnfairLock(initialState: State())
 
     private struct State {
         var registrations: [Registration] = []
@@ -35,7 +36,7 @@ public final class ImageDecoderRegistry: Sendable {
     public func decoder(for context: ImageDecodingContext) -> (any ImageDecoding)? {
         // Iterate over a snapshot: the closures are provided by the user and
         // must never be called while holding the lock.
-        for registration in state.value.registrations.reversed() {
+        for registration in state.withLock({ $0.registrations }).reversed() {
             if let decoder = registration.match(context) {
                 return decoder
             }
@@ -88,23 +89,27 @@ public struct ImageDecodingContext: Sendable {
     public var isCompleted: Bool
     public var urlResponse: URLResponse?
     public var cacheType: ImageResponse.CacheType?
-    /// The preview policy for progressive decoding. Set by the pipeline
-    /// delegate for partial data; defaults to `.incremental`.
-    public var previewPolicy: ImagePipeline.PreviewPolicy = .incremental
-    /// - warning: Deprecated. The automatic downscaling implementation has
-    /// been removed. Setting this value has no effect.
-    @available(*, deprecated, message: "Automatic decoded image size limiting has been removed. Setting this value has no effect.")
-    public var maximumDecodedImageSize: Int? {
-        get { _maximumDecodedImageSize }
-        set { _maximumDecodedImageSize = newValue }
-    }
-    private var _maximumDecodedImageSize: Int?
+    /// The strategy a decoder uses to produce previews from the partially
+    /// downloaded data.
+    ///
+    /// The pipeline resolves it with
+    /// ``ImagePipeline/Delegate/previewPolicy(for:pipeline:)`` and only for
+    /// the contexts where ``isCompleted`` is `false`.
+    public var previewPolicy: ImagePipeline.PreviewPolicy
+    /// Whether a decoder parses the metadata of the animated images it
+    /// recognizes and attaches it to ``ImageContainer/animation``.
+    ///
+    /// The pipeline resolves it from
+    /// ``ImagePipeline/Configuration-swift.struct/isAnimatedImageParsingEnabled``.
+    public var isAnimatedImageParsingEnabled: Bool
 
-    public init(request: ImageRequest, data: Data, isCompleted: Bool = true, urlResponse: URLResponse? = nil, cacheType: ImageResponse.CacheType? = nil) {
+    public init(request: ImageRequest, data: Data, isCompleted: Bool = true, urlResponse: URLResponse? = nil, cacheType: ImageResponse.CacheType? = nil, previewPolicy: ImagePipeline.PreviewPolicy = .incremental, isAnimatedImageParsingEnabled: Bool = true) {
         self.request = request
         self.data = data
         self.isCompleted = isCompleted
         self.urlResponse = urlResponse
         self.cacheType = cacheType
+        self.previewPolicy = previewPolicy
+        self.isAnimatedImageParsingEnabled = isAnimatedImageParsingEnabled
     }
 }

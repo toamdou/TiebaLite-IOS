@@ -160,7 +160,7 @@ enum TiebaPhotoBrowserError: LocalizedError {
 // MARK: - Nuke 接缝
 
 /// TiebaNuke（并行任务）唯一接缝：共享 pipeline + 目标像素尺寸降采样。
-/// Nuke 13 API 依据 vendored 源码 Sources/Nuke（ImageRequest(url:processors:) +
+/// Nuke 14 API 依据 vendored 源码 Sources/Nuke（ImageRequest(url:processors:) +
 /// ImagePipeline.image(for:) async / imageTask(with:).response / data(for:)；
 /// 闭包式 loadData 无 queue 参数，见 Deprecated.swift）。
 /// ⚠️ 依赖：TiebaNative.podspec 必须加 s.dependency 'Nuke/Core'，否则 import 失败。
@@ -169,10 +169,10 @@ enum TiebaPhotoBrowserImageLoader {
   ///
   /// GIF 分支的两个硬约束（依据 vendored 源码，勿凭记忆改）：
   /// - **不套 resizeProcessor**：ImageProcessors.Resize 会对解码结果重绘
-  ///   （CoreGraphics），多帧动画只剩第一帧 → 动图变静图。无处理器请求走
-  ///   Nuke 默认解码器，GIF 产物是首帧 UIImage，原始 GIF 字节挂在
-  ///   ImageContainer.data（ImageDecoders+Default.swift:193 + ImageContainer
-  ///   文档「attaches data to GIFs」），播放交给 Gifu（JXGIFObservedImageView）。
+  ///   （CoreGraphics），多帧动画只剩第一帧 → 动图变静图（Nuke 14 还会清掉 data）。
+  ///   无处理器请求走 Nuke 默认解码器，GIF 产物是首帧 UIImage，原始 GIF 字节挂在
+  ///   ImageContainer.data（Nuke 14 ImageContainer 文档），播放交给宿主
+  ///   TiebaGIFPlayer（图片浏览器框架不感知 GIF）。
   /// - **isPreview 帧不是终图**：渐进解码的 GIF 会先发一帧静态预览
   ///   （同文件 :84-87，isPreview: true）。本管线 progressive 关闭，正常到不了，
   ///   但这里显式拒绝：拿数据任务的原始字节重新解码（data 任务不会返回预览帧）。
@@ -199,10 +199,9 @@ enum TiebaPhotoBrowserImageLoader {
     }
     // [修复] 原来这里重新 new 一个「只有位图」的 container：GIF 的原始字节与 .gif 类型
     // 在这一步被丢掉，apply 里的字节嗅探兜底因此永远不可能命中（HEAD 失败/漏判的路径没救）。
-    // Nuke 的默认处理器桥是 `var container = container; container.image = output`
-    // （Vendor/Nuke/Sources/Nuke/Processing/ImageProcessing.swift:62-69）——处理器只换
-    // .image，data/type 原样保留，所以取 response.container 直接透传
-    //（image(for:) 只回位图，拿不到容器，故走 imageTask）。
+    // Nuke 14 默认处理器会清掉 container.data/animation（ImageProcessing.swift process(_:context:)），
+    // 本仓用 TiebaNuke 的 TiebaMetadataPreservingProcessor 恢复原始字节与 type（同 Nuke 13 行为），
+    // 所以取 response.container 直接透传（image(for:) 只回位图，拿不到容器，故走 imageTask）。
     // 只有查看器静态大图（带 onPreview 回调）才标记渐进解码；列表/缩略图/预取
     // 请求不带标记，delegate 会关闭预览且中途不建解码器。userInfo 不参与缓存键，
     // 与预取的非渐进请求仍命中同一内存/磁盘缓存。
@@ -293,6 +292,8 @@ enum TiebaPhotoBrowserImageLoader {
          .decodingFailed, .processingFailed, .imageRequestMissing, .pipelineInvalidated,
          .dataDownloadExceededMaximumSize:
       return false
+    @unknown default:
+      return false
     }
   }
 
@@ -304,6 +305,8 @@ enum TiebaPhotoBrowserImageLoader {
       switch loaderError {
       case .statusCodeUnacceptable(let code):
         return code >= 500 || code == 408 || code == 429
+      @unknown default:
+        return false
       }
     }
     let nsError = error as NSError

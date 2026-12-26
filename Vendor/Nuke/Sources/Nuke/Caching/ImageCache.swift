@@ -9,16 +9,22 @@ import UIKit
 import Cocoa
 #endif
 
-/// An LRU memory cache.
+/// A memory cache that evicts with the CLOCK algorithm, an approximation of
+/// LRU.
 ///
 /// The elements stored in cache are automatically discarded if either *cost* or
-/// *count* limit is reached. The default cost limit represents a number of bytes
-/// and is calculated based on the amount of physical memory available on the
-/// device. The default count limit is set to `Int.max`.
+/// *count* limit is reached. An element that was read since the last sweep gets
+/// a second chance; the ones that weren't are evicted first, oldest first. A
+/// read only sets a flag, so it is cheap under contention, but the cache doesn't
+/// keep the elements in the exact order they were last used.
+///
+/// The default cost limit represents a number of bytes and is calculated based
+/// on the amount of physical memory available on the device. The default count
+/// limit is set to `Int.max`.
 ///
 /// ``ImageCache`` automatically removes all stored elements when it receives a
-/// memory warning. It also automatically removes *most* stored elements
-/// when the app enters the background.
+/// memory warning. On iOS, tvOS, and visionOS, it also automatically removes
+/// *most* stored elements when the app enters the background.
 public final class ImageCache: ImageCaching {
     private let impl: Cache<ImageCacheKey, ImageContainer>
 
@@ -66,13 +72,24 @@ public final class ImageCache: ImageCaching {
     }
 
     /// Returns a cost limit computed based on the amount of the physical memory
-    /// available on the device. The limit is set to 15% of the device's physical
-    /// memory, capped at 768 MB. The cache uses a custom LRU eviction policy that
-    /// enforces this limit precisely, unlike `NSCache` which treats cost limits
-    /// as hints.
+    /// available on the device: three quarters of the one budget decoded images
+    /// get – 15% of the physical memory – capped at 768 MB. The cache uses a
+    /// custom CLOCK eviction policy that enforces this limit precisely, unlike
+    /// `NSCache` which treats cost limits as hints.
     public static var defaultCostLimit: Int {
-        let calculated = Int(Double(ProcessInfo.processInfo.physicalMemory) * 0.15)
-        return min(calculated, 805_306_368) // 768 MB
+        min(defaultMemoryBudget / 4 * 3, 805_306_368) // 768 MB
+    }
+
+    /// The memory decoded images may occupy overall, in bytes: 20% of the
+    /// device's physical memory.
+    ///
+    /// One figure, split two ways: ``defaultCostLimit`` takes three quarters
+    /// of it for the images this cache holds, and `AnimatedImageFramePool` in
+    /// NukeUI takes the rest for the decoded frames of the animations being
+    /// played – so playing animations doesn't raise what an app's images may
+    /// cost in memory, and an app tuning that cost has one figure to move.
+    package static var defaultMemoryBudget: Int {
+        Int(Double(ProcessInfo.processInfo.physicalMemory) * 0.20)
     }
 
     public subscript(key: ImageCacheKey) -> ImageContainer? {
@@ -91,26 +108,51 @@ public final class ImageCache: ImageCaching {
         impl.removeAllCachedValues()
     }
 
-    /// Removes least recently used items from the cache until the total cost
-    /// of the remaining items is less than the given cost limit.
+    /// Removes the items that weren't read recently from the cache until the
+    /// total cost of the remaining items is less than the given cost limit.
     public func trim(toCost limit: Int) {
         impl.trim(toCost: limit)
     }
 
-    /// Removes least recently used items from the cache until the total count
-    /// of the remaining items is less than the given count limit.
+    /// Removes the items that weren't read recently from the cache until the
+    /// total count of the remaining items is less than the given count limit.
     public func trim(toCount limit: Int) {
         impl.trim(toCount: limit)
     }
 
     /// Returns cost for the given image by approximating its bitmap size in bytes in memory.
     func cost(for container: ImageContainer) -> Int {
-        let dataCost = container.data?.count ?? 0
+        container.memoryCost
+    }
+}
+
+extension ImageContainer {
+    /// An approximation of what the image costs in memory, in bytes, and what
+    /// ``ImageCache`` charges it against its cost limit.
+    var memoryCost: Int {
+#if os(macOS)
+        // `NSImage.cgImage` picks the representation to draw in the current
+        // context on every call, which takes about 50 times as long as the rest
+        // of a cache write. A decoded image has a single representation, and
+        // it hands over its bitmap directly.
+        let representations = image.representations
+        if representations.count == 1 {
+            return memoryCost(of: representations[0].cgImage(forProposedRect: nil, context: nil, hints: nil))
+        }
+#endif
+        return memoryCost(of: image.cgImage)
+    }
+
+    /// - parameter cgImage: The bitmap of ``image``, for a caller that has
+    /// already read it.
+    func memoryCost(of cgImage: CGImage?) -> Int {
+        // `ImageContainer/animation` shares this buffer, so it is counted once.
+        let dataCost = data?.count ?? 0
 
         // bytesPerRow * height gives a rough estimation of how much memory
         // image uses in bytes. In practice this algorithm combined with a
         // conservative default cost limit works OK.
-        guard let cgImage = container.image.cgImage else {
+        guard let cgImage else {
             return 1 + dataCost
         }
         return cgImage.bytesPerRow * cgImage.height + dataCost

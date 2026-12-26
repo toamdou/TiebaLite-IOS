@@ -7,28 +7,27 @@
 // TiebaListView 预取器（makePrefetcher）、设置页（setCacheLimits / clearCaches）。
 // 禁止再建第二条管线（缓存/请求合并都会分裂，见 performance-guide "Selecting a System"）。
 //
-// 目标版本：Nuke 13.2.0（本文件按 Nuke 13 的公开 API 编写）。
-// 版本事实（2026-09 实测，勿凭记忆改）：
-//   - Nuke 12/13 都没有发布到 CocoaPods：trunk 最新只到 10.7.1
+// 目标版本：Nuke 14.0.2（本文件按 Nuke 14 的公开 API 编写）。
+// 版本事实（2026-12 实测，勿凭记忆改）：
+//   - Nuke 12/13/14 都没有发布到 CocoaPods：trunk 最新只到 10.7.1
 //     （`pod spec cat Nuke` → 10.7.1；CDN all_pods_versions_3_d_e.txt 同）。
-//     12.x/13.x 官方只提供 SwiftPM 与 GitHub Release 的 xcframework 附件。
-//     本仓走 ios/vendor/Nuke 源码 vendor + 本地 podspec（13.2.0）。
-//   - Nuke 13 的管线代理协议是 `ImagePipeline.Delegate`（嵌套在管线类型里），
-//     旧的顶层名 `ImagePipelineDelegate` 保留为 deprecated typealias。
-//     13 新增 `willLoadData(for:urlRequest:pipeline:)`（async，默认实现原样返回），
-//     本文件仍走 `dataLoader(for:pipeline:)` + 自定义 URLSession 配置做 Referer
-//     注入（Nuke 13 该 requirement 签名未变，且用 DataLoader 时 URLSession 级
-//     httpAdditionalHeaders 一次写入最省事）。
-//   - Nuke 13 删掉了闭包式加载 API 的 `queue:` 参数（`loadImage(with:progress:
-//     completion:)` / `loadData(with:progress:completion:)`）：回调固定派发到
-//     MainActor（签名里的 @MainActor @Sendable），传 queue 是 Nuke 12 的写法。
-//     13 还新增了 async 版本（`image(for:)` / `imageTask(with:).response`）：
-//     TiebaPhotoBrowser 用 async 版，TiebaPhotoBrowser 的保存路径 / TiebaNuke 的
-//     缓存调整仍用闭包式（该重载在 13 里是 soft-deprecated 但完整保留，
-//     Sources/Nuke/Pipeline/Deprecated.swift 实测）。
+//     12.x 起官方只提供 SwiftPM 与 GitHub Release 的 xcframework 附件。
+//     本仓走 Vendor/Nuke 源码 vendor + 本地 podspec（14.0.2，CocoaPods 路径已退役，实际用 Bazel）。
+//   - Nuke 14 要求 Xcode 27+ / Swift 6.4 / iOS 16+。
+//   - 管线代理协议是嵌套的 `ImagePipeline.Delegate`；`willLoadData(for:urlRequest:pipeline:)`
+//     （async，默认实现原样返回）与 `dataLoader(for:pipeline:)` 保留，本文件仍用自定义
+//     URLSession 配置做 Referer 注入（URLSession 级 httpAdditionalHeaders 一次写入最省事）。
+//   - Nuke 14 移除了 `ImageTask.Event.started`（改走独立代理方法 `imageTaskDidStart`）、
+//     Combine 支持、`ImageRequest` 初始化器的 userInfo 形参，并把错误枚举改为
+//     @nonexhaustive（switch 需补 @unknown default）。本文件已按 14 的代理签名迁移。
+//   - Nuke 14 默认处理器会清掉 `ImageContainer.data`/`.animation`；本文件用
+//     TiebaMetadataPreservingProcessor 恢复原始字节/type，保留 GIF 嗅探与宿主播放链路。
+//     新默认 `isAnimatedImageParsingEnabled` / `isUsingPrepareForDisplay` 均显式关闭，
+//     保持 Nuke 13 时代的解析与 8-bit 输出口径。
 //   - 视图级加载（UIImageView 的取消/清图/过渡/复用）**不在本文件**：用
-//     NukeExtensions 的 loadImage(with:options:into:…) / cancelRequest(for:)，
-//     见 TiebaFeedRowView / TiebaSimpleRows / TiebaHotListViewController 等消费方。
+//     NukeExtensions 的 loadImage(with:options:into:…) / cancelRequest(for:)（14 中仍保留，
+//     为 soft-deprecated；NukeExtensions 依赖 NukeUI），见 TiebaFeedRowView /
+//     TiebaSimpleRows / TiebaHotListViewController 等消费方。
 //
 // 防盗链：贴吧图床要求 Referer: https://tieba.baidu.com/
 //   - 所有图片请求都经本管线注入；不要再手写 URLSession 取图（丢 Referer
@@ -56,15 +55,16 @@ private let tiebaNukePerfLog = Logger(subsystem: "com.tiebalite.app", category: 
 
 // MARK: - 防盗链数据加载器（Referer 注入）
 
-/// Nuke 13 的图片请求拦截点：`ImagePipeline.Delegate.dataLoader(for:pipeline:)`。
+/// Nuke 14 的图片请求拦截点：`ImagePipeline.Delegate.dataLoader(for:pipeline:)`。
 ///
 /// 委托本身不持有可变状态：DataLoader 是 `@unchecked Sendable`（Nuke 内部
 /// 已做线程安全），headers 在初始化时一次性写进 URLSessionConfiguration，
 /// 因此这里可以安全地 `@unchecked Sendable`（与 TiebaBackgroundSync.swift:12
 /// 的既有约定一致；本类无需 NSLock）。
 ///
-/// - note: `ImagePipeline.Delegate` 在 Nuke 13 里要求 `AnyObject & Sendable`，
-///   并带一组协议扩展默认实现（含 `willLoadData`）；本类覆写 dataLoader / willLoadData / imageTask。
+/// - note: `ImagePipeline.Delegate` 要求 `AnyObject & Sendable`，
+///   并带一组协议扩展默认实现（含 `willLoadData`）；本类覆写 dataLoader / willLoadData /
+///   imageTaskDidStart / imageTask。
 ///
 /// [接线 2026-10-05] 原为 `@unchecked Sendable`（人工断言，绕过编译器检查）。现在改成编译器校验的
 /// `Sendable`：本类唯一的存储属性是 Nuke 的 `DataLoader`，而 `DataLoader` 自身已经是
@@ -157,9 +157,28 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
     return pipeline.configuration.makeImageDecoder(context)
   }
 
+  /// Nuke 14 把任务启动拆成独立的 `imageTaskDidStart`（`ImageTask.Event.started` 已移除）。
+  /// 可见展示请求开始/预取请求开始时都要取消同键旧退避重试；重试自己发出的请求跳过。
+  @ImagePipelineActor
+  public func imageTaskDidStart(_ task: ImageTask, pipeline: ImagePipeline) {
+    let key = pipeline.cache.makeDataCacheKey(for: task.request)
+    let isRetryRequest = Self.isPrefetchRetryRequest(task.request)
+    if task.request.priority > .low {
+      // 可见展示请求开始会取代同键的预取退避重试。
+      Self.cancelPendingPrefetchRetry(for: key)
+      Self.clearPrefetchRetryState(for: key)
+      return
+    }
+    // 重试自己发出的请求不能取消自己（否则一启动就被取消）。
+    if !isRetryRequest {
+      Self.cancelPendingPrefetchRetry(for: key)
+    }
+  }
+
   /// 预取失败退避只作用于 low/veryLow 任务；展示侧 normal 以上的失败不在这里
   /// 重试，避免与页面自己的错误态/重试按钮重复请求。键取自 Nuke 的 data cache
   /// key（URL + 处理器），不覆盖 cacheKey，也不会改变处理器参数。
+  @ImagePipelineActor
   public func imageTask(
     _ task: ImageTask,
     didReceiveEvent event: ImageTask.Event,
@@ -168,11 +187,8 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
     let key = pipeline.cache.makeDataCacheKey(for: task.request)
     let isRetryRequest = Self.isPrefetchRetryRequest(task.request)
     if task.request.priority > .low {
-      // 可见展示请求开始/成功会取代同键的预取退避重试。
+      // 可见展示请求成功会取代同键的预取退避重试。
       switch event {
-      case .started:
-        Self.cancelPendingPrefetchRetry(for: key)
-        Self.clearPrefetchRetryState(for: key)
       case .finished(.success):
         Self.cancelPendingPrefetchRetry(for: key)
         Self.clearPrefetchRetryState(for: key)
@@ -182,11 +198,6 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
       return
     }
     switch event {
-    case .started:
-      // 重试自己发出的请求不能取消自己（否则一启动就被取消）。
-      if !isRetryRequest {
-        Self.cancelPendingPrefetchRetry(for: key)
-      }
     case .finished(.success):
       if !isRetryRequest {
         Self.cancelPendingPrefetchRetry(for: key)
@@ -354,6 +365,31 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
 /// 成倍于视图框（1:4 竖图 = 4×），列表滚动时解码/纹理上传被成倍放大，这类图退回
 /// `crop: true`。转场侧一旦发现源位图比例与条目真实宽高不符，会另取完整构图缩略图
 /// （见 `TiebaPhotoBrowserSession.installSourceThumbnail`），不会拿裁切位图当 zoom 图。
+/// Nuke 14 的默认 `process(_:context:)` 会把 `ImageContainer.data` / `.animation`
+/// 清掉（处理后的位图不再描述原始动画）。本仓的 GIF 识别与宿主播放器（TiebaGIFPlayer）
+/// 依赖原始字节留在 `container.data`（Nuke 13 默认桥会保留）；这里包一层并恢复
+/// 元数据，保持行为不变，同时缓存键仍用内层处理器的 identifier（不制造新键）。
+struct TiebaMetadataPreservingProcessor: ImageProcessing {
+  let base: any ImageProcessing
+
+  var identifier: String { base.identifier }
+  var hashableIdentifier: AnyHashable { base.hashableIdentifier }
+
+  func process(_ image: PlatformImage) -> PlatformImage? {
+    base.process(image)
+  }
+
+  func process(_ container: ImageContainer, context: ImageProcessingContext) throws -> ImageContainer {
+    let output = try base.process(container, context: context)
+    guard container.data != nil || container.animation != nil else { return output }
+    var result = output
+    result.data = container.data
+    result.animation = container.animation
+    result.type = container.type
+    return result
+  }
+}
+
 struct TiebaAspectPreservingDisplayResize: ImageProcessing {
   /// 保留完整构图的宽高比上界：超出（> N 或 < 1/N）视为极端长图，退回裁切。
   static let maximumAspectRatio: CGFloat = 3
@@ -617,7 +653,7 @@ public enum TiebaNuke {
     )
     let dataCache = try? DataCache(name: diskCacheName)
     dataCache?.sizeLimit = defaultDiskLimitBytes
-    // ⚠️ 磁盘图片缓存**没有 TTL**（vendored Nuke 13 的 DataCache 只有容量上限，
+    // ⚠️ 磁盘图片缓存**没有 TTL**（vendored Nuke 14 的 DataCache 只有容量上限，
     // 淘汰是纯 LRU；sweepInterval 只是"多久跑一次 LRU 清扫"）。想限制图片寿命
     // 就得降 sizeLimit，别指望过期时间——这里是唯一改动点。
 
@@ -633,6 +669,11 @@ public enum TiebaNuke {
     configuration.isProgressiveDecodingEnabled = true
     configuration.progressiveDecodingInterval = 0.3
     configuration.isStoringPreviewsInMemoryCache = false
+    // Nuke 14 新默认：解码时解析动画元数据、并用 prepareForDisplay 保留 10-bit 色深
+    // （Nuke 13 为 OFF）。本仓 GIF 播放器直接吃 container.data，不需要动画解析结果；
+    // 显式保持旧版的 8-bit 输出口径与内存占用。
+    configuration.isAnimatedImageParsingEnabled = false
+    configuration.isUsingPrepareForDisplay = false
 
     return ImagePipeline(
       configuration: configuration,
@@ -738,12 +779,14 @@ public enum TiebaNuke {
     // [接线] 套一层设备护栏（见 maxDecodePixelSize）：现有实参都远低于上限，等于原样透传。
     let size = self.clampedDecodePixelSize(targetPixelSize)
     return cachedProcessor(kind: 2, size: size) {
-      ImageProcessors.Resize(
-        size: size,
-        unit: .pixels,
-        contentMode: .aspectFill,
-        crop: false,
-        upscale: false
+      TiebaMetadataPreservingProcessor(
+        base: ImageProcessors.Resize(
+          size: size,
+          unit: .pixels,
+          contentMode: .aspectFill,
+          crop: false,
+          upscale: false
+        )
       )
     }
   }
@@ -755,12 +798,14 @@ public enum TiebaNuke {
     // [接线] 同 resizeProcessor：设备护栏，现有实参不触顶。
     let size = self.clampedDecodePixelSize(targetPixelSize)
     return cachedProcessor(kind: 3, size: size) {
-      ImageProcessors.Resize(
-        size: size,
-        unit: .pixels,
-        contentMode: .aspectFit,
-        crop: false,
-        upscale: false
+      TiebaMetadataPreservingProcessor(
+        base: ImageProcessors.Resize(
+          size: size,
+          unit: .pixels,
+          contentMode: .aspectFit,
+          crop: false,
+          upscale: false
+        )
       )
     }
   }
@@ -799,7 +844,9 @@ public enum TiebaNuke {
       height: max((targetSize.height * scale).rounded(), 1)
     )
     return cachedProcessor(kind: 0, size: pixel) {
-      TiebaAspectPreservingDisplayResize(pixelSize: pixel)
+      TiebaMetadataPreservingProcessor(
+        base: TiebaAspectPreservingDisplayResize(pixelSize: pixel)
+      )
     }
   }
 
@@ -819,12 +866,14 @@ public enum TiebaNuke {
       height: max((targetSize.height * scale).rounded(), 1)
     )
     return cachedProcessor(kind: 1, size: pixel) {
-      ImageProcessors.Resize(
-        size: pixel,
-        unit: .pixels,
-        contentMode: .aspectFit,
-        crop: false,
-        upscale: true
+      TiebaMetadataPreservingProcessor(
+        base: ImageProcessors.Resize(
+          size: pixel,
+          unit: .pixels,
+          contentMode: .aspectFit,
+          crop: false,
+          upscale: true
+        )
       )
     }
   }
@@ -1361,8 +1410,8 @@ public enum TiebaNuke {
   }
 
   /// 在场字节嗅探（响应已经下载完时的零成本判定）：Nuke 默认解码器按内容识别
-  /// GIF 并把原始字节挂到 container.data，处理器只替换 .image（ImageProcessing
-  /// 默认桥），所以经过显示档处理器的响应仍可判。
+  /// GIF 并把原始字节挂到 container.data；Nuke 14 默认处理器会清掉 data，
+  /// 本仓在 TiebaMetadataPreservingProcessor 中恢复，所以经过显示档处理器的响应仍可判。
   public static func isGIFContainer(_ container: ImageContainer) -> Bool {
     if container.type == .gif { return true }
     if let data = container.data {
@@ -1381,18 +1430,17 @@ public enum TiebaNuke {
   public static func setCacheLimits(diskBytes: Int, memoryBytes: Int) {
     if let dataCache = pipeline.configuration.dataCache as? DataCache {
       let limit = max(0, diskBytes)
-      // [修复 R23-1] 只在**缩容**时手动 sweep。sweep 是同步的磁盘遍历，
-      // 原来无条件调用 → 启动路径与设置页滑块回调都会在主线程上做一次全目录扫描（扩容时纯属白做：
+      // [修复 R23-1] 只在**缩容**时手动 sweep。
+      // 原来无条件调用 → 启动路径与设置页滑块回调都会发起一次全目录扫描（扩容时纯属白做：
       // 旧数据仍然有效，没有任何需要立刻清掉的东西）。扩容交给 DataCache 自己的周期性清扫。
       let didShrink = limit < dataCache.sizeLimit
       dataCache.sizeLimit = limit
       if didShrink {
-        // [B6] sweep() 是同步磁盘遍历（整目录 stat + 删超限文件，几百毫秒级）：
-        // 原来在调用线程直接跑，而调用点是「设置 → 最大缓存大小」滑块回调与启动
-        // 路径，都是主线程 → 每次缩容卡一帧。挪到后台 utility；DataCache 自身线程
-        // 安全（@unchecked Sendable），与其它线程的读写并发安全。
+        // [B6] sweep() 是磁盘遍历（整目录 stat + 删超限文件，几百毫秒级；Nuke 14 起为 async）：
+        // 调用点是「设置 → 最大缓存大小」滑块回调与启动路径，都是主线程 → 不能在主线程跑。
+        // 挪到后台 utility；DataCache 自身线程安全（Sendable），与其它线程的读写并发安全。
         Task.detached(priority: .utility) {
-          dataCache.sweep()
+          await dataCache.sweep()
         }
       }
     }

@@ -15,7 +15,7 @@ import AppKit
 /// For basic processing needs, implement the following method:
 ///
 /// ```swift
-/// func process(image: PlatformImage) -> PlatformImage?
+/// func process(_ image: PlatformImage) -> PlatformImage?
 /// ```
 ///
 /// If your processor needs to manipulate image metadata (``ImageContainer``), or
@@ -23,7 +23,7 @@ import AppKit
 /// there is an additional method that allows you to do that:
 ///
 /// ```swift
-/// func process(image container: ImageContainer, context: ImageProcessingContext) -> ImageContainer?
+/// func process(_ container: ImageContainer, context: ImageProcessingContext) throws -> ImageContainer
 /// ```
 ///
 /// You must implement either one of those methods.
@@ -59,13 +59,18 @@ public protocol ImageProcessing: Sendable {
 extension ImageProcessing {
     /// The default implementation simply calls the basic
     /// `process(_ image: PlatformImage) -> PlatformImage?` method.
+    ///
+    /// It also drops ``ImageContainer/data`` and ``ImageContainer/animation``,
+    /// which describe the image that went in: a renderer handed both would play
+    /// the original animation over a processed still. A processor that
+    /// processes the frames itself can implement this method and keep them.
     public func process(_ container: ImageContainer, context: ImageProcessingContext) throws -> ImageContainer {
-        guard let output = process(container.image) else {
-            throw ImageProcessingError.unknown
+        try container.map { image in
+            guard let output = process(image) else {
+                throw ImageProcessingError.unknown
+            }
+            return output
         }
-        var container = container
-        container.image = output
-        return container
     }
 
     /// The default implementation simply returns `var identifier: String`.
@@ -98,6 +103,7 @@ public struct ImageProcessingContext: Sendable {
 }
 
 /// An error thrown by an ``ImageProcessing`` implementation.
+@nonexhaustive
 public enum ImageProcessingError: Error, CustomStringConvertible, Sendable {
     /// The processor failed for an unspecified reason.
     case unknown
@@ -105,12 +111,22 @@ public enum ImageProcessingError: Error, CustomStringConvertible, Sendable {
     public var description: String { "Unknown" }
 }
 
-func == (lhs: [any ImageProcessing], rhs: [any ImageProcessing]) -> Bool {
-    if lhs.isEmpty && rhs.isEmpty { return true }
-    guard lhs.count == rhs.count else { return false }
-    // Lazily creates `hashableIdentifiers` because for some processors the
-    // identifiers might be expensive to compute.
-    return zip(lhs, rhs).allSatisfy {
-        $0.hashableIdentifier == $1.hashableIdentifier
+/// A processor's ``ImageProcessing/hashableIdentifier``, boxed once.
+///
+/// Asking a `Hashable` processor for its `hashableIdentifier` converts it to
+/// `AnyHashable`, which looks up the conformance at runtime, and comparing two
+/// `[any ImageProcessing]` does that for every element on both sides. The
+/// memory cache compares processors on every hit, and `LazyImage` on every
+/// view update, so a request boxes them once, when they are set, and both
+/// compare these instead.
+package struct ImageProcessorID: Hashable, Sendable {
+    // `AnyHashable` erases the `Sendable` conformance of whatever it wraps.
+    // Here it wraps what a processor returned – by default the processor
+    // itself or its identifier, both `Sendable` – and the keys carry it across
+    // isolation domains. It's immutable, so a lock would protect nothing.
+    nonisolated(unsafe) let value: AnyHashable
+
+    init(_ processor: any ImageProcessing) {
+        self.value = processor.hashableIdentifier
     }
 }

@@ -3,16 +3,25 @@
 // Copyright (c) 2015-2026 Alexander Grebenyuk (github.com/kean).
 
 import Foundation
+import os
 
 /// Provides basic networking using `URLSession`.
-public final class DataLoader: DataLoading, @unchecked Sendable {
+public final class DataLoader: DataLoading, Sendable {
     /// The underlying `URLSession` used for loading data.
     public let session: URLSession
     private let impl: _DataLoader
 
     /// Determines whether to deliver a partial response body in increments. By
     /// default, `false`.
-    public var prefersIncrementalDelivery = false
+    ///
+    /// - note: The value is read when each task is created, which can happen on
+    /// any thread, so the access is synchronized.
+    public var prefersIncrementalDelivery: Bool {
+        get { _prefersIncrementalDelivery.withLock { $0 } }
+        set { _prefersIncrementalDelivery.withLock { $0 = newValue } }
+    }
+
+    private let _prefersIncrementalDelivery = OSAllocatedUnfairLock(initialState: false)
 
     /// The delegate that gets called for the callbacks handled by the data loader.
     /// You can use it for observing the session events and modifying some of the
@@ -26,8 +35,19 @@ public final class DataLoader: DataLoading, @unchecked Sendable {
     /// ```
     ///
     /// - note: The delegate is retained.
+    ///
+    /// - note: Every authentication challenge goes to the task-level
+    /// `urlSession(_:task:didReceive:completionHandler:)`, server trust and
+    /// client certificate challenges included. The session-level
+    /// `urlSession(_:didReceive:completionHandler:)` is never called, so
+    /// implement certificate pinning in the task-level method.
+    ///
+    /// - note: The delegate is read by every session callback on the session's
+    /// delegate queue and when each task is created, which can happen on any
+    /// thread, so the access is synchronized.
     public var delegate: URLSessionDelegate? {
-        didSet { impl.delegate = delegate }
+        get { impl.delegate }
+        set { impl.delegate = newValue }
     }
 
     deinit {
@@ -96,15 +116,60 @@ public final class DataLoader: DataLoading, @unchecked Sendable {
         didReceiveData: @escaping @Sendable (Data, URLResponse) -> Void,
         completion: @escaping @Sendable (Swift.Error?) -> Void
     ) -> any Cancellable {
+        loadData(with: request, priority: nil, collectsMetrics: false, didReceiveData: didReceiveData) { error, _ in
+            completion(error)
+        }
+    }
+
+    /// ``loadData(with:didReceiveData:completion:)``, with the metrics
+    /// `URLSession` collected for the task delivered along with the
+    /// completion. The pipeline asks for them when its diagnostics are on.
+    func loadData(
+        with request: URLRequest,
+        priority: TaskPriority? = nil,
+        didReceiveData: @escaping @Sendable (Data, URLResponse) -> Void,
+        completion: @escaping @Sendable (Swift.Error?, URLSessionTaskMetrics?) -> Void
+    ) -> any Cancellable {
+        loadData(with: request, priority: priority, collectsMetrics: true, didReceiveData: didReceiveData, completion: completion)
+    }
+
+    /// ``loadData(with:didReceiveData:completion:)``, with the priority of
+    /// the request set on the `URLSessionTask` before it starts. The pipeline
+    /// uses it because the public `DataLoading` method has no room for one.
+    func loadData(
+        with request: URLRequest,
+        priority: TaskPriority,
+        didReceiveData: @escaping @Sendable (Data, URLResponse) -> Void,
+        completion: @escaping @Sendable (Swift.Error?) -> Void
+    ) -> any Cancellable {
+        loadData(with: request, priority: priority, collectsMetrics: false, didReceiveData: didReceiveData) { error, _ in
+            completion(error)
+        }
+    }
+
+    private func loadData(
+        with request: URLRequest,
+        priority: TaskPriority?,
+        collectsMetrics: Bool,
+        didReceiveData: @escaping @Sendable (Data, URLResponse) -> Void,
+        completion: @escaping @Sendable (Swift.Error?, URLSessionTaskMetrics?) -> Void
+    ) -> any Cancellable {
         let task = session.dataTask(with: request)
         task.prefersIncrementalDelivery = prefersIncrementalDelivery
-        return impl.loadData(with: task, session: session, didReceiveData: didReceiveData, completion: completion)
+        if let priority {
+            task.priority = priority.urlSessionTaskPriority
+        }
+        return impl.loadData(with: task, session: session, collectsMetrics: collectsMetrics, didReceiveData: didReceiveData, completion: completion)
     }
 
     /// Errors produced by ``DataLoader``.
-    public enum Error: Swift.Error, CustomStringConvertible {
+    @nonexhaustive
+    public enum Error: Swift.Error, CustomStringConvertible, LocalizedError, Sendable {
         /// Validation failed.
         case statusCodeUnacceptable(Int)
+
+        /// The same as ``description``, so that `localizedDescription` prints it.
+        public var errorDescription: String? { description }
 
         public var description: String {
             switch self {
@@ -118,10 +183,33 @@ public final class DataLoader: DataLoading, @unchecked Sendable {
 // Actual data loader implementation. Hide NSObject inheritance, hide
 // URLSessionDataDelegate conformance, and break retain cycle between URLSession
 // and URLSessionDataDelegate.
-private final class _DataLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+/// The handle a ``DataLoader`` returns. It carries the task itself, which is
+/// where the diagnostics read its `taskIdentifier` from.
+struct URLSessionTaskCancellable: Cancellable {
+    let task: URLSessionTask
+
+    func cancel() {
+        task.cancel()
+    }
+}
+
+private final class _DataLoader: NSObject, URLSessionDataDelegate, Sendable {
     let validate: @Sendable (URLResponse) -> Swift.Error?
-    private var handlers = [URLSessionTask: _Handler]()
-    var delegate: URLSessionDelegate?
+    // The mutable state is confined to the session's serial delegate queue.
+    nonisolated(unsafe) private var handlers = [URLSessionTask: _Handler]()
+    /// The metrics of the tasks whose handlers asked for them, held from
+    /// the moment they are collected to the completion, which delivers them.
+    nonisolated(unsafe) private var metrics = [URLSessionTask: URLSessionTaskMetrics]()
+    /// The validation errors of the responses the tasks that collect metrics
+    /// were cancelled for, held until the completion, which delivers them.
+    nonisolated(unsafe) private var rejections = [URLSessionTask: Error]()
+
+    var delegate: URLSessionDelegate? {
+        get { _delegate.withLockUnchecked { $0 } }
+        set { _delegate.withLockUnchecked { $0 = newValue } }
+    }
+
+    private let _delegate = OSAllocatedUnfairLock<URLSessionDelegate?>(uncheckedState: nil)
 
     init(validate: @Sendable @escaping (URLResponse) -> Swift.Error?) {
         self.validate = validate
@@ -131,25 +219,22 @@ private final class _DataLoader: NSObject, URLSessionDataDelegate, @unchecked Se
     func loadData(
         with task: URLSessionDataTask,
         session: URLSession,
+        collectsMetrics: Bool,
         didReceiveData: @Sendable @escaping (Data, URLResponse) -> Void,
-        completion: @Sendable @escaping (Error?) -> Void
+        completion: @Sendable @escaping (Error?, URLSessionTaskMetrics?) -> Void
     ) -> any Cancellable {
-        let handler = _Handler(didReceiveData: didReceiveData, completion: completion)
+        let handler = _Handler(collectsMetrics: collectsMetrics, didReceiveData: didReceiveData, completion: completion)
         session.delegateQueue.addOperation { // `URLSession` is configured to use this same queue
             self.handlers[task] = handler
         }
         task.resume()
-        return AnonymousCancellable { task.cancel() }
+        return URLSessionTaskCancellable(task: task)
     }
 
     // MARK: URLSessionDelegate
 
     func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            (delegate as? URLSessionTaskDelegate)?.urlSession?(session, didCreateTask: task)
-        } else {
-            // Doesn't exist on earlier versions
-        }
+        (delegate as? URLSessionTaskDelegate)?.urlSession?(session, didCreateTask: task)
     }
 
     func urlSession(_ session: URLSession,
@@ -163,11 +248,17 @@ private final class _DataLoader: NSObject, URLSessionDataDelegate, @unchecked Se
             return
         }
         if let error = validate(response) {
-            // Unregister the handler first: `.cancel` makes `URLSession` deliver
-            // `didCompleteWithError`, which would otherwise call the completion
-            // a second time, breaking the `DataLoading` contract.
-            handlers[dataTask] = nil
-            handler.completion(error)
+            // `.cancel` makes `URLSession` deliver `didCompleteWithError`, which
+            // must not call the completion a second time (the `DataLoading`
+            // contract). A handler that asked for the metrics is completed from
+            // there, since the session collects them only after this point;
+            // the rest are completed right away and unregistered.
+            if handler.collectsMetrics {
+                rejections[dataTask] = error
+            } else {
+                handlers[dataTask] = nil
+                handler.completion(error, nil)
+            }
             completionHandler(.cancel)
             return
         }
@@ -177,15 +268,22 @@ private final class _DataLoader: NSObject, URLSessionDataDelegate, @unchecked Se
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         (delegate as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didCompleteWithError: error)
         assert(task is URLSessionDataTask)
+        let metrics = metrics.removeValue(forKey: task)
+        let rejection = rejections.isEmpty ? nil : rejections.removeValue(forKey: task)
         guard let handler = handlers[task] else {
             return
         }
         handlers[task] = nil
-        handler.completion(error)
+        // The rejected response is the error, not the `.cancelled` it led to.
+        handler.completion(rejection ?? error, metrics)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
         (delegate as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didFinishCollecting: metrics)
+        // Delivered before `didCompleteWithError`, which hands them over.
+        if handlers[task]?.collectsMetrics == true {
+            self.metrics[task] = metrics
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @Sendable @escaping (URLRequest?) -> Void) {
@@ -197,6 +295,9 @@ private final class _DataLoader: NSObject, URLSessionDataDelegate, @unchecked Se
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge, completionHandler: @Sendable @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        // `_DataLoader` doesn't implement the session-level method, so `URLSession`
+        // sends session-wide challenges here too. They all go to the task-level
+        // method, which is where existing delegates handle them.
         (delegate as? URLSessionTaskDelegate)?.urlSession?(session, task: task, didReceive: challenge, completionHandler: completionHandler) ??
         completionHandler(.performDefaultHandling, nil)
     }
@@ -226,10 +327,12 @@ private final class _DataLoader: NSObject, URLSessionDataDelegate, @unchecked Se
     // MARK: Internal
 
     private final class _Handler: Sendable {
+        let collectsMetrics: Bool
         let didReceiveData: @Sendable (Data, URLResponse) -> Void
-        let completion: @Sendable (Error?) -> Void
+        let completion: @Sendable (Error?, URLSessionTaskMetrics?) -> Void
 
-        init(didReceiveData: @Sendable @escaping (Data, URLResponse) -> Void, completion: @Sendable @escaping (Error?) -> Void) {
+        init(collectsMetrics: Bool, didReceiveData: @Sendable @escaping (Data, URLResponse) -> Void, completion: @Sendable @escaping (Error?, URLSessionTaskMetrics?) -> Void) {
+            self.collectsMetrics = collectsMetrics
             self.didReceiveData = didReceiveData
             self.completion = completion
         }

@@ -18,10 +18,13 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
 
     private final class Subscription {
         let closure: (Event) -> Void
-        weak var subscriber: AnyObject?
+        // The protocol and not `AnyObject`: walking the subscribers is then a
+        // witness call rather than a conditional cast, which has the runtime
+        // search the protocol conformance tables.
+        weak var subscriber: (any ImageTaskSubscribers)?
         var priority: TaskPriority
 
-        init(closure: @escaping (Event) -> Void, subscriber: AnyObject, priority: TaskPriority) {
+        init(closure: @escaping (Event) -> Void, subscriber: any ImageTaskSubscribers, priority: TaskPriority) {
             self.closure = closure
             self.subscriber = subscriber
             self.priority = priority
@@ -36,13 +39,15 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
     private var subscriptions: ContiguousArray<(key: TaskSubscriptionKey, sub: Subscription)>? // Create lazily
     private var nextSubscriptionKey = 0
 
-    var subscribers: [AnyObject] {
-        var output = [AnyObject?]()
-        output.append(inlineSubscription?.subscriber)
+    /// Returns `true` if `predicate` returns `true` for any of the subscribers.
+    func containsSubscriber(where predicate: (any ImageTaskSubscribers) -> Bool) -> Bool {
+        if let subscriber = inlineSubscription?.subscriber, predicate(subscriber) { return true }
         if let subscriptions {
-            for entry in subscriptions { output.append(entry.sub.subscriber) }
+            for entry in subscriptions {
+                if let subscriber = entry.sub.subscriber, predicate(subscriber) { return true }
+            }
         }
-        return output.compactMap { $0 }
+        return false
     }
 
     func hasSubscriber<T>(of type: T.Type) -> Bool {
@@ -62,11 +67,16 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
 
     var onCancelled: (@ImagePipelineActor @Sendable () -> Void)?
 
+    /// The diagnostics record of the job the task represents. `nil`
+    /// when diagnostics are off, which makes every recording point a nil-check.
+    var diagnostics: ImagePipeline.Diagnostics.JobRecord?
+
     var priority: TaskPriority = .normal {
         didSet {
             guard oldValue != priority else { return }
             operation?.priority = priority
             dependency?.setPriority(priority)
+            diagnostics?.recordPriority(priority)
         }
     }
 
@@ -100,7 +110,7 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
     // MARK: - Managing Observers
 
     /// - note: Returns `nil` if the task was disposed.
-    private func subscribe(priority: TaskPriority = .normal, subscriber: AnyObject, _ closure: @escaping (Event) -> Void) -> TaskSubscription? {
+    private func subscribe(priority: TaskPriority = .normal, subscriber: any ImageTaskSubscribers, _ closure: @escaping (Event) -> Void) -> TaskSubscription? {
         guard !isDisposed else { return nil }
 
         let subscriptionKey = nextSubscriptionKey
@@ -114,7 +124,14 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
             subscriptions!.append((key: subscriptionKey, sub: Subscription(closure: closure, subscriber: subscriber, priority: priority)))
         }
 
+        if let diagnostics {
+            // A job that already had a subscription existed before the
+            // subscriber asked for it: the subscriber joined the job.
+            diagnostics.didSubscribe(subscriber, didJoin: subscriptionKey > 0)
+        }
+
         updatePriority(suggestedPriority: priority)
+        diagnostics?.recordPriority(self.priority)
 
         if !isStarted {
             isStarted = true
@@ -177,11 +194,13 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
         switch event {
         case let .value(_, isCompleted):
             if isCompleted {
+                diagnostics?.finish(.success)
                 terminate(reason: .finished)
             }
         case .progress:
             break // Simply send the event
-        case .error:
+        case let .error(error):
+            diagnostics?.finish(.failure, error: error as? ImagePipeline.Error)
             terminate(reason: .finished)
         }
 
@@ -204,8 +223,9 @@ class AsyncTask<Value: Sendable, Error: Sendable>: AsyncTaskSubscriptionDelegate
         isDisposed = true
 
         if reason == .cancelled {
+            diagnostics?.finish(.cancelled)
             operation?.cancel()
-            dependency?.unsubscribe()
+            dependency.take()?.unsubscribe()
             onCancelled?()
         }
         onDisposed?()
@@ -243,9 +263,14 @@ extension AsyncTask {
     @ImagePipelineActor struct Publisher {
         fileprivate let task: AsyncTask
 
+        /// `true` if the diagnostics record the job.
+        var isRecorded: Bool {
+            task.diagnostics != nil
+        }
+
         /// Attaches the subscriber to the task.
         /// - note: Returns `nil` if the task is already disposed.
-        func subscribe(priority: TaskPriority = .normal, subscriber: AnyObject, _ closure: @escaping (Event) -> Void) -> TaskSubscription? {
+        func subscribe(priority: TaskPriority = .normal, subscriber: any ImageTaskSubscribers, _ closure: @escaping (Event) -> Void) -> TaskSubscription? {
             task.subscribe(priority: priority, subscriber: subscriber, closure)
         }
 
@@ -281,6 +306,19 @@ enum TaskPriority: Int, Comparable, CaseIterable {
     static func < (lhs: TaskPriority, rhs: TaskPriority) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
+
+    /// What `URLSessionTask.priority` takes for the level. The five values are
+    /// the ones `URLSession` sends as the HTTP priority urgency (`u=7, 5, 3, 1, 0`,
+    /// where 3 is the default), so each level is a distinct urgency on the wire.
+    var urlSessionTaskPriority: Float {
+        switch self {
+        case .veryLow: 0.0
+        case .low: 0.25
+        case .normal: 0.5
+        case .high: 0.75
+        case .veryHigh: 1.0
+        }
+    }
 }
 
 // MARK: - AsyncTask.Event {
@@ -298,8 +336,13 @@ extension AsyncTask.Event: Equatable where Value: Equatable, Error: Equatable {}
 
 /// Represents a subscription to a task. The observer must retain a strong
 /// reference to a subscription.
+///
+/// The subscription is a unique handle: it can't be copied, so it has exactly
+/// one owner, and ``unsubscribe()`` consumes it. Dropping one instead is
+/// deliberate – it means the task already finished and there is nothing left
+/// to cancel.
 @ImagePipelineActor
-struct TaskSubscription: Sendable {
+struct TaskSubscription: ~Copyable, Sendable {
     private let task: any AsyncTaskSubscriptionDelegate
     private let key: TaskSubscriptionKey
 
@@ -314,7 +357,7 @@ struct TaskSubscription: Sendable {
     /// If there are no more subscriptions attached to the task, the task gets
     /// cancelled along with its dependencies. The cancelled task is
     /// marked as disposed.
-    func unsubscribe() {
+    consuming func unsubscribe() {
         task.unsubsribe(key: key)
     }
 

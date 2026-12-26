@@ -11,36 +11,39 @@ import Foundation
 /// scenarios in which coalescing can kick in).
 final class TaskLoadImage: AsyncPipelineTask<ImageResponse> {
     override func start() {
-        if let container = pipeline.cache[request] {
+        if let container = lookUpCachedImage(for: request) {
             let response = ImageResponse(container: container, request: request, cacheType: .memory)
             send(value: response, isCompleted: !container.isPreview)
             if !container.isPreview {
                 return // The final image is loaded
             }
         }
-        if let data = pipeline.cache.cachedData(for: request) {
-            decodeCachedData(data)
+        if let data = lookUpCachedData(for: request) {
+            decodeCachedData(data, isOwnEntry: true)
         } else if request.thumbnail != nil, request.processors.isEmpty,
-                  let data = pipeline.cache.cachedData(for: request.withoutThumbnail()) {
-            decodeCachedData(data)
+                  let data = lookUpCachedData(for: request.withoutThumbnail()) {
+            decodeCachedData(data, isOwnEntry: false)
         } else {
             fetchImage()
         }
     }
 
-    private func decodeCachedData(_ data: Data) {
-        let context = ImageDecodingContext(request: request, data: data, cacheType: .disk)
+    /// - parameter isOwnEntry: `true` if the data was read from the disk cache
+    /// entry for this request, so the decoded image isn't stored in it again,
+    /// as opposed to the original image data that a thumbnail is generated from.
+    private func decodeCachedData(_ data: Data, isOwnEntry: Bool) {
+        let context = ImageDecodingContext(request: request, data: data, cacheType: .disk, isAnimatedImageParsingEnabled: pipeline.configuration.isAnimatedImageParsingEnabled)
         guard let decoder = pipeline.delegate.imageDecoder(for: context, pipeline: pipeline) else {
-            return didFinishDecoding(with: nil)
+            return didFinishDecoding(with: nil, isFromOwnDiskEntry: isOwnEntry)
         }
         decode(context, decoder: decoder) { [weak self] in
-            self?.didFinishDecoding(with: try? $0.get())
+            self?.didFinishDecoding(with: try? $0.get(), isFromOwnDiskEntry: isOwnEntry)
         }
     }
 
-    private func didFinishDecoding(with response: ImageResponse?) {
+    private func didFinishDecoding(with response: ImageResponse?, isFromOwnDiskEntry: Bool) {
         if let response {
-            didReceiveImageResponse(response, isCompleted: true)
+            didReceiveImageResponse(response, isCompleted: true, isFromOwnDiskEntry: isFromOwnDiskEntry)
         } else {
             fetchImage()
         }
@@ -49,16 +52,16 @@ final class TaskLoadImage: AsyncPipelineTask<ImageResponse> {
     // MARK: Fetch Image
 
     private func fetchImage() {
-        guard !request.options.contains(.returnCacheDataDontLoad) else {
-            return send(error: .dataMissingInCache)
-        }
         if let processor = request.processors.last {
             let request = request.withProcessors(request.processors.dropLast())
-            dependency = pipeline.makeTaskLoadImage(for: request).subscribe(self) { [weak self] in
+            dependency = pipeline.makeTaskLoadImage(for: request, isRecorded: diagnostics != nil).subscribe(self) { [weak self] in
                 self?.process($0, isCompleted: $1, processor: processor)
             }
         } else {
-            dependency = pipeline.makeTaskFetchOriginalImage(for: request).subscribe(self) { [weak self] in
+            guard !request.options.contains(.returnCacheDataDontLoad) else {
+                return send(error: .dataMissingInCache)
+            }
+            dependency = pipeline.makeTaskFetchOriginalImage(for: request, isRecorded: diagnostics != nil).subscribe(self) { [weak self] in
                 self?.didReceiveImageResponse($0, isCompleted: $1)
             }
         }
@@ -74,20 +77,33 @@ final class TaskLoadImage: AsyncPipelineTask<ImageResponse> {
             return // Back pressure - already processing another progressive image
         }
         let context = ImageProcessingContext(request: request, response: response, isCompleted: isCompleted)
-        operation = pipeline.configuration.imageProcessingQueue.add { [weak self] in
+        let stage = diagnostics?.beginStage(.process, queued: true)
+        let isRecording = stage != nil
+        operation = pipeline.configuration.imageProcessingQueue.add(priority: priority) { [weak self] in
             guard let self else { return }
-            let result = await performInBackground {
-                signpost(isCompleted ? "ProcessImage" : "ProcessProgressiveImage") {
-                    Result {
-                        var response = response
-                        response.container = try processor.process(response.container, context: context)
-                        return response
-                    }.mapError { error in
-                        ImagePipeline.Error.processingFailed(processor: processor, context: context, error: error)
-                    }
+            self.diagnostics?.startStage(stage)
+            let (result, workDuration) = await performInBackground { () -> (Result<ImageResponse, ImagePipeline.Error>, TimeInterval?) in
+                let start: ContinuousClock.Instant? = isRecording ? .now : nil
+                let result = Result {
+                    var response = response
+                    response.container = try processor.process(response.container, context: context)
+                    return response
+                }.mapError { error in
+                    ImagePipeline.Error.processingFailed(processor: processor, context: context, error: error)
+                }
+                return (result, start.map { (ContinuousClock.now - $0).timeInterval })
+            }
+            if !Task.isCancelled { // A superseded preview leaves the final operation's handle alone
+                self.operation = nil
+            }
+            self.diagnostics?.endStage(stage) {
+                $0.processor = processor.identifier
+                $0.isProgressive = !isCompleted
+                $0.workDuration = workDuration
+                if case .success(let response) = result {
+                    $0.setOutput(response.container)
                 }
             }
-            self.operation = nil
             self.didFinishProcessing(result: result, isCompleted: isCompleted)
         }
     }
@@ -105,25 +121,33 @@ final class TaskLoadImage: AsyncPipelineTask<ImageResponse> {
 
     // MARK: Decompression
 
-    private func didReceiveImageResponse(_ response: ImageResponse, isCompleted: Bool) {
+    private func didReceiveImageResponse(_ response: ImageResponse, isCompleted: Bool, isFromOwnDiskEntry: Bool = false) {
         guard !isDisposed else { return }
         guard isDecompressionNeeded(for: response) else {
-            return didReceiveDecompressedImage(response, isCompleted: isCompleted)
+            return didReceiveDecompressedImage(response, isCompleted: isCompleted, isFromOwnDiskEntry: isFromOwnDiskEntry)
         }
         if isCompleted {
             operation?.cancel() // Cancel any potential pending progressive decompression tasks
         } else if operation != nil {
             return  // Back-pressure: receiving progressive scans too fast
         }
-        operation = pipeline.configuration.imageDecompressingQueue.add { [weak self] in
+        let stage = diagnostics?.beginStage(.decompress, queued: true)
+        let isRecording = stage != nil
+        operation = pipeline.configuration.imageDecompressingQueue.add(priority: priority) { [weak self] in
             guard let self else { return }
-            let response = await performInBackground {
-                signpost(isCompleted ? "DecompressImage" : "DecompressProgressiveImage") {
-                    self.pipeline.delegate.decompress(response: response, request: self.request, pipeline: self.pipeline)
-                }
+            self.diagnostics?.startStage(stage)
+            let (response, workDuration) = await performInBackground { () -> (ImageResponse, TimeInterval?) in
+                let start: ContinuousClock.Instant? = isRecording ? .now : nil
+                let response = self.pipeline.delegate.decompress(response: response, request: self.request, pipeline: self.pipeline)
+                return (response, start.map { (ContinuousClock.now - $0).timeInterval })
             }
             self.operation = nil
-            self.didReceiveDecompressedImage(response, isCompleted: isCompleted)
+            self.diagnostics?.endStage(stage) {
+                $0.isProgressive = !isCompleted
+                $0.workDuration = workDuration
+                $0.setOutput(response.container)
+            }
+            self.didReceiveDecompressedImage(response, isCompleted: isCompleted, isFromOwnDiskEntry: isFromOwnDiskEntry)
         }
     }
 
@@ -134,19 +158,27 @@ final class TaskLoadImage: AsyncPipelineTask<ImageResponse> {
         pipeline.delegate.shouldDecompress(response: response, for: request, pipeline: pipeline)
     }
 
-    private func didReceiveDecompressedImage(_ response: ImageResponse, isCompleted: Bool) {
-        storeImageInCaches(response)
+    private func didReceiveDecompressedImage(_ response: ImageResponse, isCompleted: Bool, isFromOwnDiskEntry: Bool) {
+        storeImageInCaches(response, isFromOwnDiskEntry: isFromOwnDiskEntry)
         send(value: response, isCompleted: isCompleted)
     }
 
     // MARK: Caching
 
-    private func storeImageInCaches(_ response: ImageResponse) {
+    private func storeImageInCaches(_ response: ImageResponse, isFromOwnDiskEntry: Bool) {
         guard hasDirectSubscribers else {
             return
         }
-        pipeline.cache[request] = response.container
-        if shouldStoreResponseInDataCache(response) {
+        let start: ContinuousClock.Instant? = diagnostics != nil ? .now : nil
+        if let key = pipeline.cache.storeCachedImageInMemoryCache(response.container, for: request), let start {
+            diagnostics?.recordStage(.memoryStore, from: start) {
+                $0.cacheKey = pipeline.cache.makeImageCacheKeyDigest(for: key, request: request)
+                if response.isPreview {
+                    $0.isProgressive = true
+                }
+            }
+        }
+        if !isFromOwnDiskEntry, shouldStoreResponseInDataCache(response) {
             storeImageInDataCache(response)
         }
     }
@@ -161,22 +193,21 @@ final class TaskLoadImage: AsyncPipelineTask<ImageResponse> {
         pipeline.configuration.imageEncodingQueue.add { [weak pipeline, request] in
             guard let pipeline else { return }
             let data = await performInBackground {
-                signpost("EncodeImage") {
-                    encoder.encode(response.container, context: context)
-                }
+                encoder.encode(response.container, context: context)
             }
             guard let data, !data.isEmpty else { return }
-            pipeline.delegate.willCache(data: data, image: response.container, for: request, pipeline: pipeline) {
-                guard let data = $0, !data.isEmpty else { return }
-                // Important! Storing directly ignoring `ImageRequest.Options`.
+            pipeline.willCache(data: data, image: response.container, for: request) { data in
+                guard let data else { return }
                 dataCache.storeData(data, for: key) // This is instant, writes are async
             }
         }
     }
 
     private func shouldStoreResponseInDataCache(_ response: ImageResponse) -> Bool {
-        guard !response.container.isPreview,
-              !(response.cacheType == .disk) else {
+        guard !request.options.contains(.disableDiskCacheWrites) else {
+            return false
+        }
+        guard !response.container.isPreview else {
             return false
         }
         let isProcessed = !request.processors.isEmpty || request.thumbnail != nil

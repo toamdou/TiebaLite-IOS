@@ -4,9 +4,27 @@
 
 import Foundation
 import ImageIO
+import os
 
 extension ImagePipeline {
     /// The pipeline configuration.
+    ///
+    /// - important: `Configuration` is a struct, but the task queues it holds –
+    /// ``dataLoadingQueue``, ``imageDecodingQueue``, ``imageEncodingQueue``,
+    /// ``imageProcessingQueue``, and ``imageDecompressingQueue`` – are instances
+    /// of ``TaskQueue``, which is a class. Copying a configuration shares these
+    /// queues instead of duplicating them, so changing a queue on a copy also
+    /// changes it for the pipeline the configuration came from:
+    ///
+    /// ```swift
+    /// var configuration = ImagePipeline.shared.configuration
+    /// configuration.imageProcessingQueue.maxConcurrentTaskCount = 1
+    /// // ImagePipeline.shared is now throttled as well
+    /// ```
+    ///
+    /// To change the queues for a new pipeline without affecting an existing
+    /// one, start from a fresh configuration – `Configuration()` or one of the
+    /// predefined configurations – each of which creates its own queues.
     public struct Configuration: Sendable {
         // MARK: - Dependencies
 
@@ -42,7 +60,7 @@ extension ImagePipeline {
         // MARK: - Options
 
         /// Decompresses the loaded images. By default, enabled on all platforms
-        /// except for `macOS`.
+        /// except for `macOS`, where you can enable it.
         ///
         /// Decompressing compressed image formats (such as JPEG) can significantly
         /// improve drawing performance as it allows a bitmap representation to be
@@ -52,10 +70,14 @@ extension ImagePipeline {
             set { _isDecompressionEnabled = newValue }
         }
 
-        /// Set this to `true` to use native `preparingForDisplay()` method for
-        /// decompression on iOS and tvOS 15.0 and later. Disabled by default.
-        /// If disabled, CoreGraphics-based decompression is used.
-        public var isUsingPrepareForDisplay: Bool = false
+        /// Uses the native `preparingForDisplay()` method for decompression on
+        /// iOS, tvOS, and visionOS. Enabled by default. If disabled, or if the
+        /// method fails, CoreGraphics-based decompression is used.
+        ///
+        /// It applies to JPEG, HEIC, AVIF, and JPEG XL. Other formats, such as
+        /// PNG, GIF, and WebP, use CoreGraphics-based decompression, because
+        /// `preparingForDisplay()` logs an error for every one of them.
+        public var isUsingPrepareForDisplay: Bool = true
 
 #if os(macOS)
         var _isDecompressionEnabled = false
@@ -85,15 +107,9 @@ extension ImagePipeline {
         /// ]))
         /// ```
         ///
-        /// Nuke loads the image data once, resizes once, and applies the blur
+        /// The pipeline loads the image data once, resizes once, and applies the blur
         /// once — no duplicated work at any stage.
         public var isTaskCoalescingEnabled = true
-
-        /// Enables the rate limiter. When enabled, the pipeline throttles requests
-        /// to prevent thrashing the underlying systems (e.g. `URLSession`). The
-        /// rate limiter only activates when requests are started and cancelled at
-        /// a high rate, such as during fast scrolling. `true` by default.
-        public var isRateLimiterEnabled = true
 
         /// Enables progressive decoding. When enabled, the pipeline produces a
         /// new image preview each time it receives a new chunk of data. Whether
@@ -111,6 +127,16 @@ extension ImagePipeline {
         /// default.
         public var isStoringPreviewsInMemoryCache = true
 
+        /// Parses the metadata of the images the decoder recognizes as animated
+        /// and attaches it to ``ImageContainer/animation``. `true` by default.
+        ///
+        /// The parse reads the delay of every frame out of the container, on
+        /// the decoding queue, once per decoded image. `NukeUI` needs the
+        /// result to play an animation. Turn it off in an app that never plays
+        /// animations, or one that hands ``ImageContainer/data`` to a rendering
+        /// engine that parses it again anyway.
+        public var isAnimatedImageParsingEnabled = true
+
         /// If the data task is terminated (either because of a failure or a
         /// cancellation) and the image was partially loaded, the next load will
         /// resume where it left off. Supports both validators (`ETag`,
@@ -121,15 +147,60 @@ extension ImagePipeline {
         /// `data` schemes) inline without using the data loader. By default, `true`.
         public var isLocalResourcesSupportEnabled = true
 
-        /// - warning: Deprecated. The automatic downscaling implementation has
-        /// been removed. Use ``ImageRequest/ThumbnailOptions`` to control the
-        /// decoded image size on a per-request basis instead.
-        @available(*, deprecated, message: "Automatic decoded image size limiting has been removed. Use ImageRequest.ThumbnailOptions to control decoded image size per request.")
-        public var maximumDecodedImageSize: Int? {
-            get { _maximumDecodedImageSize }
-            set { _maximumDecodedImageSize = newValue }
-        }
-        private var _maximumDecodedImageSize: Int?
+        /// Records ``ImageTask/Metrics`` for every task. `false` by default,
+        /// unless the process was launched with `NUKE_DIAGNOSTICS_ENABLED`.
+        ///
+        /// The recording is done on the pipeline actor, alongside the work it
+        /// measures, and costs a few microseconds per task, most of them the
+        /// signposts of ``signpostLog``. Read a task's record from
+        /// ``ImageTask/metrics``, and use
+        /// ``ImagePipeline/Diagnostics-swift.struct/isEnabled`` to pause the
+        /// recording at runtime, which takes the cost away.
+        ///
+        /// A record has the full URLs of the request and its redirects, with
+        /// the query strings, and the address of the server, but no headers.
+        /// Strip them before a record leaves the device, and see
+        /// ``signpostLog``, which is on by default.
+        public var isDiagnosticsEnabled = ImagePipeline.Diagnostics.isEnabledByEnvironment
+
+        /// Logs a line for every task that finishes: how it ended, how long it
+        /// took, and where the image came from or why it failed. It's what to
+        /// turn on when an image doesn't show up. `false` by default, unless
+        /// the process was launched with `NUKE_DIAGNOSTICS_LOG`.
+        ///
+        /// The lines are ``ImageTask/Metrics/summary``, and they go to the
+        /// unified logging system, which is the Xcode console, or:
+        ///
+        /// ```bash
+        /// log stream --predicate 'subsystem == "com.github.kean.Nuke.ImagePipeline"'
+        /// ```
+        ///
+        /// A failure is logged as an error, and the rest as notices. It turns
+        /// on the recording that ``isDiagnosticsEnabled`` controls, which is
+        /// what the lines are made from. A line takes tens of microseconds to
+        /// make, which is done off the pipeline actor, on a queue of its own,
+        /// so a line can come after what the task's completion handler logs.
+        /// The lines have no query strings, but the signposts of
+        /// ``signpostLog`` do.
+        public var isDiagnosticsLoggingEnabled = ImagePipeline.Diagnostics.isLoggingEnabledByEnvironment
+
+        /// The log the pipeline sends `os_signpost` intervals to while
+        /// diagnostics are on: one per task, one per job, and one per stage –
+        /// a download, a decode – so they can be seen in the os_signpost
+        /// instrument. A memory cache lookup or store is a single event. Set
+        /// to `nil` to record the diagnostics without them.
+        ///
+        /// The signposts follow ``isDiagnosticsEnabled`` and
+        /// ``ImagePipeline/Diagnostics-swift.struct/isEnabled``. They're sent
+        /// whether a tool records them or not, and they're most of what the
+        /// recording costs.
+        ///
+        /// - important: The signpost of every task and job has the full URL of
+        /// the request, with the query string, marked as `.public`. It goes to
+        /// the system log, in a release build as well, where anyone who can
+        /// read the log of the device sees it. If you keep diagnostics on in
+        /// production, set this to `nil`.
+        public var signpostLog: OSLog? = ImagePipeline.Diagnostics.defaultSignpostLog
 
         /// The maximum response data size in bytes allowed before the download
         /// is automatically cancelled. Downloads that exceed this limit fail
@@ -142,34 +213,35 @@ extension ImagePipeline {
             return Int(limit)
         }()
 
-        // MARK: - Options (Shared)
-
-        /// Enables `os_signpost` logging for measuring performance. When enabled,
-        /// all performance metrics are visible in the Instruments app. `false`
-        /// by default.
-        ///
-        /// For more information, see the [Logging](https://developer.apple.com/documentation/os/logging)
-        /// documentation and [WWDC 2018 Session 405](https://developer.apple.com/videos/play/wwdc2018/405/).
-        nonisolated(unsafe) public static var isSignpostLoggingEnabled = false
-
         private var isCustomImageCacheProvided = false
 
         // MARK: - Task Queues
 
         /// Data loading queue. Default maximum concurrent task count is 6.
-        public var dataLoadingQueue = TaskQueue(maxConcurrentOperationCount: 6)
+        ///
+        /// The requests with a priority lower than ``ImageRequest/Priority-swift.enum/normal``,
+        /// such as prefetching, run in at most 3 of the slots, so the images the
+        /// user is waiting for don't queue behind them. See ``TaskQueue/reservedTaskCount``.
+        public var dataLoadingQueue = TaskQueue(maxConcurrentTaskCount: 6, reservedTaskCount: 3)
 
-        /// Image decoding queue. Default maximum concurrent task count is 1.
-        public var imageDecodingQueue = TaskQueue(maxConcurrentOperationCount: 1)
+        /// Image decoding queue. Default maximum concurrent task count is 2.
+        ///
+        /// Every decode runs here, never on the pipeline's actor: a decode can
+        /// take as long as the image has pixels or frames, and every image load
+        /// in the process would wait for it. The count matches
+        /// ``imageDecompressingQueue``, because a thumbnail request decodes and
+        /// downsamples the image in one step, with no decompression after it,
+        /// so the pixel work of a request costs the same whichever path it takes.
+        public var imageDecodingQueue = TaskQueue(maxConcurrentTaskCount: 2)
 
         /// Image encoding queue. Default maximum concurrent task count is 1.
-        public var imageEncodingQueue = TaskQueue(maxConcurrentOperationCount: 1)
+        public var imageEncodingQueue = TaskQueue(maxConcurrentTaskCount: 1)
 
         /// Image processing queue. Default maximum concurrent task count is 2.
-        public var imageProcessingQueue = TaskQueue(maxConcurrentOperationCount: 2)
+        public var imageProcessingQueue = TaskQueue(maxConcurrentTaskCount: 2)
 
         /// Image decompressing queue. Default maximum concurrent task count is 2.
-        public var imageDecompressingQueue = TaskQueue(maxConcurrentOperationCount: 2)
+        public var imageDecompressingQueue = TaskQueue(maxConcurrentTaskCount: 2)
 
         // MARK: - Initializer
 
@@ -251,6 +323,9 @@ extension ImagePipeline {
         case storeOriginalData
 
         /// Encode and store images.
+        ///
+        /// An animated image is stored as its original data, because an encoder
+        /// writes a single image.
         ///
         /// - note: This is useful if you want to store images in a format
         /// different than provided by a server, e.g. decompressed. In other

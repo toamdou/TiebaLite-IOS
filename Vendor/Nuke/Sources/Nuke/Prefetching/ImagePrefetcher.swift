@@ -3,6 +3,7 @@
 // Copyright (c) 2015-2026 Alexander Grebenyuk (github.com/kean).
 
 import Foundation
+import os
 
 /// Prefetches and caches images to eliminate delays when requesting the same
 /// images later.
@@ -27,13 +28,22 @@ public final class ImagePrefetcher: Sendable {
     /// Changing the priority also changes the priority of all of the outstanding
     /// tasks managed by the prefetcher.
     nonisolated public var priority: ImageRequest.Priority {
-        get { _priority.value }
+        get { _priority.withLock { $0 } }
         set {
-            guard _priority.testAndSet(newValue) else { return }
-            Task { @ImagePipelineActor in self.didUpdatePriority(to: newValue) }
+            let didChange = _priority.withLock {
+                guard $0 != newValue else { return false }
+                $0 = newValue
+                return true
+            }
+            guard didChange else { return }
+            Task { @ImagePipelineActor in
+                // Read the priority instead of capturing `newValue`: the hops
+                // are unordered, so a stale value could land last.
+                self.didUpdatePriority(to: self.priority)
+            }
         }
     }
-    private nonisolated let _priority = Mutex(value: ImageRequest.Priority.low)
+    nonisolated private let _priority = OSAllocatedUnfairLock(initialState: ImageRequest.Priority.low)
 
     /// Prefetching destination.
     @frozen public enum Destination: Sendable {
@@ -52,7 +62,17 @@ public final class ImagePrefetcher: Sendable {
     /// The closure that gets called when the prefetching completes for all the
     /// scheduled requests. The closure is always called on completion,
     /// regardless of whether the requests succeed or some fail.
-    nonisolated(unsafe) public var didComplete: (@MainActor @Sendable () -> Void)?
+    ///
+    /// The closure runs every time the prefetcher runs out of outstanding work,
+    /// which includes the batches that finish without starting a single task:
+    /// an empty list of requests, or one where every image is already in the
+    /// memory cache. Stopping the last outstanding requests runs it too, but a
+    /// stop that finds nothing to cancel doesn't.
+    nonisolated public var didComplete: (@MainActor @Sendable () -> Void)? {
+        get { _didComplete.withLock { $0 } }
+        set { _didComplete.withLock { $0 = newValue } }
+    }
+    nonisolated private let _didComplete = OSAllocatedUnfairLock<(@MainActor @Sendable () -> Void)?>(initialState: nil)
 
     private let pipeline: ImagePipeline
     private let destination: Destination
@@ -72,7 +92,7 @@ public final class ImagePrefetcher: Sendable {
     ) {
         self.pipeline = pipeline
         self.destination = destination
-        self.queue = TaskQueue(maxConcurrentOperationCount: maxConcurrentRequestCount)
+        self.queue = TaskQueue(maxConcurrentTaskCount: maxConcurrentRequestCount)
     }
 
     nonisolated deinit {
@@ -108,7 +128,7 @@ public final class ImagePrefetcher: Sendable {
     }
 
     private func _startPrefetching(with requests: [ImageRequest]) {
-        let currentPriority = _priority.value
+        let currentPriority = _priority.withLock { $0 }
         for request in requests {
             var request = request
             if currentPriority != request.priority {
@@ -120,8 +140,8 @@ public final class ImagePrefetcher: Sendable {
     }
 
     private func _startPrefetching(with request: ImageRequest) {
-        guard pipeline.cache[request] == nil else {
-            return
+        if let image = pipeline.cache[request], !image.isPreview {
+            return // The final image is already in the memory cache
         }
         let key = TaskLoadImageKey(request)
         guard tasks[key] == nil else {
@@ -130,13 +150,12 @@ public final class ImagePrefetcher: Sendable {
         let task = PrefetchTask(request: request, key: key)
         let pipeline = self.pipeline
         let isDataTask = destination == .diskCache
-        let operation = queue.add { [weak self] in
-            let imageTask = pipeline.makeStartedImageTask(with: task.request, isDataTask: isDataTask)
+        let operation = queue.add(priority: request.priority.taskPriority) { [weak self] in
+            let imageTask = pipeline.makeStartedImageTask(with: task.request, isDataTask: isDataTask, isPrefetch: true)
             task.imageTask = imageTask
             _ = try? await imageTask.response
             self?._remove(task)
         }
-        operation.priority = request.priority.taskPriority
         task.operation = operation
         tasks[key] = task
     }
@@ -172,10 +191,20 @@ public final class ImagePrefetcher: Sendable {
     /// See also ``stopPrefetching(with:)-2tcyq`` that works with `URL`.
     nonisolated public func stopPrefetching(with requests: [ImageRequest]) {
         Task { @ImagePipelineActor in
-            for request in requests {
-                self._stopPrefetching(with: request)
-            }
+            self._stopPrefetching(with: requests)
         }
+    }
+
+    private func _stopPrefetching(with requests: [ImageRequest]) {
+        // A stop that finds nothing outstanding doesn't run the prefetcher out
+        // of work, so there is no completion to report.
+        guard !tasks.isEmpty else {
+            return
+        }
+        for request in requests {
+            _stopPrefetching(with: request)
+        }
+        sendCompletionIfNeeded()
     }
 
     private func _stopPrefetching(with request: ImageRequest) {
@@ -187,8 +216,12 @@ public final class ImagePrefetcher: Sendable {
     /// Stops all prefetching tasks.
     nonisolated public func stopPrefetching() {
         Task { @ImagePipelineActor in
+            guard !self.tasks.isEmpty else {
+                return
+            }
             self.tasks.values.forEach { $0.cancel() }
             self.tasks.removeAll()
+            self.sendCompletionIfNeeded()
         }
     }
 

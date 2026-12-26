@@ -2,11 +2,12 @@
 //
 // Copyright (c) 2015-2026 Alexander Grebenyuk (github.com/kean).
 
+import CoreGraphics
 import Foundation
+import ImageIO
+import os
 
 #if os(watchOS)
-import ImageIO
-import CoreGraphics
 import WatchKit.WKInterfaceDevice
 #endif
 
@@ -40,10 +41,16 @@ struct ImageProcessingExtensions {
             return nil // Nothing to draw, and NaN would slip past the scale check
         }
         let scale = cgImage.size.getScale(targetSize: targetSize, contentMode: contentMode)
+        guard scale > 0 else {
+            return nil // A zero or negative target has nothing to draw in
+        }
         guard scale < 1 || upscale else {
             return image // The image doesn't require scaling
         }
-        let size = cgImage.size.scaled(by: scale).rounded()
+        // A side that scales below half a pixel rounds to zero, but a thin
+        // image – a separator, a progress bar – is still drawable at 1 px, as
+        // Image I/O draws it when it downsamples.
+        let size = cgImage.size.scaled(by: scale).rounded().clampedToOnePixel()
         return image.draw(inCanvasWithSize: size)
     }
 
@@ -63,7 +70,7 @@ struct ImageProcessingExtensions {
         var scale = cgImage.size.getScale(targetSize: targetSize, contentMode: .aspectFill)
         var canvasSize = targetSize
         if scale > 1 && !upscale {
-            canvasSize = targetSize.scaled(by: 1 / scale).rounded()
+            canvasSize = targetSize.scaled(by: 1 / scale).rounded().clampedToOnePixel()
             scale = 1
         }
         let scaledSize = cgImage.size.scaled(by: scale)
@@ -100,7 +107,7 @@ struct ImageProcessingExtensions {
         guard let cropped = cgImage.cropping(to: cropRect) else {
             return nil
         }
-        return PlatformImage.make(cgImage: cropped, source: image)
+        return PlatformImage.make(cgImage: cropped, source: image, sourceCGImage: cgImage)
     }
 
     /// Adds rounded corners with the given radius to the image.
@@ -122,13 +129,16 @@ struct ImageProcessingExtensions {
         if let border {
             ctx.setStrokeColor(border.color.cgColor)
             ctx.addPath(path)
-            ctx.setLineWidth(border.width)
+            // The stroke is centered on the path and the context is clipped to
+            // it, so only the inner half is drawn – twice the width makes the
+            // visible part as wide as requested.
+            ctx.setLineWidth(border.width * 2)
             ctx.strokePath()
         }
         guard let outputCGImage = ctx.makeImage() else {
             return nil
         }
-        return PlatformImage.make(cgImage: outputCGImage, source: image)
+        return PlatformImage.make(cgImage: outputCGImage, source: image, sourceCGImage: cgImage)
     }
 }
 
@@ -153,14 +163,14 @@ extension PlatformImage {
         guard let outputCGImage = ctx.makeImage() else {
             return nil
         }
-        return PlatformImage.make(cgImage: outputCGImage, source: self)
+        return PlatformImage.make(cgImage: outputCGImage, source: self, sourceCGImage: cgImage)
     }
 
     /// Decompresses the input image by drawing in the `CGContext`.
     func decompressed(isUsingPrepareForDisplay: Bool) -> PlatformImage? {
 #if os(iOS) || os(tvOS) || os(visionOS)
-        if isUsingPrepareForDisplay {
-            return preparingForDisplay()
+        if isUsingPrepareForDisplay, cgImage?.canPrepareForDisplayQuietly ?? true, let image = preparingForDisplay() {
+            return image
         }
 #endif
         guard let cgImage else {
@@ -296,7 +306,9 @@ extension UIImage.Orientation {
     }
 }
 
-private extension CGSize {
+#endif
+
+extension CGSize {
     func rotatedForOrientation(_ imageOrientation: CGImagePropertyOrientation) -> CGSize {
         switch imageOrientation {
         case .left, .leftMirrored, .right, .rightMirrored:
@@ -305,9 +317,7 @@ private extension CGSize {
             return self
         }
     }
-
 }
-#endif
 
 #if os(macOS)
 extension NSImage {
@@ -319,8 +329,24 @@ extension NSImage {
         cgImage.map { CIImage(cgImage: $0) }
     }
 
-    static func make(cgImage: CGImage, source: NSImage) -> NSImage {
-        NSImage(cgImage: cgImage, size: .zero)
+    /// Wraps the pixels drawn from `source` in an image with the same points
+    /// per pixel as the source, the way `UIImage` keeps its `scale`: an image
+    /// `NSImage(data:)` sized by its DPI, or one with a `@2x` representation,
+    /// keeps its point size when it's processed.
+    ///
+    /// - parameter sourceCGImage: The `cgImage` of the source, if the caller
+    /// already has it, to save a second `cgImage(forProposedRect:)` call.
+    static func make(cgImage: CGImage, source: NSImage, sourceCGImage: CGImage? = nil) -> NSImage {
+        guard let sourceCGImage = sourceCGImage ?? source.cgImage,
+              sourceCGImage.width > 0, sourceCGImage.height > 0,
+              source.size.width > 0, source.size.height > 0 else {
+            return NSImage(cgImage: cgImage, size: .zero)
+        }
+        let size = NSSize(
+            width: CGFloat(cgImage.width) * source.size.width / CGFloat(sourceCGImage.width),
+            height: CGFloat(cgImage.height) * source.size.height / CGFloat(sourceCGImage.height)
+        )
+        return NSImage(cgImage: cgImage, size: size)
     }
 
     convenience init(cgImage: CGImage) {
@@ -329,7 +355,7 @@ extension NSImage {
 }
 #else
 extension UIImage {
-    static func make(cgImage: CGImage, source: UIImage) -> UIImage {
+    static func make(cgImage: CGImage, source: UIImage, sourceCGImage: CGImage? = nil) -> UIImage {
         UIImage(cgImage: cgImage, scale: source.scale, orientation: source.imageOrientation)
     }
 }
@@ -345,6 +371,234 @@ extension CGImage {
     var size: CGSize {
         CGSize(width: width, height: height)
     }
+
+    /// Draws the image at the given size, in pixels, with the orientation
+    /// baked into the pixels it returns.
+    ///
+    /// What a renderer that can't orient an image as it decodes has to do:
+    /// `CGImageSourceCreateImageAtIndex` hands back the pixels the way the
+    /// container stores them, and the orientation it declares is a transform
+    /// on top of them – the one Image I/O applies itself when it is asked for
+    /// a thumbnail with `kCGImageSourceCreateThumbnailWithTransform`.
+    ///
+    /// - parameter size: The size to draw at, in pixels, before the
+    /// orientation is applied. The image it returns is that size rotated, for
+    /// the four orientations that turn a frame on its side.
+    func drawn(inCanvasWithSize size: CGSize, orientation: CGImagePropertyOrientation) -> CGImage? {
+        guard let context = CGContext.make(self, size: size.rotatedForOrientation(orientation)) else {
+            return nil
+        }
+        context.concatenate(.orienting(orientation, size: size))
+        context.draw(self, in: CGRect(origin: .zero, size: size))
+        return context.makeImage()
+    }
+}
+
+#if os(iOS) || os(tvOS) || os(visionOS)
+extension CGImage {
+    /// `preparingForDisplay()` logs "[Decompressor] Error -17102 decompressing
+    /// image -- possibly corrupt" for every PNG, GIF, WebP, TIFF, BMP, and ICO
+    /// image, so it only gets the formats it decodes without the error, and
+    /// images that are already bitmaps – https://github.com/kean/Nuke/issues/1129
+    var canPrepareForDisplayQuietly: Bool {
+        guard let utType else {
+            return true
+        }
+        return CGImage.typesPreparedForDisplayQuietly.contains(utType as String)
+    }
+
+    private static let typesPreparedForDisplayQuietly: Set<String> = [
+        "public.jpeg", "public.heic", "public.heif", "public.avif", "public.jpeg-xl"
+    ]
+}
+#endif
+
+private extension CGAffineTransform {
+    /// The transform that displays an image of the given size, in pixels, the
+    /// way the orientation says it must be: applied to a context of the
+    /// rotated size, with the image drawn into `(0, 0, size)`.
+    ///
+    /// Each matrix maps the corners of the stored image onto the corners the
+    /// EXIF orientation puts them at – the value names which edge row 0 and
+    /// column 0 of the stored image end up on – in the y-up space a bitmap
+    /// context draws in.
+    static func orienting(_ orientation: CGImagePropertyOrientation, size: CGSize) -> CGAffineTransform {
+        let (width, height) = (size.width, size.height)
+        switch orientation {
+        case .up: return .identity
+        case .upMirrored: return CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: width, ty: 0)
+        case .down: return CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: width, ty: height)
+        case .downMirrored: return CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: height)
+        case .leftMirrored: return CGAffineTransform(a: 0, b: -1, c: -1, d: 0, tx: height, ty: width)
+        case .right: return CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: width)
+        case .rightMirrored: return CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        case .left: return CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: height, ty: 0)
+        }
+    }
+}
+
+// MARK: - Geometry
+
+// A rect or a direction means nothing on the stored pixels of a photo taken on
+// its side, so these act on the image as it's displayed, unlike the resizing
+// above, which can leave the orientation on the output.
+//
+// They draw rather than call `CGImage.cropping(to:)`. Its result keeps the whole
+// input alive while the cache charges for the crop, and an image that isn't
+// decoded yet stays that way until the main thread displays it, since the
+// pipeline only decompresses what the decoder produced.
+extension ImageProcessingExtensions {
+    /// Crops the image to the given rect.
+    ///
+    /// - parameter rect: The rect in pixels, measured from the top-left corner
+    /// of the image as it's displayed.
+    func byCropping(to rect: CGRect) -> PlatformImage? {
+        guard let size = displayedSize, rect.isFinite else {
+            return nil
+        }
+        let bounds = CGRect(origin: .zero, size: size)
+        let intersection = rect.intersection(bounds)
+        guard !intersection.isEmpty else {
+            return nil // There are no pixels in it
+        }
+        let crop = intersection.integral
+        guard crop != bounds else {
+            return image
+        }
+        // The y axis of a context points up, and the rect is measured from the
+        // top, so it's the bottom of the rect that goes on the bottom of the canvas.
+        return byDrawingDisplayedImage(
+            inCanvasWithSize: crop.size,
+            transform: CGAffineTransform(translationX: -crop.minX, y: crop.maxY - size.height)
+        )
+    }
+
+    /// Mirrors the image as it's displayed.
+    func byFlipping(_ direction: ImageProcessors.Flip.Direction) -> PlatformImage? {
+        guard let size = displayedSize else {
+            return nil
+        }
+        switch direction {
+        case .horizontal:
+            return byDrawingDisplayedImage(inCanvasWithSize: size, transform: CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: size.width, ty: 0))
+        case .vertical:
+            return byDrawingDisplayedImage(inCanvasWithSize: size, transform: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: size.height))
+        }
+    }
+
+    /// Rotates the image as it's displayed.
+    ///
+    /// - parameter degrees: The clockwise angle, in `0..<360`.
+    func byRotating(degrees: CGFloat) -> PlatformImage? {
+        guard let size = displayedSize, degrees.isFinite else {
+            return nil
+        }
+        let (width, height) = (size.width, size.height)
+        let turned = CGSize(width: height, height: width)
+        // The quarter turns are spelled out so that they are exact, instead of
+        // counting on Core Graphics to round away the error of `cos` and `sin`.
+        switch degrees {
+        case 0:
+            return image
+        case 90:
+            return byDrawingDisplayedImage(inCanvasWithSize: turned, transform: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: width))
+        case 180:
+            return byDrawingDisplayedImage(inCanvasWithSize: size, transform: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: width, ty: height))
+        case 270:
+            return byDrawingDisplayedImage(inCanvasWithSize: turned, transform: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: height, ty: 0))
+        default:
+            // The y axis of a context points up, so a clockwise turn is negative.
+            let radians = -degrees * .pi / 180
+            let box = CGRect(origin: .zero, size: size).applying(CGAffineTransform(rotationAngle: radians))
+            // The tolerance keeps the rounding error of `cos` and `sin` from
+            // adding a pixel to a box that comes to a whole number.
+            let canvas = CGSize(width: (box.width - 1e-6).rounded(.up), height: (box.height - 1e-6).rounded(.up))
+            let transform = CGAffineTransform(translationX: canvas.width / 2, y: canvas.height / 2)
+                .rotated(by: radians)
+                .translatedBy(x: -width / 2, y: -height / 2)
+            return byDrawingDisplayedImage(inCanvasWithSize: canvas, alphaInfo: .premultipliedLast, interpolationQuality: .high, transform: transform)
+        }
+    }
+
+    /// Paints the color over the image, where the image isn't transparent.
+    func byTinting(with color: PlatformColor) -> PlatformImage? {
+        guard let cgImage = image.cgImage else {
+            return nil
+        }
+        let alphaInfo: CGImageAlphaInfo = cgImage.isOpaque ? .noneSkipLast : .premultipliedLast
+        // The color has to survive the context, so a monochrome image doesn't
+        // get a context of its own color space.
+        var colorSpace = cgImage.colorSpace
+        if colorSpace?.model != .rgb {
+            colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+        }
+        let context = colorSpace.flatMap { CGContext.make(cgImage, size: cgImage.size, alphaInfo: alphaInfo, colorSpace: $0) }
+        guard let ctx = context ?? CGContext.make(cgImage, size: cgImage.size, alphaInfo: alphaInfo, colorSpace: CGColorSpaceCreateDeviceRGB()) else {
+            return nil
+        }
+        let rect = CGRect(origin: .zero, size: cgImage.size)
+        ctx.draw(cgImage, in: rect)
+        ctx.setBlendMode(.sourceAtop)
+        ctx.setFillColor(color.cgColor)
+        ctx.fill(rect)
+        guard let outputCGImage = ctx.makeImage() else {
+            return nil
+        }
+        return PlatformImage.make(cgImage: outputCGImage, source: image, sourceCGImage: cgImage)
+    }
+
+    /// The orientation the image displays its stored pixels in. `NSImage` has
+    /// none: it's in the pixels already.
+    private var displayedOrientation: CGImagePropertyOrientation {
+#if canImport(UIKit)
+        CGImagePropertyOrientation(image.imageOrientation)
+#else
+        .up
+#endif
+    }
+
+    /// The size of the image in pixels, as it's displayed.
+    private var displayedSize: CGSize? {
+        image.cgImage?.size.rotatedForOrientation(displayedOrientation)
+    }
+
+    /// Draws the image as it's displayed in a canvas of the given size, and
+    /// returns it with the orientation baked into the pixels.
+    ///
+    /// - parameter transform: What to do to the image, which has its bottom-left
+    /// corner at the origin of a context whose y axis points up.
+    /// - parameter interpolationQuality: `.none` by default, for a transform
+    /// that maps pixels to pixels.
+    private func byDrawingDisplayedImage(
+        inCanvasWithSize canvasSize: CGSize,
+        alphaInfo: CGImageAlphaInfo? = nil,
+        interpolationQuality: CGInterpolationQuality = .none,
+        transform: CGAffineTransform
+    ) -> PlatformImage? {
+        guard let cgImage = image.cgImage,
+              let ctx = CGContext.make(cgImage, size: canvasSize, alphaInfo: alphaInfo) else {
+            return nil
+        }
+        ctx.interpolationQuality = interpolationQuality
+        ctx.concatenate(transform)
+        ctx.concatenate(.orienting(displayedOrientation, size: cgImage.size))
+        ctx.draw(cgImage, in: CGRect(origin: .zero, size: cgImage.size))
+        guard let outputCGImage = ctx.makeImage() else {
+            return nil
+        }
+#if canImport(UIKit)
+        return UIImage(cgImage: outputCGImage, scale: image.scale, orientation: .up)
+#else
+        return PlatformImage.make(cgImage: outputCGImage, source: image, sourceCGImage: cgImage)
+#endif
+    }
+}
+
+private extension CGRect {
+    /// Returns `true` if none of the components is NaN or infinite.
+    var isFinite: Bool {
+        origin.x.isFinite && origin.y.isFinite && size.isFinite
+    }
 }
 
 extension CGSize {
@@ -355,10 +609,15 @@ extension CGSize {
     func rounded() -> CGSize {
         CGSize(width: CGFloat(round(width)), height: CGFloat(round(height)))
     }
+
+    /// Returns the size with each side raised to at least one pixel.
+    func clampedToOnePixel() -> CGSize {
+        CGSize(width: max(1, width), height: max(1, height))
+    }
 }
 
 enum Screen {
-#if os(iOS) || os(tvOS)
+#if os(iOS) || os(tvOS) || os(visionOS)
     /// Returns the current screen scale. Never returns `0`.
     ///
     /// - note: `UITraitCollection.current` is only populated in the contexts
@@ -370,13 +629,13 @@ enum Screen {
     static var scale: CGFloat {
         let scale = UITraitCollection.current.displayScale
         guard scale > 0 else {
-            return lastKnownScale.value
+            return lastKnownScale.withLock { $0 }
         }
-        lastKnownScale.testAndSet(scale)
+        lastKnownScale.withLock { $0 = scale }
         return scale
     }
 
-    private static let lastKnownScale = Mutex<CGFloat>(value: 1)
+    private static let lastKnownScale = OSAllocatedUnfairLock<CGFloat>(initialState: 1)
 #elseif os(watchOS)
     /// Returns the current screen scale. Never returns `0`.
     ///
@@ -384,7 +643,7 @@ enum Screen {
     /// the scale of the device regardless of the context, so it's safe to cache.
     static let scale: CGFloat = max(1, WKInterfaceDevice.current().screenScale)
 #else
-    /// Always returns 1.
+    /// Always returns 1 on macOS, where `NSImage` sizes are in points.
     static let scale: CGFloat = 1
 #endif
 }
@@ -402,7 +661,10 @@ extension Color {
     /// - note: The components are clamped to `0...1`. The colors in the
     /// extended sRGB space – which is what a P3 color converts to – have
     /// components outside of that range and would otherwise produce malformed
-    /// hex, e.g. `"117"` for `1.093`.
+    /// hex, e.g. `"117"` for `1.093`. For such a color, the hex is followed by
+    /// its components, e.g. `"#FF0000(1.0931,-0.2267,-0.1501)"`: the hex is
+    /// part of the cache keys of the processors that draw the color, and alone
+    /// it would be the same as the hex of the color it's clamped to.
     var hex: String? {
         var (r, g, b, a) = (CGFloat(0), CGFloat(0), CGFloat(0), CGFloat(0))
 #if os(macOS)
@@ -411,7 +673,9 @@ extension Color {
         // colorspace – including the grays, e.g. `.black`, and the catalog
         // colors, e.g. `.labelColor`. `usingColorSpace(_:)` returns `nil` for
         // the colors that can't be converted at all, e.g. pattern colors.
-        guard let color = usingColorSpace(.sRGB) else {
+        // Extended, so that a color outside of sRGB keeps the components that
+        // tell it apart.
+        guard let color = usingColorSpace(.extendedSRGB) else {
             return nil
         }
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
@@ -423,10 +687,17 @@ extension Color {
         }
 #endif
         let components = [r, g, b, a < 1 ? a : nil]
-        return "#" + components
+        var hex = "#" + components
             .compactMap { $0 }
             .map { String(format: "%02lX", lroundf(Float(min(max($0, 0), 1)) * 255)) }
             .joined()
+        // Only past what rounds to `00` or `FF`: a color converted from
+        // another RGB space can be off by a rounding error, and the keys of
+        // the colors in sRGB stay the same.
+        if [r, g, b].contains(where: { !(0...255).contains(lroundf(Float($0) * 255)) }) {
+            hex += "(" + [r, g, b].map { String(format: "%.4f", Double($0)) }.joined(separator: ",") + ")"
+        }
+        return hex
     }
 }
 
@@ -438,7 +709,12 @@ func makeThumbnail(data: Data, options: ImageRequest.ThumbnailOptions, scale: CG
     guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else {
         return nil
     }
+    return makeThumbnail(source: source, options: options, scale: scale)
+}
 
+/// Creates a thumbnail from the first image in the source, which can be an
+/// incremental source with partially downloaded data.
+func makeThumbnail(source: CGImageSource, options: ImageRequest.ThumbnailOptions, scale: CGFloat = 1.0) -> PlatformImage? {
     let maxPixelSize = getMaxPixelSize(for: source, options: options)
     let flags = options.options
     let options = [
@@ -479,7 +755,7 @@ func makeImage(from cgImage: CGImage, source: CGImageSource, scale: CGFloat = 1.
 #endif
 }
 
-private func getMaxPixelSize(for source: CGImageSource, options thumbnailOptions: ImageRequest.ThumbnailOptions) -> CGFloat {
+func getMaxPixelSize(for source: CGImageSource, options thumbnailOptions: ImageRequest.ThumbnailOptions) -> CGFloat {
     guard thumbnailOptions.options.contains(.flexible) else {
         return CGFloat(thumbnailOptions.size.width)
     }
@@ -492,8 +768,17 @@ private func getMaxPixelSize(for source: CGImageSource, options thumbnailOptions
         return max(targetSize.width, targetSize.height)
     }
     let orientation = (properties[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
+    // The stored pixels are fitted into the target, so the target has to be
+    // turned whenever the image the caller gets is displayed upright: on UIKit
+    // always, since `UIImage` carries the orientation when the transform is
+    // off; on AppKit only when Image I/O bakes it into the thumbnail, since
+    // `NSImage(cgImage:)` shows the pixels as stored.
 #if canImport(UIKit)
     targetSize = targetSize.rotatedForOrientation(orientation)
+#else
+    if thumbnailOptions.createThumbnailWithTransform {
+        targetSize = targetSize.rotatedForOrientation(orientation)
+    }
 #endif
     let imageSize = CGSize(width: width, height: height)
     let scale = imageSize.getScale(targetSize: targetSize, contentMode: contentMode)

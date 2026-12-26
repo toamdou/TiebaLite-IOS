@@ -27,7 +27,7 @@ final class TaskFetchOriginalImage: AsyncPipelineTask<ImageResponse> {
             loadAsyncImage(fetch)
             return
         }
-        dependency = pipeline.makeTaskFetchOriginalData(for: request).subscribe(self) { [weak self] in
+        dependency = pipeline.makeTaskFetchOriginalData(for: request, isRecorded: diagnostics != nil).subscribe(self) { [weak self] in
             self?.didReceiveData($0.0, urlResponse: $0.1, isCompleted: $1)
         }
     }
@@ -53,7 +53,7 @@ final class TaskFetchOriginalImage: AsyncPipelineTask<ImageResponse> {
             operation?.cancel() // Cancel any potential pending progressive decoding tasks
         }
 
-        var decodingContext = ImageDecodingContext(request: request, data: data, isCompleted: isCompleted, urlResponse: urlResponse)
+        var decodingContext = ImageDecodingContext(request: request, data: data, isCompleted: isCompleted, urlResponse: urlResponse, isAnimatedImageParsingEnabled: pipeline.configuration.isAnimatedImageParsingEnabled)
         if !isCompleted {
             decodingContext.previewPolicy = resolvePreviewPolicy(for: decodingContext)
         }
@@ -134,17 +134,24 @@ final class TaskFetchOriginalImage: AsyncPipelineTask<ImageResponse> {
     // MARK: Async Image Loading
 
     private func loadAsyncImage(_ fetch: @Sendable @escaping () async throws -> ImageContainer) {
-        operation = pipeline.configuration.dataLoadingQueue.add { [weak self] in
-            await self?.performAsyncImageLoad(fetch)
+        let stage = diagnostics?.beginStage(.download, queued: true)
+        operation = pipeline.configuration.dataLoadingQueue.add(priority: priority) { [weak self] in
+            await self?.performAsyncImageLoad(fetch, stage: stage)
         }
     }
 
-    private func performAsyncImageLoad(_ fetch: @Sendable @escaping () async throws -> ImageContainer) async {
+    private func performAsyncImageLoad(_ fetch: @Sendable @escaping () async throws -> ImageContainer, stage: Int?) async {
         guard !isDisposed else { return }
+        diagnostics?.startStage(stage)
         do {
             let container = try await fetch()
+            diagnostics?.endStage(stage) {
+                $0.source = .closure
+                $0.setOutput(container)
+            }
             send(value: ImageResponse(container: container, request: request), isCompleted: true)
         } catch {
+            diagnostics?.endStage(stage) { $0.source = .closure }
             send(error: .dataLoadingFailed(error: error))
         }
     }

@@ -33,6 +33,9 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     /// The relative priority of the request. The priority affects the order in
     /// which the requests are performed. ``Priority-swift.enum/normal`` by default.
     ///
+    /// The default ``DataLoader`` also sets it as the priority of the `URLSessionTask`,
+    /// which `URLSession` passes to the server as a hint.
+    ///
     /// - note: You can change the priority of a running task using ``ImageTask/priority``.
     public var priority: Priority {
         get { ref.priority }
@@ -109,9 +112,34 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     }
 
     /// The display scale of the image. By default, `1`.
-    public var scale: Float {
-        get { ref.scale }
-        set { mutate { $0.scale = newValue } }
+    ///
+    /// A scale that isn't a positive finite number is stored as `1`.
+    public var scale: CGFloat {
+        get { CGFloat(ref.scale) }
+        set {
+            // Checked after the conversion, which turns a large value into
+            // infinity and a tiny one into zero. A NaN would make the cache
+            // keys unequal to themselves, and the decoders make an image of
+            // NaN points, which SwiftUI on visionOS crashes on.
+            let scale = Float(newValue)
+            mutate { $0.scale = scale.isFinite && scale > 0 ? scale : 1 }
+        }
+    }
+
+    /// A short name for the role of the request in the app, such as `"feed"`
+    /// or `"avatar"`. The pipeline records it in ``ImageTask/Metrics/label``,
+    /// and does nothing else with it.
+    ///
+    /// - note: It's stored in ``userInfo``, so assigning a new dictionary to
+    /// ``userInfo`` clears it.
+    public var label: String? {
+        // Not a field of `Container`: few requests set it, and the 16 bytes
+        // doubled the median of `storingRequestInCollections`. It reads
+        // `userInfo` rather than `ref.userInfo`: holding the access to the
+        // field across the lookup brings back the dynamic exclusivity checks
+        // the compiler otherwise removes, which every copy of a request pays.
+        get { userInfo[.label] as? String }
+        set { userInfo[.label] = newValue }
     }
 
     /// Thumbnail options. When set, the pipeline generates a thumbnail instead
@@ -144,7 +172,6 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     ///   - processors: Processors to be applied to the image. See <doc:image-processing> to learn more.
     ///   - priority: The priority of the request.
     ///   - options: Image loading options.
-    ///   - userInfo: Soft-deprecated in Nuke 13.0, but still available as a dedicated property.
     ///
     /// ```swift
     /// let request = ImageRequest(
@@ -153,20 +180,23 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     ///     priority: .high
     /// )
     /// ```
+    ///
+    /// - note: The URL is optional as a convenience: `URL(string:)` returns an
+    /// optional that can be passed directly without unwrapping. A `nil` URL
+    /// produces a request that fails with `URLError(.badURL)` — to skip loading
+    /// entirely, pass a `nil` request to `LazyImage` or `FetchImage` instead.
     public init(
         url: URL?,
         processors: [any ImageProcessing] = [],
         priority: Priority = .normal,
-        options: Options = [],
-        userInfo: [UserInfoKey: any Sendable]? = nil
+        options: Options = []
     ) {
         self.ref = Container(
             resource: Resource.url(url),
             originalImageID: url?.absoluteString,
             processors: processors,
             priority: priority,
-            options: options,
-            userInfo: userInfo
+            options: options
         )
     }
 
@@ -177,7 +207,6 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     ///   - processors: Processors to be applied to the image. See <doc:image-processing> to learn more.
     ///   - priority: The priority of the request.
     ///   - options: Image loading options.
-    ///   - userInfo: Soft-deprecated in Nuke 13.0, but still available as a dedicated property.
     ///
     /// ```swift
     /// let request = ImageRequest(
@@ -190,16 +219,14 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
         urlRequest: URLRequest,
         processors: [any ImageProcessing] = [],
         priority: Priority = .normal,
-        options: Options = [],
-        userInfo: [UserInfoKey: any Sendable]? = nil
+        options: Options = []
     ) {
         self.ref = Container(
             resource: Resource.urlRequest(urlRequest),
             originalImageID: urlRequest.url?.absoluteString,
             processors: processors,
             priority: priority,
-            options: options,
-            userInfo: userInfo
+            options: options
         )
     }
 
@@ -228,22 +255,19 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     ///   - processors: Processors to be applied to the image. See <doc:image-processing> to learn more.
     ///   - priority: The priority of the request.
     ///   - options: Image loading options.
-    ///   - userInfo: Soft-deprecated in Nuke 13.0, but still available as a dedicated property.
     public init(
         id: String,
         data: @Sendable @escaping () async throws -> Data,
         processors: [any ImageProcessing] = [],
         priority: Priority = .normal,
-        options: Options = [],
-        userInfo: [UserInfoKey: any Sendable]? = nil
+        options: Options = []
     ) {
         self.ref = Container(
             resource: .data(fetch: data),
             originalImageID: id,
             processors: processors,
             priority: priority,
-            options: options,
-            userInfo: userInfo
+            options: options
         )
     }
 
@@ -253,7 +277,7 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     /// Use this initializer to process images already in memory or integrate
     /// with systems that provide pre-decoded images, such as the Photos framework.
     ///
-    /// - note: Unlike ``init(id:data:processors:priority:options:userInfo:)``, the image is never stored in the disk
+    /// - note: Unlike ``init(id:data:processors:priority:options:)``, the image is never stored in the disk
     /// cache because no raw data is available.
     ///
     /// - parameters:
@@ -262,22 +286,19 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     ///   - processors: Processors to be applied to the image. See <doc:image-processing> to learn more.
     ///   - priority: The priority of the request.
     ///   - options: Image loading options.
-    ///   - userInfo: Soft-deprecated in Nuke 13.0, but still available as a dedicated property.
     public init(
         id: String,
         image: @Sendable @escaping () async throws -> ImageContainer,
         processors: [any ImageProcessing] = [],
         priority: Priority = .normal,
-        options: Options = [],
-        userInfo: [UserInfoKey: any Sendable]? = nil
+        options: Options = []
     ) {
         self.ref = Container(
             resource: .image(fetch: image),
             originalImageID: id,
             processors: processors,
             priority: priority,
-            options: options,
-            userInfo: userInfo
+            options: options
         )
     }
 
@@ -409,7 +430,7 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
         ///
         /// This option performs slightly faster than ``ImageRequest/ThumbnailOptions/init(size:unit:contentMode:)``
         /// because it doesn't need to read the image size.
-        public init(maxPixelSize: Float) {
+        public init(maxPixelSize: CGFloat) {
             self.size = ImageTargetSize(maxPixelSize: maxPixelSize)
         }
 
@@ -495,10 +516,24 @@ public struct ImageRequest: CustomStringConvertible, Sendable, ExpressibleByStri
     /// where the actual URL determines what gets fetched.
     var originalImageID: String? { ref.originalImageID }
 
+    /// Returns `true` if both requests share the same storage, which makes them
+    /// equal. `false` doesn't mean they are different.
+    package func isIdentical(to other: ImageRequest) -> Bool {
+        ref === other.ref
+    }
+
+    /// ``processors``, each boxed into its identity when they were set.
+    package var processorsIdentity: [ImageProcessorID] { ref.processorsIdentity }
+
     static var _containerInstanceSize: Int { class_getInstanceSize(Container.self) }
 }
 
 // MARK: - ImageRequest (Private)
+
+extension ImageRequest.UserInfoKey {
+    /// The key of ``ImageRequest/label``.
+    static let label: ImageRequest.UserInfoKey = "com.github.kean/nuke/label"
+}
 
 extension ImageRequest {
     /// Just like many Swift built-in types, ``ImageRequest`` uses CoW approach to
@@ -514,17 +549,27 @@ extension ImageRequest {
         // It is stored partially for performance reasons (`absoluteString` can be expensive to compute)
         var originalImageID: String?
         var customImageID: String?
-        var processors: [any ImageProcessing]
+        var processors: [any ImageProcessing] {
+            didSet { processorsIdentity = Container.makeIdentity(processors) }
+        }
+
+        // Derived when the fields above are set, so that the keys the pipeline
+        // builds for the request don't derive them again: hashing an ID walks
+        // the string, and comparing processors boxes each of them on both
+        // sides. Eager rather than lazy: the container is only mutated while
+        // uniquely referenced, so there is nothing to synchronize.
+        private(set) var processorsIdentity: [ImageProcessorID]
+
         var userInfo: [UserInfoKey: any Sendable]?
         var thumbnail: ThumbnailOptions?
 
-        init(resource: Resource, originalImageID: String?, processors: [any ImageProcessing], priority: Priority, options: Options, userInfo: [UserInfoKey: any Sendable]?) {
+        init(resource: Resource, originalImageID: String?, processors: [any ImageProcessing], priority: Priority, options: Options) {
             self.resource = resource
             self.processors = processors
             self.priority = priority
             self.options = options
             self.originalImageID = originalImageID
-            self.userInfo = userInfo
+            self.processorsIdentity = Container.makeIdentity(processors)
         }
 
         /// Creates a copy.
@@ -538,6 +583,11 @@ extension ImageRequest {
             self.customImageID = ref.customImageID
             self.scale = ref.scale
             self.thumbnail = ref.thumbnail
+            self.processorsIdentity = ref.processorsIdentity
+        }
+
+        private static func makeIdentity(_ processors: [any ImageProcessing]) -> [ImageProcessorID] {
+            processors.isEmpty ? [] : processors.map(ImageProcessorID.init)
         }
     }
 

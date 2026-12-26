@@ -45,6 +45,9 @@ extension ImagePipeline.Cache {
     ///
     /// - note: Respects request options such as its cache policy.
     ///
+    /// - important: Reading from the disk cache requires disk IO and decodes
+    /// the data, avoid using it from the main thread.
+    ///
     /// - parameters:
     ///   - request: The request. Make sure to remove the processors if you want
     ///   to retrieve an original image (if it's stored).
@@ -104,6 +107,9 @@ extension ImagePipeline.Cache {
     }
 
     /// Returns `true` if any of the caches contain the image.
+    ///
+    /// - important: Checking the disk cache requires disk IO, avoid using it
+    /// from the main thread.
     public func containsCachedImage(for request: ImageRequest, caches: Caches = [.all]) -> Bool {
         if caches.contains(.memory) && cachedImageFromMemoryCache(for: request) != nil {
             return true
@@ -125,17 +131,21 @@ extension ImagePipeline.Cache {
         return imageCache[makeImageCacheKey(for: request)]
     }
 
-    private func storeCachedImageInMemoryCache(_ image: ImageContainer, for request: ImageRequest) {
+    /// Returns the key the image was stored under, or `nil` if it wasn't.
+    @discardableResult
+    func storeCachedImageInMemoryCache(_ image: ImageContainer, for request: ImageRequest) -> ImageCacheKey? {
         guard !request.options.contains(.disableMemoryCacheWrites) else {
-            return
+            return nil
         }
         guard !image.isPreview || configuration.isStoringPreviewsInMemoryCache else {
-            return
+            return nil
         }
         guard let imageCache = imageCache(for: request) else {
-            return
+            return nil
         }
-        imageCache[makeImageCacheKey(for: request)] = image
+        let key = makeImageCacheKey(for: request)
+        imageCache[key] = image
+        return key
     }
 
     private func removeCachedImageFromMemoryCache(for request: ImageRequest) {
@@ -148,6 +158,10 @@ extension ImagePipeline.Cache {
     // MARK: Cached Data
 
     /// Returns cached data for the given request.
+    ///
+    /// - important: Requires disk IO, avoid using from the main thread. The
+    /// default ``DataCache`` serves the data instantly only if the write is
+    /// still in its staging area.
     public func cachedData(for request: ImageRequest) -> Data? {
         guard !request.options.contains(.disableDiskCacheReads) else {
             return nil
@@ -173,6 +187,10 @@ extension ImagePipeline.Cache {
     }
 
     /// Returns `true` if the data cache contains data for the given image.
+    ///
+    /// - important: Requires disk IO, avoid using from the main thread. It is
+    /// cheaper than ``cachedData(for:)`` because it doesn't read the contents
+    /// of the file, but it is not free.
     public func containsData(for request: ImageRequest) -> Bool {
         guard let dataCache = dataCache(for: request) else {
             return false
@@ -199,12 +217,39 @@ extension ImagePipeline.Cache {
         return ImageCacheKey(request: request) // Use the default key
     }
 
+    /// A short digest of the memory cache key, for the diagnostics: the same
+    /// fields ``makeImageCacheKey(for:)`` keys on, in a form two records can
+    /// be compared on. Computed only while diagnostics are recording, from
+    /// the key the lookup or the store made, so the delegate isn't asked for
+    /// it twice.
+    func makeImageCacheKeyDigest(for key: ImageCacheKey, request: ImageRequest) -> String {
+        if let customKey = key.key.customKey {
+            return diagnosticsDigest(of: customKey)
+        }
+        let key = "\(request.imageID ?? "")|\(request.scale)|\(request.thumbnail?.identifier ?? "")|\(ImageProcessors.Composition(request.processors).identifier)"
+        return diagnosticsDigest(of: key)
+    }
+
+    /// The digest a lookup of the request records.
+    func makeImageCacheKeyDigest(for request: ImageRequest) -> String {
+        makeImageCacheKeyDigest(for: makeImageCacheKey(for: request), request: request)
+    }
+
     /// Returns data cache (disk cache) key for the given request.
     public func makeDataCacheKey(for request: ImageRequest) -> String {
         if let customKey = pipeline.delegate.cacheKey(for: request, pipeline: pipeline) {
             return customKey
         }
-        return "\(request.imageID ?? "")\(request.thumbnail?.identifier ?? "")\(ImageProcessors.Composition(request.processors).identifier)"
+        // Appends to the image ID instead of interpolating the pieces, so the
+        // processor identifiers aren't joined into an intermediate string first.
+        var key = request.imageID ?? ""
+        if let thumbnail = request.thumbnail {
+            key += thumbnail.identifier
+        }
+        for processor in request.processors {
+            key += processor.identifier
+        }
+        return key
     }
 
     // MARK: Misc
@@ -226,7 +271,7 @@ extension ImagePipeline.Cache {
     // MARK: Private
 
     private func decodeImageData(_ data: Data, for request: ImageRequest) -> ImageContainer? {
-        let context = ImageDecodingContext(request: request, data: data, cacheType: .disk)
+        let context = ImageDecodingContext(request: request, data: data, cacheType: .disk, isAnimatedImageParsingEnabled: configuration.isAnimatedImageParsingEnabled)
         guard let decoder = pipeline.delegate.imageDecoder(for: context, pipeline: pipeline) else {
             return nil
         }

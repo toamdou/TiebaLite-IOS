@@ -8,14 +8,13 @@ import Foundation
 ///
 /// A decoder is a one-shot object created for a single image decoding session.
 ///
+/// The pipeline runs it on its decoding queue (see
+/// ``ImagePipeline/Configuration-swift.struct/imageDecodingQueue``), never on
+/// its own actor, where every image load in the process would wait for it.
+///
 /// - note: If you need additional information in the decoder, you can pass
 /// anything that you might need from the ``ImageDecodingContext``.
 public protocol ImageDecoding: Sendable {
-    /// Returns `true` if you want the decoding to be performed on the decoding
-    /// queue (see ``ImagePipeline/Configuration-swift.struct/imageDecodingQueue``). If `false`, the decoding will be
-    /// performed synchronously on the pipeline operation queue. By default, `true`.
-    var isAsynchronous: Bool { get }
-
     /// Produces an image from the given image data.
     func decode(_ data: Data) throws -> ImageContainer
 
@@ -39,9 +38,6 @@ public protocol AsyncImageDecoding: ImageDecoding {
 }
 
 extension ImageDecoding {
-    /// Returns `true` by default.
-    public var isAsynchronous: Bool { true }
-
     /// The default implementation which simply returns `nil` (no progressive
     /// decoding available).
     public func decodePartiallyDownloadedData(_ data: Data) -> ImageContainer? { nil }
@@ -55,6 +51,7 @@ extension AsyncImageDecoding {
     }
 }
 
+@nonexhaustive
 public enum ImageDecodingError: Error, CustomStringConvertible, Sendable {
     case unknown
     @_spi(AsyncImageDecoding)
@@ -102,10 +99,14 @@ extension AsyncImageDecoding {
 }
 
 private func makeImageResponse(_ container: ImageContainer, context: ImageDecodingContext) -> ImageResponse {
-#if !os(macOS)
-    if context.request.thumbnail == nil && !container.isPreview {
+    // Marked on every platform: whether to decompress is up to the pipeline
+    // (`isDecompressionEnabled`, which is off on macOS by default) and its
+    // delegate, so that turning it on works on macOS too.
+    //
+    // Unless the decoder has set the mark itself, as one does for an image
+    // that's a bitmap already: decompression would only copy it.
+    if context.request.thumbnail == nil && !container.isPreview && ImageDecompression.isDecompressionNeeded(for: container.image) == nil {
         ImageDecompression.setDecompressionNeeded(true, for: container.image)
     }
-#endif
     return ImageResponse(container: container, request: context.request, urlResponse: context.urlResponse, cacheType: context.cacheType)
 }

@@ -3,16 +3,18 @@
 // Copyright (c) 2015-2026 Alexander Grebenyuk (github.com/kean).
 
 import Foundation
+import os
 
 /// An LRU disk cache that stores data in separate files.
 ///
 /// ``DataCache`` uses LRU cleanup policy (least recently used items are removed
 /// first). The elements stored in the cache are automatically discarded if
-/// the size limit is reached. The sweeps are performed periodically.
+/// the size limit is reached. The sweeps are performed periodically for as
+/// long as the cache is alive, see ``DataCache/sweepInterval``.
 ///
-/// DataCache always writes and removes data asynchronously. It also allows for
-/// reading and writing data in parallel. It is implemented using a staging
-/// area which stores changes until they are flushed to disk:
+/// DataCache always writes and removes data asynchronously: the methods stage
+/// the change and return instantly. A read is served from the staging area if
+/// the change is still there, and hits the disk otherwise:
 ///
 /// ```swift
 /// // Schedules data to be written asynchronously and returns immediately
@@ -28,45 +30,75 @@ import Foundation
 /// let data = cache[key]
 /// ```
 ///
+/// - important: Reads can require disk IO, avoid using them from the main thread.
+///
 /// - important: It's possible to have more than one instance of ``DataCache`` with
 /// the same path but it is not recommended.
-public final class DataCache: DataCaching, @unchecked Sendable {
+public final class DataCache: DataCaching, Sendable {
+    /// The path for the directory managed by the cache.
+    public let path: URL
+
     /// Size limit in bytes. `150 MB` by default.
     ///
     /// Changes to the size limit will take effect when the next LRU sweep is run.
-    public var sizeLimit: Int = 1024 * 1024 * 150
+    public var sizeLimit: Int {
+        get { state.withLock { $0.sizeLimit } }
+        set { state.withLock { $0.sizeLimit = newValue } }
+    }
+
+    /// The time interval between cache sweeps. The default value is 30 minutes,
+    /// which is also what a value that isn't positive falls back to.
+    ///
+    /// The first sweep runs shortly after the initialization and is skipped if
+    /// one was already performed within the interval, e.g. by the previous launch.
+    public var sweepInterval: TimeInterval {
+        get { state.withLock { $0.sweepInterval } }
+        set { state.withLock { $0.sweepInterval = newValue } }
+    }
+
+    /// If `false`, the automatic LRU sweep is disabled. The default value is `true`.
+    ///
+    /// The scheduled sweeps are skipped while it is off, so turning it back on
+    /// resumes them within ``sweepInterval``.
+    public var isSweepEnabled: Bool {
+        get { state.withLock { $0.isSweepEnabled } }
+        set { state.withLock { $0.isSweepEnabled = newValue } }
+    }
 
     /// When performing a sweep, the cache will remove entries until the size of
     /// the remaining items is lower than or equal to `sizeLimit * trimRatio`. `0.7`
     /// by default.
-    var trimRatio = 0.7
-
-    /// The path for the directory managed by the cache.
-    public let path: URL
-
-    /// The time interval between cache sweeps. The default value is 30 minutes.
-    public var sweepInterval: TimeInterval = 1800
-
-    /// If `false`, the automatic LRU sweep is disabled. The default value is `true`.
-    public var isSweepEnabled: Bool = true
-
-    // Staging
-
-    private let lock = NSLock()
-    private var staging = Staging()
-    private var isFlushNeeded = false
-    private var isFlushScheduled = false
-
-    var flushInterval: DispatchTimeInterval = .seconds(1)
-    var sweepDelay: DispatchTimeInterval = .seconds(5)
-    var onSweepCompleted: (@Sendable () -> Void)?
-
-    private struct Metadata: Codable {
-        var lastSweepDate: Date?
+    var trimRatio: Double {
+        get { state.withLock { $0.trimRatio } }
+        set { state.withLock { $0.trimRatio = newValue } }
     }
 
-    /// The queue used for disk I/O.
-    public let queue = DispatchQueue(label: "com.github.kean.Nuke.DataCache.WriteQueue", qos: .utility)
+    /// The interval between the automatic drains of the staging area, giving
+    /// the changes that arrive in quick succession a chance to batch up into a
+    /// single pass over the disk. `1` second by default.
+    ///
+    /// The interval throttles only the automatic drain. ``flush()`` and
+    /// ``sweep()`` perform the work themselves and are never held up by it.
+    var flushInterval: DispatchTimeInterval {
+        get { state.withLock { $0.flushInterval } }
+        set { state.withLock { $0.flushInterval = newValue } }
+    }
+
+    /// The size of the staged data, in bytes, past which the automatic drain
+    /// no longer waits for ``flushInterval``. `16` MB by default.
+    ///
+    /// The staged data stays in memory until it's written, so the interval
+    /// otherwise holds on to everything that arrives within it: on a fast link,
+    /// more than the images being displayed take up.
+    var stagingSizeLimit: Int {
+        get { state.withLock { $0.stagingSizeLimit } }
+        set { state.withLock { $0.stagingSizeLimit = newValue } }
+    }
+
+    /// The size of the staged data, in bytes (testing only).
+    var stagedSize: Int {
+        state.withLock { $0.staging.size }
+    }
 
     /// A function that generates a filename for the given key. A good candidate
     /// is a hash function with low collision probability, such as SHA1.
@@ -74,9 +106,73 @@ public final class DataCache: DataCaching, @unchecked Sendable {
     /// The reason filenames need to be generated is that filesystems have a
     /// size limit for filenames (e.g. 255 UTF-8 characters in APFS) and do not
     /// allow certain characters.
+    ///
+    /// The generated filename must be a single path component: it must not
+    /// contain "/" or a NUL character. Return `nil` for the keys that can't be
+    /// mapped to a filename; "", ".", and ".." are treated the same way.
+    ///
+    /// Keep the filename at most 250 bytes long in UTF-8. A write goes through
+    /// a temporary file whose name adds 5 bytes to it (a "." prefix and a
+    /// ".tmp" suffix), so a longer filename that still fits the file system
+    /// limit makes the write fail and the entry is dropped. The default
+    /// generator produces 40 characters and is not affected.
     public typealias FilenameGenerator = @Sendable (_ key: String) -> String?
 
+    /// All of the mutable state, guarded by a single lock.
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
     private let filenameGenerator: FilenameGenerator
+    private let onSweepCompleted: (@Sendable () -> Void)?
+
+    /// The serial queue that all of the disk I/O runs on.
+    ///
+    /// The file operations are synchronous and can block for a long time, which
+    /// is what GCD threads are for: running them in a task would occupy one of
+    /// the few threads in the cooperative pool for the entire duration of a
+    /// write. The queue is serial, so the disk operations never overlap.
+    ///
+    /// - important: The queue has no QoS of its own. The automatic drain and
+    /// the access date updates are submitted at `.utility`, while ``flush()``
+    /// and ``sweep()`` are submitted with no QoS class so that they run at the
+    /// priority of the task awaiting them. A QoS assigned to the queue
+    /// overrides the one assigned to the blocks and would flatten both cases
+    /// into one.
+    private let ioQueue = DispatchQueue(label: "com.github.kean.Nuke.DataCache.io")
+
+    private struct State {
+        /// The changes that are yet to reach the disk.
+        var staging = Staging()
+        /// A drain is already waiting for the end of ``flushInterval``. There
+        /// is never more than one of them in flight.
+        var isFlushScheduled = false
+        /// A drain is already queued on ``ioQueue`` because the staged data went
+        /// past ``stagingSizeLimit``. It can overlap the one above, which then
+        /// finds less to do.
+        var isEarlyFlushScheduled = false
+        /// Prevents the automatic drain from running (testing only).
+        var isIOSuspended = false
+        /// The keys whose access date is yet to reach the disk.
+        var pendingTouches = Set<String>()
+        /// The number of the access date updates written (testing only).
+        var accessDateUpdateCount = 0
+        var sizeLimit = 1024 * 1024 * 150
+        var sweepInterval: TimeInterval = 1800
+        var flushInterval: DispatchTimeInterval = .seconds(1)
+        var stagingSizeLimit = 1024 * 1024 * 16
+        var isSweepEnabled = true
+        var trimRatio = 0.7
+
+        /// There is something for the drain to write.
+        var hasPendingWork: Bool {
+            !staging.isEmpty || !pendingTouches.isEmpty
+        }
+    }
+
+    private struct Metadata: Codable {
+        var lastSweepDate: Date?
+    }
+
+    // MARK: Initializers
 
     /// Creates a cache instance with a given `name`. The cache creates a directory
     /// with the given `name` in a `.cachesDirectory` in `.userDomainMask`.
@@ -84,37 +180,47 @@ public final class DataCache: DataCaching, @unchecked Sendable {
     /// - parameter filenameGenerator: Generates a filename for the given URL.
     /// The default implementation generates a filename using SHA1 hash function.
     public convenience init(name: String, filenameGenerator: @escaping FilenameGenerator = DataCache.filename(for:)) throws {
-        // This should be replaced with URL.cachesDirectory on iOS 16, which never fails
-        guard let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
-        }
-        try self.init(path: root.appendingPathComponent(name, isDirectory: true), filenameGenerator: filenameGenerator)
+        try self.init(path: URL.cachesDirectory.appendingPathComponent(name, isDirectory: true), filenameGenerator: filenameGenerator)
     }
 
     /// Creates a cache instance with a given path.
     /// - parameter path: The path of the directory in which the cache is stored.
     /// - parameter filenameGenerator: Generates a filename for the given URL.
     /// The default implementation generates a filename using SHA1 hash function.
-    public init(path: URL, filenameGenerator: @escaping FilenameGenerator = DataCache.filename(for:)) throws {
-        self.path = path
-        self.filenameGenerator = filenameGenerator
-        try self.didInit()
+    public convenience init(path: URL, filenameGenerator: @escaping FilenameGenerator = DataCache.filename(for:)) throws {
+        try self.init(path: path, filenameGenerator: filenameGenerator, sweepDelay: .seconds(5), sweepInterval: nil, isSweepEnabled: true, onSweepCompleted: nil)
     }
 
-    init(
+    convenience init(
         name: String,
         filenameGenerator: @escaping FilenameGenerator = DataCache.filename(for:),
         sweepDelay: DispatchTimeInterval,
-        onSweepCompleted: @Sendable @escaping () -> Void
+        sweepInterval: TimeInterval? = nil,
+        isSweepEnabled: Bool = true,
+        onSweepCompleted: @escaping @Sendable () -> Void
     ) throws {
-        guard let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
-            throw NSError(domain: NSCocoaErrorDomain, code: NSFileNoSuchFileError, userInfo: nil)
-        }
-        self.path = root.appendingPathComponent(name, isDirectory: true)
+        try self.init(path: URL.cachesDirectory.appendingPathComponent(name, isDirectory: true), filenameGenerator: filenameGenerator, sweepDelay: sweepDelay, sweepInterval: sweepInterval, isSweepEnabled: isSweepEnabled, onSweepCompleted: onSweepCompleted)
+    }
+
+    private init(
+        path: URL,
+        filenameGenerator: @escaping FilenameGenerator,
+        sweepDelay: DispatchTimeInterval,
+        sweepInterval: TimeInterval?,
+        isSweepEnabled: Bool,
+        onSweepCompleted: (@Sendable () -> Void)?
+    ) throws {
+        self.path = path
         self.filenameGenerator = filenameGenerator
-        self.sweepDelay = sweepDelay
         self.onSweepCompleted = onSweepCompleted
-        try self.didInit()
+        if let sweepInterval { // Testing only
+            state.withLock { $0.sweepInterval = sweepInterval }
+        }
+        if !isSweepEnabled { // Testing only, set before the first sweep is scheduled
+            state.withLock { $0.isSweepEnabled = false }
+        }
+        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true, attributes: nil)
+        scheduleSweep(deadline: .now() + sweepDelay)
     }
 
     /// A ``FilenameGenerator`` implementation that uses SHA1 to generate a
@@ -123,30 +229,14 @@ public final class DataCache: DataCaching, @unchecked Sendable {
         key.isEmpty ? nil : key.sha1
     }
 
-    private func didInit() throws {
-        try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true, attributes: nil)
-        scheduleSweep()
-    }
-
-    private func scheduleSweep() {
-        if let lastSweepDate = getMetadata().lastSweepDate,
-           Date().timeIntervalSince(lastSweepDate) < sweepInterval {
-            return // Already completed recently
-        }
-        // Add a bit of a delay to free the resources during launch
-        queue.asyncAfter(deadline: .now() + sweepDelay, qos: .background) { [weak self] in
-            guard let self, self.isSweepEnabled else { return }
-            self.performSweep()
-            self.updateMetadata {
-                $0.lastSweepDate = Date()
-            }
-            self.onSweepCompleted?()
-        }
-    }
-
     // MARK: DataCaching
 
     /// Retrieves data for the given key.
+    ///
+    /// If the entry is still in the staging area, it is returned instantly.
+    /// Otherwise, the data is read from disk synchronously.
+    ///
+    /// - important: Can require disk IO, avoid using from the main thread.
     public func cachedData(for key: String) -> Data? {
         if let change = change(for: key) {
             switch change { // Change wasn't flushed to disk yet
@@ -156,19 +246,19 @@ public final class DataCache: DataCaching, @unchecked Sendable {
                 return nil
             }
         }
-        guard var url = url(for: key) else {
+        guard let url = url(for: key), let data = try? Data(contentsOf: url) else {
             return nil
         }
-        guard let data = try? Data(contentsOf: url) else {
-            return nil
-        }
-        var values = URLResourceValues()
-        values.contentAccessDate = Date()
-        try? url.setResourceValues(values)
+        touchAccessDate(for: key)
         return data
     }
 
     /// Returns `true` if the cache contains the data for the given key.
+    ///
+    /// If the entry is still in the staging area, the method returns instantly.
+    /// Otherwise, it checks the disk synchronously.
+    ///
+    /// - important: Can require disk IO, avoid using from the main thread.
     public func containsData(for key: String) -> Bool {
         if let change = change(for: key) {
             switch change { // Change wasn't flushed to disk yet
@@ -184,41 +274,62 @@ public final class DataCache: DataCaching, @unchecked Sendable {
         return FileManager.default.fileExists(atPath: url.path)
     }
 
+    /// Refreshes the access date that the LRU sweep ranks the entries by.
+    ///
+    /// The update is a syscall that can block like any other file operation,
+    /// so it joins the staged changes instead of running on the thread that
+    /// reads the data, which can be the main one. The reads that arrive within
+    /// the same window are written in a single pass.
+    private func touchAccessDate(for key: String) {
+        state.withLock {
+            $0.pendingTouches.insert(key)
+            scheduleNextFlush(&$0)
+        }
+    }
+
+    /// The number of the access date updates written (testing only).
+    var accessDateUpdateCount: Int {
+        state.withLock { $0.accessDateUpdateCount }
+    }
+
     private func change(for key: String) -> Staging.ChangeType? {
-        lock.withLock { staging.change(for: key) }
+        state.withLock { $0.staging.change(for: key) }
     }
 
     /// Stores data for the given key. The method returns instantly and the data
     /// is written asynchronously.
     public func storeData(_ data: Data, for key: String) {
-        stage { staging.add(data: data, for: key) }
+        stage { $0.add(data: data, for: key) }
     }
 
     /// Removes data for the given key. The method returns instantly, the data
     /// is removed asynchronously.
     public func removeData(for key: String) {
-        stage { staging.removeData(for: key) }
+        stage { $0.removeData(for: key) }
     }
 
     /// Removes all items. The method returns instantly, the data is removed
     /// asynchronously.
     public func removeAll() {
-        stage { staging.removeAllStagedChanges() }
+        stage { $0.removeAll() }
     }
 
-    private func stage(_ change: () -> Void) {
-        lock.withLock {
-            change()
-            setNeedsFlushChanges()
+    private func stage(_ change: @Sendable (inout Staging) -> Void) {
+        state.withLock {
+            change(&$0.staging)
+            scheduleNextFlush(&$0)
         }
     }
 
     /// Accesses the data associated with the given key for reading and writing.
     ///
     /// When you assign data for a key that already exists, the cache overwrites
-    /// the existing entry. Reads and writes are backed by a staging area, so
-    /// they can occur in parallel without blocking. All writes are flushed to
-    /// disk asynchronously.
+    /// the existing entry. Writes are staged in memory and flushed to disk
+    /// asynchronously, so they return instantly. A read is served from the
+    /// staging area if the entry is still there, and hits the disk otherwise.
+    ///
+    /// - important: Reads can require disk IO, avoid using them from the main
+    /// thread.
     public subscript(key: String) -> Data? {
         get {
             cachedData(for: key)
@@ -240,83 +351,173 @@ public final class DataCache: DataCaching, @unchecked Sendable {
         filenameGenerator(key)
     }
 
-    /// Returns `url` for the given cache key.
+    /// Returns `url` for the given cache key, or `nil` if there is no
+    /// filename for it.
     public func url(for key: String) -> URL? {
-        guard let filename = self.filename(for: key) else { return nil }
+        guard let filename = self.filename(for: key),
+              !filename.isEmpty, filename != ".", filename != ".." else { return nil }
         return self.path.appendingPathComponent(filename, isDirectory: false)
     }
 
     // MARK: Flush Changes
 
-    /// Synchronously waits on the caller's thread until all outstanding disk I/O
-    /// operations are finished.
-    public func flush() {
-        queue.sync { self.flushChangesIfNeeded() }
+    /// Writes the changes staged so far and waits for them to reach the disk.
+    ///
+    /// The call performs the work itself instead of waiting for the automatic
+    /// drain, so neither the flush interval nor the changes staged after it
+    /// hold it up.
+    public func flush() async {
+        await performIO { self.performPendingChanges() }
     }
 
-    /// Synchronously waits on the caller's thread until all outstanding disk I/O
-    /// operations for the given key are finished.
-    public func flush(for key: String) {
-        queue.sync {
-            guard let change = lock.withLock({ staging.changes[key] }) else { return }
-            perform(change)
-            lock.withLock { staging.flushed(change) }
+    /// Performs a cache sweep, removing the least recently used items that no
+    /// longer fit in the cache, and waits for it to finish.
+    ///
+    /// The sweep counts as a recent one: the next scheduled sweep skips it if it
+    /// happens within ``DataCache/sweepInterval``.
+    public func sweep() async {
+        await performIO { self.performSweepAndRecordIt() }
+    }
+
+    /// Schedules the drain of the staging area unless one is already scheduled.
+    ///
+    /// The window gives the changes that arrive in quick succession a chance to
+    /// batch up: they are written in a single pass over the disk, and the
+    /// repeated writes to the same key are collapsed into one. Once they take
+    /// up more than ``stagingSizeLimit``, the batch is big enough, and waiting
+    /// any longer would only hold on to the memory.
+    ///
+    /// - important: Must be called with the lock held.
+    private func scheduleNextFlush(_ state: inout State) {
+        guard !state.isIOSuspended, state.hasPendingWork else { return }
+        // `self` is captured strongly on purpose: the staged data has to reach
+        // the disk even if the client releases the cache in the meantime.
+        if state.staging.size >= state.stagingSizeLimit {
+            guard !state.isEarlyFlushScheduled else { return }
+            state.isEarlyFlushScheduled = true
+            ioQueue.async(qos: .utility) {
+                self.flushChangesIfNeeded(isEarly: true)
+            }
+        } else if !state.isFlushScheduled {
+            state.isFlushScheduled = true
+            ioQueue.asyncAfter(deadline: .now() + state.flushInterval, qos: .utility) {
+                self.flushChangesIfNeeded(isEarly: false)
+            }
         }
     }
 
-    private func setNeedsFlushChanges() {
-        guard !isFlushNeeded else { return }
-        isFlushNeeded = true
-        scheduleNextFlush()
-    }
-
-    private func scheduleNextFlush() {
-        guard !isFlushScheduled else { return }
-        isFlushScheduled = true
-        queue.asyncAfter(deadline: .now() + flushInterval) { self.flushChangesIfNeeded() }
-    }
-
-    private func flushChangesIfNeeded() {
-        // Create a snapshot of the recently made changes
-        let staging: Staging? = lock.withLock {
-            guard isFlushNeeded else { return nil }
-            isFlushNeeded = false
-            return self.staging
+    /// Writes the changes staged so far. Runs on ``ioQueue``.
+    private func flushChangesIfNeeded(isEarly: Bool) {
+        // Create a snapshot of the recently made changes. The drain is no
+        // longer scheduled, so the changes staged from here on schedule the
+        // next one instead of joining the snapshot.
+        let work: PendingWork? = state.withLock {
+            if isEarly {
+                $0.isEarlyFlushScheduled = false
+            } else {
+                $0.isFlushScheduled = false
+            }
+            guard !$0.isIOSuspended else {
+                return nil // The changes are picked up by `resumeIO()`
+            }
+            return $0.hasPendingWork ? takePendingWork(&$0) : nil
         }
-        guard let staging else { return }
+        guard let work else { return }
 
         // Apply the snapshot to disk
-        performChanges(for: staging)
+        performChanges(work)
 
-        // Update the staging area and schedule the next flush if needed
-        lock.lock()
-        self.staging.flushed(staging)
-        isFlushScheduled = false
-        if isFlushNeeded {
-            scheduleNextFlush()
+        // Drain whatever was staged while the snapshot was being written
+        state.withLock { scheduleNextFlush(&$0) }
+    }
+
+    /// Suspends the automatic drain for the duration of the closure (testing only).
+    func withSuspendedIO(_ closure: () -> Void) {
+        suspendIO()
+        closure()
+        resumeIO()
+    }
+
+    /// Prevents the automatic drain from running until ``resumeIO()``. The
+    /// changes stay in the staging area until then, but ``flush()`` still
+    /// writes them.
+    func suspendIO() {
+        state.withLock { $0.isIOSuspended = true }
+    }
+
+    /// Lifts the ``suspendIO()`` suspension and schedules a drain if any
+    /// changes accumulated in the meantime.
+    private func resumeIO() {
+        state.withLock {
+            $0.isIOSuspended = false
+            scheduleNextFlush(&$0)
         }
-        lock.unlock()
     }
 
     // MARK: - I/O
 
-    private func performChanges(for staging: Staging) {
-        autoreleasepool {
-            if let change = staging.changeRemoveAll {
-                perform(change)
-            }
-            for change in staging.changes.values {
-                perform(change)
+    /// Runs the blocking work on ``ioQueue`` without occupying a thread from
+    /// the cooperative pool while it executes.
+    ///
+    /// The work carries no QoS class of its own, so GCD runs it at the QoS of
+    /// the submitting context – the priority of the task that awaits it. It is
+    /// the donation `sync` used to perform, and it matters because the
+    /// automatic drain is throttled to `.utility` and an awaited flush is not.
+    ///
+    /// There is one continuation per call, not per file, so its cost is
+    /// negligible next to the disk operations it wraps.
+    private func performIO<T: Sendable>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: work())
             }
         }
     }
 
-    private func perform(_ change: Staging.ChangeRemoveAll) {
-        try? FileManager.default.removeItem(at: self.path)
-        try? FileManager.default.createDirectory(at: self.path, withIntermediateDirectories: true, attributes: nil)
+    /// The changes and the access dates that are yet to reach the disk.
+    private typealias PendingWork = (staging: Staging, touches: Set<String>)
+
+    /// - important: Must be called with the lock held.
+    private func takePendingWork(_ state: inout State) -> PendingWork {
+        let touches = state.pendingTouches
+        state.pendingTouches.removeAll()
+        return (state.staging, touches)
     }
 
-    /// Performs the IO for the given change.
+    /// Writes the changes staged so far. Runs on ``ioQueue``.
+    private func performPendingChanges() {
+        let work: PendingWork? = state.withLock {
+            $0.hasPendingWork ? takePendingWork(&$0) : nil
+        }
+        guard let work else { return }
+        performChanges(work)
+    }
+
+    private func performChanges(_ work: PendingWork) {
+        let staging = work.staging
+        autoreleasepool {
+            if staging.changeRemoveAll != nil {
+                performRemoveAll()
+            }
+            for change in staging.changes.values {
+                perform(change)
+            }
+            performTouches(work.touches)
+        }
+        state.withLock { $0.staging.flushed(staging) }
+    }
+
+    private func performTouches(_ keys: Set<String>) {
+        guard !keys.isEmpty else { return }
+        var values = URLResourceValues()
+        values.contentAccessDate = Date()
+        for key in keys {
+            guard var url = url(for: key) else { continue }
+            try? url.setResourceValues(values)
+        }
+        state.withLock { $0.accessDateUpdateCount += keys.count }
+    }
+
     private func perform(_ change: Staging.Change) {
         guard let url = url(for: change.key) else {
             return
@@ -324,37 +525,110 @@ public final class DataCache: DataCaching, @unchecked Sendable {
         switch change.type {
         case let .add(data):
             do {
-                try data.write(to: url)
-            } catch let error as NSError {
-                guard error.code == CocoaError.fileNoSuchFile.rawValue && error.domain == CocoaError.errorDomain else { return }
-                try? FileManager.default.createDirectory(at: self.path, withIntermediateDirectories: true, attributes: nil)
-                try? data.write(to: url) // re-create a directory and try again
+                try write(data, to: url)
+            } catch let error as NSError where error.code == CocoaError.fileNoSuchFile.rawValue && error.domain == CocoaError.errorDomain {
+                createDirectory() // The directory is gone, re-create it and try again
+                try? write(data, to: url)
+            } catch {
+                // There is nothing we can do about it
             }
         case .remove:
             try? FileManager.default.removeItem(at: url)
         }
     }
 
-    // MARK: Sweep
-
-    /// Synchronously performs a cache sweep and removes the least recently used
-    /// items that no longer fit in the cache.
-    public func sweep() {
-        queue.sync { self.performSweep() }
+    /// Writes the data to a temporary file and renames it over the destination.
+    ///
+    /// The rename is what makes the write atomic, and it has to be: reads run
+    /// on the caller's thread, not on ``ioQueue``, so a write that truncated
+    /// the file in place would hand a reader that missed the staging shortcut
+    /// a prefix of it. The rename swaps the two whole files instead.
+    ///
+    /// `Data.WritingOptions.atomic` does the same thing but is roughly twice as
+    /// slow, and the temporary file it creates is a regular one, so the
+    /// inspection API counts it as an entry while the write is in flight. This
+    /// one is hidden, which ``contents(keys:)`` already skips. Its name is
+    /// derived from the destination, so a process that dies mid-write leaves at
+    /// most one behind per key and the next write to that key reclaims it.
+    private func write(_ data: Data, to url: URL) throws {
+        let tempURL = url.deletingLastPathComponent()
+            .appendingPathComponent("." + url.lastPathComponent + ".tmp", isDirectory: false)
+        try data.write(to: tempURL)
+        let didRename = tempURL.withUnsafeFileSystemRepresentation { source in
+            url.withUnsafeFileSystemRepresentation { destination in
+                guard let source, let destination else { return false }
+                return rename(source, destination) == 0
+            }
+        }
+        guard didRename else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
-    /// Discards the least recently used items first.
+    private func performRemoveAll() {
+        try? FileManager.default.removeItem(at: path)
+        createDirectory()
+    }
+
+    private func createDirectory() {
+        try? FileManager.default.createDirectory(at: path, withIntermediateDirectories: true, attributes: nil)
+    }
+
+    // MARK: Sweep
+
+    /// Schedules the next sweep. The first one runs after a small delay to free
+    /// the resources during launch, the rest every ``DataCache/sweepInterval``.
+    private func scheduleSweep(deadline: DispatchTime) {
+        // `self` is captured weakly: the repeating sweep must not keep the cache alive.
+        ioQueue.asyncAfter(deadline: deadline, qos: .utility) { [weak self] in
+            guard let self else { return }
+            performScheduledSweep()
+            // Also when skipped. A value that isn't an interval must not turn this
+            // into a loop: it had no effect in 13.2, which read it once, at `init`.
+            scheduleSweep(deadline: .now() + (sweepInterval > 0 ? sweepInterval : 1800))
+        }
+    }
+
+    /// Performs the sweep unless it is disabled or one has already been
+    /// performed within the last ``DataCache/sweepInterval``. Runs on ``ioQueue``.
+    private func performScheduledSweep() {
+        guard isSweepEnabled, isSweepNeeded() else { return }
+        performSweepAndRecordIt()
+        onSweepCompleted?()
+    }
+
+    /// Performs what the sweep timer does when it fires, except for scheduling
+    /// the next one, and waits for it to finish (testing only).
+    func performScheduledSweepForTesting() async {
+        await performIO { self.performScheduledSweep() }
+    }
+
+    /// Performs the sweep and records its completion in the metadata file so
+    /// that the next scheduled sweep can skip it.
+    private func performSweepAndRecordIt() {
+        performPendingChanges() // The sweep has to see the staged writes
+        performSweep()
+        updateMetadata { $0.lastSweepDate = Date() }
+    }
+
+    private func isSweepNeeded() -> Bool {
+        guard let lastSweepDate = getMetadata().lastSweepDate else {
+            return true
+        }
+        let elapsed = Date().timeIntervalSince(lastSweepDate)
+        // A date ahead of the clock was recorded while the clock was wrong and
+        // must not hold the sweeps back until the clock catches up with it.
+        return elapsed < 0 || elapsed >= sweepInterval
+    }
+
     private func performSweep() {
         var items = contents(keys: [.contentAccessDateKey, .totalFileAllocatedSizeKey])
-        guard !items.isEmpty else {
-            return
-        }
         var size = items.reduce(0) { $0 + ($1.meta.totalFileAllocatedSize ?? 0) }
-
+        let (sizeLimit, trimRatio) = state.withLock { ($0.sizeLimit, $0.trimRatio) }
         guard size > sizeLimit else {
             return // All good, no need to perform any work.
         }
-
         let targetSizeLimit = Int(Double(sizeLimit) * trimRatio)
 
         // Most recently accessed items first
@@ -455,6 +729,13 @@ public final class DataCache: DataCaching, @unchecked Sendable {
 private struct Staging {
     private(set) var changes = [String: Change]()
     private(set) var changeRemoveAll: ChangeRemoveAll?
+    /// The total size of the data in ``changes``, in bytes.
+    private(set) var size = 0
+    private var nextChangeId = 0
+
+    var isEmpty: Bool {
+        changes.isEmpty && changeRemoveAll == nil
+    }
 
     struct ChangeRemoveAll {
         let id: Int
@@ -469,9 +750,14 @@ private struct Staging {
     enum ChangeType {
         case add(Data)
         case remove
-    }
 
-    private var nextChangeId = 0
+        var size: Int {
+            switch self {
+            case let .add(data): data.count
+            case .remove: 0
+            }
+        }
+    }
 
     // MARK: Changes
 
@@ -488,19 +774,24 @@ private struct Staging {
     // MARK: Register Changes
 
     mutating func add(data: Data, for key: String) {
-        nextChangeId += 1
-        changes[key] = Change(key: key, id: nextChangeId, type: .add(data))
+        replaceChange(for: key, with: .add(data))
     }
 
     mutating func removeData(for key: String) {
-        nextChangeId += 1
-        changes[key] = Change(key: key, id: nextChangeId, type: .remove)
+        replaceChange(for: key, with: .remove)
     }
 
-    mutating func removeAllStagedChanges() {
+    private mutating func replaceChange(for key: String, with type: ChangeType) {
+        nextChangeId += 1
+        let previous = changes.updateValue(Change(key: key, id: nextChangeId, type: type), forKey: key)
+        size += type.size - (previous?.type.size ?? 0)
+    }
+
+    mutating func removeAll() {
         nextChangeId += 1
         changeRemoveAll = ChangeRemoveAll(id: nextChangeId)
         changes.removeAll()
+        size = 0
     }
 
     // MARK: Flush Changes
@@ -516,8 +807,8 @@ private struct Staging {
 
     mutating func flushed(_ change: Change) {
         if let index = changes.index(forKey: change.key),
-            changes[index].value.id == change.id {
-            changes.remove(at: index)
+           changes[index].value.id == change.id {
+            size -= changes.remove(at: index).value.type.size
         }
     }
 
