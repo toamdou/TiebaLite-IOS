@@ -203,34 +203,13 @@ enum TiebaDatabaseSchema {
   }
 
   private static func migrateBaseline(_ db: OpaquePointer) throws {
+    // kv 表 + 关系表 schema 唯一真源（与连接自建复用同一份，避免 DDL 漂移）。
     let sql = """
       CREATE TABLE IF NOT EXISTS kv (
         key TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS search_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        forum_id TEXT NOT NULL DEFAULT '',
-        keyword TEXT NOT NULL,
-        timestamp INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_search_history_scope_time
-        ON search_history(forum_id, timestamp DESC, id DESC);
-      CREATE TABLE IF NOT EXISTS visit_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        type TEXT NOT NULL,
-        thread_id TEXT NOT NULL DEFAULT '',
-        forum_id TEXT NOT NULL DEFAULT '',
-        forum_name TEXT NOT NULL DEFAULT '',
-        avatar TEXT NOT NULL DEFAULT '',
-        title TEXT NOT NULL DEFAULT '',
-        author_name TEXT NOT NULL DEFAULT '',
-        author_portrait TEXT NOT NULL DEFAULT '',
-        timestamp INTEGER NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_visit_history_type_time
-        ON visit_history(type, timestamp DESC, id DESC);
-      """
+      """ + TiebaSQLite.relationalSchema
     try execute(db, sql, version: 1)
     try ensureColumns(db, table: "visit_history", columns: visitHistoryColumns, version: 1)
   }

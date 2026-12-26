@@ -79,6 +79,7 @@ enum TiebaShareSheet {
     guard presenter.view.tiebaIsOnScreen, !text.isEmpty else { return false }
     let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
     controller.title = dialogTitle
+    applySheetChrome(to: controller)
     applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
     presenter.present(controller, animated: true)
     return true
@@ -113,6 +114,7 @@ enum TiebaShareSheet {
     let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     controller.title = dialogTitle
     controller.completionWithItemsHandler = { _, _, _, _ in completion?() }
+    applySheetChrome(to: controller)
     applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
     presenter.present(controller, animated: true)
     return true
@@ -146,9 +148,13 @@ enum TiebaShareSheet {
     // clear: true —— 下面按圆角路径裁剪，路径外的角必须保持透明（否则缓冲未零化会漏脏像素）。
     guard let bitmap = TiebaBitmapContext(size: boxSize, scale: 2.0, clear: true) else { return nil }
     bitmap.withContext { context in
-      // 圆角 12：按圆角矩形路径裁剪后绘制，三个角都透明（原 TiebaImageCorners 四角遮罩已删，
-      // 系统 UIBezierPath 等价替代）。
-      context.addPath(UIBezierPath(roundedRect: CGRect(origin: .zero, size: boxSize), cornerRadius: 12.0).cgPath)
+      // 媒体缩略图统一 10pt 圆角（Radius.media），按圆角矩形路径裁剪后绘制，四角透明。
+      context.addPath(
+        UIBezierPath(
+          roundedRect: CGRect(origin: .zero, size: boxSize),
+          cornerRadius: TiebaDesignSystem.Radius.media
+        ).cgPath
+      )
       context.clip()
       UIGraphicsPushContext(context)
       defer { UIGraphicsPopContext() }
@@ -164,6 +170,17 @@ enum TiebaShareSheet {
     }
 
     return bitmap.generateImage()
+  }
+
+  /// 统一弹层圆角 token（仅当系统分享面板暴露 UISheetPresentationController 时生效）。
+  ///
+  /// 分享面板保留系统 `UIActivityViewController` 本体：全部系统渠道（复制 / 保存 /
+  /// AirDrop / 系统分享扩展 / 自定义 item source 等）、标题、完成回调与取消行为都由
+  /// 系统提供，不替换成自绘列表（那会丢渠道）。这里只把可写的圆角对齐到 Radius.card=16；
+  /// 系统控件自身的深浅/字号/增强对比/Reduce Motion/VoiceOver 由 UIKit 负责。
+  private static func applySheetChrome(to controller: UIActivityViewController) {
+    guard let sheet = controller.sheetPresentationController else { return }
+    sheet.preferredCornerRadius = TiebaSheetChrome.cornerRadius
   }
 
   /// iPad 锚点（两份 present 共用；无箭头居中展开，避免同一 App 两种面板形态）。

@@ -354,6 +354,14 @@ open class JXPagingView: UIView {
         return CGFloat(delegate.heightForPinSectionHeader(in: self))
     }
 
+    /// 吸顶栏高度因 Dynamic Type 改变后刷新 section header 尺寸，同时保留当前滚动锚点。
+    public func refreshPinSectionHeaderHeight() {
+        let oldOffset = mainTableView.contentOffset
+        mainTableView.reloadData()
+        mainTableView.layoutIfNeeded()
+        mainTableView.contentOffset = clampedMainContentOffset(oldOffset)
+    }
+
     /// 外部传入的listView，当其内部的scrollView滚动时，需要调用该方法
     func listViewDidScroll(scrollView: UIScrollView) {
         currentScrollingListView = scrollView
@@ -368,7 +376,16 @@ extension JXPagingView: UITableViewDataSource, UITableViewDelegate {
     }
 
     open func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
-        return max(bounds.height - pinSectionHeaderHeight() - CGFloat(pinSectionHeaderVerticalOffset), 0)
+        // 全屏出血 + contentInset.top + 吸顶栏时，子列表顶边在安全区下方开始；
+        // rowHeight 必须扣掉安全区顶（mainTableHeaderCollapseInsetTop），否则列表底部
+        // 会额外伸出一截被屏幕裁掉，最后一行/页脚看不到。
+        return max(
+            bounds.height
+                - pinSectionHeaderHeight()
+                - CGFloat(pinSectionHeaderVerticalOffset)
+                - mainTableHeaderCollapseInsetTop,
+            0
+        )
     }
 
     open func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {

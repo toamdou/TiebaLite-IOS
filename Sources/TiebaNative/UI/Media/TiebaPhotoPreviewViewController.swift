@@ -45,7 +45,7 @@ final class TiebaPhotoPreviewViewController: UIViewController {
     imageView.image = initialImage
     imageView.contentMode = .scaleAspectFit
     imageView.clipsToBounds = true
-    imageView.layer.cornerRadius = 16
+    imageView.layer.cornerRadius = TiebaDesignSystem.Radius.card
     imageView.layer.cornerCurve = .continuous
     imageView.backgroundColor = .clear
 
@@ -87,6 +87,11 @@ final class TiebaPhotoPreviewViewController: UIViewController {
         )
         let image = try await TiebaNuke.pipeline.image(for: request)
         guard !Task.isCancelled, let self else { return }
+        guard !TiebaReduceMotion.isEnabled else {
+          // 减少动态：直接落终态（不做过渡淡入）。
+          self.imageView.image = image
+          return
+        }
         UIView.transition(
           with: self.imageView,
           duration: 0.25,

@@ -78,6 +78,11 @@ enum TiebaSession {
   /// activeUid 的内存缓存。旧实现每次访问都要抢 TiebaKvStore 的全局锁 + 一条
   /// SQLite 点查，而 activeUid 在启动、请求组装、账号页等路径被反复读取。
   /// 写入方只有本文件（active_id 是 private key），所以缓存 + 写入点显式失效安全。
+  /// 会话变更世代：refreshProfile 等跨 await 的资料回填在写回前复检，防止登出/切号
+  /// 后迟到的旧资料回写已删除或已切换账号的元数据。
+  private static let sessionEpoch = TiebaMutex<UInt64>(0)
+  private static var currentSessionEpoch: UInt64 { sessionEpoch.withLock { $0 } }
+  private static func bumpSessionEpoch() { sessionEpoch.withLock { $0 &+= 1 } }
   /// 快照 uid 不一致时视为外部改动（如「清除全部数据」绕过本类型清 KV/快照），
   /// 自动失效重读，避免缓存给出过期 uid。
   private static let activeUidCache = TiebaMutex<ActiveUidCacheEntry?>(nil)
@@ -250,6 +255,7 @@ enum TiebaSession {
     var account = raw
     if account.uid.isEmpty { throw TiebaSessionError.missingBduss }
     if account.bduss.isEmpty { throw TiebaSessionError.missingBduss }
+    bumpSessionEpoch()
     if account.nameShow.isEmpty { account.nameShow = account.name }
     if account.cookie.isEmpty {
       account.cookie =
@@ -267,6 +273,7 @@ enum TiebaSession {
 
   /// 登出：清 Cookie → 删当前账号 → 有剩余账号则切首个仍有 BDUSS 的，否则彻底清会话。
   static func logout() async throws -> TiebaAccount? {
+    bumpSessionEpoch()
     let cleared = await TiebaCookieStore.clearAll()
     guard cleared else { throw TiebaSessionError.cookieClearFailed }
     let uid = activeUid
@@ -308,6 +315,7 @@ enum TiebaSession {
   /// 若调用方直接删当前账号：同步清快照/缓存并清 Cookie，避免留着旧凭据的登录态。
   static func deleteAccount(uid: String) {
     guard !uid.isEmpty else { return }
+    bumpSessionEpoch()
     let wasActive = isActiveAccount(uid: uid)
     deleteAccountData(uid: uid)
     if wasActive {
@@ -422,8 +430,9 @@ enum TiebaSession {
   /// 元数据落盘失败返回 nil（调用点外部文件不接受 throws，不能谎报回填成功）。
   @discardableResult
   static func refreshProfile(uid: String) async -> TiebaAccount? {
+    let epoch = currentSessionEpoch
     guard !uid.isEmpty, let profile = try? await TiebaUserAPI.profile(uid: uid) else { return nil }
-    guard activeUid == uid else { return nil }
+    guard epoch == currentSessionEpoch, activeUid == uid else { return nil }
     guard var account = currentAccount() ?? account(uid: uid) else { return nil }
     if !profile.name.isEmpty { account.name = profile.name }
     if !profile.nameShow.isEmpty { account.nameShow = profile.nameShow }
@@ -432,6 +441,7 @@ enum TiebaSession {
     account.fansNum = profile.fansNum
     account.concernNum = profile.concernNum
     account.postNum = profile.postNum
+    guard epoch == currentSessionEpoch, activeUid == uid else { return nil }
     do {
       try saveMetadata(account)
     } catch {

@@ -82,7 +82,8 @@ enum TiebaForumFeedAPI {
          maxStale: TiebaPageCacheKind.forum.maxStale
        ),
        TiebaPageCache.isScopeCurrent(scope),
-       let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName) {
+       let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName),
+       TiebaPageCache.isScopeCurrent(scope) {
       if entry.isFresh() == false {
         scheduleRevalidate(
           scope: scope,
@@ -123,7 +124,9 @@ enum TiebaForumFeedAPI {
            scope: scope,
            maxStale: TiebaPageCacheKind.forum.maxStale
          ),
-         let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName) {
+         TiebaPageCache.isScopeCurrent(scope),
+         let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName),
+         TiebaPageCache.isScopeCurrent(scope) {
         return cached
       }
       throw error

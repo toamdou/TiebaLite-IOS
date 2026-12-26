@@ -38,6 +38,7 @@
 //     · titleGeneration：帖子标题字号变化（帖子页返回时据此丢弃复用并重测）。
 //   两者分开后，改标题不会碰 bodyScale，也不会让正文行以为内容变了。
 import Foundation
+import UIKit
 
 nonisolated enum TiebaTypography {
 
@@ -151,6 +152,7 @@ nonisolated enum TiebaTypography {
   /// 系统 Dynamic Type 档位变化：内容字号不是偏好滑块，但同样会改变每一行的
   /// 测量结果。前进世代，让 TiebaRowDiff 的内容身份整体失配并触发重测。
   static func invalidateForSystemContentSizeCategoryChange() {
+    tokenFontCacheLock.withLock { tokenFontCache.removeAll(keepingCapacity: true) }
     state.withLock { state in
       state.generation &+= 1
       state.textGeneration &+= 1
@@ -242,6 +244,115 @@ nonisolated enum TiebaTypography {
     return defaultBodySize
   }
 
+  // MARK: - Token 字体工厂（Dynamic Type + 应用内倍率）
+
+  // 与 TiebaSimpleText 同口径的字体缓存：字号 token 的基准 pt 先乘应用内倍率，
+  // 再交给 UIFontMetrics 跟随系统 Dynamic Type（两层叠乘而不是互相覆盖）。
+  // 缓存键用乘过倍率后的实际字号，倍率一变就是另一把键；世代只用于清理旧档，
+  // 系统字号档变化（didChangeNotification）整表失效。
+  private struct TokenFontKey: Hashable {
+    let size: CGFloat
+    let weightRaw: CGFloat
+    let styleRaw: String
+  }
+
+  private static let tokenFontCacheLock = NSLock()
+  nonisolated(unsafe) private static var tokenFontCache: [TokenFontKey: UIFont] = [:]
+  nonisolated(unsafe) private static var tokenFontCacheGeneration: UInt64 = .max
+  private static let tokenFontCacheMaxEntries = 256
+
+  private static let tokenFontCacheReset: Void = {
+    NotificationCenter.default.addObserver(
+      forName: UIContentSizeCategory.didChangeNotification,
+      object: nil,
+      queue: .main
+    ) { _ in
+      tokenFontCacheLock.withLock { tokenFontCache.removeAll(keepingCapacity: true) }
+    }
+    return ()
+  }()
+
+  /// 基准字号 → HIG 字标（与 TiebaDesignSystem.Typography 同一张映射表）。
+  static func textStyle(for size: CGFloat) -> UIFont.TextStyle {
+    TiebaDesignSystem.Typography.textStyle(for: size)
+  }
+
+  /// 指定倍率的字体（应用内倍率 × 系统 Dynamic Type）。实时示例/测量共用。
+  static func scaledFont(
+    size: CGFloat,
+    weight: UIFont.Weight,
+    scale: CGFloat
+  ) -> UIFont {
+    _ = tokenFontCacheReset
+    let scaledSize = max(size * max(scale, 0.1), 1)
+    let style = textStyle(for: size)
+    let key = TokenFontKey(
+      size: scaledSize,
+      weightRaw: weight.rawValue,
+      styleRaw: style.rawValue
+    )
+    return tokenFontCacheLock.withLock {
+      let generation = TiebaTypography.generation &+ TiebaTypography.titleGeneration
+      if tokenFontCacheGeneration != generation {
+        tokenFontCache.removeAll(keepingCapacity: true)
+        tokenFontCacheGeneration = generation
+      }
+      if let cached = tokenFontCache[key] { return cached }
+      let font = UIFontMetrics(forTextStyle: style)
+        .scaledFont(for: UIFont.systemFont(ofSize: scaledSize, weight: weight))
+      if tokenFontCache.count >= tokenFontCacheMaxEntries {
+        tokenFontCache.removeAll(keepingCapacity: true)
+      }
+      tokenFontCache[key] = font
+      return font
+    }
+  }
+
+  /// 语义字阶字体（推荐入口）：字号由 `TiebaDesignSystem.Typography.Role` 决定，
+  /// 默认缩放来源由 Role 决定（正文走 bodyScale，其余走 uiScale），可显式覆盖。
+  /// 全部经过 UIFontMetrics，Dynamic Type 自动跟随；字号偏好变化由世代/倍率驱动。
+  static func font(
+    for role: TiebaDesignSystem.Typography.Role,
+    level: TiebaDesignSystem.Typography.Level? = nil,
+    weight: UIFont.Weight? = nil
+  ) -> UIFont {
+    let scale: CGFloat
+    switch level ?? role.level {
+    case .ui: scale = uiScale()
+    case .body: scale = bodyScale()
+    case .title: scale = titleScale()
+    }
+    return scaledFont(
+      size: role.pointSize,
+      weight: weight ?? role.defaultWeight,
+      scale: scale
+    )
+  }
+
+  /// 界面级语义字体（UI 字号倍率 + Dynamic Type）。
+  static func uiFont(
+    _ role: TiebaDesignSystem.Typography.Role,
+    weight: UIFont.Weight? = nil
+  ) -> UIFont {
+    font(for: role, level: .ui, weight: weight)
+  }
+
+  /// 正文级语义字体（正文字号倍率 + Dynamic Type）。
+  static func bodyFont(
+    _ role: TiebaDesignSystem.Typography.Role,
+    weight: UIFont.Weight? = nil
+  ) -> UIFont {
+    font(for: role, level: .body, weight: weight)
+  }
+
+  /// 帖子主贴标题字体（独立 titleScale + Dynamic Type；默认页面标题 22pt）。
+  static func titleFont(
+    _ role: TiebaDesignSystem.Typography.Role = .pageTitle,
+    weight: UIFont.Weight? = nil
+  ) -> UIFont {
+    font(for: role, level: .title, weight: weight)
+  }
+
   // MARK: - 自检
 
   /// 调用点：测试目标，或调试期手动 _ = TiebaTypography.selfCheck()（本仓既有约定，
@@ -311,6 +422,18 @@ nonisolated enum TiebaTypography {
     expect(quantizeTitleSize(22.04) == 22.0, "标题量化没收敛到 0.1pt")
     expect(quantizeTitleSize(33.96) == 34.0, "标题量化没四舍五入到 0.1pt")
     expect(isTypographyKey(titleSizeKey), "标题偏好键没纳入字号快照刷新")
+
+    // ④ Token 字阶：字号档与 Role 对齐三档规范；文字样式映射稳定。
+    expect(TiebaDesignSystem.Typography.body == 16, "正文字号 token 应为 16")
+    expect(TiebaDesignSystem.Typography.title == 17, "列表标题 token 应为 17")
+    expect(TiebaDesignSystem.Typography.titleLarge == 20, "主标题 token 应为 20")
+    expect(TiebaDesignSystem.Typography.heading == 22, "页面标题 token 应为 22")
+    expect(TiebaDesignSystem.Typography.Role.badge.pointSize == 11, "徽标 token 应为 11")
+    expect(TiebaDesignSystem.Typography.Role.meta.pointSize == 12, "元信息 token 应为 12")
+    expect(TiebaDesignSystem.Typography.Role.action.pointSize == 14, "操作字号 token 应为 14")
+    expect(textStyle(for: 11) == .caption2 && textStyle(for: 12) == .caption1, "字标映射漂移")
+    expect(textStyle(for: 13) == .footnote && textStyle(for: 16) == .callout, "字标映射漂移")
+    expect(textStyle(for: 17) == .body, "字标映射漂移")
 
     return failures.isEmpty ? nil : failures.joined(separator: " / ")
   }

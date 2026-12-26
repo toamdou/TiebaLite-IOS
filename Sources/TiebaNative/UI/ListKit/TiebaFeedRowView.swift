@@ -95,10 +95,17 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     }
   }
 
+  /// 行内容面底色：吧页连续流（forumStyle）统一走 TiebaForumSurface，其余页面保持原外观档口径。
+  nonisolated static func surfaceBackground(forumStyle: Bool) -> UIColor {
+    forumStyle ? TiebaForumSurface.pageBackground : TiebaListAppearance.pageBackground
+  }
+
   /// [Alpha 混合] 按当前外观档重设行/卡面的不透明声明与行底色（幂等，只改绘制不触发测量）。
   func applyFlatSurface() {
-    let flat = TiebaListAppearance.isFlat
-    let pageBackground = TiebaListAppearance.pageBackground
+    // 吧页连续流恒为「无卡面阅读面」：由行模型 forumStyle 隔离，不影响其他页面外观档。
+    let forumStyle = model?.isForumStyle == true
+    let flat = TiebaListAppearance.isFlat || forumStyle
+    let pageBackground = Self.surfaceBackground(forumStyle: forumStyle)
     isOpaque = flat
     backgroundColor = flat ? pageBackground : .clear
     // 扁平档卡面 = 行内容面，整块不透明；卡片档卡面有圆角，圆角外必须透页底。

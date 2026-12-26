@@ -21,10 +21,11 @@ enum TiebaContentUnavailable {
     config.image = UIImage(systemName: "exclamationmark.triangle")
     config.text = "加载失败"
     config.secondaryText = message
-    var button = UIButton.Configuration.borderedProminent()
+    var button = UIButton.Configuration.filled()
     button.title = "重试"
-    // 与全仓主按钮（TiebaStateContentView / 未找到页 / 更新弹窗）同一胶囊圆角。
-    button.cornerStyle = .capsule
+    // 小控件 / 按钮统一 6pt 圆角（TiebaDesignSystem.Radius.micro），不再做胶囊。
+    button.cornerStyle = .fixed
+    button.background.cornerRadius = TiebaDesignSystem.Radius.micro
     button.titleLineBreakMode = .byWordWrapping
     config.button = button
     // 旧实现 Button 默认 haptic=true（错误态的重试钮也走它）。
@@ -49,9 +50,10 @@ enum TiebaContentUnavailable {
     config.text = text
     config.secondaryText = secondaryText
     if let buttonTitle {
-      var button = UIButton.Configuration.borderedProminent()
+      var button = UIButton.Configuration.filled()
       button.title = buttonTitle
-      button.cornerStyle = .capsule
+      button.cornerStyle = .fixed
+      button.background.cornerRadius = TiebaDesignSystem.Radius.micro
       button.titleLineBreakMode = .byWordWrapping
       if let buttonImage { button.image = UIImage(systemName: buttonImage) }
       config.button = button

@@ -160,7 +160,8 @@ enum TiebaFeedImageActions {
     Task { @MainActor in
       var tempFile: URL?
       do {
-        let file = try await prepare(url: url, forumName: forumName)
+        let prepared = try await prepare(url: url, forumName: forumName)
+        let file = prepared.file
         tempFile = file
         try await TiebaPhotoLibrary.saveFile(uri: file.absoluteString)
         if let tempFile { try? FileManager.default.removeItem(at: tempFile) }
@@ -178,13 +179,14 @@ enum TiebaFeedImageActions {
     Task { @MainActor in
       var tempFile: URL?
       do {
-        let file = try await prepare(url: url, forumName: forumName)
+        let prepared = try await prepare(url: url, forumName: forumName)
+        let file = prepared.file
         tempFile = file
         guard let presenter else {
           try? FileManager.default.removeItem(at: file)
           return
         }
-        let text = watermarkText(forumName: forumName)
+        let text = prepared.text
         let presented = TiebaShareSheet.present(
           fileURL: file,
           dialogTitle: text.isEmpty ? "分享图片" : "分享图片 — \(text)",
@@ -206,14 +208,22 @@ enum TiebaFeedImageActions {
   }
 
   /// 源图落到临时文件；有水印偏好时直接用数据入口渲染（只写一次盘，且渲染/写盘都在主线程外）。
-  private static func prepare(url: String, forumName: String?) async throws -> URL {
+  /// 同时返回已解析好的水印文案，分享标题直接复用，避免主线程二次读账号档案。
+  private static func prepare(
+    url: String,
+    forumName: String?
+  ) async throws -> (file: URL, text: String) {
     TiebaPhotoLibrary.sweepStaleTemporaryFilesIfNeeded()
     guard let target = URL(string: url) else { throw TiebaPhotoBrowserError.invalidImageData }
     // 走 TiebaPhotoBrowser 暴露的 Nuke 取数入口：Referer 注入 + DataCache 与
     // 查看器同一条管线；不要手写 URLSession（贴吧图床防盗链，且会分裂缓存）。
     let data = try await TiebaPhotoBrowserImageLoader.data(target)
-    let text = watermarkText(forumName: forumName)
-    return try await writePreparedFile(data: data, watermarkText: text)
+    // 偏好读取 + 账号档案解 JSON 都挪到后台：不占主线程，结果与原路径逐字一致。
+    let text = await Task.detached(priority: .utility) {
+      TiebaFeedImageActions.watermarkText(forumName: forumName)
+    }.value
+    let file = try await writePreparedFile(data: data, watermarkText: text)
+    return (file, text)
   }
 
   /// 水印渲染 + 单次临时文件写入统一放 detached：图片数据可达数 MB，不能压在主线程。
@@ -241,22 +251,14 @@ enum TiebaFeedImageActions {
   }
 
   /// 与旧实现 resolveWatermarkText 同判据：username = 当前账号昵称，forum_name = 吧名。
-  static func watermarkText(forumName: String?) -> String {
+  /// nonisolated：偏好/档案缓存本身线程安全，可在后台任务调用（见 prepare）。
+  nonisolated static func watermarkText(forumName: String?) -> String {
     guard TiebaPreferenceSnapshot.bool("imageWatermarkEnabled", default: false) else { return "" }
     switch TiebaPreferenceSnapshot.string("imageWatermark") ?? "none" {
-    case "username": return accountName()
+    case "username": return TiebaWatermarkAccountNameCache.accountName()
     case "forum_name": return forumName ?? ""
     default: return ""
     }
-  }
-
-  /// 账号昵称：冷启动档案缓存（AuthSecureStorage 的无凭据缓存，与旧实现同一份 KV）。
-  private static func accountName() -> String {
-    guard let raw = TiebaKvStore.shared.get(key: "@tiebalite:account_profile_cache_v1"),
-      let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    else { return "" }
-    return object["name"] as? String ?? object["nameShow"] as? String ?? ""
   }
 
   private static func showToast(_ text: String, on presenter: UIViewController?) {
@@ -271,5 +273,36 @@ enum TiebaFeedImageActions {
     let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
     alert.addAction(UIAlertAction(title: "好", style: .default))
     presenter.present(alert, animated: true)
+  }
+}
+
+// MARK: - 水印账号昵称缓存
+
+/// 冷启动档案缓存（AuthSecureStorage 的无凭据缓存，与旧实现同一份 KV）。
+/// 解析结果按 KV 原始串缓存：原串不变不重复 `JSONSerialization.jsonObject`，
+/// 账号切换/资料更新写新原串即自动失效；文案仍按 name → nameShow 顺序取，与旧一致。
+private enum TiebaWatermarkAccountNameCache {
+  private struct Entry {
+    let raw: String
+    let name: String
+  }
+
+  private static let cache = TiebaMutex<Entry?>(nil)
+  private static let key = "@tiebalite:account_profile_cache_v1"
+
+  static func accountName() -> String {
+    guard let raw = TiebaKvStore.shared.get(key: key) else { return "" }
+    return cache.withLock { state -> String in
+      if let state, state.raw == raw { return state.name }
+      guard let data = raw.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+      else {
+        state = Entry(raw: raw, name: "")
+        return ""
+      }
+      let name = object["name"] as? String ?? object["nameShow"] as? String ?? ""
+      state = Entry(raw: raw, name: name)
+      return name
+    }
   }
 }

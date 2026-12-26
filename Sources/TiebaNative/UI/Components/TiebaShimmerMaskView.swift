@@ -49,8 +49,11 @@ final class TiebaShimmerMaskView: UIView {
     ]
     highlightLayer.locations = [0, 0.5, 1]
     highlightLayer.isHidden = true
+    // 占位/装饰层绝不拦截触摸（相关吧胶囊等可点控件的头像区仍可点击）。
+    isUserInteractionEnabled = false
     addSubview(contentView)
-    contentView.alpha = baseAlpha
+    // 基线与高光是一对：未真正播放扫光时保持内容 1.0 原始亮度，避免静态占位永久发灰。
+    contentView.alpha = 1
     layer.addSublayer(highlightLayer)
     // M-B ①：甩动闸门变化时重新评估（进入高速滚动 → 停扫光；滚停 → 恢复）。
     // 只在甩动状态真变化时收到一次，不是每帧回调，主线程零负担。
@@ -105,12 +108,18 @@ final class TiebaShimmerMaskView: UIView {
     super.layoutSubviews()
     contentView.frame = bounds
     let size = bounds.size
-    guard size.width > 0, size.height > 0 else { return }
-    // 光带完整地从画面外扫到画面外：容器宽 + 光带宽 的两倍余量（上游 :105 同式）。
-    let travelDistance = size.width + gradientWidth
-    highlightLayer.bounds = CGRect(origin: .zero, size: CGSize(width: gradientWidth, height: size.height))
-    // 起点在画面左外侧（动画 fromValue 的落点，见 updateAnimation）。
-    highlightLayer.position = CGPoint(x: -travelDistance - gradientWidth * 0.5, y: size.height * 0.5)
+    if size.width > 0 && size.height > 0 {
+      // 光带完整地从画面外扫到画面外：容器宽 + 光带宽 的两倍余量（上游 :105 同式）。
+      let travelDistance = size.width + gradientWidth
+      highlightLayer.bounds = CGRect(
+        origin: .zero, size: CGSize(width: gradientWidth, height: size.height)
+      )
+      // 起点在画面左外侧（动画 fromValue 的落点，见 updateAnimation）。
+      highlightLayer.position = CGPoint(
+        x: -travelDistance - gradientWidth * 0.5, y: size.height * 0.5
+      )
+    }
+    // 尺寸归零清空 bounds 时也要走一遍停表/恢复 alpha 的同一路径。
     updateAnimation()
   }
 
@@ -132,10 +141,15 @@ final class TiebaShimmerMaskView: UIView {
       && !ProcessInfo.processInfo.isLowPowerModeEnabled
       && UIApplication.shared.applicationState == .active
     guard shouldRun else {
+      // 停扫（Reduce Motion / 低电量 / 甩动闸门 / 后台/不可见/挂起）必须同时
+      // 撤销高光并把被压暗的内容恢复原亮度；下次 run 再重新降到 baseAlpha。
       highlightLayer.removeAnimation(forKey: "shimmer")
       highlightLayer.isHidden = true
+      if contentView.alpha != 1 { contentView.alpha = 1 }
       return
     }
+    // 仅在动画实际运行（或即将开始）时应用基线压暗，亮带扫过处补回亮度。
+    if contentView.alpha != baseAlpha { contentView.alpha = baseAlpha }
     highlightLayer.isHidden = false
     guard highlightLayer.animation(forKey: "shimmer") == nil else { return }
     // position.x 从画面左外侧平移到右外侧：只改一个图层的位置，内容层不动、不重绘。

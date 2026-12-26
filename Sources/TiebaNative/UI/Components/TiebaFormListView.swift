@@ -277,7 +277,8 @@ struct TiebaFormRow: Equatable {
     case "footnote": return TiebaSimpleText.uiFont(style: .footnote)
     case "caption": return TiebaSimpleText.uiFont(style: .caption1)
     case "headline": return TiebaSimpleText.uiFont(style: .headline)
-    case "title": return TiebaSimpleText.font(size: 28, weight: .bold)
+    case "title":
+      return TiebaSimpleText.font(size: TiebaDesignSystem.Typography.heading, weight: .bold)
     default: return TiebaSimpleText.uiFont(style: .body)
     }
   }
@@ -663,26 +664,31 @@ final class TiebaFormListView: UIView {
   }
 
   private func presentConfirm(for row: TiebaFormRow) {
-    // ConfirmationDialog 在 iPhone 上就是 UIAlertController.actionSheet
-    // （标题/正文/破坏性确认/取消），文案由调用方给，确认后才回调。
     guard let presenter = TiebaTopViewController.find() else { return }
     TiebaSceneHaptics.fire("sheet-present")
-    let sheet = UIAlertController(
-      title: row.confirmTitle ?? row.title,
-      message: row.confirmMessage,
-      preferredStyle: .actionSheet
-    )
-    let confirmStyle: UIAlertAction.Style = row.destructive ? .destructive : .default
-    sheet.addAction(UIAlertAction(title: row.confirmLabel ?? "确定", style: confirmStyle, handler: { [weak self] _ in
-      if row.destructive { TiebaSceneHaptics.fire("destructive") }
-      self?.onConfirm?(row.id)
-    }))
-    sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-    if let pop = sheet.popoverPresentationController {
-      pop.sourceView = self
-      pop.sourceRect = CGRect(x: bounds.midX, y: bounds.midY, width: 0, height: 0)
+    let title = row.confirmTitle ?? row.title
+    let confirmTitle = row.confirmLabel ?? "确定"
+    if row.destructive {
+      TiebaDestructiveConfirm.present(
+        title: title,
+        message: row.confirmMessage,
+        confirmTitle: confirmTitle,
+        from: presenter
+      ) { [weak self] in
+        self?.onConfirm?(row.id)
+      }
+    } else {
+      TiebaActionSheetViewController.present(
+        title: title,
+        message: row.confirmMessage,
+        actions: [
+          .init(title: confirmTitle) { [weak self] in
+            self?.onConfirm?(row.id)
+          },
+        ],
+        from: presenter
+      )
     }
-    presenter.present(sheet, animated: true)
   }
 
   /// UIColor → "#RRGGBB"（大写；取色器给 sRGB 分量，越界钳制兜底）。

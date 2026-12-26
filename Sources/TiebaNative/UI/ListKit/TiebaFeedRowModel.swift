@@ -25,10 +25,14 @@ public nonisolated struct TiebaFeedRowMedia: Sendable {
   public let width: Double
   public let height: Double
 
-  /// 宽高比（w/h，异常值按 1）。
+  /// 宽高比（w/h）。异常值（NaN / ±∞ / 非正 / 过窄/过宽）安全收敛，避免进入
+  /// 高度/宽度公式后产出 NaN 或超大帧；正常图片结果与原式一致。
   var aspectRatio: CGFloat {
-    guard width > 0, height > 0 else { return 1 }
-    return CGFloat(width / height)
+    guard width.isFinite, height.isFinite, width > 0, height > 0 else { return 1 }
+    let ratio = CGFloat(width / height)
+    guard ratio.isFinite, ratio > 0 else { return 1 }
+    // 合理上界：100:1 已远超任何正常截图/长图比例，仅用于挡住脏数据。
+    return min(max(ratio, 0.01), 100)
   }
 }
 
@@ -134,6 +138,9 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   // ── 置顶横幅（旧实现 TopBanner；isTop 行整行走横幅）──
   public let isTopBanner: Bool
   public let bannerText: String
+  /// 吧页连续流样式 / 置顶区轻量标识（默认 false）。
+  let isForumStyle: Bool
+  let isForumPinned: Bool
 
   // ── 交互开关（上层下发，原生不猜业务场景）──
   /// 右上角「更多」菜单项（屏蔽/举报）：旧实现 closeMenuOptions 的取值子集
@@ -207,6 +214,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     likeCount: Double,
     isTopBanner: Bool,
     bannerText: String,
+    isForumStyle: Bool,
+    isForumPinned: Bool,
     menuOptions: [String],
     showsImageContextMenu: Bool,
     showsCardContextMenu: Bool,
@@ -268,6 +277,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.likeCount = likeCount
     self.isTopBanner = isTopBanner
     self.bannerText = bannerText
+    self.isForumStyle = isForumStyle
+    self.isForumPinned = isForumPinned
     self.menuOptions = menuOptions
     self.showsImageContextMenu = showsImageContextMenu
     self.showsCardContextMenu = showsCardContextMenu

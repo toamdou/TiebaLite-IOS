@@ -368,6 +368,10 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
   public var highlightQuery: String
   public var searchCard: Bool
   public var flushContent: Bool
+  /// 吧页连续阅读流样式（仅吧页显式下发；默认 false = 既有行为逐字不变）。
+  public var forumStyle: Bool
+  /// 吧页置顶区行（轻量标识，不改变置顶数据语义；默认 false）。
+  public var forumPinned: Bool
 
   public init(
     item: TiebaTypedFeedItem,
@@ -376,7 +380,9 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     timeType: String = "create",
     highlightQuery: String = "",
     searchCard: Bool = false,
-    flushContent: Bool = true
+    flushContent: Bool = true,
+    forumStyle: Bool = false,
+    forumPinned: Bool = false
   ) {
     self.item = item
     self.options = options
@@ -385,6 +391,8 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     self.highlightQuery = highlightQuery
     self.searchCard = searchCard
     self.flushContent = flushContent
+    self.forumStyle = forumStyle
+    self.forumPinned = forumPinned
   }
 
   /// 64 位内容指纹（行族统一 Mixer：persistentHashValue + splitmix64；覆盖全部参与
@@ -402,7 +410,7 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
       if let d { m.mix(UInt64(0xfc)); m.mix(d) } else { m.mix(UInt64(0xfb)) }
     }
     m.mix(UInt64(0x46454544)) // "FEED" domain tag
-    m.mix(UInt64(2)) // 字段集版本
+    m.mix(UInt64(3)) // 字段集版本（3：加入 forumStyle / forumPinned）
     m.mix(TiebaTypography.textGeneration)
     m.mix(TiebaListAppearance.generation)
     let it = item
@@ -474,6 +482,8 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     m.mix(highlightQuery)
     m.mix(searchCard ? UInt64(1) : UInt64(0))
     m.mix(flushContent ? UInt64(1) : UInt64(0))
+    m.mix(forumStyle ? UInt64(1) : UInt64(0))
+    m.mix(forumPinned ? UInt64(1) : UInt64(0))
     // 行模型 init 还直接读这两个全局偏好（不在 options 里）；不纳入指纹会命中旧模型。
     m.mix(TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true) ? UInt64(1) : UInt64(0))
     m.mix(TiebaPreferenceSnapshot.bool("cardContentFlush", default: true) ? UInt64(1) : UInt64(0))

@@ -5,6 +5,8 @@ import UIKit
 @main
 class AppDelegate: UIResponder, UIApplicationDelegate, UIWindowSceneDelegate {
   var window: UIWindow?
+  /// 切入后台/App Switcher 时的隐私遮罩：避免系统快照暴露私信/搜索等页面内容。
+  private var privacyShield: UIView?
 
   /// launch 阶段必须完成的事（BGTask handler 注册、通知中心 delegate）：
   /// 冷启动点通知的响应只在 launch 阶段可达，晚了就整个丢掉。
@@ -92,11 +94,34 @@ class AppDelegate: UIResponder, UIApplicationDelegate, UIWindowSceneDelegate {
   /// 前台轮询/触觉引擎统一挂 scene 回调，不再各挂一份 UIApplication 通知
   /// 观察者（来源唯一、顺序确定）。
   func sceneDidBecomeActive(_ scene: UIScene) {
+    privacyShield?.removeFromSuperview()
+    privacyShield = nil
     TiebaAppBootstrap.shared.sceneDidBecomeActive()
   }
 
+  func sceneWillResignActive(_ scene: UIScene) {
+    installPrivacyShield()
+  }
+
   func sceneDidEnterBackground(_ scene: UIScene) {
+    installPrivacyShield()
     TiebaAppBootstrap.shared.sceneDidEnterBackground()
+  }
+
+  /// 失活瞬间盖住窗口：系统在随后的后台转场中截取视图快照用于 App Switcher。
+  private func installPrivacyShield() {
+    guard let window, privacyShield?.superview == nil else { return }
+    let shield = privacyShield ?? {
+      let view = UIView()
+      view.backgroundColor = .systemBackground
+      view.isUserInteractionEnabled = false
+      view.accessibilityElementsHidden = true
+      return view
+    }()
+    shield.frame = window.bounds
+    shield.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    window.addSubview(shield)
+    privacyShield = shield
   }
 
   /// URL 入口之二：application 通道（scene 之外的唤起路径）。两条都进同一张

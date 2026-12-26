@@ -13,13 +13,19 @@ extension TiebaFeedRowModel {
     let item = input.item
     let options = input.options
     let fontScale = min(max(CGFloat(options.fontScale), 0.7), 1.45)
-    let geometry = TiebaFeedRowLayout.geometry(containerWidth: containerWidth, fontScale: fontScale)
+    let forumStyle = input.forumStyle
+    let forumPinned = forumStyle && input.forumPinned
+    let geometry = TiebaFeedRowLayout.geometry(
+      containerWidth: containerWidth,
+      fontScale: fontScale,
+      forumStyle: forumStyle
+    )
     let fonts = geometry.fonts
     let lineHeights = geometry.lineHeights
     let highlightQuery = input.highlightQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     let searchStyle = input.searchCard
       && TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
-    let flushContent = searchStyle || (
+    let flushContent = forumStyle || searchStyle || (
       input.flushContent && TiebaPreferenceSnapshot.bool("cardContentFlush", default: true)
     )
     let textWidth = flushContent ? geometry.contentWidth : geometry.textColumnWidth
@@ -74,6 +80,20 @@ extension TiebaFeedRowModel {
     let titleBadgeText: String? = (isGood && !titleText.isEmpty) ? "精" : nil
     if !titleText.isEmpty {
       let composed = NSMutableAttributedString()
+      if forumPinned {
+        composed.append(TiebaFeedRowLayout.microBadge(
+          text: "置顶",
+          color: .systemBlue,
+          font: fonts.title,
+          lineHeight: lineHeights.title
+        ))
+        composed.append(TiebaFeedRowLayout.makeAttributed(
+          text: " ",
+          font: fonts.title,
+          color: .label,
+          lineHeight: lineHeights.title
+        ))
+      }
       if let titleBadgeText {
         composed.append(TiebaFeedRowLayout.microBadge(
           text: titleBadgeText,
@@ -126,9 +146,14 @@ extension TiebaFeedRowModel {
     var metaAttributed: NSAttributedString?
     var metaParts: [String] = []
     if searchStyle {
-      if let timeText { metaParts.append(timeText) }
+      // 搜索卡（连续阅读面）：元信息 = 吧名 · 时间（用户名在上一行主标题）。
       if !item.forumName.isEmpty {
         metaParts.append(item.forumName.hasSuffix("吧") ? item.forumName : "\(item.forumName)吧")
+      }
+      if let timeText {
+        metaParts.append(timeText.hasPrefix("发帖于 ")
+          ? String(timeText.dropFirst("发帖于 ".count))
+          : timeText)
       }
     } else {
       if let handleText { metaParts.append(handleText) }
@@ -275,7 +300,10 @@ extension TiebaFeedRowModel {
 
     // ── 吧名徽章 ──
     let forumName = item.forumName
+    // 吧页内每行都属于当前吧：不展示冗余的吧名徽章（forumStyle 隔离）。
+    // 例外：搜索卡关掉「双行头部」时元信息不显示吧名，改由吧名 chip 兜底（默认双行不重复）。
     let showsForumChip = item.showForumPill && !forumName.isEmpty
+      && (!forumStyle || (input.searchCard && !searchStyle))
     let chipText = forumName.isEmpty ? "" : "\(forumName)吧"
     let chipTextWidth = TiebaRowText.singleLineWidth(chipText, font: fonts.chipText)
     let chipHeight = TiebaFeedRowLayout.chipPadding * 2 + max(TiebaFeedRowLayout.chipAvatarSize, lineHeights.chipText)
@@ -301,9 +329,10 @@ extension TiebaFeedRowModel {
       ["dislike", "block", "block-forum", "copy-title"].contains($0)
     }
 
-    // ── 置顶横幅 ──
+    // ── 置顶横幅（仅非吧页连续流沿用；吧页置顶行走普通阅读行 + 轻量标识）──
+    let isBanner = isTop && !forumStyle
     let bannerText: String
-    if isTop {
+    if isBanner {
       let base = titleText.isEmpty ? "置顶帖子" : titleText
       bannerText = base.count <= TiebaFeedRowLayout.topTitleMax
         ? base
@@ -316,15 +345,15 @@ extension TiebaFeedRowModel {
     let headerHeight = max(TiebaFeedRowLayout.avatarSize, nameRowHeight)
     var bodyHeight: CGFloat = 0
     if let titleHeight { bodyHeight += titleHeight }
-    if let abstractHeight { bodyHeight += 4 + abstractHeight }
-    if let showMoreHeight { bodyHeight += 2 + showMoreHeight }
+    if let abstractHeight { bodyHeight += geometry.paragraphGap + abstractHeight }
+    if let showMoreHeight { bodyHeight += geometry.showMoreGap + showMoreHeight }
 
     let actionHeight: CGFloat? = showsActions
-      ? max(TiebaFeedRowLayout.actionRowMinHeight, lineHeights.actionText)
+      ? max(geometry.actionRowMinHeight, lineHeights.actionText)
       : nil
 
-    let bannerBadgeWidth = isTop ? TiebaRowText.singleLineWidth("置顶", font: fonts.badge) + 16 : 0
-    let bannerTextWidth = isTop
+    let bannerBadgeWidth = isBanner ? TiebaRowText.singleLineWidth("置顶", font: fonts.badge) + 16 : 0
+    let bannerTextWidth = isBanner
       ? max(
         geometry.containerWidth
           - TiebaFeedRowLayout.bannerPaddingH * 2
@@ -334,7 +363,7 @@ extension TiebaFeedRowModel {
         1
       )
       : 0
-    let bannerTextHeight = isTop
+    let bannerTextHeight = isBanner
       ? TiebaSimpleText.measureHeight(
         TiebaFeedRowLayout.makeAttributed(
           text: bannerText,
@@ -348,8 +377,8 @@ extension TiebaFeedRowModel {
       : 0
 
     let blocks = TiebaFeedRowBlocks(
-      isBanner: isTop,
-      showsMenu: !isTop && !menuOptions.isEmpty,
+      isBanner: isBanner,
+      showsMenu: !isBanner && !menuOptions.isEmpty,
       searchStyle: searchStyle,
       flushContent: flushContent,
       headerHeight: headerHeight,
@@ -384,7 +413,7 @@ extension TiebaFeedRowModel {
       replyWidth: TiebaRowText.singleLineWidth(replyText, font: fonts.actionText),
       shareWidth: TiebaRowText.singleLineWidth(shareText, font: fonts.actionText),
       likeWidth: TiebaRowText.singleLineWidth(likeText, font: fonts.actionText),
-      bannerHeight: isTop
+      bannerHeight: isBanner
         ? TiebaFeedRowLayout.bannerPaddingV * 2 + max(
             TiebaFeedRowLayout.bannerIconSize,
             lineHeights.quoteForum + 4,
@@ -441,8 +470,10 @@ extension TiebaFeedRowModel {
       likeText: likeText,
       isLiked: isLiked,
       likeCount: item.zanNum,
-      isTopBanner: isTop,
+      isTopBanner: isBanner,
       bannerText: bannerText,
+      isForumStyle: forumStyle,
+      isForumPinned: forumPinned,
       menuOptions: menuOptions,
       showsImageContextMenu: options.imageContextMenu,
       showsCardContextMenu: options.cardContextMenu,
@@ -454,7 +485,7 @@ extension TiebaFeedRowModel {
       quoteForumAttributed: quoteForumAttributed,
       quoteTitleAttributed: quoteTitleAttributed,
       quoteContentAttributed: quoteContentAttributed,
-      bannerAttributed: isTop
+      bannerAttributed: isBanner
         ? TiebaFeedRowLayout.makeAttributed(
             text: bannerText,
             font: fonts.bannerText,

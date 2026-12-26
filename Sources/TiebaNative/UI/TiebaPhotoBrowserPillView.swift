@@ -14,16 +14,12 @@ final class TiebaPhotoBrowserPillView: UIView {
   /// 文案最大宽：保证整颗胶囊（含图标/内边距）在最窄 iPhone（375pt × 82% ≈ 307pt）
   /// 内也放得下，避免实际宽度被压缩后按旧宽度算出的多行高度偏矮。
   private static let maxTextWidth: CGFloat = 240
-  /// 胶囊圆角取卡片档 token（原 18 字面量；视觉上仍是圆角浮条）。
-  private static let cornerRadius: CGFloat = TiebaDesignSystem.Radius.card
+  /// 提示胶囊圆角：统一小控件档 6pt（不再用卡片圆角/胶囊）。
+  private static let cornerRadius: CGFloat = TiebaDesignSystem.Radius.micro
 
-  /// 玻璃底（部署底线 iOS 26，恒可用）。
-  private let glassBackground: UIVisualEffectView = {
-    return TiebaGlassContainerView.makeEffect(tint: UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 0.55), clear: true)
-  }()
+  /// 单层深色半透明底（查看器/列表悬浮提示；2026-12 规范移除玻璃材质与阴影）。
+  private let backgroundView = UIView()
 
-  /// 阴影用原生 layer.shadow*：形状在 layoutSubviews 里用 shadowPath 跟随，
-  /// 不再烤九宫格图（自绘阴影图已删）。
   /// B1 进场动画的键（hide / 复用前要摘掉，否则会带着在途动画）。
   private static let entranceKey = "tieba.pill.entrance"
 
@@ -64,19 +60,14 @@ final class TiebaPhotoBrowserPillView: UIView {
 
   init() {
     super.init(frame: .zero)
-    glassBackground.isUserInteractionEnabled = false
-    glassBackground.layer.cornerRadius = Self.cornerRadius
-    glassBackground.layer.cornerCurve = .continuous
-    glassBackground.clipsToBounds = true
-    addSubview(glassBackground)
+    backgroundView.backgroundColor = TiebaMediaVisual.overlaySurfaceStrong
+    backgroundView.isUserInteractionEnabled = false
+    backgroundView.layer.cornerRadius = Self.cornerRadius
+    backgroundView.layer.cornerCurve = .continuous
+    backgroundView.clipsToBounds = true
+    addSubview(backgroundView)
     layer.cornerRadius = Self.cornerRadius
     layer.cornerCurve = .continuous
-    // 阴影沿用旧观感参数：opacity 0.18 / radius 10 / offset (0,4)。shadowPath 在
-    // layoutSubviews 里按当前 bounds 重设，宽度随文案变、高度随进度条变也能跟上形状。
-    layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOpacity = 0.18
-    layer.shadowRadius = 10
-    layer.shadowOffset = CGSize(width: 0, height: 4)
     isUserInteractionEnabled = false
     isHidden = true
     alpha = 0
@@ -87,24 +78,26 @@ final class TiebaPhotoBrowserPillView: UIView {
     statusNode.isHidden = true
     addSubview(statusNode)
 
-    label.textColor = .white
+    label.textColor = TiebaMediaVisual.glyph
     label.isAccessibilityElement = false
     // Dynamic Type：与 TiebaStatusPill 同口径（UIFontMetrics 缩放 + 标签自动跟随字号档）。
     // 等宽数字：胶囊文案含"正在保存… 45%"这类进度读数和页码（"3 / 12"），等宽数字
     // 让逐帧变化的数字不抖动（tabular 会保留 Dynamic Type 的字体度量，不改变字号）。
-    label.font = TiebaFont.tabular(TiebaSimpleText.font(size: 14, weight: .medium))
+    label.font = TiebaFont.tabular(
+      TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .medium)
+    )
     label.adjustsFontForContentSizeCategory = true
     label.numberOfLines = 0
     label.textAlignment = .center
     label.lineBreakMode = .byWordWrapping
     addSubview(label)
 
-    progressTrack.backgroundColor = UIColor.white.withAlphaComponent(0.18)
+    progressTrack.backgroundColor = TiebaMediaVisual.progressTrack
     progressTrack.layer.cornerRadius = Self.progressHeight / 2
     progressTrack.clipsToBounds = true
     progressTrack.isHidden = true
     progressTrack.addSubview(progressFill)
-    progressFill.backgroundColor = .white
+    progressFill.backgroundColor = TiebaMediaVisual.progressFill
     addSubview(progressTrack)
   }
 
@@ -134,8 +127,7 @@ final class TiebaPhotoBrowserPillView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    glassBackground.frame = bounds
-    layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: Self.cornerRadius).cgPath
+    backgroundView.frame = bounds
     let progressExtra = progressFraction != nil ? Self.progressHeight + 2 : 0
     var x = Self.horizontalPadding
     let contentHeight = max(bounds.height - Self.verticalPadding * 2 - progressExtra, 0)

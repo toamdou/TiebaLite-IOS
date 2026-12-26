@@ -58,6 +58,14 @@ enum TiebaBlockStore {
     }
   }
 
+  /// 后台预热：把屏蔽词/用户表提前扫进内存，避免首屏主线程首次访问
+  /// `words()`/`users()`（含按需旧数组迁移）时承担 SQLite 扫描与逐条 JSON 解码。
+  /// 与正常读取共用同一把锁，结果与按需加载完全等价。
+  static func prewarm() {
+    _ = words()
+    _ = users()
+  }
+
   static func add(word: TiebaBlockedWord) throws {
     // 与 add(user:) 对齐：重复添加同一关键词会让列表出现两行一模一样的行、计数虚高。
     guard !words().contains(where: { $0.keyword == word.keyword }) else { return }

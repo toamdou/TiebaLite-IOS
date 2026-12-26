@@ -131,6 +131,12 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     let indicator = JXPageIndicatorOverlay()
     indicator.hidesForSinglePage = true
     indicator.position = .bottom(padding: 28)
+    // 页码点：白/低对比白（增强对比自动提高），不另占 VoiceOver 焦点——
+    // 顶栏中心已聚合成「第 n 张，共 m 张 + 标题」的单一可访问单元，单元格图片本身
+    // 也带页码标签，避免重复朗读。
+    indicator.pageControl.currentPageIndicatorTintColor = TiebaMediaVisual.pageIndicatorCurrent
+    indicator.pageControl.pageIndicatorTintColor = TiebaMediaVisual.pageIndicatorInactive
+    indicator.pageControl.isAccessibilityElement = false
     browser.addOverlay(indicator)
     self.indicator = indicator
 
@@ -161,7 +167,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     // 转场期间容器帧只许露出黑：浏览器自身视图恒为黑底（与 installPresentBackdrop
     // 的黑底同一语义）。present/dismiss 的动画帧里若容器做 alpha/圆角补间，透出来的
     // 始终是黑，而不是下层列表/帖子页——用户反馈的「开图、关图时页面闪一下」。
-    browser.view.backgroundColor = .black
+    browser.view.backgroundColor = TiebaMediaVisual.immersiveBackground
     // 模态覆盖统一在这里成对登记（查看器所有入口共用）：底层列表仍在 window 内，
     // 仅靠离屏/可见性判定拦不住，GIF/内联视频/语音会在 modality 打开期间继续跑。
     TiebaGIFPauseGate.shared.pause(.modalOverlay)
@@ -397,38 +403,13 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   /// 框架 Zoom 进场从 clear 渐变到 black（JXZoomPresentAnimator.swift:75），这
   /// 0.25s 下层列表的卡片（连文字）会透出来，像"先飞卡片再飞图"。垫一层不透明
   /// 黑底把进场起始帧限成"源图 + 黑底"，进场一结束即撤（下拉的渐透手感不变）。
+  /// 2026-12 视觉规范：纯黑沉浸底，不再叠源图模糊装饰层（不依赖旧图/装饰）。
   private func installPresentBackdrop(on browser: JXPhotoBrowserViewController) {
     let backdrop = UIView()
-    backdrop.backgroundColor = .black
+    backdrop.backgroundColor = TiebaMediaVisual.immersiveBackground
     backdrop.frame = browser.view.bounds
     backdrop.autoresizingMask = [.flexibleWidth, .flexibleHeight]
     backdrop.isUserInteractionEnabled = false
-    // B4：黑底之上再垫一层「源图的模糊版」，模糊半径 0 → 18 跟着系统转场一起补间
-    //（移植自上游 submodules/Settings/WallpaperGalleryScreen/Sources/BlurredImageNode.swift:9-46,97-112）。
-    // 底**仍是不透明黑**：上面"把进场起始帧限成源图+黑底"的语义不变（列表照样被挡住），
-    // 只是围着源图的那一圈从纯黑变成源图的模糊色，飞图时不再像掉进一个黑洞。
-    // 半径能补间靠 TiebaBlurLayer 借 opacity 的 CAAction 当模板：这里不写时长/曲线，
-    // 用的就是系统给这次动画的那一份。
-    if let sourceImage = self.sourceImage {
-      let backdropBlur = TiebaBlurView(image: sourceImage)
-      backdropBlur.frame = backdrop.bounds
-      backdropBlur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-      // 半径 0 时 TiebaBlurView 会把源图**原样**以 aspectFill 铺满整屏 ——
-      // 进场第 0 帧屏上就已经是一张满屏大图，把下面「缩略图放大」那 0.25s 完全盖住，
-      // 用户看到的就是"先缩略图、然后瞬间变大图"。所以从 alpha 0 起淡入：
-      // 起始帧是纯黑底（列表照样被挡住），源图的色晕在放大过程中才慢慢渗出来。
-      // 先把半径直接设成终值 18（只算一次 vImage），动画只补间 alpha —— 不再每帧重算模糊。
-      backdropBlur.blurRadius = 18.0
-      backdropBlur.alpha = 0
-      backdrop.addSubview(backdropBlur)
-      if TiebaReduceMotion.isEnabled {
-        backdropBlur.alpha = 1
-      } else {
-        UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseInOut]) {
-          backdropBlur.alpha = 1
-        }
-      }
-    }
     browser.view.insertSubview(backdrop, at: 0)
     presentBackdrop = backdrop
   }
@@ -625,22 +606,34 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private func setChromeVisible(_ visible: Bool) {
     chromeVisible = visible
     chrome?.setVisible(visible, animated: true)
+    setIndicatorAlpha(visible ? 1 : 0, animated: true)
+    // 旧查看器：单击切换后不排自动收起；手势结束后才排（见 handleDismissInteraction）。
+    if !visible {
+      chromeAutoHideWorkItem?.cancel()
+      chromeAutoHideWorkItem = nil
+    }
+  }
+
+  /// 页码点显隐：与顶栏同一条动作，可中断转场从当前状态续跑；
+  /// Reduce Motion 下直接落终态（不做淡入淡出）。
+  private func setIndicatorAlpha(_ target: CGFloat, animated: Bool) {
     // UIView.animate 的动画闭包归主 actor；本类不是 @MainActor（delegate 是
     // ObjC 协议，不能用 actor 隔离满足），但会话所有入口都在主线程——present
     // 内部切主（见文件头）、JXPhotoBrowser delegate / 手势回调都在主线程。
     // 与 ActionController.pill（:685）同一依据：assumeIsolated 只是把这条既有
     // 契约显式化，同步执行，没有真正的跨域。
     MainActor.assumeIsolated {
+      guard let indicator else { return }
+      guard animated, !TiebaReduceMotion.isEnabled else {
+        indicator.layer.removeAllAnimations()
+        indicator.alpha = target
+        return
+      }
       // 与顶栏同一条动作：顶栏走可中断转场，页码点也要从当前状态续跑——否则连点时
       // 每次从 0/1 重头来（用户口径「连点顿挫」）。
       TiebaAnimation.animate(duration: 0.2, options: [.beginFromCurrentState]) {
-        self.indicator?.alpha = visible ? 1 : 0
+        indicator.alpha = target
       }
-    }
-    // 旧查看器：单击切换后不排自动收起；手势结束后才排（见 handleDismissInteraction）。
-    if !visible {
-      chromeAutoHideWorkItem?.cancel()
-      chromeAutoHideWorkItem = nil
     }
   }
 
@@ -649,22 +642,24 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       chromeAutoHideWorkItem?.cancel()
       chromeAutoHideWorkItem = nil
       chrome?.setVisible(false, animated: true)
+      // [按上游归位] 0.15 → TiebaAnimationDuration.fastFade（上游 0.15 档，值逐字不变）。
+      // 语义正好对得上："手指开始拖动 → 页码点让位"（Reduce Motion 直接终态）。
       MainActor.assumeIsolated {
-        // [按上游归位] 0.15 → TiebaAnimationDuration.fastFade（上游 0.15 档，值逐字不变）。
-        // 语义正好对得上："手指开始拖动 → 页码点让位"，就是上游那档"手指离开后的余韵"。
+        guard let indicator else { return }
+        guard !TiebaReduceMotion.isEnabled else {
+          indicator.layer.removeAllAnimations()
+          indicator.alpha = 0
+          return
+        }
         TiebaAnimation.animate(duration: TiebaAnimationDuration.fastFade) {
-          self.indicator?.alpha = 0
+          indicator.alpha = 0
         }
       }
       return
     }
     // 回弹（未达关闭阈值）：恢复用户设定的显隐态，并按旧查看器 2.6s 后自动收起。
     chrome?.setVisible(chromeVisible, animated: true)
-    MainActor.assumeIsolated {
-      TiebaAnimation.animate(duration: 0.2) {
-        self.indicator?.alpha = self.chromeVisible ? 1 : 0
-      }
-    }
+    setIndicatorAlpha(chromeVisible ? 1 : 0, animated: true)
     if chromeVisible { scheduleChromeAutoHide() }
   }
 

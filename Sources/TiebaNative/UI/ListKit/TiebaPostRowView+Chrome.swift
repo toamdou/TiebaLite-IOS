@@ -137,7 +137,9 @@ extension TiebaPostRowView {
     badge.attributedText = NSAttributedString(
       string: "GIF",
       attributes: [
-        .font: TiebaSimpleText.font(size: 11, weight: .semibold),
+        .font: TiebaSimpleText.font(
+          size: TiebaDesignSystem.Typography.caption, weight: .semibold
+        ),
         .foregroundColor: UIColor.white,
         .strokeColor: UIColor.black.withAlphaComponent(0.55),
         .strokeWidth: -2,

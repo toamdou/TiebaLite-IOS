@@ -95,8 +95,15 @@ final class TiebaGIFPlayer {
     /// 否则"播完停住"的 GIF 会因为一次查看器开关又从头动起来。
     var didFinishPlayback = false
 
-    /// 在途解码的帧号（同一帧不排两次队）。
+    /// 在途解码的帧号（私有缓存路径；同一帧不排两次队）。
     var inFlightFrames: Set<Int> = []
+    /// 本实例发起的在途解码任务（帧号 → 任务 + 共享池在途 token）。
+    /// recycle / 离屏清空 / 换图时统一取消，避免过期的排队任务继续占用解码闸门。
+    struct DecodeTaskEntry {
+        let task: Task<Void, Never>
+        let token: UUID
+    }
+    var decodeTasks: [Int: DecodeTaskEntry] = [:]
     /// 帧缓存代次：recycle() / 离屏清空 / 内存告警清空都 +1，在途解码回来对不上就丢弃。
     var frameGeneration = 0
     /// 离屏清空只做一次（回到屏幕上再置回 false）。
@@ -165,13 +172,13 @@ final class TiebaGIFPlayer {
     /// 正在屏上播（列表里划走一行，不该让另一行的同一张图跳帧重解）。位图的内存由
     /// 共享池自己的引用计数与内存告警负责。私有缓存照旧整份清掉。
     func purgeFrameCache() {
-        if let sharedFrames {
-            sharedFrames.inFlight.removeAll(keepingCapacity: true)
-        } else {
+        // 先取消本实例发出的在途解码任务；共享池里其它实例的任务与位图保持不动，
+        // 本实例的在途 token 由 cancelDecodeTasks() 按 token 精确归还。
+        cancelDecodeTasks()
+        if sharedFrames == nil {
             self.privateFrames.removeAllObjects()
         }
         self.cachedFrameCountStorage = 0
-        self.inFlightFrames.removeAll(keepingCapacity: true)
         self.frameGeneration &+= 1
     }
 
@@ -185,6 +192,7 @@ final class TiebaGIFPlayer {
         // 用 isolated deinit（SE-0371，本仓工具链支持）让 deinit 跑在主 actor 上。
         self.link?.invalidate()
         Self.removeOffscreenStateOnDeinit(for: self)
+        self.cancelDecodeTasks()
         // 08-08：播放器没了但没走 recycle()（视图被直接丢弃）时，共享池的引用计数也必须还回去，
         // 否则那份帧位图永远留在池里。
         self.releaseShare()

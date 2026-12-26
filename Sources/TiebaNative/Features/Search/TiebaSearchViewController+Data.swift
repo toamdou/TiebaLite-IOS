@@ -42,7 +42,7 @@ extension TiebaSearchViewController {
 
   /// 建议区 = 服务端联想词在前，本地历史前缀匹配补位（去重，最多 8 条）。
   private func currentSuggestions() -> [String] {
-    let text = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let text = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !text.isEmpty else { return [] }
     // 服务端联想词直接采信（它们就是为这个词生成的，未必前缀命中）；历史只补前缀命中。
     // 前缀比对先走原样/小写（零 ICU）；只有原样前缀未命中且涉及非 ASCII（跨文字/重音）
@@ -78,6 +78,8 @@ extension TiebaSearchViewController {
 
   func refreshSuggestionDisplay(force: Bool = false) {
     suggestions = currentSuggestions()
+    historyView.directSearchKeyword =
+      (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     historyView.configure(
       suggestions: suggestions,
       history: history,
@@ -101,7 +103,7 @@ extension TiebaSearchViewController {
       guard !Task.isCancelled else { return }
       let list = (try? await TiebaSearchAPI.suggest(word: trimmed)) ?? []
       guard let self, !Task.isCancelled else { return }
-      let current = (self.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+      let current = (self.searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard current == trimmed else { return }
       self.remoteSuggestions = list
       self.refreshSuggestionDisplay()
@@ -110,20 +112,19 @@ extension TiebaSearchViewController {
 
   func deleteHistory(_ text: String) {
     guard presentedViewController == nil else { return }
-    let alert = UIAlertController(
+    TiebaDestructiveConfirm.present(
       title: "删除搜索历史",
       message: "确定删除“\(text)”？",
-      preferredStyle: .alert
-    )
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+      confirmTitle: "删除",
+      cancelTitle: "取消",
+      from: self
+    ) { [weak self] in
       self?.performDeleteHistory(text)
-    })
-    present(alert, animated: true)
+    }
   }
 
   private func performDeleteHistory(_ text: String) {
-    TiebaSceneHaptics.fire("destructive")
+    // 确认动作的 destructive 触觉由 TiebaDestructiveConfirm 统一触发，避免重复震两下。
     historyTask?.cancel()
     historySeq += 1
     let seq = historySeq
@@ -138,16 +139,15 @@ extension TiebaSearchViewController {
   func clearHistory() {
     guard presentedViewController == nil else { return }
     TiebaSceneHaptics.fire("destructive")
-    let alert = UIAlertController(
+    TiebaDestructiveConfirm.present(
       title: "清空搜索历史",
       message: "确定要清空所有搜索历史吗？此操作不可恢复。",
-      preferredStyle: .alert
-    )
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
+      confirmTitle: "清空",
+      cancelTitle: "取消",
+      from: self
+    ) { [weak self] in
       self?.performClearHistory()
-    })
-    present(alert, animated: true)
+    }
   }
 
   private func performClearHistory() {
@@ -201,6 +201,8 @@ extension TiebaSearchViewController {
     isLoading = false
     loadMoreAwaitingLand = false
     isUserRefresh = false
+    // 取消在途行发布，避免旧结果在切 tab/清空/离屏后才落地执行 reveal。
+    driver.cancelPendingPublish()
     list.endRefreshing()
     // 翻页被取消（切 tab/离屏/改排序）时不能让页脚停在 .loading。
     if list.footerState == .loading {
@@ -225,27 +227,32 @@ extension TiebaSearchViewController {
     prefetched = nil
     loadMoreAwaitingLand = false
     list.footerState = .none
+    stateView.isHidden = true
+    skeletonView.isHidden = true
+    list.isHidden = true
+    driver.discardPendingPublish()
   }
 
   /// 切回已搜 tab：立即上该 tab 自己的桶（空桶 = 空态，有行 = 列表）。
   private func showCurrentTabContent() {
     if currentCount == 0 {
-      showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
+      showState(emptyResultState())
       return
     }
     list.footerState = activeTab == .thread && hasMore ? .more : .none
     // 行测量 + 设页完成后才显示（reveal）：否则上一 tab 的旧结果会多停一帧。
+    // 测量期间先铺当前 tab 同形骨架，避免空白帧；落位后由 showList 200ms 淡入。
     // 切到缓存 tab 属于换内容：回到顶部，不能沿用上一 tab 的滚动偏移。
-    currentState = nil
-    stateView.isHidden = true
+    showState(.loading)
     publish(fresh: true, reveal: true, resetOffset: true)
   }
 
   func commit(_ text: String) {
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return }
-    searchBar.text = trimmed
-    searchBar.resignFirstResponder()
+    searchField.text = trimmed
+    searchField.resignFirstResponder()
+    updateClearButton()
     suggestTask?.cancel()
     suggestTask = nil
     remoteSuggestions = []
@@ -260,6 +267,12 @@ extension TiebaSearchViewController {
       self.applyHistory(items)
     }
     if trimmed == keyword, hasSearched {
+      // 错误态下同词再提交 = 重试当前 tab；正常结果/加载中保持零请求。
+      if let state = currentState, case .error = state, !isLoading {
+        updateChrome()
+        runSearch(reset: true)
+        return
+      }
       updateChrome()
       return
     }
@@ -315,7 +328,7 @@ extension TiebaSearchViewController {
     uidMatchKeyword = keyword
     if activeTab != .user {
       activeTab = .user
-      searchBar.selectedScopeButtonIndex = Tab.user.rawValue
+      scopeControl.setSelectedSegmentIndex(Tab.user.rawValue, animated: true, notify: false)
     }
     updateChrome()
     if searchedTabs.contains(.user) {
@@ -348,24 +361,24 @@ extension TiebaSearchViewController {
       avatar: user.portrait,
       avatarInitial: String(user.displayName.prefix(1)),
       showsChevron: true,
-      marginH: 10,
-      marginV: 6,
-      paddingH: 14,
-      paddingV: 14,
-      gap: 12,
-      radius: Double(TiebaDesignSystem.Radius.card),
-      borderWidth: 0.5,
+      marginH: Double(TiebaDesignSystem.Space.m),
+      marginV: 0,
+      paddingH: 0,
+      paddingV: Double(TiebaDesignSystem.Space.ms),
+      gap: Double(TiebaDesignSystem.Space.ms),
+      radius: 0,
+      borderWidth: 0,
       avatarSize: 44,
-      subtitleMarginTop: 2,
-      badgePaddingH: 7,
-      badgePaddingV: 3,
-      badgeRadius: 8,
-      titleSize: 16,
+      subtitleMarginTop: Double(TiebaDesignSystem.Space.xxs),
+      badgePaddingH: Double(TiebaDesignSystem.Space.s),
+      badgePaddingV: Double(TiebaDesignSystem.Space.xs),
+      badgeRadius: Double(TiebaDesignSystem.Radius.micro),
+      titleSize: TiebaDesignSystem.Typography.title,
       titleWeight: 600,
-      titleLineHeight: 21,
-      subtitleSize: 13,
+      titleLineHeight: 22,
+      subtitleSize: TiebaDesignSystem.Typography.footnote,
       subtitleLineHeight: 18,
-      badgeSize: 12,
+      badgeSize: TiebaDesignSystem.Typography.meta,
       badgeWeight: 600
     )
   }
@@ -391,7 +404,8 @@ extension TiebaSearchViewController {
       if list.footerState == .loading {
         list.footerState = activeTab == .thread && hasMore ? .more : .none
       }
-      page = 1
+      // page 由成功后写回的 requestPage 提交：刷新失败保留旧结果时也必须保留旧游标，
+      // 避免下一次翻页重拉 page 2。
       prefetched = nil
     }
     requestSeq += 1
@@ -420,6 +434,8 @@ extension TiebaSearchViewController {
         case .user: userHits = []
         }
         expandedIds = []
+        hasMore = false
+        page = 1
         publish(fresh: true)
         showState(.loading)
         hideInlineLoading()
@@ -437,7 +453,7 @@ extension TiebaSearchViewController {
           self.list.endRefreshing()
           self.hideInlineLoading()
           self.searchTask = nil
-          self.syncBarItems()
+          self.updateSummaryBar(animated: false)
         }
       }
       do {
@@ -481,7 +497,7 @@ extension TiebaSearchViewController {
         // 只落桶，屏上显示的是新 activeTab 自己的内容。
         if target == activeTab {
           if currentCount == 0 {
-            showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
+            showState(emptyResultState())
           } else {
             if !reset, target == .thread { self.loadMoreAwaitingLand = true }
             // 设页完成后再显示：新页落位前不露出上一 tab 的旧结果。
@@ -531,7 +547,7 @@ extension TiebaSearchViewController {
     }
   }
 
-  private var currentCount: Int {
+  var currentCount: Int {
     switch activeTab {
     case .thread: return threadHits.count
     case .forum: return forumHits.count
@@ -539,12 +555,23 @@ extension TiebaSearchViewController {
     }
   }
 
-  var emptyText: String {
-    switch activeTab {
-    case .thread: return "未找到相关贴子"
-    case .forum: return "未找到相关贴吧"
-    case .user: return "未找到相关用户"
+  /// 空态：带当前关键词 + 可真实切换并重搜的分类按钮（帖子空 → 搜索贴吧 / 搜索用户）。
+  func emptyResultState() -> TiebaState {
+    let others = Tab.allCases.filter { $0 != activeTab }
+    let buttons = others.map { tab in
+      TiebaStateButton(raw: [
+        "id": tab.buttonID,
+        "title": "搜索\(tab.title)",
+        "style": tab == others.first ? "borderedProminent" : "bordered",
+        "capsule": false,
+      ])
     }
+    return .custom(
+      image: "doc.text.magnifyingglass",
+      text: "没有找到与“\(keyword)”相关的内容",
+      secondary: "可以尝试更短的关键词或切换搜索分类",
+      buttons: buttons
+    )
   }
 
   func loadMore() {
@@ -683,11 +710,14 @@ extension TiebaSearchViewController {
     if reveal {
       revealHandler = { [weak self] in
         guard let self else { return }
+        // 清空搜索框回到历史态后旧发布才落地：不能再把旧结果露出来。
+        guard self.hasSearched, !self.keyword.isEmpty else { return }
         // 编辑态（历史/建议区）只静默换页，不能把列表顶到历史区上面；退出编辑后
         // updateChrome 会按 currentState=nil 显示新页。
-        if self.searchBar.isFirstResponder {
+        if self.searchField.isFirstResponder {
           self.currentState = nil
           self.stateView.isHidden = true
+          self.skeletonView.isHidden = true
           self.list.isHidden = true
           if resetOffset {
             self.list.scrollToTop(animated: false)
@@ -734,31 +764,63 @@ extension TiebaSearchViewController {
           timeType: "create",
           highlightQuery: hit.keyword,
           searchCard: true,
-          flushContent: true
+          flushContent: true,
+          // 统一连续阅读面：无独立卡面/阴影/大圆角，16pt 边距 + 行底 1px 细线；
+          // 标题 16.5 / 摘要 15.5 / 元信息含吧名·时间，头像列显示用户名，媒体内部 10pt 圆角。
+          forumStyle: true
         ))
       }
     case .forum:
-      let colors = TiebaTypedSimpleRowColors.currentTheme()
+      let colors = styledSimpleRowColors()
       return forumHits.map { hit in
         var row = hit.row
-        row.colors = colors
+        styleSimpleRow(&row, colors: colors)
         return .simple(row)
       }
     case .user:
-      let colors = TiebaTypedSimpleRowColors.currentTheme()
+      let colors = styledSimpleRowColors()
       var rows: [TiebaTypedKindRow] = []
       if let match = visibleUIDMatch {
         var row = uidMatchRow(match)
-        row.colors = colors
+        styleSimpleRow(&row, colors: colors)
         rows.append(.simple(row))
       }
       for hit in userHits {
         var row = hit.row
-        row.colors = colors
+        styleSimpleRow(&row, colors: colors)
         rows.append(.simple(row))
       }
       return rows
     }
+  }
+
+  /// 贴吧/用户结果统一连续行几何：16pt 页面边距、无卡面/边框/大圆角、
+  /// 44pt 圆头像、标题 17 semibold、元信息 13；列表列居中的 iPad 700 由列表内缩负责。
+  private func styleSimpleRow(_ row: inout TiebaTypedSimpleRow, colors: TiebaTypedSimpleRowColors) {
+    row.marginH = Double(TiebaDesignSystem.Space.m)
+    row.marginV = 0
+    row.paddingH = 0
+    row.paddingV = Double(TiebaDesignSystem.Space.ms)
+    row.gap = Double(TiebaDesignSystem.Space.ms)
+    row.radius = 0
+    row.borderWidth = 0
+    row.avatarSize = 44
+    row.subtitleMarginTop = Double(TiebaDesignSystem.Space.xxs)
+    row.titleSize = TiebaDesignSystem.Typography.title
+    row.titleWeight = 600
+    row.titleLineHeight = 22
+    row.subtitleSize = TiebaDesignSystem.Typography.footnote
+    row.subtitleLineHeight = 18
+    row.showsChevron = true
+    row.colors = colors
+  }
+
+  /// 透明行底（页面底统一透出，不再画独立卡面）；文本/图标色沿用当前主题。
+  private func styledSimpleRowColors() -> TiebaTypedSimpleRowColors {
+    var colors = TiebaTypedSimpleRowColors.currentTheme()
+    colors.bg = "#00000000"
+    colors.borderColor = nil
+    return colors
   }
 
   /// 搜索接口的图片字段可能下发 `//…` 或 `http://…`；`URL(string:)` 对无 scheme

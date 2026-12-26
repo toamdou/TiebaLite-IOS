@@ -10,9 +10,10 @@ import UIKit
 extension TiebaThreadViewController {
 
   /// 主题色板（基类实现）+ 已知主贴占位同色（骨架期可见，必须一起换色）。
-  /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
+  /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头/顶栏上下文）。
   func screenThemeDidChange() {
     applyPalette()
+    refreshForumReadingAppearance()
     floatingBar.configure(
       hasAgree: thread?.hasAgree ?? false,
       zanNum: thread?.zanNum ?? 0,
@@ -27,5 +28,6 @@ extension TiebaThreadViewController {
 
   func handleScroll(_ scrollView: UIScrollView) {
     floatingBar.handleScroll(scrollView)
+    updateForumReadingContext(scrollView: scrollView)
   }
 }

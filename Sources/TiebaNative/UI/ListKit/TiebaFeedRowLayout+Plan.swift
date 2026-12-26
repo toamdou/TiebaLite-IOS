@@ -8,9 +8,9 @@ extension TiebaFeedRowLayout {
   /// 帧计划（纯算术）。测量期用它算总高，绘制期用它摆子视图 —— 同一函数，
   /// 保证"测多少、画多少"。
   static func plan(blocks: TiebaFeedRowBlocks, geometry: Geometry) -> TiebaFeedRowLayoutPlan {
-    let cardX = cardMarginH
-    let cardY = cardMarginV
-    let innerX = cardX + cardPaddingX
+    let cardX = geometry.cardMarginH
+    let cardY = geometry.cardMarginV
+    let innerX = cardX + geometry.cardPaddingX
     // 正文列与头像左对齐（不缩进），宽度取整内容宽度；issue #16 搜索卡起头，
     // 之后推广到所有帖子卡（行字典 `flushContent` + 偏好 `cardContentFlush`）。
     // 关闭该档或未标记的行保持「正文列缩进到头像右侧」的既有排版。
@@ -81,7 +81,7 @@ extension TiebaFeedRowLayout {
     }
 
     // ── 头部 ──
-    let headerTop = cardY + cardPaddingTop
+    let headerTop = cardY + geometry.cardPaddingTop
     let nameRowHeight = geometry.lineHeights.subhead
     // AX1+：名字与时间/句柄拆成上下两行，避免把「发帖于…」挤成省略号。
     // issue #16：搜索卡恒走两行头部（名字 / 时间·吧名），与 AX 分支同一套几何。
@@ -193,7 +193,8 @@ extension TiebaFeedRowLayout {
     // 单行头部的 -6pt 上提（那是给"缩进到名字列"的正文用的视觉对齐，flush 之后
     // 标题会顶到头像底边上，issue #16 反馈"标题完全贴着头像下边缘"）。flush 行
     // 统一按「头部实际高度与头像底边取大 + 12pt」起排。
-    let flushContentTopGap = TiebaFeedRowLayout.flushContentTopGap
+    let flushContentTopGap = geometry.flushContentTopGap
+    let contentColumnGap = geometry.contentColumnGap
     var cursor: CGFloat
     if blocks.flushContent {
       let headerBottom = headerTop + max(headerHeight, TiebaFeedRowLayout.avatarSize, stackedContentHeight)
@@ -221,15 +222,25 @@ extension TiebaFeedRowLayout {
         bodyY += titleHeight
       }
       if let abstractHeight = blocks.abstractHeight {
-        abstractFrame = CGRect(x: contentX, y: bodyY + 4, width: contentW, height: abstractHeight)
-        bodyY += 4 + abstractHeight
+        abstractFrame = CGRect(
+          x: contentX,
+          y: bodyY + geometry.paragraphGap,
+          width: contentW,
+          height: abstractHeight
+        )
+        bodyY += geometry.paragraphGap + abstractHeight
       }
       if let showMoreHeight = blocks.showMoreHeight {
         let width = min(blocks.showMoreWidth ?? contentW, contentW)
         // 文本矩形 + 命中外扩（旧实现 showMore 的 hitSlop=6）：命中框不得越出文本
         // 上下相邻块（上为摘要、下为 chip/操作栏，两侧各 6pt 的既有间距），
         // 故外扩 6 后按卡片左右界裁剪。
-        let textFrame = CGRect(x: contentX, y: bodyY + 2, width: width, height: showMoreHeight)
+        let textFrame = CGRect(
+          x: contentX,
+          y: bodyY + geometry.showMoreGap,
+          width: width,
+          height: showMoreHeight
+        )
         showMoreTextFrame = textFrame
         let slop: CGFloat = 6
         let clip = CGRect(
@@ -237,7 +248,7 @@ extension TiebaFeedRowLayout {
           width: geometry.contentWidth, height: textFrame.height + slop * 2
         )
         showMoreFrame = textFrame.insetBy(dx: -slop, dy: -slop).intersection(clip)
-        bodyY += 2 + showMoreHeight
+        bodyY += geometry.showMoreGap + showMoreHeight
       }
       cursor += blocks.bodyHeight
     }
@@ -272,7 +283,7 @@ extension TiebaFeedRowLayout {
         // 内容左内边距 = leadInset，首图与文本列左界对齐（搜索卡正文列贴头像边
         // ⇒ 首图也从卡片内边距起）。
         mediaFrame = CGRect(x: cardX, y: y, width: cardW, height: mediaHeight)
-        var x = blocks.flushContent ? cardPaddingX : geometry.stripLeadInset
+        var x = blocks.flushContent ? geometry.cardPaddingX : geometry.stripLeadInset
         for itemWidth in blocks.mediaItemWidths {
           mediaItemFrames.append(CGRect(x: x, y: 0, width: itemWidth, height: mediaHeight))
           x += itemWidth + stripGap
@@ -350,10 +361,13 @@ extension TiebaFeedRowLayout {
     if let actionHeight = blocks.actionHeight {
       // 视觉 28pt（style.txt：底栏从 ~40pt 压到 28pt 视觉高），热区仍抬到 44pt：
       // 热区上下各外扩，压进帖底留白（行高按视觉高结算，44pt 触摸区不撑高行）。
+      // 吧页连续流：actionRowMinHeight = 44、图标 18pt，操作栏自身即 44pt 固定高。
       let hitHeight = max(actionHeight, 44)
-      let visualTop = nextChildY() + actionRowTopGap
+      let visualTop = nextChildY() + geometry.actionRowTopGap
       let hitTop = visualTop - (hitHeight - actionHeight) / 2
       actionRowFrame = CGRect(x: contentX, y: hitTop, width: contentW, height: hitHeight)
+      let actionIconSize = geometry.actionIconSize
+      let actionGroupGap = geometry.actionGroupGap
       let textWidths = [blocks.replyWidth, blocks.shareWidth, blocks.likeWidth]
       func pairWidth(_ index: Int) -> CGFloat {
         actionIconSize + actionIconGap + textWidths[index]
@@ -385,12 +399,12 @@ extension TiebaFeedRowLayout {
           height: actionHeight
         ))
       }
-      cursor += actionHeight + actionRowTopGap
+      cursor += actionHeight + geometry.actionRowTopGap
     }
 
-    let cardHeight = cursor + cardPaddingBottom - cardY
+    let cardHeight = cursor + geometry.cardPaddingBottom - cardY
     return TiebaFeedRowLayoutPlan(
-      rowHeight: cardHeight + cardMarginV * 2,
+      rowHeight: cardHeight + geometry.cardMarginV * 2,
       cardFrame: CGRect(x: cardX, y: cardY, width: cardW, height: cardHeight),
       avatarFrame: avatarFrame,
       displayNameFrame: displayNameFrame,

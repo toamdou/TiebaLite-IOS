@@ -88,7 +88,7 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
       self, action: #selector(sliderTouchUp),
       for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
-    previewBox.layer.cornerRadius = 10
+    previewBox.layer.cornerRadius = TiebaDesignSystem.Radius.media
     previewBox.layer.cornerCurve = .continuous
     // 预览区与 cell 同用 secondarySystemGroupedBackground 会完全融在一起；改用
     // 三级填充做一张可辨的浅底卡片。文字显式走语义 label（深色下不会黑字压黑底）。
@@ -156,10 +156,17 @@ final class TiebaFormSliderCell: TiebaFormBaseCell {
   /// 界面级字号：本行的标题/值/示例都跟着界面字号走。
   private func applyTypography() {
     let scale = TiebaTypography.uiScale()
-    titleLabel.font = TiebaSimpleText.scaledFont(size: 17, weight: .regular, scale: scale)
+    titleLabel.font = TiebaSimpleText.scaledFont(
+      size: TiebaDesignSystem.Typography.title, weight: .regular, scale: scale
+    )
     valueLabel.font = TiebaFont.tabular(
-      TiebaSimpleText.scaledFont(size: 15, weight: .medium, scale: scale))
-    resetButton.titleLabel?.font = TiebaSimpleText.scaledFont(size: 15, weight: .regular, scale: scale)
+      TiebaSimpleText.scaledFont(
+        size: TiebaDesignSystem.Typography.action, weight: .medium, scale: scale
+      )
+    )
+    resetButton.titleLabel?.font = TiebaSimpleText.scaledFont(
+      size: TiebaDesignSystem.Typography.action, weight: .regular, scale: scale
+    )
   }
 
   override func prepareForReuse() {

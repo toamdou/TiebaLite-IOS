@@ -216,7 +216,8 @@ extension TiebaGlassContainerView {
     layer.endPoint = CGPoint(x: 0.5, y: 1.0)
   }
 
-  /// 一键装配 iOS 27 瓷白微玻璃+立体阴影表面（仅在 bounds 有效时烘焙 shadowPath，零离屏阴影光栅化）。
+  /// 装配表面：中性底色 + 连续圆角 + 1 物理像素细边框，**不再叠黑色投影/高亮描边**
+  /// （2026-12 规范：表面最多三层，主卡片优先细边框分层，禁止强玻璃+阴影+高亮叠加）。
   static func applyTactileSurface(
     to view: UIView,
     cornerRadius: CGFloat,
@@ -234,31 +235,10 @@ extension TiebaGlassContainerView {
         ? UIColor.white.withAlphaComponent(elevation == .pill ? 0.16 : 0.12)
         : UIColor.black.withAlphaComponent(elevation == .card ? 0.05 : 0.065)
     ).cgColor
-
-    let opacity: Float
-    let radius: CGFloat
-    let offsetY: CGFloat
-    switch elevation {
-    case .card:
-      opacity = isDark ? 0.28 : 0.055
-      radius = isDark ? 12 : 10
-      offsetY = isDark ? 4 : 3
-    case .floatingBar:
-      opacity = isDark ? 0.38 : 0.11
-      radius = isDark ? 20 : 16
-      offsetY = isDark ? 7 : 5
-    case .pill:
-      opacity = isDark ? 0.24 : 0.09
-      radius = isDark ? 8 : 6
-      offsetY = 2
-    }
-    applySoftShadow(
-      to: view,
-      cornerRadius: cornerRadius,
-      opacity: opacity,
-      radius: radius,
-      offsetY: offsetY
-    )
+    view.layer.shadowOpacity = 0
+    view.layer.shadowRadius = 0
+    view.layer.shadowOffset = .zero
+    view.layer.shadowPath = nil
   }
 
   /// 浮层柔和阴影：不裁剪宿主（裁剪会把阴影切掉），只在尺寸变化时更新 path。

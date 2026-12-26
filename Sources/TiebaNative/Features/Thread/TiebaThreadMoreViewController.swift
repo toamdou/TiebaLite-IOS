@@ -1,20 +1,33 @@
 import UIKit
 
-/// 帖子「更多」sheet（旧实现）：只读客户端只保留
-/// 浏览、排序、跳页、分享；canDelete 仍随路由兼容传入，但不再生成删除入口。
+/// 帖子「更多」sheet（只读客户端：只保留现有真实动作，不新增未接线入口）。
+///
+/// 统一视觉：TiebaSheetChrome（标题 / 简短说明 / 分组操作列表 / 固定底部取消），
+/// 16pt 圆角与抓手由路由表 `/thread/[id]/more` 的 sheet 配置提供。
+///
+/// 现有动作映射（全部来自 `TiebaThreadMoreSignal.Action`，不丢/不加）：
+///   · 浏览：只看楼主（.seeLz）、跳转页码（.jump）
+///   · 排序：热门 / 正序 / 倒序（.selectSort，当前档勾选）
+///   · 分享：分享（.share）
+/// 旧实现里 `canDelete` 仅随路由兼容传入，只读客户端从未生成编辑/删除/反馈入口；
+/// 因此「内容管理 / 内容反馈」分组没有真实动作可映射，不造假项（canDelete 保留构造参数）。
 ///
 /// 点行先收起 sheet；本页 viewDidDisappear（收起转场结束）时经 TiebaThreadMoreSignal
-/// 把动作交给帖子页（旧实现事件通道的原生替身）。
+/// 把动作交给帖子页（旧实现事件通道的原生替身）。取消/下滑不投递任何动作。
 final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
   private let threadId: String
+  /// 兼容路由参数保留；只读客户端没有删除动作，不生成删除入口。
+  private let canDelete: Bool
   private let seeLz: Bool
   private let sort: TiebaThreadSort
-  private let form = TiebaFormListView(frame: .zero)
+  private var chrome: TiebaSheetChromeView?
   /// 选中动作暂存：等本页 viewDidDisappear（收起转场结束）再经 signal 发出。
   private var pendingAction: TiebaThreadMoreSignal.Action?
+  private var isDismissing = false
 
   init(threadId: String, canDelete: Bool, seeLz: Bool, sort: TiebaThreadSort) {
     self.threadId = threadId
+    self.canDelete = canDelete
     self.seeLz = seeLz
     self.sort = sort
     super.init(nibName: nil, bundle: nil)
@@ -25,84 +38,72 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    form.translatesAutoresizingMaskIntoConstraints = false
-    form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
-    form.onPick = { [weak self] group, value in
-      guard group == "sort" else { return }
-      self?.handleSortPick(value)
-    }
-    view.addSubview(form)
+    view.backgroundColor = TiebaSheetChrome.surfaceColor
+
+    let chrome = TiebaSheetChromeView(
+      title: "帖子更多",
+      subtitle: "调整浏览方式或分享本帖",
+      cancelTitle: "取消"
+    )
+    chrome.translatesAutoresizingMaskIntoConstraints = false
+    chrome.onCancel = { [weak self] in self?.handleCancel() }
+    view.addSubview(chrome)
     NSLayoutConstraint.activate([
-      form.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      form.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      form.topAnchor.constraint(equalTo: view.topAnchor),
-      form.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      chrome.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      chrome.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      chrome.topAnchor.constraint(equalTo: view.topAnchor),
+      chrome.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    applyTheme()
-    // 初始 0.3 档较低，表格底部紧贴 sheet 圆角；留一点额外底部安全区，
-    // 让滚到底时最后一行（分享）能完整露出，不被圆角/手势条压住。
-    additionalSafeAreaInsets.bottom = 16
+    self.chrome = chrome
+
+    let browsing: [TiebaSheetActionRow] = [
+      TiebaSheetActionRow(
+        configuration: TiebaSheetRowConfiguration(
+          title: seeLz ? "只看楼主（开启）" : "只看楼主",
+          iconName: seeLz ? "person.fill" : "person"
+        )
+      ) { [weak self] in self?.handleRowPress("seeLz") },
+      TiebaSheetActionRow(
+        configuration: TiebaSheetRowConfiguration(
+          title: "跳转页码",
+          iconName: "arrow.right.to.line"
+        )
+      ) { [weak self] in self?.handleRowPress("jump") },
+    ]
+    chrome.addSection(title: "浏览", rows: browsing)
+
+    // 排序 = 三档直接选（与帖子页排序语义一致），当前档打勾；点选后立即收起并投递动作。
+    let sortRows = TiebaThreadSort.allCases.map { option in
+      TiebaSheetActionRow(
+        configuration: TiebaSheetRowConfiguration(
+          title: option.title,
+          showsCheckmark: true,
+          isSelected: option == sort
+        )
+      ) { [weak self] in self?.handleSortPick(option) }
+    }
+    chrome.addSection(title: "排序", rows: sortRows)
+
+    let actions: [TiebaSheetActionRow] = [
+      TiebaSheetActionRow(
+        configuration: TiebaSheetRowConfiguration(
+          title: "分享",
+          iconName: "square.and.arrow.up"
+        )
+      ) { [weak self] in self?.handleRowPress("share") },
+    ]
+    chrome.addSection(title: "分享", rows: actions)
+
+    // 初始 0.3 档较低，底部再留一点安全区，让固定取消栏离 sheet 圆角有余量。
+    additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.s
   }
 
   /// 主题变化（含跟随系统时的实时切换）：sheet 是 in-window presentation，
-  /// 不走宿主的 nav chrome，底色/主色/行图标色都要在这里现取重刷。
+  /// 不走宿主的 nav chrome，底色/主色/行图标色都要在这里重刷。
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
-    applyTheme()
-  }
-
-  private func applyTheme() {
-    let theme = TiebaChromeTheme.current
-    view.backgroundColor = theme.groupedBackground
-    view.tintColor = theme.tint
-    form.isDark = theme.dark
-    form.tintHex = TiebaSettingsForm.tintHex(dark: theme.dark)
-    form.applyThemeAppearance()
-    let next = sections()
-    if next != form.sections { form.sections = next }
-  }
-
-  private func sections() -> [TiebaFormSection] {
-    let browsing = [
-      TiebaFormRow(
-        id: "seeLz",
-        kind: .link,
-        title: seeLz ? "只看楼主（开启）" : "只看楼主",
-        icon: seeLz ? "person.fill" : "person",
-        iconTint: TiebaChromeTheme.current.tint
-      ),
-      TiebaFormRow(
-        id: "jump",
-        kind: .link,
-        title: "跳转页码",
-        icon: "arrow.right.to.line",
-        iconTint: TiebaChromeTheme.current.tint
-      ),
-    ]
-    // 排序 = 三档直接选（与帖子页那颗药丸同一套语义），当前档打勾；不再是"点一次换一档"。
-    let sortRows = TiebaThreadSort.allCases.map { option in
-      TiebaFormRow(
-        id: "sort",
-        kind: .option,
-        title: option.title,
-        value: String(option.rawValue),
-        selected: option == sort
-      )
-    }
-    let actions = [
-      TiebaFormRow(
-        id: "share",
-        kind: .link,
-        title: "分享",
-        icon: "square.and.arrow.up",
-        iconTint: TiebaChromeTheme.current.tint
-      )
-    ]
-    return [
-      TiebaFormSection(title: "浏览", rows: browsing),
-      TiebaFormSection(title: "排序", rows: sortRows),
-      TiebaFormSection(title: "分享", rows: actions),
-    ]
+    view.backgroundColor = TiebaSheetChrome.surfaceColor
+    chrome?.applyTheme()
   }
 
   /// 收起转场已结束（viewDidDisappear 在 dismiss 动画完成后才到）才把动作交给
@@ -115,21 +116,36 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func handleRowPress(_ id: String) {
-    TiebaSceneHaptics.fire("press")
+    guard !isDismissing, pendingAction == nil else { return }
+    let action: TiebaThreadMoreSignal.Action
     switch id {
-    case "seeLz": pendingAction = .seeLz
-    case "jump": pendingAction = .jump
-    case "share": pendingAction = .share
-    default: break
+    case "seeLz": action = .seeLz
+    case "jump": action = .jump
+    case "share": action = .share
+    default: return
     }
-    TiebaNavigator.shared.dismissPresented(animated: true)
+    isDismissing = true
+    TiebaSceneHaptics.fire("press")
+    pendingAction = action
+    dismissSheet()
   }
 
-  /// 排序档位（option 行的 value = TiebaThreadSort 的 rawValue）。选的就是当前档
-  /// 也不必特判：收起后由帖子页按"同档不重载"处理。
-  private func handleSortPick(_ value: String) {
+  /// 排序档位选择。选中的就是当前档也照旧投递，由帖子页按「同档不重载」处理。
+  private func handleSortPick(_ option: TiebaThreadSort) {
+    guard !isDismissing, pendingAction == nil else { return }
+    isDismissing = true
     TiebaSceneHaptics.fire("press")
-    pendingAction = .selectSort(TiebaThreadSort(rawValue: Int(value) ?? -1) ?? .hot)
+    pendingAction = .selectSort(option)
+    dismissSheet()
+  }
+
+  private func handleCancel() {
+    guard !isDismissing else { return }
+    isDismissing = true
+    dismissSheet()
+  }
+
+  private func dismissSheet() {
     TiebaNavigator.shared.dismissPresented(animated: true)
   }
 }

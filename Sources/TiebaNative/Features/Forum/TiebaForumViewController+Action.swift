@@ -64,6 +64,7 @@ extension TiebaForumViewController {
       boardsBar.setSelected(boardIndex, animated: false)
       updateHeader()
       activateCurrentBoard(boardIndex)
+      syncFabForCurrentBoard()
     }
     handleListEvent(event)
   }
@@ -654,7 +655,6 @@ extension TiebaForumViewController {
   func handleFabPress() {
     switch fabFunction {
     case "back_to_top":
-      revealFabIfHidden()
       scrollBothLayersToTop(animated: true)
     default:
       refreshFromFab()
@@ -665,7 +665,6 @@ extension TiebaForumViewController {
   /// 强拉刷新控件，原生不必）。
   func refreshFromFab() {
     scrollBothLayersToTop(animated: true)
-    revealFabIfHidden()
     animateRefreshGlyph()
     isUserRefresh = true
     load(tab: currentTab, page: 1)
@@ -684,6 +683,11 @@ extension TiebaForumViewController {
     fabPressActive = false
   }
 
+  /// FAB 深滚显现阈值：近顶部隐藏，只有超过视口一定比例（至少 200pt）才允许出现。
+  func fabRevealThreshold() -> CGFloat {
+    max(200, max(view.bounds.height, 0) * 0.35)
+  }
+
   /// FAB 的按压/回弹与显隐共用一个表示层 transform：先读 presentation 当前值，
   /// 主表与子列表的滚动统一按「两层叠加距离」驱动 FAB 显隐与顶边回弹，
   /// 避免两套坐标系在交接处互相跳变。
@@ -692,6 +696,7 @@ extension TiebaForumViewController {
     let y = combinedScrollOffsetY()
     lastScrollY = y
     let isAtTop = y <= 1
+    updateCompactTitleVisibility()
     // FAB 固定隐藏时不要走 reveal：否则 fabHidden 会被置回 false，与 fab.isHidden 脱节。
     guard fabFunction != "hide", fab.isHidden == false else {
       wasAtTop = isAtTop
@@ -699,17 +704,13 @@ extension TiebaForumViewController {
       return
     }
     if isAtTop {
-      let wasFabHidden = fabHidden
-      revealFabIfHidden()
-      if wasAtTop == false, wasFabHidden == false, fab.layer.animation(forKey: "tieba.fab.presentation") == nil {
-        TiebaInteractiveMotion.pulse(fab, from: 0.94)
-      }
-      // reset() 只清累加量、不清已认定方向：回到顶部后用户再往下滚时
-      // direction 仍是 .forward，方向门不会再翻一次，FAB 就永不隐藏。
-      // 换新实例把方向态一并清空，下一次同向滚动才能重新触发收起。
+      // 近顶部隐藏 FAB：回到顶部同时清方向态，下一次深滚由方向门重新判定。
+      hideFabIfVisible()
       fabDirectionGate = TiebaScrollDirectionGate()
+      wasAtTop = true
+      return
     }
-    wasAtTop = isAtTop
+    wasAtTop = false
     // 累积方向门：一次同向滚动只翻一次；这里只做 O(1) 状态机，不触发布局/材质创建。
     // 传有效滚动区间：滚到底/顶的橡皮筋回弹位移不进方向累加，否则到内容底部
     // 回弹被误判成「往回翻」，刚收起的 FAB 又弹出来压在末行标题上。
@@ -717,6 +718,11 @@ extension TiebaForumViewController {
     // 先夹到有效滚动区间再喂方向门：越界回弹帧（底部橡皮筋）原样喂入会把基线留在
     // 越界值上，回弹回落的那段负位移被误判成「往回滚」→ 收起后的 FAB 又弹出来压末行。
     let clampedY = min(max(y, 0), maxCombinedY)
+    let threshold = fabRevealThreshold()
+    guard y >= threshold else {
+      hideFabIfVisible()
+      return
+    }
     guard let direction = fabDirectionGate.update(
       contentOffsetY: clampedY,
       validRange: 0...maxCombinedY

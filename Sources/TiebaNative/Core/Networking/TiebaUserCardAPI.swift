@@ -167,13 +167,27 @@ enum TiebaUserCardAPI {
     return parseForumUserCard(data, forumId: forumId)
   }
 
+  /// 网络 JSON 的 Double → Int 安全转换：NaN/Inf/越界直接回 nil，避免 Int(Double) 陷阱。
+  /// 以 IEEE-754 可精确表示的整数区间（±9_007_199_254_740_991）为上界，确保永不溢出。
+  private static func safeInt(_ value: Double) -> Int? {
+    guard value.isFinite,
+      value >= -9_007_199_254_740_992.0,
+      value <= 9_007_199_254_740_991.0
+    else { return nil }
+    return Int(value)
+  }
+
   private static func parseForumUserCard(_ data: [String: Any], forumId: Int64) -> ForumUserCard {
     let userInfo = data["user_info"] as? [String: Any] ?? [:]
     let forumInfo = data["forum_info"] as? [String: Any] ?? [:]
     let levelInfo = data["user_forum_info"] as? [String: Any] ?? [:]
     func int(_ object: [String: Any], _ keys: String...) -> Int {
       for key in keys {
-        if let value = TiebaSimpleRowParser.double(object[key]) { return Int(value) }
+        if let raw = TiebaSimpleRowParser.double(object[key]),
+          let value = Self.safeInt(raw)
+        {
+          return value
+        }
       }
       return 0
     }

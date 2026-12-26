@@ -264,4 +264,28 @@ enum TiebaProtoChannel {
       }
     }
   }
+
+  /// 只扫描顶层错误信封（默认字段 1）与必需数据字段（默认字段 2）是否存在，
+  /// 不完整解码/映射响应体。读接口的 SWR 回源校验共用这一份，避免各 API
+  /// 各自维护一份相似的信封扫描循环而漂移。
+  static func validateResponseEnvelope(
+    _ data: Data,
+    errorField: Int = 1,
+    dataField: Int = 2
+  ) throws {
+    var reader = TiebaProtoReader(data)
+    var hasData = false
+    while let field = try reader.nextField() {
+      switch (field.field, field.wire) {
+      case (errorField, 2):
+        try throwIfError(try reader.readBytes())
+      case (dataField, 2):
+        hasData = true
+        try reader.skip(wire: field.wire)
+      default:
+        try reader.skip(wire: field.wire)
+      }
+    }
+    guard hasData else { throw TiebaForumAPIError.invalidResponse }
+  }
 }

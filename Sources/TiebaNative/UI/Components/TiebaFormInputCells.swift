@@ -422,9 +422,9 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
         let background = row.trailingColor ?? context.tint
         config.baseBackgroundColor = background
         config.baseForegroundColor = TiebaChromeTheme.onTint(for: background)
-        // 与全仓主按钮（oksign / 登录 / 重试）同一胶囊圆角：`.medium` 的小圆角
-        // 在分组卡的大圆角里显得发愣（编辑资料「更换头像」与卡片不同心）。
-        config.cornerStyle = .capsule
+        // 小控件统一 6pt 圆角（Radius.micro），不再做全圆胶囊。
+        config.cornerStyle = .fixed
+        config.background.cornerRadius = TiebaDesignSystem.Radius.micro
       }
       trailingButton.configuration = config
       if row.trailingStyle == "button" {
@@ -476,7 +476,7 @@ final class TiebaFormAvatarCell: TiebaFormBaseCell {
 // MARK: - 系统按钮行（prominentButton）
 
 /// Form 内的系统按钮（整行宽）：UIButton.Configuration 的玻璃配置
-/// （glassButtonConfiguration / prominentGlassButtonConfiguration，iOS 26 起可用）
+/// （经典 filled / gray / plain 配置 + 固定 6pt 圆角；不叠系统玻璃材质）
 /// 与 plain；与旧实现的 borderedProminent/bordered/glass/plain 逐名对位。
 final class TiebaFormActionCell: TiebaFormBaseCell {
   static let reuseID = "TiebaFormActionCell"
@@ -503,19 +503,19 @@ final class TiebaFormActionCell: TiebaFormBaseCell {
     var config: UIButton.Configuration
     switch row.buttonStyle {
     case "bordered":
-      // iOS 26 玻璃；17 退回经典 gray（形状/尺寸/其余属性逐项不变）。
-      config = if #available(iOS 26.0, *) { .glass() } else { .gray() }
+      config = .gray()
     case "plain":
       config = .plain()
     default:
-      // borderedProminent / glass 都落系统玻璃主按钮；17 退回经典 filled。
-      config = if #available(iOS 26.0, *) { .prominentGlass() } else { .filled() }
+      config = .filled()
     }
     config.title = row.title
     config.image = TiebaFormSymbol.image(row.icon, pointSize: 17, weight: .regular)
-    config.imagePadding = row.icon == nil ? 0 : 6
+    config.imagePadding = row.icon == nil ? 0 : TiebaDesignSystem.Space.s
     config.buttonSize = row.buttonLarge ? .large : .medium
-    config.cornerStyle = row.buttonCapsule ? .capsule : .dynamic
+    // 小控件 / 胶囊统一 6pt 圆角（旧胶囊形态不再保留多一层透明胶囊）。
+    config.cornerStyle = .fixed
+    config.background.cornerRadius = TiebaDesignSystem.Radius.micro
     if let color = row.override ?? (context.explicitTint ? context.tint : nil) {
       switch row.buttonStyle {
       case "bordered", "plain":

@@ -44,9 +44,19 @@ extension TiebaHotListViewController {
     activeTab = code
     // 切换分类是另一份数据：清掉上一分类的行，避免加载/失败期间旧分类内容挂在
     // 新分类标题下面（失败时也不能把旧 tab 的列表当新 tab 结果留下）。
+    // 只删行、不 reloadData：保留真实页头与分类下划线栏实例，指示线才能平滑滑到新档位，
+    // 同时页头由 reload() 局部置 loading（内联 spinner），不整页换骨架。
+    let oldCount = collectionView.numberOfItems(inSection: 0)
     threads = []
-    updateFooterState(.none)
-    collectionView.reloadData()
+    // 清空行期间页脚整体收起（threads 为空时数据源也按 .hidden 渲染，这里强制失效一次高度）。
+    updateFooterState(.hidden)
+    preserveHeaderOnEmptyLoad = true
+    if oldCount > 0 {
+      let all = (0..<oldCount).map { IndexPath(item: $0, section: 0) }
+      collectionView.performBatchUpdates({
+        self.collectionView.deleteItems(at: all)
+      }, completion: nil)
+    }
     // 切分类回到顶部（同分类下拉刷新不重置，保留当前位置）。
     let top = -collectionView.adjustedContentInset.top
     if abs(collectionView.contentOffset.y - top) > 0.5 {
@@ -68,6 +78,8 @@ extension TiebaHotListViewController {
     let id = threads[index].item.id
     guard !id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
+    // 只读上下文桥：让 Thread 页可展示「来自热榜 · 第N名」（不改路由/协议）。
+    TiebaReadingContextStore.record(.hotRank(rank: index + 1), forThreadId: id)
     TiebaNavigator.shared.navigate(.thread(id: id))
   }
 
@@ -138,8 +150,9 @@ extension TiebaHotListViewController {
         try await TiebaFeedAPI.submitDislike(threadId: id, dislikeIds: ids, forumId: forumId)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
+        let removed = IndexSet(threads.indices.filter { threads[$0].item.id == id })
         threads.removeAll { $0.item.id == id }
-        applyThreadRemoval()
+        applyThreadRemoval(removedIndices: removed)
       } catch {
         TiebaSceneHaptics.fire("action-fail")
         let message = TiebaErrorCopy.message(for: error)
@@ -167,8 +180,9 @@ extension TiebaHotListViewController {
       return
     }
     TiebaSceneHaptics.fire("action-success")
+    let removed = IndexSet(threads.indices.filter { threads[$0].item.authorId == uid })
     threads.removeAll { $0.item.authorId == uid }
-    applyThreadRemoval()
+    applyThreadRemoval(removedIndices: removed)
   }
 }
 
@@ -207,17 +221,6 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
     scheduleWarmupForVisibleRows()
   }
 
-  /// 首屏 fluid 入场（照帖子页/首页）：首屏这批可见行按 index 做 stagger；
-  /// 异步关闸，之后滚动进屏不再重播。
-  func collectionView(
-    _ collectionView: UICollectionView,
-    willDisplay cell: UICollectionViewCell,
-    forItemAt indexPath: IndexPath
-  ) {
-    guard entrancePending, indexPath.item < 8 else { return }
-    TiebaEntrance.play(on: cell, index: indexPath.item)
-  }
-
   func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
     threads.count
   }
@@ -230,7 +233,9 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
       withReuseIdentifier: TiebaHotListCell.reuseIdentifier,
       for: indexPath
     )
-    (cell as? TiebaHotListCell)?.configure(rank: indexPath.item + 1, thread: threads[indexPath.item])
+    if let hotCell = cell as? TiebaHotListCell {
+      configureHotCell(hotCell, at: indexPath)
+    }
     return cell
   }
 

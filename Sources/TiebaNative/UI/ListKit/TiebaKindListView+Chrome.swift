@@ -94,10 +94,12 @@ extension TiebaKindListContentView {
   /// [Alpha 混合] 按当前外观档重设容器底色与不透明声明（幂等，不触发测量）。
   func applyFlatSurface() {
     let flat = TiebaListAppearance.isFlat
-    let background = flat ? TiebaListAppearance.pageBackground : .clear
-    isOpaque = flat
+    let override = pageBackgroundOverride
+    let opaque = flat || override != nil
+    let background: UIColor? = override ?? (flat ? TiebaListAppearance.pageBackground : .clear)
+    isOpaque = opaque
     backgroundColor = background
-    collectionView.isOpaque = flat
+    collectionView.isOpaque = opaque
     collectionView.backgroundColor = background
   }
 

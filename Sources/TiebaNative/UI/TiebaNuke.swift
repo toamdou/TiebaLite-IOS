@@ -418,6 +418,26 @@ public enum TiebaNuke {
   /// 磁盘缓存默认上限：400MB（沿用旧实现 maxDiskSize 默认档 + 原生缩略图上限）。
   public static let defaultDiskLimitBytes = 400 * 1024 * 1024
 
+  /// 内存缓存上限调整的串行后台队列：Nuke 的 `ImageCache.costLimit` setter 内部会
+  /// 同步执行一次 LRU trim（Vendor/Nuke/Caching/Cache.swift 的 `didSet { _trim() }`），
+  /// 因此不能在「设置 → 缓存上限」滑块的主线程回调里直接写；串行队列同时保证连续
+  /// 滑动的多次上限按顺序落盘，后一次覆盖前一次，不会乱序回退。
+  private static let cacheLimitQueue = DispatchQueue(
+    label: "com.tiebalite.nuke.cache-limits",
+    qos: .utility
+  )
+
+  /// 主线程连续滑块的上限合并槽：只保留最后一次目标值，并只挂一条延迟任务。
+  /// 拖动结束 80ms 后统一写一次 `costLimit`（Nuke setter 内置一次 trim），
+  /// 避免每一格滑块都触发一轮整缓存 LRU 清扫。
+  private struct PendingCacheLimit {
+    var bytes: Int
+    var scheduled: Bool
+  }
+
+  private static let pendingCacheLimit = TiebaMutex<PendingCacheLimit?>(nil)
+  private static let cacheLimitDebounce: TimeInterval = 0.08
+
   // MARK: 渐进解码 / 网络闸门 / 生命周期（查看器大图与预取共用）
 
   /// 请求 userInfo 标记：只有带此标记的请求才允许渐进解码/预览（查看器大图）。
@@ -831,8 +851,13 @@ public enum TiebaNuke {
   ) -> ImageLoadingOptions {
     // issue #11：图片"闪一下"/进帖图片二次渲染。淡入动画是唯一的显示层动效，
     // 设置里可关（imageFadeIn 默认开）；关闭后图片就绪即直接上屏，不再 0.2s 渐变。
-    let fadeIn = transition && TiebaPreferenceSnapshot.bool("imageFadeIn", default: true)
-    let key = "\(processor?.identifier ?? "nil")#\(transition ? 1 : 0)#\(fadeIn ? 1 : 0)"
+    // Reduce Motion（减弱动态效果）下强制关闭淡入，不额外等待动画时长。
+    let reduceMotion = TiebaReduceMotion.isEnabled
+    let fadeIn =
+      transition && !reduceMotion
+      && TiebaPreferenceSnapshot.bool("imageFadeIn", default: true)
+    let key =
+      "\(processor?.identifier ?? "nil")#\(transition ? 1 : 0)#\(fadeIn ? 1 : 0)#\(reduceMotion ? 1 : 0)"
     return optionsCache.withLock { cache in
       if let existing = cache[key] { return existing }
       if cache.count > 256 { cache.removeAll(keepingCapacity: true) }
@@ -1373,8 +1398,37 @@ public enum TiebaNuke {
     }
     if let imageCache = pipeline.configuration.imageCache as? ImageCache {
       let limit = max(0, memoryBytes)
-      imageCache.costLimit = limit
-      imageCache.trim(toCost: limit)
+      // 去重：Nuke 的 `costLimit` setter 已内置同步 trim（`_trim()`），原先再显式
+      // `trim(toCost:)` 会把同一轮清扫做两遍。这里只写上限。
+      if Thread.isMainThread {
+        // 主线程（设置页滑块回调 / 启动路径）不承担同步 trim；连续滑块合并成
+        // 一条后台延迟任务，只应用最后一个目标值（避免每格触发一次全量 trim）。
+        let shouldSchedule = pendingCacheLimit.withLock { state -> Bool in
+          let alreadyScheduled = state?.scheduled ?? false
+          state = PendingCacheLimit(bytes: limit, scheduled: true)
+          return !alreadyScheduled
+        }
+        guard shouldSchedule else { return }
+        cacheLimitQueue.asyncAfter(deadline: .now() + cacheLimitDebounce) {
+          let latest = pendingCacheLimit.withLock { state -> Int? in
+            let value = state?.bytes
+            state = nil
+            return value
+          }
+          guard let latest,
+                let imageCache = pipeline.configuration.imageCache as? ImageCache,
+                imageCache.costLimit != latest else { return }
+          imageCache.costLimit = latest
+        }
+      } else {
+        // 后台路径立即应用，并撤销尚未落地的主线程合并值；`cacheLimitQueue.sync`
+        // 与延迟任务共用同一串行队列，保证旧滑块值与新值不会乱序互相覆盖。
+        pendingCacheLimit.withLock { $0 = nil }
+        cacheLimitQueue.sync {
+          guard imageCache.costLimit != limit else { return }
+          imageCache.costLimit = limit
+        }
+      }
     }
   }
 

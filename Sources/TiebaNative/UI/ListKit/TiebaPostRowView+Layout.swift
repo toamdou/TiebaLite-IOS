@@ -35,7 +35,7 @@ extension TiebaPostRowView {
     }
     pollCardView.isHidden = false
     pollCardView.frame = cardFrame
-    pollCardView.backgroundColor = TiebaAccessibleColors.nestedSurface
+    TiebaDesignSystem.Surface.applyInset(to: pollCardView)
     let palette = model.palette
     let offsetX = -cardFrame.minX
     let offsetY = -cardFrame.minY
@@ -109,8 +109,28 @@ extension TiebaPostRowView {
 
   func buildSubviews() {
     addSubview(cardView)
+    railView.isUserInteractionEnabled = false
+    railView.isHidden = true
+    railView.layer.cornerRadius = TiebaPostRowLayout.relationRailWidth / 2
+    railView.layer.cornerCurve = .continuous
+    addSubview(railView)
+    // 主贴元信息行（吧名 · 作者 · 时间）：整行可点作者（复用 .avatar 事件），
+    // 13pt 元信息字重层级，无独立圆角/底色，保持编辑式主贴的呼吸。
+    heroMetaControl.isHidden = true
+    heroMetaControl.addTarget(self, action: #selector(handleHeroMeta), for: .touchUpInside)
+    heroMetaControl.isAccessibilityElement = true
+    heroMetaControl.accessibilityTraits = .button
+    heroMetaControl.accessibilityHint = "查看作者"
+    addSubview(heroMetaControl)
+    heroMetaLabel.numberOfLines = 2
+    heroMetaLabel.lineBreakMode = .byTruncatingTail
+    heroMetaLabel.isUserInteractionEnabled = false
+    heroMetaLabel.isAccessibilityElement = false
+    heroMetaLabel.translatesAutoresizingMaskIntoConstraints = true
+    heroMetaControl.addSubview(heroMetaLabel)
     // 标题交互（长按复制）按需安装：回复行没有标题，不在每条新 cell 预建手势+编辑菜单。
     titleLabel.numberOfLines = TiebaPostRowLayout.titleLineLimit
+    titleLabel.lineBreakMode = .byTruncatingTail
     titleLabel.isHidden = true
     titleLabel.accessibilityTraits = .header
     addSubview(titleLabel)
@@ -227,7 +247,9 @@ extension TiebaPostRowView {
     )
     blockedTipView.addSubview(blockedTipIcon)
     blockedTipLabel.text = "内容已屏蔽"
-    blockedTipLabel.font = TiebaSimpleText.bodyFont(size: 12, weight: .regular)
+    blockedTipLabel.font = TiebaSimpleText.bodyFont(
+      size: TiebaDesignSystem.Typography.meta, weight: .regular
+    )
     blockedTipView.addSubview(blockedTipLabel)
     addSubview(blockedTipView)
 
@@ -242,7 +264,9 @@ extension TiebaPostRowView {
     // 改前症状：「+N」角标是 15pt / 黑 45% / 圆角 8，与同图带的 GIF 角标及信息流规范
     //（11pt / 黑 55% / 圆角 10）两套风格，末图同时有 GIF 与 +N 时两个角标不同款。
     // 改后行为：与信息流规范同款（字号/底色/圆角三处对齐，位置由帧计划给、不动）。
-    imageBadge.font = TiebaSimpleText.font(size: 11, weight: .semibold)
+    imageBadge.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption, weight: .semibold
+    )
     imageBadge.textAlignment = .center
     imageBadge.textColor = .white
     imageBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
@@ -256,16 +280,21 @@ extension TiebaPostRowView {
     subPostsControl.accessibilityLabel = "查看楼中楼"
     subPostsControl.accessibilityHint = "打开这段对话"
     subPostsControl.accessibilityTraits = .button
-    // 楼中楼预览框：整段收进一个浅底圆角矩形（取代旧版"逐条上方一条分隔线 +
-    // 块顶一条 hairline"）。非交互：只垫在文字下面，点按仍归 subPostsControl。
+    // 楼中楼引用区：不再是第二张卡；仅左侧一条低透明度细线，文字直接落在页面底色上。
     subPostsBox.isUserInteractionEnabled = false
     subPostsBox.isHidden = true
-    subPostsBox.layer.cornerRadius = TiebaPostRowLayout.subPostBoxRadius
-    subPostsBox.layer.cornerCurve = .continuous
+    subPostsBox.backgroundColor = .clear
+    subPostsBox.layer.cornerRadius = 0
+    subPostsBox.layer.borderWidth = 0
+    subPostsBox.layer.borderColor = nil
     addSubview(subPostsBox)
-    // 行底发丝线：挂在行视图最上层，几何由 plan 给（reply 才有）。
+    subPostsRail.isUserInteractionEnabled = false
+    subPostsRail.isHidden = true
+    subPostsRail.layer.cornerRadius = TiebaPostRowLayout.relationRailWidth / 2
+    subPostsRail.layer.cornerCurve = .continuous
+    addSubview(subPostsRail)
+    // 行底/主卡内分隔发丝线：几何由 plan 给（reply 行底 / hero 工具栏上方）。
     hairlineView.isUserInteractionEnabled = false
-    hairlineView.backgroundColor = .separator
     hairlineView.isHidden = true
     addSubview(hairlineView)
     // 父楼「展开全文」：贴右对齐的小按钮（只在父楼 5 行放不下时出现）。
@@ -291,13 +320,14 @@ extension TiebaPostRowView {
       subPostTextNodes.append(text)
     }
     subPostsMoreLabel.font = TiebaPostRowLayout.moreFont
-    subPostsMoreLabel.numberOfLines = 1
+    subPostsMoreLabel.numberOfLines = 2
+    subPostsMoreLabel.lineBreakMode = .byWordWrapping
     addSubview(subPostsMoreLabel)
 
-    // F-B 投票卡容器：与楼中楼预览同档的浅底圆角容器（只分层，不叠描边）。
+    // F-B 投票卡容器：与楼中楼预览同档的次级嵌套面（secondary surface / 10 圆角，
+    // 无描边/阴影，不形成卡中卡）。
     pollCardView.isHidden = true
-    pollCardView.layer.cornerRadius = TiebaPostRowLayout.pollCardRadius
-    pollCardView.layer.cornerCurve = .continuous
+    TiebaDesignSystem.Surface.applyInset(to: pollCardView)
     pollCardView.clipsToBounds = true
     addSubview(pollCardView)
     pollTitleLabel.numberOfLines = TiebaPostRowLayout.pollTitleLineLimit
@@ -341,6 +371,14 @@ extension TiebaPostRowView {
   /// 头像尺寸随行角色变化（主贴 40 / 回复 36）：TiebaForumAvatarView 的边长在
   /// init 里定死，尺寸变了只能重建（同一个 cell 复用成另一种行时才会发生）。
   func configureAvatar(model: TiebaPostRowModel, frame: CGRect) {
+    // hero 不再展示大头像列：零帧直接收起头像与命中控件，避免按 0 宽建图/空载。
+    guard frame.width > 0.5, frame.height > 0.5 else {
+      avatarView?.isHidden = true
+      avatarControl.isHidden = true
+      return
+    }
+    avatarView?.isHidden = false
+    avatarControl.isHidden = false
     if avatarView?.bounds.width != frame.width {
       avatarView?.removeFromSuperview()
       let view = TiebaForumAvatarView(size: frame.width)
@@ -625,14 +663,24 @@ extension TiebaPostRowView {
       subPostsControl.frame = .zero
       subPostsControl.accessibilityValue = nil
       subPostsBox.isHidden = true
+      subPostsRail.isHidden = true
       for node in subPostTextNodes { node.isHidden = true }
       subPostsMoreLabel.isHidden = true
       return
     }
     subPostsBox.isHidden = false
     subPostsBox.frame = plan.subPostsBoxFrame ?? .zero
+    subPostsRail.isHidden = false
+    if let boxFrame = plan.subPostsBoxFrame {
+      subPostsRail.frame = CGRect(
+        x: boxFrame.minX,
+        y: boxFrame.minY + 2,
+        width: TiebaPostRowLayout.relationRailWidth,
+        height: max(boxFrame.height - 4, 0)
+      )
+    }
     subPostsControl.frame = frame
-    subPostsControl.accessibilityLabel = "查看楼中楼，共\(model.post.subPostNum)条"
+    subPostsControl.accessibilityLabel = "查看 \(model.post.subPostNum) 条楼中楼回复"
     let previewText = model.subPostTexts.compactMap { $0?.string }.joined(separator: "；")
     subPostsControl.accessibilityValue = previewText.isEmpty ? nil : previewText
     subPostsControl.accessibilityHint = "打开这段对话"
@@ -672,9 +720,16 @@ extension TiebaPostRowView {
     subPostsMoreLabel.isHidden = plan.subPostsMoreFrame == nil
     if let moreFrame = plan.subPostsMoreFrame {
       subPostsMoreLabel.frame = moreFrame
-      subPostsMoreLabel.text = model.post.subPostNum > model.post.subPosts.count
-        ? "查看全部 \(model.post.subPostNum) 条回复"
-        : (model.post.subPosts.isEmpty ? "查看 \(model.post.subPostNum) 条回复" : nil)
+      let count = model.post.subPostNum
+      if count > model.post.subPosts.count {
+        subPostsMoreLabel.text = "查看全部 \(count) 条楼中楼回复"
+      } else if model.post.subPosts.isEmpty {
+        subPostsMoreLabel.text = count > 0
+          ? "查看 \(count) 条楼中楼回复"
+          : "查看楼中楼回复"
+      } else {
+        subPostsMoreLabel.text = nil
+      }
     }
   }
 

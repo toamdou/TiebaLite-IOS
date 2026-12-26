@@ -27,8 +27,12 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     keyPrefix: "explore-\(segment == .personalized ? "rec" : "concern")"
   )
   let stateView = TiebaStateContentView()
+  /// 推荐/关注独立骨架（与连续阅读行同几何，加载→内容稳定交接）。
+  let feedSkeleton = TiebaExploreFeedSkeletonView()
   /// 状态覆盖层宿主：只让按钮接管触摸，其余区域穿透给下方列表（下拉刷新/滚动仍可用）。
   let stateOverlay = TiebaStatePassthroughHostView()
+  /// 状态内容区顶边：让出安全区 + 固定分段栏，避免空/错/登录态内容钻进顶部栏下方。
+  var stateTopConstraint: NSLayoutConstraint?
   /// 供发现页 chrome 收缩的只读滚动位置；更新只做一次标量赋值与阈值通知。
   private(set) var chromeScrollOffsetY: CGFloat = 0
   var onChromeScrollChange: ((CGFloat) -> Void)?
@@ -154,8 +158,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
-    // 信息流骨架：thread 卡片、半数带图（旧实现同款：row 变体、8 行）
-    stateView.skeletonVariant = .thread
+    // 加载态使用独立连续阅读骨架（见 feedSkeleton）；stateView 只承载空/错/登录态。
+    stateView.skeletonVariant = nil
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.onButtonPress = { [weak self] id in self?.handleStateButton(id) }
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
@@ -175,9 +179,13 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     list.translatesAutoresizingMaskIntoConstraints = false
     stateOverlay.translatesAutoresizingMaskIntoConstraints = false
     stateView.translatesAutoresizingMaskIntoConstraints = false
+    feedSkeleton.isHidden = true
     view.addSubview(list)
     view.addSubview(stateOverlay)
     stateOverlay.addSubview(stateView)
+    stateOverlay.addSubview(feedSkeleton)
+    let stateTop = stateView.topAnchor.constraint(equalTo: stateOverlay.topAnchor)
+    stateTopConstraint = stateTop
     NSLayoutConstraint.activate([
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -189,8 +197,12 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
       stateOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: stateOverlay.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: stateOverlay.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: stateOverlay.topAnchor),
+      stateTop,
       stateView.bottomAnchor.constraint(equalTo: stateOverlay.bottomAnchor),
+      feedSkeleton.leadingAnchor.constraint(equalTo: stateOverlay.leadingAnchor),
+      feedSkeleton.trailingAnchor.constraint(equalTo: stateOverlay.trailingAnchor),
+      feedSkeleton.topAnchor.constraint(equalTo: stateOverlay.topAnchor),
+      feedSkeleton.bottomAnchor.constraint(equalTo: stateOverlay.bottomAnchor),
     ])
     // 首屏数据：冷启动一律照拉（SWR 快照异步解码，先画骨架，随后被真数据替换）。
     reload()

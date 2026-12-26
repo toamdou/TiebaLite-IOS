@@ -446,6 +446,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
       post: post,
       titleText: self.titleText,
       nameText: self.nameText,
+      forumName: self.forumName,
       levelText: self.levelText,
       levelShortText: self.levelShortText,
       isLz: self.isLz,

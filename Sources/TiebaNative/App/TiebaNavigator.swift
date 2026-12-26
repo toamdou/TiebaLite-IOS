@@ -273,6 +273,11 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // 否则主题切换时压在上面的页面顶栏还是旧色。
     shellNav?.navigationBar.tintColor = theme.navTint
     shellNav?.view.backgroundColor = theme.background
+    // 已上推的表单（登录 / 帖子更多）若自带导航栏，也同步栏按钮色与底色。
+    if let presentedNav = activeNav?.presentedViewController as? UINavigationController {
+      presentedNav.navigationBar.tintColor = theme.navTint
+      presentedNav.view.backgroundColor = theme.background
+    }
     // 已建好的宿主底色也要跟上：主题切换时在屏的页面转场首帧不该闪旧色。
     for host in liveHosts() {
       host.viewIfLoaded?.backgroundColor = theme.background
@@ -1001,9 +1006,14 @@ final class TiebaBarAvatarButton: UIControl {
     imageView.clipsToBounds = true
     imageView.layer.cornerRadius = frame.width / 2
     imageView.layer.borderWidth = 0.5
-    imageView.layer.borderColor = UIColor.separator.cgColor
+    imageView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
     imageView.translatesAutoresizingMaskIntoConstraints = false
-    flash.backgroundColor = UIColor.white.withAlphaComponent(0.28)
+    // 按压反馈收敛为轻量中性覆盖（不再用高亮白闪；暗色/亮色/增强对比同一套逻辑）。
+    flash.backgroundColor = UIColor { traits in
+      let alpha: CGFloat = traits.accessibilityContrast == .high ? 0.24 : 0.12
+      let base: UIColor = traits.userInterfaceStyle == .dark ? .white : .black
+      return base.withAlphaComponent(alpha)
+    }
     flash.alpha = 0
     flash.isUserInteractionEnabled = false
     flash.translatesAutoresizingMaskIntoConstraints = false
@@ -1030,6 +1040,16 @@ final class TiebaBarAvatarButton: UIControl {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override var intrinsicContentSize: CGSize { CGSize(width: 30, height: 30) }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let radius = bounds.width / 2
+    if imageView.layer.cornerRadius != radius {
+      imageView.layer.cornerRadius = radius
+      flash.layer.cornerRadius = radius
+    }
+    imageView.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+  }
 
   /// 头像（30pt @2x/3x → 60px 目标）：走共享管线，取消/换图由 NukeExtensions 负责。
   /// 按钮随栏一次性建好，不存在同视图重复换图的闪烁问题。

@@ -9,41 +9,71 @@ extension TiebaHotListViewController {
   func showState(_ state: TiebaState, animated: Bool = false) {
     stateTransitionGeneration += 1
     let generation = stateTransitionGeneration
+    collectionView.layer.removeAllAnimations()
+    stateView.layer.removeAllAnimations()
+    skeletonView.layer.removeAllAnimations()
+    if case .loading = state {
+      // 加载态：使用与榜单同形的独立骨架（页头占位 + 排名行），状态块隐藏。
+      stateView.isHidden = true
+      stateView.alpha = 1
+      collectionView.isHidden = true
+      collectionView.alpha = 1
+      collectionView.transform = .identity
+      skeletonView.isHidden = false
+      skeletonView.alpha = 1
+      return
+    }
+    let fromSkeleton = skeletonView.isHidden == false
     let wasShowingList = collectionView.isHidden == false
     let shouldAnimate = animated
-      && wasShowingList
+      && (wasShowingList || fromSkeleton)
       && !TiebaReduceMotion.isEnabled
       && view.window != nil
     stateView.state = state
     stateView.isHidden = false
     if shouldAnimate {
       stateView.alpha = 0
+      stateView.transform = CGAffineTransform(translationX: 0, y: 6)
       TiebaAnimation.animate(
         curve: .easeOut,
         duration: TiebaAnimationDuration.stateChange,
         options: [.beginFromCurrentState, .allowUserInteraction],
         animations: {
           self.collectionView.alpha = 0
+          self.skeletonView.alpha = 0
           self.stateView.alpha = 1
+          self.stateView.transform = .identity
         },
         completion: { [weak self] _ in
           guard let self, generation == self.stateTransitionGeneration else { return }
           self.collectionView.isHidden = true
           self.collectionView.alpha = 1
+          self.collectionView.transform = .identity
+          self.skeletonView.isHidden = true
+          self.skeletonView.alpha = 1
           self.stateView.alpha = 1
+          self.stateView.transform = .identity
         }
       )
     } else {
       collectionView.isHidden = true
       collectionView.alpha = 1
+      collectionView.transform = .identity
+      skeletonView.isHidden = true
+      skeletonView.alpha = 1
       stateView.alpha = 1
+      stateView.transform = .identity
     }
   }
 
   func showList() {
     stateTransitionGeneration += 1
     let generation = stateTransitionGeneration
-    let fromState = stateView.isHidden == false
+    collectionView.layer.removeAllAnimations()
+    stateView.layer.removeAllAnimations()
+    skeletonView.layer.removeAllAnimations()
+    let fromSkeleton = skeletonView.isHidden == false
+    let fromState = stateView.isHidden == false || fromSkeleton
     collectionView.isHidden = false
     scheduleTopAnchorAfterRefresh()
     let shouldAnimate = fromState
@@ -52,6 +82,8 @@ extension TiebaHotListViewController {
     guard shouldAnimate else {
       stateView.isHidden = true
       stateView.alpha = 1
+      skeletonView.isHidden = true
+      skeletonView.alpha = 1
       collectionView.alpha = 1
       collectionView.transform = .identity
       return
@@ -66,11 +98,14 @@ extension TiebaHotListViewController {
         self.collectionView.alpha = 1
         self.collectionView.transform = .identity
         self.stateView.alpha = 0
+        if fromSkeleton { self.skeletonView.alpha = 0 }
       },
       completion: { [weak self] _ in
         guard let self, generation == self.stateTransitionGeneration else { return }
         self.stateView.isHidden = true
         self.stateView.alpha = 1
+        self.skeletonView.isHidden = true
+        self.skeletonView.alpha = 1
         self.collectionView.alpha = 1
         self.collectionView.transform = .identity
         self.scheduleTopAnchorAfterRefresh()
@@ -112,36 +147,63 @@ extension TiebaHotListViewController {
     }
   }
 
-  /// 热榜 cell 字体/行高实时跟随 Dynamic Type；重载现有数据，不发网络请求。
+  /// 热榜 cell 字体/行高实时跟随 Dynamic Type；只重配在屏行与页头/页脚，不发网络请求，
+  /// 也不整表 reloadData（离屏行复用时会按新字号世代重新 configure）。
   func contentSizeDidChange() {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
     lastTypographyGeneration = TiebaTypography.generation
+    refreshVisibleHotPresentation(typographyChanged: true)
     collectionView.collectionViewLayout.invalidateLayout()
-    collectionView.reloadData()
   }
 
-  /// 应用内字号/界面字号/外观档变更：旧字体在屏 cell 会被新 generation key 的高度缓存
-  /// 污染，必须重配字体并重载（世代未变则不动，避免重复无谓 reload）。
+  /// 应用内字号/界面字号/外观档变更：旧字体/旧卡面几何在屏 cell 会被新 generation key
+  /// 的高度缓存污染，先按新 token 重配可见行与页头/页脚，再失效布局重测高度
+  /// （世代未变则不动，避免重复无谓刷新）。
   func reloadForTypographyChangeIfNeeded() {
     guard isViewLoaded else { return }
-    let generation = TiebaTypography.generation
-    guard generation != lastTypographyGeneration else { return }
-    lastTypographyGeneration = generation
+    let typographyGeneration = TiebaTypography.generation
+    let appearanceGeneration = TiebaListAppearance.generation
+    guard typographyGeneration != lastTypographyGeneration
+      || appearanceGeneration != lastAppearanceGeneration
+    else { return }
+    lastTypographyGeneration = typographyGeneration
+    lastAppearanceGeneration = appearanceGeneration
+    refreshVisibleHotPresentation(typographyChanged: true)
     collectionView.collectionViewLayout.invalidateLayout()
-    collectionView.reloadData()
-    refreshHeaderReloadingState()
   }
 
   /// 主题变化：页面底、刷新控件、状态视图与页头/行色一起重刷（由 Explore 转发）。
+  /// 只更新可见 cell / header / footer，不再整表 reloadData。
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
     view.backgroundColor = TiebaListAppearance.pageBackground
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
-    collectionView.reloadData()
-    refreshHeaderReloadingState()
+    refreshVisibleHotPresentation(typographyChanged: false)
+  }
+
+  /// 局部刷新当前可见 cell / 页头 / 页脚（主题或字号变化），不重建整表。
+  func refreshVisibleHotPresentation(typographyChanged: Bool) {
+    let header = collectionView.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionHeader,
+      at: IndexPath(item: 0, section: 0)
+    ) as? TiebaHotHeaderView
+    if typographyChanged {
+      header?.refreshTypography()
+    } else {
+      header?.refreshTheme()
+    }
+    for case let cell as TiebaHotListCell in collectionView.visibleCells {
+      cell.refreshPresentation(typographyChanged: typographyChanged)
+    }
+    if let footer = collectionView.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionFooter,
+      at: IndexPath(item: 0, section: 0)
+    ) as? TiebaHotFooterView {
+      footer.refreshAppearance(typographyChanged: typographyChanged)
+    }
   }
 
   /// 页面聚焦（tab 选中/从二级页返回）：不拉网络，只做可见行预热与布局复查。
@@ -159,15 +221,26 @@ extension TiebaHotListViewController {
   }
 
   /// 屏蔽词/拉黑用户或过滤偏好在别处变化后，重新过滤已在屏的热榜缓存行。
+  /// 只按被移除的原下标做局部删除，不再整表 reloadData。
   func refilterThreadsIfNeeded() {
     let signature = filterSignature()
     guard signature != lastFilterSignature else { return }
     lastFilterSignature = signature
     guard !threads.isEmpty else { return }
-    let filtered = visibleThreads(threads)
-    guard filtered.count != threads.count else { return }
+    let predicate = visibleThreadPredicate()
+    var filtered: [TiebaFeedAPI.Hot.Thread] = []
+    filtered.reserveCapacity(threads.count)
+    var removed = IndexSet()
+    for (index, thread) in threads.enumerated() {
+      if predicate(thread) {
+        filtered.append(thread)
+      } else {
+        removed.insert(index)
+      }
+    }
+    guard !removed.isEmpty else { return }
     threads = filtered
-    applyThreadRemoval()
+    applyThreadRemoval(removedIndices: removed)
   }
 
   /// 页被切到前台：布局可能因离屏期间 trait/字号变化过期，失效一次并预热可见行。
@@ -185,10 +258,12 @@ extension TiebaHotListViewController {
     let wasUserRefresh = refreshControl.isRefreshing
     topAnchorGeneration += 1
     needsTopAnchorAfterRefresh = wasUserRefresh
-    isReloading = threads.isEmpty == false
-    if threads.isEmpty { showState(.loading) }
-    // 旧内容仍在（stale-while-revalidate）：只局部更新页头 loading 态，不再整表 reloadData；
-    // 真正的新数据在响应到达后由下面的一次性 reloadData 发布。
+    let keepHeader = threads.isEmpty && preserveHeaderOnEmptyLoad
+    preserveHeaderOnEmptyLoad = false
+    isReloading = threads.isEmpty == false || keepHeader
+    if threads.isEmpty && !keepHeader { showState(.loading) }
+    // 旧内容仍在（stale-while-revalidate）或切分类保留页头时：只局部更新页头 loading 态，
+    // 不再整表 reloadData；真正的新数据在响应到达后由下面的一次性 reloadData 发布。
     refreshHeaderReloadingState()
     reloadTask?.cancel()
     reloadTask = Task { @MainActor [weak self] in
@@ -222,19 +297,9 @@ extension TiebaHotListViewController {
         self.isReloading = false
         // 页脚回到「全部展示」：上一次失败留下的重试药丸在这里清掉。
         self.updateFooterState(.none)
-        // 首屏 fluid 入场：只在这一批首次上屏时播，滚动进屏不重播。
-        if !self.hasPlayedEntrance, !self.threads.isEmpty {
-          self.hasPlayedEntrance = true
-          self.entrancePending = true
-        }
-        // 唯一一次整表发布：topics/tabs/threads 一次性上屏。
+        // 唯一一次整表发布：topics/tabs/threads 一次性上屏（由整页 180ms 淡入交接，
+        // 不做逐行入场/弹跳/强缩放）。
         self.collectionView.reloadData()
-        if self.entrancePending {
-          // 立刻布局一遍：让首屏 willDisplay 在闸门关闭前跑到，随后异步关闸，
-          // 保证之后滚动进屏的新行不再重播入场。
-          self.collectionView.layoutIfNeeded()
-          DispatchQueue.main.async { [weak self] in self?.entrancePending = false }
-        }
         if self.threads.isEmpty {
           self.cancelPendingTopAnchorRefresh()
           self.showState(.empty(
@@ -295,12 +360,11 @@ extension TiebaHotListViewController {
   /// 重新拉取/下拉刷新也必须拿到过滤后的列表，否则被屏蔽的作者与词在刷新后原样复活。
   /// 热榜行没有 feed 的 `{threadInfo}` 外壳：逐行包一层并带上原下标，过滤后按原下标
   /// 取回（不按 id 去重，避免同 id 重复行或空 id 行被误删）。
-  func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [TiebaFeedAPI.Hot.Thread] {
-    guard !threads.isEmpty else { return [] }
+  func visibleThreadPredicate() -> (TiebaFeedAPI.Hot.Thread) -> Bool {
     let filter = TiebaPostBlockFilter.load()
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
     let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
-    return threads.filter { thread in
+    return { thread in
       TiebaFeedFilter.isVisible(
         thread.item,
         filterAds: false,
@@ -311,10 +375,23 @@ extension TiebaHotListViewController {
     }
   }
 
-  /// 删行后的收尾：还有内容刷新列表（名次随之重排），空了给空状态。
-  func applyThreadRemoval() {
+  func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [TiebaFeedAPI.Hot.Thread] {
+    guard !threads.isEmpty else { return [] }
+    return threads.filter(visibleThreadPredicate())
+  }
+
+  /// 删行后的收尾：能定位原下标时只做 batch delete（名次随可见行局部重配），
+  /// 避免整表重建；空了仍切空状态。未提供下标（旧调用路径兜底）才退回 reloadData。
+  func applyThreadRemoval(removedIndices: IndexSet? = nil) {
     if threads.isEmpty {
-      collectionView.reloadData()
+      // 过滤/拉黑删空：同样只做局部删除，不整表 reloadData，再交给空状态覆盖。
+      let visibleCount = collectionView.numberOfItems(inSection: 0)
+      if visibleCount > 0 {
+        let all = (0..<visibleCount).map { IndexPath(item: $0, section: 0) }
+        collectionView.performBatchUpdates({
+          self.collectionView.deleteItems(at: all)
+        }, completion: nil)
+      }
       updateFooterState(.hidden)
       showState(.empty(
         image: "flame",
@@ -322,9 +399,57 @@ extension TiebaHotListViewController {
         secondary: "稍后再来看看吧",
         retryTitle: "刷新"
       ), animated: true)
+      return
+    }
+    let visibleCount = collectionView.numberOfItems(inSection: 0)
+    var deletes: [IndexPath] = []
+    if let removedIndices {
+      deletes = removedIndices.map { IndexPath(item: $0, section: 0) }
+    }
+    let validBatchDelete = !deletes.isEmpty
+      && visibleCount - deletes.count == threads.count
+      && deletes.allSatisfy { $0.item >= 0 && $0.item < visibleCount }
+    if validBatchDelete {
+      collectionView.performBatchUpdates({
+        self.collectionView.deleteItems(at: deletes)
+      }, completion: { [weak self] _ in
+        self?.refreshVisibleHotRanks()
+      })
     } else {
       collectionView.reloadData()
-      showList()
+      refreshVisibleHotRanks()
+    }
+    showList()
+  }
+
+  /// 行位置（首/中/末）→ 控制连续卡片圆角与末行分割线隐藏。
+  func rowPosition(at index: Int) -> TiebaHotRowPosition {
+    if threads.count <= 1 { return .single }
+    if index <= 0 { return .first }
+    if index >= threads.count - 1 { return .last }
+    return .middle
+  }
+
+  /// 统一配置热榜行：内容 + 位置 + 吧名点击（按线程 id 现查，避免删行/换 tab 错位）。
+  func configureHotCell(_ cell: TiebaHotListCell, at indexPath: IndexPath) {
+    guard threads.indices.contains(indexPath.item) else { return }
+    let thread = threads[indexPath.item]
+    cell.configure(
+      rank: indexPath.item + 1,
+      thread: thread,
+      position: rowPosition(at: indexPath.item)
+    )
+    let id = thread.item.id
+    cell.onOpenForum = id.isEmpty ? nil : { [weak self] in self?.openForum(ofThread: id) }
+  }
+
+  /// 删除后名次前移：只重配当前可见行，避免整表 reload。
+  func refreshVisibleHotRanks() {
+    for indexPath in collectionView.indexPathsForVisibleItems {
+      guard threads.indices.contains(indexPath.item),
+        let cell = collectionView.cellForItem(at: indexPath) as? TiebaHotListCell
+      else { continue }
+      configureHotCell(cell, at: indexPath)
     }
   }
 

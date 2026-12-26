@@ -377,12 +377,12 @@ final class TiebaFormRowCell: UITableViewCell {
   private static func squareIconImage(symbol: String, color: UIColor) -> UIImage? {
     let key = symbol + "|" + TiebaFormListView.hexString(from: color)
     if let cached = iconCache[key] { return cached }
-    // 29×29 + 连续曲率 7pt squircle（iOS 27 设置页图标口径）。UIBezierPath 只有
+    // 29×29 小控件图标：统一 Radius.micro（6）连续曲率。UIBezierPath 只有
     // 圆弧圆角，画不出 continuous；用一层带 cornerCurve 的 CALayer 渲染底片。
     let size = CGSize(width: 29, height: 29)
     let tile = UIView(frame: CGRect(origin: .zero, size: size))
     tile.backgroundColor = color
-    tile.layer.cornerRadius = 7
+    tile.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     tile.layer.cornerCurve = .continuous
     tile.layer.masksToBounds = true
     let renderer = UIGraphicsImageRenderer(size: size)
@@ -605,9 +605,9 @@ final class TiebaFormHeroCell: UITableViewCell {
 
     heroImage.contentMode = .scaleAspectFill
     heroImage.clipsToBounds = true
-    // 旧实现是 { width: 64, height: 64, borderRadius: 14 }（未声明 borderCurve
-    // → 圆形圆角），保持一致，不要补 continuous。
-    heroImage.layer.cornerRadius = 14
+    // 内嵌图片统一 media 档 10pt 圆角（TiebaDesignSystem.Radius.media）。
+    heroImage.layer.cornerRadius = TiebaDesignSystem.Radius.media
+    heroImage.layer.cornerCurve = .continuous
     heroImage.translatesAutoresizingMaskIntoConstraints = false
 
     titleLabel.textAlignment = .center

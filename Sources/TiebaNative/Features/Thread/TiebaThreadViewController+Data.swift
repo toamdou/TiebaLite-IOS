@@ -85,10 +85,13 @@ extension TiebaThreadViewController {
           sort: sort
         )
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
+        let landed = result.current == page
+        // 先置「落地后回顶」再 apply/publish：若发布在同步路径上立即落地，marker
+        // 不会被错过（改前放在 apply 之后，存在同步 land 时跳页不回顶的时序窗口）。
+        if landed { self.pendingScrollRepliesToTop = true }
         self.apply(result, replacing: true, generation: generation)
-        if result.current == page {
+        if landed {
           // 新页异步测量落地后再归位：在旧页上先滚会导致新页落位时偏移被截断在中途。
-          self.pendingScrollRepliesToTop = true
           self.floatingBar.resetAtTop()
         } else {
           TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
@@ -111,6 +114,15 @@ extension TiebaThreadViewController {
     guard generation == loadGeneration else { return }
     var trimmed = false
     if replacing {
+      // 整页替换：主贴只在 keepMain（切排序/只看楼主）时保持不变，可沿用其内容摘要；
+      // 其余回复整批换新，清掉对应摘要缓存由后台按新内容重算（本地 patch 另行失效单行）。
+      if keepMain, let mainId = mainPost?.id, !mainId.isEmpty,
+        let cached = lastPublishedFingerprints[mainId]
+      {
+        lastPublishedFingerprints = [mainId: cached]
+      } else {
+        lastPublishedFingerprints = [:]
+      }
       thread = page.thread ?? thread
       // 楼主楼恒按 floor == 1 定位；倒序/只看楼主时服务端可能整页都不回吐楼主楼，
       // 那就保留上一份钉住的主贴（换掉 = 主贴卡整块消失，用户实证"切排序主贴没了"）。
@@ -201,6 +213,7 @@ extension TiebaThreadViewController {
     var posts: [TiebaThreadPost] = []
     var identities: [TiebaRowDiff.Entry.Identity] = []
     var fingerprints: [String: String] = [:]
+    var identityCache: [String: TiebaPostIdentityCacheEntry] = [:]
     var postIds: [String] = []
     var indexById: [String: Int] = [:]
   }
@@ -248,6 +261,8 @@ extension TiebaThreadViewController {
     // 上一轮模型按 id 建字典（O(N) 哈希）放到后台 prepare 里，避免主线程整页建表。
     let previousModels = lastPublishedModels
     let previousFingerprints = lastPublishedFingerprints
+    let previousIdentityCache = lastPublishedIdentityCache
+    let identityContext = TiebaPostRowFingerprint.identityContext
     let previousWidth = lastPublishedWidth
     let previousToolbar = lastPublishedToolbar
     // 页码**不进**指纹：翻页只改工具栏那行文案，主贴行的行高/plan/正文都不变。
@@ -270,6 +285,7 @@ extension TiebaThreadViewController {
       var kept: [TiebaThreadPost] = []
       var identities: [TiebaRowDiff.Entry.Identity] = []
       var fingerprints: [String: String] = [:]
+      var identityCache: [String: TiebaPostIdentityCacheEntry] = [:]
       var postIds: [String] = []
       var indexById: [String: Int] = [:]
       for post in source {
@@ -287,19 +303,39 @@ extension TiebaThreadViewController {
           { continue }
         }
         // 内容指纹只算一次：既是模型复用判据，也是 diffable/帧高缓存的内容身份来源。
-        let fingerprint = TiebaPostRowFingerprint.make(post)
-        fingerprints[post.id] = fingerprint
-        identities.append(TiebaPostRowIdentity.make(post, fingerprint: fingerprint))
+        // 上一轮已发布且内容未变（分页追加的既有前缀 / 偏好、主题、宽度重推）直接复用
+        // 缓存摘要；只有新增或已失效（patchPost/整页替换）的行才需要重算。
+        // 空 id 的楼（异常/占位数据可重复出现）不进 id 键缓存，避免互串摘要或模型。
+        let cacheable = !post.id.isEmpty
+        let previousFingerprint = cacheable ? previousFingerprints[post.id] : nil
+        let fingerprint = previousFingerprint ?? TiebaPostRowFingerprint.make(post)
+        if cacheable { fingerprints[post.id] = fingerprint }
+        let identity: TiebaRowDiff.Entry.Identity
+        if cacheable,
+          let cached = previousIdentityCache[post.id],
+          cached.fingerprint == fingerprint, cached.context == identityContext
+        {
+          identity = cached.identity
+        } else {
+          identity = TiebaPostRowIdentity.make(post, fingerprint: fingerprint)
+        }
+        identities.append(identity)
+        if cacheable {
+          identityCache[post.id] = TiebaPostIdentityCacheEntry(
+            fingerprint: fingerprint, context: identityContext, identity: identity
+          )
+        }
         let canDelete = !accountUid.isEmpty && post.authorId == accountUid
         // 未变行复用：同一 id、行指纹相同、宽度与主贴工具栏/账号与作者上下文未变
         // → 上一份模型原样复用（emoji 升级缓存/plan/测量全部继承，零重测）。
-        if width == previousWidth,
+        if cacheable, width == previousWidth,
            let prev = previousById[post.id],
-           previousFingerprints[post.id] == fingerprint,
+           previousFingerprint == fingerprint,
            prev.isMain == isMain,
            prev.canDelete == canDelete,
            prev.threadAuthorId == threadAuthorId,
            prev.forumName == forumName,
+           prev.sourceTitle == (isMain ? threadTitle : ""),
            prev.compactReply == false,
            (!isMain || toolbarFingerprint == previousToolbar)
         {
@@ -336,6 +372,7 @@ extension TiebaThreadViewController {
       box.posts = kept
       box.identities = identities
       box.fingerprints = fingerprints
+      box.identityCache = identityCache
       box.postIds = postIds
       box.indexById = indexById
     }
@@ -347,6 +384,7 @@ extension TiebaThreadViewController {
       self.lastPublishedPostIds = box.postIds
       self.lastPublishedModels = box.models
       self.lastPublishedFingerprints = box.fingerprints
+      self.lastPublishedIdentityCache = box.identityCache
       self.lastPublishedWidth = self.driver.publishedWidth
       self.lastPublishedToolbar = toolbarFingerprint
       // 复用主贴行时把新页码就地写回模型：主贴行沿用同一实例，行视图的 apply 会按身份
@@ -401,37 +439,137 @@ extension TiebaThreadViewController {
   }
 }
 
-/// 行模型输入指纹：覆盖行视图消费的正文/媒体/子楼/投票/赞踩态。命中则整份模型可复用
-/// （正文富文本与 CoreText plan 均已烘进 `TiebaPostRowModel`），不必重新装配与测量。
+/// 行模型输入指纹：覆盖行视图消费的账号态/正文/媒体/子楼/投票/赞踩态。
+/// 命中则整份模型可复用（正文富文本与 CoreText plan 均已烘进 `TiebaPostRowModel`），
+/// 不必重新装配与测量。
+///
+/// 性能：旧实现把正文/子楼/媒体逐项 `map().joined()` 成大字符串再拼接（长帖 400 楼 +
+/// 多图/楼中楼每次发布产生 MB 级临时分配）。现改为流式 64 位混合器逐字段喂入
+/// （`TiebaRowDiff.Mixer`：跨进程稳定、无 `Hasher` 随机种子），只产出一个 16 字符
+/// 十六进制摘要；配合控制器侧按 id 缓存，仅新增/改写/删除的行需要重算。
 enum TiebaPostRowFingerprint {
+  /// 版本化域种子：覆盖字段或混合顺序变化时递增，避免新旧摘要混用。
+  private static let seed: UInt64 = 0x5448_5244_4650_0002 // "THRDFP" + v2
+
   nonisolated static func make(_ post: TiebaThreadPost) -> String {
-    let content = post.content.map(segment).joined(separator: "\u{1E}")
-    let subPosts = post.subPosts.map { sub in
-      "\(sub.id)|\(sub.authorId)|\(sub.authorName)|\(sub.authorNameShow)|\(sub.authorPortrait)|\(sub.authorLevel)|\(sub.createTimeMs)|\(sub.content.map(segment).joined(separator: "\u{1F}"))"
-    }.joined(separator: "\u{1D}")
-    let poll: String
-    if let p = post.poll {
-      let options = p.options.map { "\($0.index):\($0.num):\($0.text):\($0.image)" }
-        .joined(separator: ",")
-      poll = "\(p.title)|\(p.isMulti)|\(p.isPolled)|\(p.totalNum)|\(p.totalPoll)|\(p.endTime)|\(p.polledIndexes.map(String.init).joined(separator: ","))|\(options)"
+    var mixer = TiebaRowDiff.Mixer(seed: seed)
+    mixer.mix(post.id)
+    mixer.mix(Int64(post.floor))
+    mixer.mix(post.authorId)
+    mixer.mix(post.authorName)
+    mixer.mix(post.authorNameShow)
+    mixer.mix(post.authorPortrait)
+    mixer.mix(Int64(post.authorLevel))
+    mixer.mix(post.authorLevelName)
+    mixer.mix(post.ipLocation)
+    mixer.mix(post.createTimeMs)
+    mixer.mix(Int64(post.agreeNum))
+    mixer.mix(Int64(post.isAgree ? 1 : 0))
+    mixer.mix(Int64(post.disagreeNum))
+    mixer.mix(Int64(post.isDisagree ? 1 : 0))
+    mixer.mix(Int64(post.subPostNum))
+
+    if let poll = post.poll {
+      mixer.mix(Int64(1))
+      mixer.mix(poll.title)
+      mixer.mix(Int64(poll.type))
+      mixer.mix(Int64(poll.isMulti ? 1 : 0))
+      mixer.mix(Int64(poll.totalNum))
+      mixer.mix(Int64(poll.totalPoll))
+      mixer.mix(Int64(poll.isPolled ? 1 : 0))
+      mixer.mix(Int64(poll.polledIndexes.count))
+      for index in poll.polledIndexes { mixer.mix(Int64(index)) }
+      mixer.mix(poll.tips)
+      mixer.mix(Int64(poll.endTime))
+      mixer.mix(UInt64(poll.lastTime))
+      mixer.mix(Int64(poll.status))
+      mixer.mix(Int64(poll.options.count))
+      for option in poll.options {
+        mixer.mix(Int64(option.id))
+        mixer.mix(Int64(option.num))
+        mixer.mix(option.text)
+        mixer.mix(option.image)
+        mixer.mix(Int64(option.index))
+      }
     } else {
-      poll = "-"
+      mixer.mix(Int64(0))
     }
-    return "\(post.id)|\(post.floor)|\(post.authorId)|\(post.authorName)|\(post.authorNameShow)|\(post.authorPortrait)|\(post.authorLevel)|\(post.authorLevelName)|\(post.ipLocation)|\(post.createTimeMs)|\(post.agreeNum)|\(post.isAgree)|\(post.disagreeNum)|\(post.isDisagree)|\(post.subPostNum)|\(poll)|\(subPosts)|\(post.plainText)|\(content)"
+
+    mixer.mix(Int64(post.subPosts.count))
+    for sub in post.subPosts {
+      mixer.mix(sub.id)
+      mixer.mix(sub.authorId)
+      mixer.mix(sub.authorName)
+      mixer.mix(sub.authorNameShow)
+      mixer.mix(sub.authorPortrait)
+      mixer.mix(Int64(sub.authorLevel))
+      mixer.mix(sub.createTimeMs)
+      mixContent(sub.content, into: &mixer)
+    }
+    mixContent(post.content, into: &mixer)
+    return String(mixer.value, radix: 16)
   }
 
-  private nonisolated static func segment(_ segment: TiebaThreadContentSegment) -> String {
-    switch segment {
-    case .text(let text): return "t\(text)"
-    case .emoji(let emoji): return "e\(emoji)"
-    case .emoticon(let name, let src): return "m\(name)|\(src)"
-    case .image(let image):
-      return "i\(image.src)|\(image.bigSrc)|\(image.originSrc)|\(image.width)|\(image.height)|\(image.isLongPic ? 1 : 0)|\(image.showOriginalBtn ? 1 : 0)"
-    case .video(let video):
-      return "v\(video.src)|\(video.poster)|\(video.width)|\(video.height)"
-    case .audio(let src, let duration): return "a\(src)|\(duration)"
-    case .link(let text, let url): return "l\(text)|\(url)"
-    case .at(let uid, let text): return "u\(uid)|\(text)"
+  nonisolated private static func mixContent(
+    _ content: [TiebaThreadContentSegment],
+    into mixer: inout TiebaRowDiff.Mixer
+  ) {
+    mixer.mix(Int64(content.count))
+    for segment in content {
+      switch segment {
+      case .text(let text):
+        mixer.mix(Int64(1))
+        mixer.mix(text)
+      case .emoji(let emoji):
+        mixer.mix(Int64(2))
+        mixer.mix(emoji)
+      case .emoticon(let name, let src):
+        mixer.mix(Int64(3))
+        mixer.mix(name)
+        mixer.mix(src)
+      case .image(let image):
+        mixer.mix(Int64(4))
+        mixer.mix(image.src)
+        mixer.mix(image.bigSrc)
+        mixer.mix(image.originSrc)
+        mixer.mix(image.width)
+        mixer.mix(image.height)
+        mixer.mix(Int64(image.isLongPic ? 1 : 0))
+        mixer.mix(Int64(image.showOriginalBtn ? 1 : 0))
+      case .video(let video):
+        mixer.mix(Int64(5))
+        mixer.mix(video.src)
+        mixer.mix(video.poster)
+        mixer.mix(video.width)
+        mixer.mix(video.height)
+      case .audio(let src, let duration):
+        mixer.mix(Int64(6))
+        mixer.mix(src)
+        mixer.mix(duration)
+      case .link(let text, let url):
+        mixer.mix(Int64(7))
+        mixer.mix(text)
+        mixer.mix(url)
+      case .at(let uid, let text):
+        mixer.mix(Int64(8))
+        mixer.mix(uid)
+        mixer.mix(text)
+      }
     }
+  }
+}
+
+/// 行身份缓存项：内容摘要 + 全局口径（正文字号/外观档世代）+ 已算好的 Identity。
+/// 内容与世代都没变时直接复用，避免每次发布为整页每行重新构造字典并跑 `TiebaRowDiff`。
+struct TiebaPostIdentityCacheEntry: Sendable {
+  let fingerprint: String
+  let context: String
+  let identity: TiebaRowDiff.Entry.Identity
+}
+
+extension TiebaPostRowFingerprint {
+  /// 影响 `TiebaPostRowIdentity.make` 的全局口径（与 TiebaRowDiff.fingerprint 混入的世代一致）。
+  nonisolated static var identityContext: String {
+    "\(TiebaTypography.textGeneration)|\(TiebaListAppearance.generation)|\(TiebaRowDiff.version)"
   }
 }

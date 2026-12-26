@@ -67,11 +67,17 @@ private enum TiebaAudioDownloader {
 // MARK: - 语音条（AVPlayer + 静态波形 + 倍速 + 长按下载）
 
 final class TiebaAudioPillView: UIView {
+  /// iPad / 横屏内容列里的紧凑上限：复用浮动条最大宽度（语音条不拉满 700pt 列）。
+  private static let maxBarWidth: CGFloat = TiebaLayout.floatingMaxWidth
+  /// 波形区最大宽：15 根柱在宽屏上不被拉成粗条（高度 22pt 以内仍保持柱形层次）。
+  private static let waveformMaxWidth: CGFloat = 220
+  private let surface = UIView()
   private let actionButton = UIButton(type: .system)
   private let playIcon = UIImageView()
   private let waveform = TiebaAudioWaveformBarView()
+  private let titleLabel = UILabel()
   private let timeLabel = UILabel()
-  private let rateButton = UIButton(type: .system)
+  private let rateButton = TiebaAudioRateButton(type: .system)
 
   private var src = ""
   private var fallbackDuration = 0.0
@@ -96,9 +102,17 @@ final class TiebaAudioPillView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 10
-    layer.cornerCurve = .continuous
-    layer.borderWidth = 0
+    backgroundColor = .clear
+    clipsToBounds = false
+
+    // 可见/可点的紧凑条：中性底 + 10pt 媒体圆角（外框透明，iPad 居中不拉满）。
+    surface.backgroundColor = .clear
+    surface.layer.cornerRadius = TiebaDesignSystem.Radius.media
+    surface.layer.cornerCurve = .continuous
+    surface.clipsToBounds = true
+    surface.translatesAutoresizingMaskIntoConstraints = true
+    addSubview(surface)
+
     // 播放/暂停与下载合并到一个铺满的 UIButton：点按走 touchUpInside，长按弹
     // UIMenu（系统菜单，不再自绘手势 + 确认弹窗）。
     actionButton.addTarget(self, action: #selector(handleTap), for: .touchUpInside)
@@ -110,24 +124,74 @@ final class TiebaAudioPillView: UIView {
         self?.download()
       },
     ])
-    addSubview(actionButton)
+    actionButton.accessibilityTraits = .button
+    actionButton.accessibilityLabel = "语音消息"
+    actionButton.accessibilityHint = "播放音频，长按可下载音频"
+    actionButton.accessibilityCustomActions = [
+      UIAccessibilityCustomAction(name: "下载音频") { [weak self] _ in
+        self?.download()
+        return true
+      }
+    ]
+    surface.addSubview(actionButton)
+
     playIcon.contentMode = .scaleAspectFit
-    addSubview(playIcon)
-    addSubview(waveform)
-    // 手势挂在整条上（波形与播放键都算进度带）；cancelsTouchesInView 保持默认 true，
+    playIcon.isUserInteractionEnabled = false
+    playIcon.isAccessibilityElement = false
+    surface.addSubview(playIcon)
+
+    titleLabel.text = "语音消息"
+    titleLabel.font = TiebaMediaVisual.cappedUIFont(
+      size: TiebaDesignSystem.Typography.body,
+      weight: .medium,
+      textStyle: .callout,
+      maximumPointSize: 20
+    )
+    titleLabel.adjustsFontForContentSizeCategory = true
+    titleLabel.textColor = .label
+    titleLabel.numberOfLines = 1
+    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.isAccessibilityElement = false
+    surface.addSubview(titleLabel)
+
+    waveform.isAccessibilityElement = false
+    surface.addSubview(waveform)
+
+    // 手势挂在可见条上（波形/标题区域都算进度带）；cancelsTouchesInView 保持默认 true，
     // 于是"横向拖动"一旦成立就会取消按钮的 touchUpInside，不会拖完又顺手切播放态。
     let scrub = UIPanGestureRecognizer(target: self, action: #selector(handleScrub(_:)))
     scrub.delegate = self
-    addGestureRecognizer(scrub)
-    timeLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-    addSubview(timeLabel)
-    rateButton.titleLabel?.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
-    rateButton.layer.cornerRadius = 8
+    surface.addGestureRecognizer(scrub)
+
+    timeLabel.font = TiebaFont.tabular(
+      TiebaMediaVisual.cappedUIFont(
+        size: TiebaDesignSystem.Typography.meta,
+        weight: .regular,
+        textStyle: .caption1,
+        maximumPointSize: 16
+      )
+    )
+    timeLabel.adjustsFontForContentSizeCategory = true
+    timeLabel.textColor = .secondaryLabel
+    timeLabel.textAlignment = .right
+    timeLabel.isAccessibilityElement = false
+    surface.addSubview(timeLabel)
+
+    rateButton.titleLabel?.font = TiebaFont.tabular(
+      TiebaMediaVisual.cappedUIFont(
+        size: TiebaDesignSystem.Typography.meta,
+        weight: .semibold,
+        textStyle: .caption1,
+        maximumPointSize: 16
+      )
+    )
+    rateButton.titleLabel?.adjustsFontForContentSizeCategory = true
+    rateButton.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     rateButton.layer.cornerCurve = .continuous
     rateButton.clipsToBounds = true
     // 点按直接展开倍速菜单（1x / 1.5x），不再手写 1↔1.5 循环。
     rateButton.showsMenuAsPrimaryAction = true
-    addSubview(rateButton)
+    surface.addSubview(rateButton)
     updateRate()
   }
 
@@ -154,6 +218,12 @@ final class TiebaAudioPillView: UIView {
       cancelDownload()
       pause()
     }
+  }
+
+  /// 宽屏（iPad）上条本体居中且不拉满：空白侧翼不接收触摸，让给行/列表处理。
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    return surface.frame.contains(point)
   }
 
   func configure(src: String, duration: Double, palette: TiebaFeedRowPalette) {
@@ -201,9 +271,10 @@ final class TiebaAudioPillView: UIView {
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
-    backgroundColor = palette.chip
-    layer.borderColor = palette.separator.cgColor
+    // 中性底 + 亮一层表面；品牌色只给播放键与已推进波形（关键状态）。
+    surface.backgroundColor = palette.chip
     playIcon.tintColor = palette.primary
+    titleLabel.textColor = palette.text
     waveform.activeColor = palette.primary
     waveform.inactiveColor = palette.textSecondary
     timeLabel.textColor = palette.textSecondary
@@ -235,28 +306,76 @@ final class TiebaAudioPillView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    actionButton.frame = bounds
-    playIcon.frame = CGRect(x: 10, y: (bounds.height - 28) / 2, width: 28, height: 28)
-    let rateW: CGFloat = isActive ? 34 : 0
-    timeLabel.sizeToFit()
-    let timeW = timeLabel.bounds.width
-    timeLabel.frame = CGRect(
-      x: bounds.width - 10 - timeW,
-      y: (bounds.height - timeLabel.bounds.height) / 2,
-      width: timeW,
-      height: timeLabel.bounds.height
+    let height = bounds.height
+    let surfaceWidth = min(bounds.width, Self.maxBarWidth)
+    surface.frame = CGRect(
+      x: (bounds.width - surfaceWidth) / 2,
+      y: 0,
+      width: surfaceWidth,
+      height: height
     )
+    actionButton.frame = surface.bounds
+    let width = surface.bounds.width
+    let horizontalInset = TiebaDesignSystem.Space.ms
+    let iconSide: CGFloat = 28
+    let contentLeft = horizontalInset + iconSide + TiebaDesignSystem.Space.s
+    let contentRight = width - horizontalInset
+    playIcon.frame = CGRect(
+      x: horizontalInset,
+      y: (height - iconSide) / 2,
+      width: iconSide,
+      height: iconSide
+    )
+
+    // 右侧倍速槽（仅激活态出现）：预留 44pt 整列，视觉仍是 34×22 小标签，
+    // 命中扩到 44×44 且不与标题/波形互抢触摸。
+    let rateColumnW: CGFloat = isActive ? TiebaMediaVisual.minimumHitTarget : 0
+    let rateColumnX = contentRight - rateColumnW
+    let contentMaxX = isActive ? rateColumnX - TiebaDesignSystem.Space.s : contentRight
+    let rateW: CGFloat = 34
+    let rateH: CGFloat = 22
     rateButton.frame = CGRect(
-      x: bounds.width - 10 - timeW - 8 - rateW,
-      y: (bounds.height - 22) / 2,
+      x: rateColumnX + (rateColumnW - rateW) / 2,
+      y: (height - rateH) / 2,
       width: rateW,
-      height: 22
+      height: rateH
     )
-    let waveX = playIcon.frame.maxX + 10
-    let waveRight = (isActive ? rateButton.frame.minX : timeLabel.frame.minX) - 10
-    waveform.frame = CGRect(x: waveX, y: 10, width: max(waveRight - waveX, 0), height: bounds.height - 20)
-    waveform.isHidden = waveform.frame.width < 24
     rateButton.isHidden = !isActive
+
+    let titleLineHeight = ceil(titleLabel.font.lineHeight)
+    let timeSize = timeLabel.sizeThatFits(
+      CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    )
+    let timeLineHeight = ceil(timeLabel.font.lineHeight)
+    let topH = max(titleLineHeight, timeLineHeight)
+    let bottomH: CGFloat = 22
+    let rowGap: CGFloat = 2
+    let total = topH + rowGap + bottomH
+    let topY = max((height - total) / 2, 2)
+    let availableW = max(contentMaxX - contentLeft, 0)
+    let timeW = min(ceil(timeSize.width), availableW)
+    let timeX = contentMaxX - timeW
+    timeLabel.frame = CGRect(
+      x: timeX,
+      y: topY + (topH - timeLineHeight) / 2,
+      width: timeW,
+      height: timeLineHeight
+    )
+    let titleRight = timeX - TiebaDesignSystem.Space.s
+    titleLabel.frame = CGRect(
+      x: contentLeft,
+      y: topY,
+      width: max(titleRight - contentLeft, 0),
+      height: topH
+    )
+    let bottomY = topY + topH + rowGap
+    waveform.frame = CGRect(
+      x: contentLeft,
+      y: bottomY,
+      width: min(availableW, Self.waveformMaxWidth),
+      height: bottomH
+    )
+    waveform.isHidden = waveform.frame.width < 24
   }
 
   @objc private func handleTap() {
@@ -357,6 +476,9 @@ final class TiebaAudioPillView: UIView {
   /// 倍速落点（1x / 1.5x）+ 菜单勾选态刷新。
   private func updateRate() {
     rateButton.setTitle(rate == 1 ? "1x" : "1.5x", for: .normal)
+    rateButton.accessibilityLabel = "播放速度"
+    rateButton.accessibilityValue = rate == 1 ? "1x" : "1.5x"
+    rateButton.accessibilityHint = "双击切换播放速度"
     rateButton.menu = UIMenu(
       title: "播放速度",
       options: .singleSelection,
@@ -462,18 +584,35 @@ final class TiebaAudioPillView: UIView {
   }
 
   private func updatePlayIcon(playing: Bool) {
-    playIcon.image = UIImage(
-      systemName: playing ? "pause.circle.fill" : "play.circle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 28, weight: .regular)
+    // 播放/暂停 glyph 统一走媒体 Token（扁圆品牌态 + 白/品牌可读）。
+    playIcon.image = TiebaMediaVisual.symbolImage(
+      TiebaMediaVisual.playbackSymbol(playing: playing, compactCircle: true),
+      pointSize: TiebaMediaVisual.audioPlayGlyphPointSize,
+      weight: .regular
     )
-    // 无障碍落在真正可点的 actionButton 上（容器不再是 a11y 元素）。
-    actionButton.accessibilityLabel = playing ? "暂停音频" : "播放音频"
+    // 无障碍落在真正可点的 actionButton 上（标题/时间/波形不再重复朗读）。
+    actionButton.accessibilityLabel = "语音消息"
+    actionButton.accessibilityHint = playing ? "暂停音频，长按可下载音频" : "播放音频，长按可下载音频"
+    updateAccessibilityValue()
+  }
+
+  private func updateAccessibilityValue() {
+    let timeText = timeLabel.text ?? ""
+    guard !timeText.isEmpty else {
+      actionButton.accessibilityValue = isActive ? "正在播放" : "已暂停"
+      return
+    }
+    actionButton.accessibilityValue = isActive ? "\(timeText)，正在播放" : timeText
   }
 
   private func update(time: Double, duration: Double) {
     let total = duration > 0 ? duration : fallbackDuration
-    waveform.progress = total > 0 ? min(max(time / total, 0), 1) : 0
-    timeLabel.text = "\(TiebaAudioPillView.format(time)) / \(TiebaAudioPillView.format(total))"
+    let clampedTime = time.isFinite ? time : 0
+    waveform.progress = total > 0 && total.isFinite
+      ? min(max(clampedTime / total, 0), 1)
+      : 0
+    timeLabel.text = "\(TiebaAudioPillView.format(clampedTime)) / \(TiebaAudioPillView.format(total))"
+    updateAccessibilityValue()
     setNeedsLayout()
   }
 
@@ -506,7 +645,7 @@ final class TiebaAudioPillView: UIView {
           fileURL: fileURL,
           dialogTitle: "保存音频",
           from: presenter,
-          sourceRect: self.convert(self.bounds, to: presenter.view)
+          sourceRect: self.surface.convert(self.surface.bounds, to: presenter.view)
         ) {
           // 分享面板关闭（成功/取消/失败）即清理临时文件。
           try? FileManager.default.removeItem(at: fileURL)
@@ -525,11 +664,21 @@ final class TiebaAudioPillView: UIView {
   }
 
   static func format(_ seconds: Double) -> String {
-    guard seconds.isFinite else { return "0:00" }
+    guard seconds.isFinite else { return "00:00" }
     // 有限但超大的时长同样会在 Int(_:) 上溢出陷阱；钳到 Int32 上限内再转。
     let clamped = min(max(seconds.rounded(.down), 0), Double(Int32.max))
     let total = Int(clamped)
-    return "\(total / 60):\(String(format: "%02d", total % 60))"
+    return String(format: "%02d:%02d", total / 60, total % 60)
+  }
+}
+
+/// 倍速小标签：视觉保持紧凑 34×22，命中区外扩到 44×44（不侵入被让出的右侧列）。
+private final class TiebaAudioRateButton: UIButton {
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
+    let dx = max((TiebaMediaVisual.minimumHitTarget - bounds.width) / 2, 0)
+    let dy = max((TiebaMediaVisual.minimumHitTarget - bounds.height) / 2, 0)
+    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 }
 

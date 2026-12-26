@@ -249,6 +249,7 @@ extension TiebaExploreFeedViewController {
 
   func rowSignature() -> String {
     let options = TiebaTypedFeedRowOptions.current()
+    // 连续阅读面由行输入 forumStyle 固定开启（几何/外观随输入指纹变化，此处无需额外状态）。
     let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
     let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
@@ -319,7 +320,10 @@ extension TiebaExploreFeedViewController {
       TiebaTypedFeedRowInput(
         item: item,
         options: options,
-        expanded: expandedIds.contains(item.id)
+        expanded: expandedIds.contains(item.id),
+        // 统一连续阅读面：无独立卡面/阴影，16pt 左右边距、8pt 帖间距、行底 1px 细线，
+        // 复用现有 TiebaFeedRow* 几何（不另起渲染系统、不改数据/缓存/分页）。
+        forumStyle: true
       )
     }
   }

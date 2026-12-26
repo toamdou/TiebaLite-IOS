@@ -7,7 +7,6 @@ import UIKit
 extension TiebaPostRowPlan {
   /// 阶段 4/12：块间距 + 屏蔽提示 + 正文（逐字搬运原件 init 原 569-607 行）。
   mutating func layoutText(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
-    let role = state.role
     let contentX = state.contentX
     let contentW = state.contentW
     var y = state.y
@@ -15,15 +14,11 @@ extension TiebaPostRowPlan {
     // 最后一行到卡底的多余空白（用户 2026-09-15 报"回复离卡底空白太多"）。
     // 回复（conversation 子楼）收窄块间距：用户反馈「回复最后一行到楼中楼预览框之间的距离偏大」。
     // hero 仍 16、父楼 12，回复 8；预览框自身再补 6（见 layoutSubPosts），合计 14pt。
-    let blockGap: CGFloat
-    if role == .hero {
-      blockGap = TiebaPostRowLayout.mediaGap + 4
-    } else if role == .reply {
-      blockGap = 8
-    } else {
-      blockGap = TiebaPostRowLayout.mediaGap
-    }
-    var gap: CGFloat = 0
+    // 主贴上下呼吸更充足（标题→正文→媒体：16pt）；父楼 12pt；回复 12pt（楼中楼紧凑纵向）。
+    let blockGap: CGFloat = inputs.isMain
+      ? (state.role == .hero ? TiebaDesignSystem.Space.m : TiebaPostRowLayout.mediaGap)
+      : TiebaPostRowLayout.mediaGap
+    var gap: CGFloat = state.gap
     func flushGap() {
       y += gap
       gap = 0
@@ -32,7 +27,9 @@ extension TiebaPostRowPlan {
     // ── 正文 / 屏蔽提示 ──
     if inputs.showsBlockedTip {
       flushGap()
-      let tipFont = TiebaSimpleText.bodyFont(size: 12, weight: .regular)
+      let tipFont = TiebaSimpleText.bodyFont(
+        size: TiebaDesignSystem.Typography.meta, weight: .regular
+      )
       let tipHeight = max(24, ceil(tipFont.lineHeight) + 8)
       let tipWidth = min(
         max(TiebaSimpleText.singleLineWidth("内容已屏蔽", font: tipFont) + 34, 92),
@@ -100,11 +97,8 @@ extension TiebaPostRowPlan {
   mutating func layoutSubPosts(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let isContext = state.isContext
     let isReply = state.isReply
-    let role = state.role
     let contentX = state.contentX
     let contentW = state.contentW
-    let cardW = state.cardW
-    let heroInset = state.heroInset
     var y = state.y
     var gap = state.gap
     func flushGap() {
@@ -115,12 +109,8 @@ extension TiebaPostRowPlan {
     let subPosts = inputs.post.subPosts
     if isContext == false, !subPosts.isEmpty || inputs.post.subPostNum > 0 {
       flushGap()
-      // 回复行的预览框贴得更紧（见 layoutText 里的 blockGap 说明），父楼保持 10pt。
-      // 回复正文末行 → 楼中楼预览框：blockGap(8) 之外不再加钩子（用户：间距偏大）。
-      y += isReply ? 0 : TiebaPostRowLayout.subPostTop
-      // 预览整段收进一个浅底圆角框：框自己就是"这段是别人的回复"的分区。
-      // E3：框与内容列同宽（x = contentX / width = contentW），不再左右各外扩 10pt
-      // 怼到距屏幕边缘只剩 6pt；内部文字左右各缩进 boxPadding（10pt），框圆角走 media 档 10pt。
+      // 引用关系（不再是第二张卡）：左侧 2pt 细线 + 与正文同列的浅引用文字；
+      // 框自身无底色/无圆角，整块仍由 subPostsControl 响应点击进入楼中楼。
       let boxPadding = TiebaPostRowLayout.subPostBoxPadding
       let textX = contentX + boxPadding
       let textW = max(contentW - boxPadding * 2, 0)
@@ -151,21 +141,33 @@ extension TiebaPostRowPlan {
       }
       let moreText: String?
       if inputs.post.subPostNum > subPosts.count {
-        moreText = "查看全部 \(inputs.post.subPostNum) 条回复"
+        moreText = "查看全部 \(inputs.post.subPostNum) 条楼中楼回复"
       } else if subPosts.isEmpty {
-        moreText = "查看 \(inputs.post.subPostNum) 条回复"
+        moreText = inputs.post.subPostNum > 0
+          ? "查看 \(inputs.post.subPostNum) 条楼中楼回复"
+          : "查看楼中楼回复"
       } else {
         moreText = nil
       }
       if let moreText {
-        subY += 8
+        subY += TiebaDesignSystem.Space.s
         let moreFont = TiebaPostRowLayout.moreFont
-        let moreWidth = min(TiebaSimpleText.singleLineWidth(moreText, font: moreFont), textW)
+        let attributed = TiebaSimpleText.makeAttributed(
+          text: moreText,
+          font: moreFont,
+          lineHeight: ceil(moreFont.lineHeight),
+          truncating: false
+        )
+        let height = TiebaSimpleText.measureHeight(
+          attributed,
+          width: textW,
+          maxLines: 2
+        )
         subPostsMoreFrame = CGRect(
           x: textX,
           y: subY,
-          width: moreWidth,
-          height: ceil(moreFont.lineHeight)
+          width: textW,
+          height: max(height, ceil(moreFont.lineHeight))
         )
         subY += subPostsMoreFrame?.height ?? 0
       }
@@ -176,17 +178,8 @@ extension TiebaPostRowPlan {
         width: contentW,
         height: boxHeight
       )
-      // 回复的楼中楼预览跟随 conversation body 列；hero 仍可吃满整张主贴卡。
-      if isReply {
-        subPostsFrame = subPostsBoxFrame
-      } else {
-        subPostsFrame = CGRect(
-          x: role == .hero ? heroInset : TiebaPostRowLayout.cardMarginH,
-          y: boxTop,
-          width: cardW,
-          height: boxHeight
-        )
-      }
+      // 主贴/父楼/回复的楼中楼预览均与内容列同宽（嵌套区域，圆角 10、无阴影）。
+      subPostsFrame = subPostsBoxFrame
       y = boxTop + boxHeight
     }
     state.y = y

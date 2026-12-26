@@ -1,27 +1,85 @@
-// TiebaOKSignViewController —— 一键签到设置（旧实现）
-// 签到复用 TiebaSignService（首页同一条 msign 通道）；自动签到走
-// TiebaBackgroundSync 的 BGTask 登记；进度观察走 addProgressObserver。
+// TiebaOKSignViewController —— 一键签到设置（设置页视觉重构）
 //
-// 动效接线（见 docs/uikit-migration/22-接线-display-nodes.md）：
-//   · D2-6：签到完成不再放 3 秒彩带 / 对勾浮层 —— 只给一次成功触觉 + 主 CTA 的柔和微光。
-//   · 右上角「?」= 原生 UIAlertController 说明 Sheet，承载原先表尾的长免责文案；
-//     首次进入自动展开一次（记进偏好），之后随时可点。
+// 保留全部既有能力与真实偏好键：
+//   · 手动一键签到 / 取消 / 重试（复用 TiebaSignService 的 msign / 单吧 sign 通道），
+//     进度观察者 50ms 合并、完成触觉、结果关闭与逐吧进度折叠列表；
+//   · 每日自动签到 + 时间（BGTask 登记 / 失败回滚 / 提醒重排，与冷启动重排同一契约）；
+//   · 失败自动停止 / 慢速模式 / 官方批量通道 / 灵动岛实时进度 / 静默通知；
+//   · 登录守卫 / 会话变化刷新 / 首次进入说明弹窗 / 右上角帮助；
+//   · 灵动岛关闭时的残留活动清理（endAllInterrupted）。
+//
+// 持久化模型保持“即时写盘 + 立即刷新后台调度”（无中间态），因此不做假“保存”按钮：
+// 修改即时生效；页面底部固定操作区承载主 CTA / 取消，并明确提示“设置修改即时生效”。
 import UIKit
 
-final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
-  private let form = TiebaSettingsForm.makeForm()
+final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen, TiebaSignToastHosting {
   private let service = TiebaSignService.shared
+
+  // MARK: - 页面骨架
+
+  private let scrollView = UIScrollView()
+  private let contentContainer = UIView()
+  private let contentStack = UIStackView()
+  private let titleLabel = TiebaOKSignTypography.makeLabel(
+    font: TiebaOKSignTypography.text(22, .semibold),
+    color: TiebaOKSignTheme.label
+  )
+  private let headerSubtitleLabel = TiebaOKSignTypography.makeLabel(
+    font: TiebaOKSignTypography.text(13, .regular),
+    color: TiebaOKSignTheme.secondaryLabel
+  )
+  private let scopeCard = TiebaOKSignCardView()
+  private let scopeRow = TiebaOKSignScopeRow()
+  private let timeCard = TiebaOKSignCardView()
+  private let autoSignRow = TiebaOKSignToggleRow()
+  private let timeRow = TiebaOKSignTimeRow()
+  private let strategyCard = TiebaOKSignCardView()
+  private let resultCard = TiebaOKSignResultCardView()
+  private let bottomBar = TiebaOKSignBottomBar()
+  private var strategyRows: [String: TiebaOKSignToggleRow] = [:]
+  private let strategySpecs: [(id: String, title: String, subtitle: String)] = [
+    ("failAutoStop", "失败自动停止", "遇到签到失败时立即停止"),
+    ("slowSignMode", "慢速模式", "降低签到速度，减少被限制的风险"),
+    ("useOfficialSign", "使用官方批量签到", "优先使用贴吧官方批量签到接口"),
+    ("liveActivitySignEnabled", "灵动岛实时进度", "关闭后签到进度不再显示在灵动岛，后台静默完成"),
+    ("signSilent", "静默显示", "后台自动签到的完成通知不发声，横幅照常显示"),
+  ]
+
+  private lazy var helpButton: UIButton = {
+    let button = UIButton(type: .system)
+    button.setImage(
+      UIImage(
+        systemName: "questionmark.circle",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)
+      ),
+      for: .normal
+    )
+    // 44×44 命中区（bar item customView 的 HIG 最小命中尺寸）。
+    button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+    button.accessibilityLabel = "一键签到说明"
+    button.accessibilityHint = "查看一键签到与自动签到说明"
+    button.addAction(UIAction { [weak self] _ in
+      TiebaSceneHaptics.fire("press")
+      self?.presentAboutSheet()
+    }, for: .touchUpInside)
+    return button
+  }()
+
+  /// 复用一个 bar item，避免导航壳每次同步都因新 item 实例重建 customView。
+  private lazy var helpBarButtonItem = UIBarButtonItem(customView: helpButton)
+
+  // MARK: - 状态
+
   private var observerID: UUID?
   private var resultDismissed = false
+  private var isProgressExpanded = false
   private var isScheduled = false
   /// 上一拍是否在签到中：只抓「进行中 → 结束」这一拍（进度观察者每个吧都会回调一次，
   /// 不这样判会连给几十次成功触觉）。
   private var wasSigning = false
   /// 本次签到是否已经反馈过（取消/重试等重复回调都会落回这里去重）。
   private var didCelebrate = false
-  /// 导航栏「?」按钮：既是首次引导气泡的锚点，也是随时再看的入口。
-  private var helpButton: UIButton?
-  /// 进度观察者合并重载：签到每完成一个吧都会回调一次，合并到一个短窗口内只重建一次表单。
+  /// 进度观察者合并重载：签到每完成一个吧都会回调一次，合并到一个短窗口内只更新一次界面。
   private var pendingProgressReload: DispatchWorkItem?
   /// 会话变化订阅（冷启动快照回填 / 登录 / 切号 / 登出）：登录页是上推表单，
   /// 关闭后宿主页不会收到 viewWillAppear，必须靠广播刷新登录门控与状态行。
@@ -29,15 +87,34 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
   private var observedLoggedIn = false
   private var observedUid = ""
 
+  // MARK: - TiebaNativeScreen / Toast 宿主
+
+  var screenTitle: String? { "" }
+  var screenRightBarItems: [UIBarButtonItem]? {
+    [helpBarButtonItem]
+  }
+
+  func screenPrimaryScrollView() -> UIScrollView? { scrollView }
+
+  func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    reload()
+  }
+
+  /// 固定底栏占用高度：Toast 贴在其上方，避免盖住主按钮。
+  var signToastBottomOffset: CGFloat {
+    guard isViewLoaded else { return 96 }
+    let height = bottomBar.bounds.height
+    guard height > 0 else { return 96 }
+    return max(24, height - view.safeAreaInsets.bottom + 12)
+  }
+
+  // MARK: - 生命周期
+
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
-    form.onToggle = { [weak self] id, value in self?.handleToggle(id, value) }
-    form.onPick = { [weak self] id, value in self?.handlePick(id, value) }
-    view.addSubview(form)
-    TiebaSettingsForm.pin(form, in: view)
-    installHelpButton()
+    setupViews()
+    wireActions()
     observerID = service.addProgressObserver { [weak self] in self?.scheduleProgressReload() }
     observedLoggedIn = TiebaUserAPI.isLoggedIn
     observedUid = TiebaBackgroundSnapshot.shared.uid
@@ -53,6 +130,9 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
         guard loggedIn != self.observedLoggedIn || uid != self.observedUid else { return }
         self.observedLoggedIn = loggedIn
         self.observedUid = uid
+        // 登录 / 登出 / 切号后不保留上一账号的签到结果与逐吧列表。
+        self.resultDismissed = true
+        self.isProgressExpanded = false
         self.reload()
       }
     }
@@ -71,7 +151,7 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    // 首次进入给一次锚定引导（一次性，与站内其它引导同款记偏好）。
+    // 首次进入给一次一次性说明弹窗（与站内其它引导同款记偏好）。
     if !TiebaPreferences.bool("okSignGuideShown", default: false) {
       TiebaPreferences.set("okSignGuideShown", bool: true)
       presentAboutSheet()
@@ -84,16 +164,154 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
     reload()
   }
 
-  func screenThemeDidChange() {
-    guard isViewLoaded else { return }
-    form.applyThemeAppearance()
-    reload()
+  // MARK: - 视图装配
+
+  private func setupViews() {
+    view.backgroundColor = TiebaOKSignTheme.pageBackground
+    additionalSafeAreaInsets.bottom = 0
+    view.addSubview(scrollView)
+    view.addSubview(bottomBar)
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.alwaysBounceVertical = true
+    scrollView.showsVerticalScrollIndicator = true
+    scrollView.contentInsetAdjustmentBehavior = .automatic
+    scrollView.keyboardDismissMode = .onDrag
+    NSLayoutConstraint.activate([
+      scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+      bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      bottomBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+
+    contentContainer.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(contentContainer)
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    contentStack.axis = .vertical
+    contentStack.alignment = .fill
+    contentStack.spacing = 24
+    contentContainer.addSubview(contentStack)
+
+    let fillWidth = contentStack.widthAnchor.constraint(
+      equalTo: contentContainer.widthAnchor, constant: -32
+    )
+    fillWidth.priority = UILayoutPriority(999)
+    NSLayoutConstraint.activate([
+      contentContainer.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+      contentContainer.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+      contentContainer.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+      contentContainer.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+      contentContainer.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
+      contentStack.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 12),
+      contentStack.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor, constant: -28),
+      contentStack.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
+      contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: contentContainer.leadingAnchor, constant: 16),
+      contentStack.trailingAnchor.constraint(lessThanOrEqualTo: contentContainer.trailingAnchor, constant: -16),
+      contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      fillWidth,
+    ])
+
+    // 页头
+    titleLabel.text = "一键签到"
+    headerSubtitleLabel.text = "全部关注贴吧的签到设置与进度"
+    let headerStack = UIStackView(arrangedSubviews: [titleLabel, headerSubtitleLabel])
+    headerStack.axis = .vertical
+    headerStack.alignment = .fill
+    headerStack.spacing = 4
+    contentStack.addArrangedSubview(headerStack)
+    contentStack.setCustomSpacing(18, after: headerStack)
+
+    // 签到范围
+    scopeCard.stack.addArrangedSubview(scopeRow)
+    contentStack.addArrangedSubview(makeSection(title: "签到范围", card: scopeCard))
+
+    // 签到时间
+    timeCard.stack.addArrangedSubview(autoSignRow)
+    timeCard.stack.addArrangedSubview(makeSeparator())
+    timeCard.stack.addArrangedSubview(timeRow)
+    contentStack.addArrangedSubview(makeSection(title: "签到时间", card: timeCard))
+
+    // 签到策略
+    for (index, spec) in strategySpecs.enumerated() {
+      let row = TiebaOKSignToggleRow()
+      strategyRows[spec.id] = row
+      strategyCard.stack.addArrangedSubview(row)
+      if index < strategySpecs.count - 1 {
+        strategyCard.stack.addArrangedSubview(makeSeparator())
+      }
+    }
+    contentStack.addArrangedSubview(makeSection(title: "失败重试与签到策略", card: strategyCard))
+
+    // 最近一次签到状态 / 结果
+    contentStack.addArrangedSubview(makeSection(title: "最近一次签到", card: resultCard))
   }
 
-  // MARK: - 数据
+  private func makeSection(title: String, card: UIView) -> UIStackView {
+    let header = TiebaOKSignSectionHeaderView()
+    header.text = title
+    let stack = UIStackView(arrangedSubviews: [header, card])
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = 8
+    return stack
+  }
 
-  /// 进度观察者高频回调合并：50ms 内的多次通知只落成一次 reload，避免每个吧完成
-  /// 都整份重建 sections + 重新配置表单。
+  private func makeSeparator() -> UIView {
+    let container = UIView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    let line = TiebaOKSignHairlineView()
+    container.addSubview(line)
+    NSLayoutConstraint.activate([
+      line.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 16),
+      line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      line.topAnchor.constraint(equalTo: container.topAnchor),
+      line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    return container
+  }
+
+  private func wireActions() {
+    autoSignRow.onToggle = { [weak self] value in
+      self?.handleToggle("autoSign", value)
+    }
+    timeRow.onPick = { [weak self] value in
+      self?.handlePick("autoSignTime", value)
+    }
+    for (id, row) in strategyRows {
+      row.onToggle = { [weak self] value in
+        self?.handleToggle(id, value)
+      }
+    }
+    resultCard.onDismiss = { [weak self] in
+      self?.resultDismissed = true
+      self?.isProgressExpanded = false
+      self?.reload()
+    }
+    resultCard.onRetry = { [weak self] in
+      self?.startSign()
+    }
+    resultCard.onToggleProgressList = { [weak self] in
+      guard let self else { return }
+      self.isProgressExpanded.toggle()
+      self.reload()
+    }
+    bottomBar.actionButton.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      TiebaSceneHaptics.fire("press")
+      if self.service.isSigning {
+        self.service.cancel()
+      } else {
+        self.startSign()
+      }
+    }, for: .touchUpInside)
+  }
+
+  // MARK: - 数据刷新
+
+  /// 进度观察者高频回调合并：50ms 内的多次通知只落成一次刷新，避免每个吧完成
+  /// 都整份重建/重排页面。刷新只做就地文本/数字更新，不重建视图层级。
   private func scheduleProgressReload() {
     guard pendingProgressReload == nil else { return }
     let work = DispatchWorkItem { [weak self] in
@@ -109,12 +327,15 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
   private func reload() {
     pendingProgressReload?.cancel()
     pendingProgressReload = nil
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    let dark = TiebaSettingsForm.isDark(in: self)
-    TiebaSettingsForm.reload(form, isDark: dark)
+    guard isViewLoaded else { return }
 
-    let accent = TiebaSettingsForm.tintHex(dark: dark)
-      ?? TiebaThemePalette.accent(themeName: "default", customPrimary: nil, isDark: dark)
+    view.backgroundColor = TiebaOKSignTheme.pageBackground
+    scopeCard.applyTheme()
+    timeCard.applyTheme()
+    strategyCard.applyTheme()
+    resultCard.applyTheme()
+    bottomBar.applyTheme()
+
     let loggedIn = TiebaUserAPI.isLoggedIn
     let isSigning = service.isSigning
 
@@ -126,276 +347,228 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
       }
     }
     // 从其它页面发起的新一轮签到要重新展示结果（旧结果可能已被用户关闭）。
-    if isSigning, !wasSigning { resultDismissed = false }
+    if isSigning, !wasSigning {
+      resultDismissed = false
+      isProgressExpanded = false
+    }
     wasSigning = isSigning
     if isSigning { didCelebrate = false }
+
     let autoSign = TiebaPreferences.bool("autoSign", default: false)
     let autoSignTime = TiebaPreferences.string("autoSignTime", default: "08:00")
+    let snapshot = TiebaFollowedForums.currentSnapshot()
 
-    // 首屏 hero（D2-2）：一行「今日签到状态汇总」+ 一颗主 CTA。
-    // 汇总取关注吧快照的 isSign（TiebaFollowedForums 跨天会按天作废签到位），
-    // 拿不到快照（未登录 / 后台刷新中）就只显示 CTA，不再堆说明文案行。
-    let snapshot = TiebaFollowedForums.currentSnapshot() ?? []
-    let signedCount = snapshot.filter(\.isSign).count
-    var statusRow = TiebaFormRow(
-      id: "todayStatus",
-      kind: .status,
-      title: loggedIn ? "今日签到" : "一键签到",
-      statusItems: loggedIn && snapshot.isEmpty == false
-        ? [TiebaFormStatusItem(
-            icon: "checkmark.circle.fill",
-            text: "\(signedCount) / \(snapshot.count) 个吧",
-            color: TiebaFormColor.resolve("systemGreen")
-          )]
-        : []
+    // 签到范围（真实数量 / 状态）
+    let scopeText: String
+    if !loggedIn {
+      scopeText = "登录后查看关注的贴吧与今日签到状态"
+    } else if let snapshot {
+      if snapshot.isEmpty {
+        scopeText = "当前没有关注的贴吧"
+      } else {
+        let signed = snapshot.filter(\.isSign).count
+        scopeText = "共 \(snapshot.count) 个吧 · 今日已签 \(signed) / \(snapshot.count)"
+      }
+    } else {
+      scopeText = "尚未读取关注贴吧列表，可在首页下拉刷新后查看"
+    }
+    scopeRow.configure(title: "全部关注贴吧", subtitle: scopeText)
+
+    // 签到时间
+    autoSignRow.configure(
+      title: "每日自动签到",
+      subtitle: "在每天指定时间尝试后台自动签到",
+      value: autoSign
     )
-    statusRow.trailingText = loggedIn
-      ? (snapshot.isEmpty ? "下拉刷新关注吧列表" : nil)
-      : "登录后可用"
-    let heroRows: [TiebaFormRow] = [
-      statusRow,
-      TiebaFormRow(
-        id: "manualSign",
-        kind: .prominentButton,
-        title: loggedIn ? "一键签到" : "请先登录",
-        icon: "checkmark.circle.fill",
-        override: TiebaFormColor.resolve(accent),
-        buttonLarge: true
-      ),
-    ]
-    var sections = [TiebaFormSection(title: nil, rows: heroRows)]
+    let timeSubtitle: String
+    if !autoSign {
+      timeSubtitle = "开启每日自动签到后可调整时间"
+    } else if isScheduled {
+      timeSubtitle = "将在每天 \(autoSignTime) 自动签到"
+    } else {
+      timeSubtitle = "已开启，系统将按设定时间尝试后台签到"
+    }
+    timeRow.configure(
+      title: "签到时间",
+      subtitle: timeSubtitle,
+      time: autoSignTime,
+      enabled: autoSign
+    )
 
+    // 签到策略（全部沿用原有偏好键与默认值）
+    let boolValues: [String: Bool] = [
+      "failAutoStop": TiebaPreferences.bool("failAutoStop", default: true),
+      "slowSignMode": TiebaPreferences.bool("slowSignMode", default: false),
+      "useOfficialSign": TiebaPreferences.bool("useOfficialSign", default: true),
+      "liveActivitySignEnabled": TiebaPreferences.bool("liveActivitySignEnabled", default: true),
+      "signSilent": TiebaPreferences.bool("signSilent", default: false),
+    ]
+    for spec in strategySpecs {
+      strategyRows[spec.id]?.configure(
+        title: spec.title,
+        subtitle: spec.subtitle,
+        value: boolValues[spec.id] ?? false
+      )
+    }
+
+    // 最近一次状态 / 结果（逐吧进度只属于进行中或未关闭结果，不残留到空/已关闭态）
+    let entries = service.progressItems.map {
+      let status = (!isSigning && $0.status == "pending") ? "skipped" : $0.status
+      return TiebaOKSignProgressEntry(
+        forumId: $0.forumId,
+        forumName: $0.forumName,
+        status: status,
+        exp: $0.exp
+      )
+    }
+    let disclosureTitle: String? = entries.isEmpty ? nil : "逐吧进度（\(entries.count) 个吧）"
+    resultCard.apply(
+      makeResultState(
+        loggedIn: loggedIn,
+        snapshot: snapshot,
+        entries: entries,
+        disclosureTitle: disclosureTitle
+      )
+    )
+
+    // 固定底部操作区
     if isSigning {
-      let done = service.progressDone
-      let total = service.progressItems.count
-      var statsRow = TiebaFormRow(
-        id: "signingStats",
-        kind: .status,
-        title: "",
-        statusItems: [
-          TiebaFormStatusItem(
-            icon: "checkmark.circle.fill",
-            text: "\(service.progressSuccess)",
-            color: TiebaFormColor.resolve("systemGreen")
-          ),
-          TiebaFormStatusItem(
-            icon: "xmark.circle",
-            text: "\(service.progressFail)",
-            color: TiebaFormColor.resolve("systemRed")
-          ),
-        ]
-      )
-      if service.progressExp > 0 {
-        statsRow.trailingText = "+\(service.progressExp) 经验"
-      }
-      var rows = [
-        TiebaFormRow(id: "signingText", kind: .text, title: "正在签到 \(done) / \(total)"),
-        TiebaFormRow(
-          id: "signingProgress",
-          kind: .progress,
-          progress: total > 0 ? min(Double(done) / Double(total), 1) : 0
-        ),
-        statsRow,
-        TiebaFormRow(
-          id: "cancelSign",
-          kind: .prominentButton,
-          title: "取消签到",
-          icon: "xmark.circle.fill",
-          override: TiebaFormColor.resolve("systemRed"),
-          buttonStyle: "bordered"
-        ),
-      ]
-      if service.progressItems.isEmpty {
-        rows.removeAll { $0.id == "signingStats" }
-      }
-      sections.append(TiebaFormSection(title: "签到进度", rows: rows))
-    } else if let error = service.lastError, !resultDismissed {
-      sections.append(TiebaFormSection(
-        title: "签到出错",
-        rows: [
-          TiebaFormRow(
-            id: "errorTitle",
-            kind: .text,
-            title: "签到出错",
-            override: TiebaFormColor.resolve("systemRed"),
-            titleWeight: "semibold"
-          ),
-          TiebaFormRow(
-            id: "errorText",
-            kind: .text,
-            title: error,
-            override: TiebaFormColor.resolve("secondaryLabel"),
-            textStyle: "subheadline"
-          ),
-          TiebaFormRow(id: "dismissResult", kind: .button, title: "关闭", icon: "xmark"),
-        ]
-      ))
-    } else if !resultDismissed, !service.progressItems.isEmpty {
-      var summary = "成功 \(service.progressSuccess) 个"
-      if service.progressFail > 0 { summary += "，失败 \(service.progressFail) 个" }
-      if service.progressExp > 0 { summary += "，获得 \(service.progressExp) 经验" }
-      sections.append(TiebaFormSection(
-        title: "签到结果",
-        rows: [
-          TiebaFormRow(
-            id: "doneTitle",
-            kind: .text,
-            title: "签到完成",
-            override: TiebaFormColor.resolve("systemGreen"),
-            titleWeight: "semibold"
-          ),
-          TiebaFormRow(
-            id: "doneSummary",
-            kind: .text,
-            title: summary,
-            override: TiebaFormColor.resolve("secondaryLabel"),
-            textStyle: "subheadline"
-          ),
-          TiebaFormRow(id: "dismissResult", kind: .button, title: "完成", icon: "checkmark"),
-        ]
-      ))
-    }
-
-    // 展示位只有灵动岛：通知栏那条进度横幅实测永远停在 0/N（投递后无人更新），
-    // 已连同 signDisplayMode 偏好一起删除（用户 2026-09-15 报）。
-    let displayRows = [
-      TiebaFormRow(
-        id: "liveActivitySignEnabled",
-        kind: .toggle,
-        title: "灵动岛实时进度",
-        subtitle: "关闭后签到进度不再显示在灵动岛，后台静默完成",
-        value: TiebaPreferences.bool("liveActivitySignEnabled", default: true) ? "1" : "0"
-      ),
-      TiebaFormRow(
-        id: "signSilent",
-        kind: .toggle,
-        title: "静默显示",
-        subtitle: "后台自动签到的完成通知不发声，横幅照常显示",
-        value: TiebaPreferences.bool("signSilent", default: false) ? "1" : "0"
-      ),
-    ]
-    var autoRows = [
-      TiebaFormRow(
-        id: "autoSign",
-        kind: .toggle,
-        title: "每日自动签到",
-        subtitle: "在每天指定时间尝试后台自动签到",
-        value: autoSign ? "1" : "0"
-      )
-    ]
-    if autoSign {
-      autoRows.append(TiebaFormRow(id: "autoSignTime", kind: .datePicker, title: "签到时间", value: autoSignTime))
-    }
-    if isScheduled {
-      autoRows.append(TiebaFormRow(
-        id: "scheduledHint",
-        kind: .text,
-        title: "将在每天 \(autoSignTime) 自动签到",
-        override: TiebaFormColor.resolve("secondaryLabel"),
-        textStyle: "caption"
-      ))
-    }
-    // D2-2：常驻配置只留两组 —— 「自动签到」与「签到策略」（进度显示并入自动签到）。
-    autoRows.append(contentsOf: displayRows)
-    sections.append(TiebaFormSection(title: "自动签到", rows: autoRows))
-
-    sections.append(TiebaFormSection(
-      title: "签到策略",
-      rows: [
-        TiebaFormRow(
-          id: "slowSignMode",
-          kind: .toggle,
-          title: "慢速模式",
-          subtitle: "降低签到速度，减少被限制的风险",
-          value: TiebaPreferences.bool("slowSignMode", default: false) ? "1" : "0"
-        ),
-        TiebaFormRow(
-          id: "failAutoStop",
-          kind: .toggle,
-          title: "失败自动停止",
-          subtitle: "遇到签到失败时立即停止",
-          value: TiebaPreferences.bool("failAutoStop", default: true) ? "1" : "0"
-        ),
-        TiebaFormRow(
-          id: "useOfficialSign",
-          kind: .toggle,
-          title: "使用官方批量签到",
-          subtitle: "优先使用贴吧官方批量签到接口",
-          value: TiebaPreferences.bool("useOfficialSign", default: true) ? "1" : "0"
-        ),
-      ]
-    ))
-
-    if !service.progressItems.isEmpty, !isSigning {
-      sections.append(TiebaFormSection(title: "进度列表", rows: [progressSummaryRow()]))
-    } else if !service.progressItems.isEmpty {
-      sections.append(TiebaFormSection(
-        title: "进度列表",
-        rows: service.progressItems.map { item in
-          var row = TiebaFormRow(id: "progress:\(item.forumId)", kind: .status, title: item.forumName)
-          switch item.status {
-          case "success":
-            row.statusItems = [TiebaFormStatusItem(
-              icon: "checkmark.circle.fill",
-              text: item.exp > 0 ? "+\(item.exp)" : "",
-              color: TiebaFormColor.resolve("systemGreen")
-            )]
-          case "failed":
-            row.statusItems = [TiebaFormStatusItem(icon: "xmark.circle", text: "", color: TiebaFormColor.resolve("systemRed"))]
-          case "signing":
-            row.showsSpinner = true
-          default:
-            row.trailingText = "等待中"
-          }
-          return row
-        }
-      ))
-    }
-
-    // 内容完全一致时跳过下发（表单内部另有结构 diff，这里再省掉一次无意义 reconfigure）；
-    // 进度/状态行内容变化时仍走表单的 content-only 局部重配，不整表 reload、不丢滚动位。
-    if form.sections != sections {
-      form.sections = sections
+      bottomBar.actionButton.configure(title: "取消签到", icon: nil, style: .cancel)
+      bottomBar.actionButton.accessibilityHint = "结束当前签到，已完成的贴吧不受影响"
+    } else if loggedIn {
+      bottomBar.actionButton.configure(title: "一键签到", icon: nil, style: .primary)
+      bottomBar.actionButton.accessibilityHint = "为所有尚未签到的关注贴吧签到"
+    } else {
+      bottomBar.actionButton.configure(title: "请先登录", icon: nil, style: .primary)
+      bottomBar.actionButton.accessibilityHint = "登录后可使用一键签到"
     }
   }
 
-  private func progressSummaryRow() -> TiebaFormRow {
-    var items = [
-      TiebaFormStatusItem(
-        icon: "checkmark.circle.fill",
-        text: "\(service.progressSuccess)",
-        color: TiebaFormColor.resolve("systemGreen")
+  private func makeResultState(
+    loggedIn: Bool,
+    snapshot: [TiebaForumInfo]?,
+    entries: [TiebaOKSignProgressEntry],
+    disclosureTitle: String?
+  ) -> TiebaOKSignResultState {
+    let isSigning = service.isSigning
+    if isSigning {
+      // 与 Live Activity 同一取值顺序：正在签到的吧优先，等待间隔时回落到最近处理过的吧。
+      let currentForum = service.progressItems.first { $0.status == "signing" }?.forumName
+        ?? service.progressItems.last { $0.status != "pending" }?.forumName
+      let total = service.progressItems.count
+      let done = service.progressDone
+      let progress = total > 0
+        ? min(max(Double(done) / Double(total), 0), 1)
+        : 0
+      return TiebaOKSignResultState(
+        phase: .signing,
+        title: "正在签到",
+        lines: [],
+        currentForum: currentForum,
+        done: done,
+        total: total,
+        success: service.progressSuccess,
+        fail: service.progressFail,
+        exp: service.progressExp,
+        progress: progress,
+        canDismiss: false,
+        canRetry: false,
+        isProgressExpanded: isProgressExpanded,
+        disclosureTitle: disclosureTitle,
+        progressEntries: entries
       )
-    ]
-    if service.progressFail > 0 {
-      items.append(TiebaFormStatusItem(
-        icon: "xmark.circle",
-        text: "\(service.progressFail)",
-        color: TiebaFormColor.resolve("systemRed")
-      ))
     }
-    var row = TiebaFormRow(id: "progressSummary", kind: .status, title: "", statusItems: items)
-    if service.progressExp > 0 {
-      row.trailingText = "共 \(service.progressItems.count) 个吧 · +\(service.progressExp) 经验"
+
+    // 结束结果：已登录且未关闭时展示最近一次结果；错误由服务写入 outcome（旧字段兜底）。
+    // 登出/切号后不展示上一账号的逐吧结果，避免残留数据串号。
+    if loggedIn, !resultDismissed, let outcome = resolvedOutcome() {
+      let copy = outcome.copy
+      let phase: TiebaOKSignResultState.Phase
+      let progress: Double
+      switch outcome {
+      case .noTargets:
+        phase = .noTargets
+        progress = 1
+      case .completed:
+        phase = .completed
+        progress = 1
+      case .cancelled(_, _, _, let done, let total):
+        phase = .cancelled
+        progress = total > 0 ? min(max(Double(done) / Double(total), 0), 1) : 0
+      case .failed:
+        phase = .failed
+        let total = max(service.progressItems.count, 1)
+        progress = min(max(Double(service.progressDone) / Double(total), 0), 1)
+      case .interrupted:
+        phase = .interrupted
+        progress = 0
+      }
+      return TiebaOKSignResultState(
+        phase: phase,
+        title: copy.title,
+        lines: copy.lines,
+        currentForum: nil,
+        done: service.progressDone,
+        total: service.progressItems.count,
+        success: service.progressSuccess,
+        fail: service.progressFail,
+        exp: service.progressExp,
+        progress: progress,
+        canDismiss: true,
+        canRetry: phase == .failed,
+        isProgressExpanded: isProgressExpanded,
+        disclosureTitle: disclosureTitle,
+        progressEntries: entries
+      )
     }
-    return row
+
+    // 空 / 未登录 / 无结果：保持页面上下文，给出真实的今日快照状态。
+    let idleTitle: String
+    if !loggedIn {
+      idleTitle = "登录后查看今日签到状态"
+    } else if let snapshot {
+      if snapshot.isEmpty {
+        idleTitle = "暂无关注的贴吧"
+      } else {
+        let signed = snapshot.filter(\.isSign).count
+        idleTitle = "今日已签到 \(signed) / \(snapshot.count) 个吧"
+      }
+    } else {
+      idleTitle = "尚未获取关注贴吧"
+    }
+    return TiebaOKSignResultState(
+      phase: .idle,
+      title: idleTitle,
+      lines: [],
+      currentForum: nil,
+      done: 0,
+      total: snapshot?.count ?? 0,
+      success: 0,
+      fail: 0,
+      exp: 0,
+      progress: 0,
+      canDismiss: false,
+      canRetry: false,
+      isProgressExpanded: false,
+      disclosureTitle: nil,
+      progressEntries: []
+    )
+  }
+
+  private func resolvedOutcome() -> TiebaSignOutcome? {
+    if let outcome = service.lastOutcome { return outcome }
+    if let message = service.lastError {
+      return .failed(
+        message: message,
+        success: service.progressSuccess,
+        fail: service.progressFail,
+        exp: service.progressExp
+      )
+    }
+    return nil
   }
 
   // MARK: - 动作
-
-  private func handleRowPress(_ id: String) {
-    switch id {
-    case "manualSign":
-      startSign()
-    case "cancelSign":
-      service.cancel()
-    case "dismissResult":
-      resultDismissed = true
-      reload()
-    default:
-      break
-    }
-  }
 
   private func startSign() {
     guard TiebaUserAPI.isLoggedIn else {
@@ -414,14 +587,25 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func handleToggle(_ id: String, _ value: Bool) {
+    TiebaSceneHaptics.fire("toggle")
     switch id {
     case "autoSign":
       setAutoSign(value)
     case "slowSignMode", "failAutoStop", "useOfficialSign", "signSilent":
-      TiebaPreferences.set(id, bool: value)
+      guard TiebaPreferences.set(id, bool: value) else {
+        showError("保存设置失败")
+        reload()
+        return
+      }
+      reload()
     case "liveActivitySignEnabled":
-      TiebaPreferences.set(id, bool: value)
+      guard TiebaPreferences.set(id, bool: value) else {
+        showError("保存设置失败")
+        reload()
+        return
+      }
       if !value { recoverStaleSignActivities() }
+      reload()
     default:
       break
     }
@@ -431,7 +615,11 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
     switch id {
     case "autoSignTime":
       let previous = TiebaPreferences.string("autoSignTime", default: "08:00")
-      TiebaPreferences.set("autoSignTime", string: value)
+      guard TiebaPreferences.set("autoSignTime", string: value) else {
+        showError("更新签到时间失败")
+        reload()
+        return
+      }
       if TiebaPreferences.bool("autoSign", default: false) {
         if !registerAutoSign(value) {
           // 原生登记失败回滚为旧值，避免 UI 与定时任务不一致。
@@ -490,29 +678,9 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
     present(alert, animated: true)
   }
 
-  // MARK: - 引导气泡与成功动效
+  // MARK: - 说明弹窗与成功触觉
 
-  /// 导航栏右侧「?」。用 customView 而不是 UIBarButtonItem(image:)：气泡要锚到
-  /// 这颗按钮上，必须自己拿得住这个视图。
-  private func installHelpButton() {
-    let button = UIButton(type: .system)
-    button.setImage(
-      UIImage(systemName: "questionmark.circle", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17)),
-      for: .normal
-    )
-    // 44×44 命中区（bar item customView 的 HIG 最小命中尺寸）。
-    button.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
-    button.accessibilityLabel = "一键签到说明"
-    button.accessibilityHint = "查看一键签到与自动签到说明"
-    button.addAction(UIAction { [weak self] _ in
-      TiebaSceneHaptics.fire("press")
-      self?.presentAboutSheet()
-    }, for: .touchUpInside)
-    navigationItem.rightBarButtonItem = UIBarButtonItem(customView: button)
-    helpButton = button
-  }
-
-  /// 右上角「?」：原生说明 Sheet（承载原先表尾的长免责文案）。
+  /// 原生说明弹窗（承载原先表尾的长免责文案）。
   private func presentAboutSheet() {
     guard presentedViewController == nil else { return }
     let alert = UIAlertController(
@@ -524,14 +692,13 @@ final class TiebaOKSignViewController: UIViewController, TiebaNativeScreen {
     present(alert, animated: true)
   }
 
-  /// 签到成功：一次成功触觉（D2-6：不再放 3 秒全屏彩带/对勾浮层；本轮 reload 由
-  /// 进度观察者驱动，这里不再重入 reload）。
+  /// 签到成功：一次成功触觉（不放彩带 / 对勾浮层；进度观察者驱动刷新）。
   private func playSignSuccess() {
     guard view.window != nil else { return }
     TiebaSceneHaptics.fire("action-success")
   }
 
-  /// 切「通知栏」/关灵动岛时结束在场的签到 Live Activity（与旧实现同款清理）。
+  /// 关灵动岛时结束在场的签到 Live Activity（与旧实现同款清理）。
   private func recoverStaleSignActivities() {
     Task { @MainActor in
       await TiebaLiveActivityManager.shared.endAllInterrupted()

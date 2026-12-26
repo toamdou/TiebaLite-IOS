@@ -10,6 +10,11 @@ extension TiebaThreadViewController {
 
   func handleBarAction(_ action: TiebaThreadFloatingBar.Action) {
     switch action {
+    case .reply:
+      // 当前版本只读（TiebaThreadActionAPI 无回复写接口）：不发起请求、不伪造成功，
+      // 给出诚实信息提示。
+      TiebaSceneHaptics.fire("press")
+      TiebaStatusPill.shared.show(message: "当前版本暂不支持回复", style: .info)
     case .copyLink:
       TiebaSceneHaptics.fire("press")
       copyLink(postId: nil)
@@ -86,7 +91,7 @@ extension TiebaThreadViewController {
     let knownFirstPostId = firstFloorPostId
     let epoch = sessionEpoch
     Task { @MainActor [weak self] in
-      defer { self?.finishOnce("collect") }
+      defer { self?.finishOnce("collect", epoch: epoch) }
       var targetFirstPostId = knownFirstPostId
       if targetFirstPostId.isEmpty {
         targetFirstPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
@@ -155,7 +160,7 @@ extension TiebaThreadViewController {
     let targetPostId = post.id
     let epoch = sessionEpoch
     Task { @MainActor [weak self] in
-      defer { self?.finishOnce("agree:\(targetPostId)") }
+      defer { self?.finishOnce("agree:\(targetPostId)", epoch: epoch) }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: targetThreadId,
@@ -192,7 +197,7 @@ extension TiebaThreadViewController {
     let mainPostId = post.id
     let epoch = sessionEpoch
     Task { @MainActor [weak self] in
-      defer { self?.finishOnce("threadAgree") }
+      defer { self?.finishOnce("threadAgree", epoch: epoch) }
       let resolvedPostId: String?
       if knownFirstPostId.isEmpty {
         resolvedPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
@@ -259,9 +264,8 @@ extension TiebaThreadViewController {
     else { return }
     if rowIndexById[postId] == nil { rowIndexById[postId] = index }
     rowPosts[index] = updated
-    let identity = TiebaPostRowIdentity.make(
-      updated, fingerprint: TiebaPostRowFingerprint.make(updated)
-    )
+    let fingerprint = TiebaPostRowFingerprint.make(updated)
+    let identity = TiebaPostRowIdentity.make(updated, fingerprint: fingerprint)
     if rowIdentities.indices.contains(index) { rowIdentities[index] = identity }
     let key = pageKey
     let epoch = sessionEpoch
@@ -294,6 +298,20 @@ extension TiebaThreadViewController {
             self.rowIdentities[index] == identity
       else { return }
       TiebaPostRowMetrics.shared.replace(pageKey: key, index: index, model: model)
+      // 模型与内容摘要一并落定：下次整页发布可直接复用这一行，不重算摘要/重测。
+      // 仅当上一轮发布槽位仍是我们出发时那一份模型才回写，避免期间已落地的
+      // 换主题/换宽整页重推被这份按旧输入构建的模型覆盖（缓存污染）。
+      if self.lastPublishedModels.indices.contains(index),
+        self.lastPublishedModels[index] === current
+      {
+        self.lastPublishedModels[index] = model
+        self.lastPublishedFingerprints[postId] = fingerprint
+        self.lastPublishedIdentityCache[postId] = TiebaPostIdentityCacheEntry(
+          fingerprint: fingerprint,
+          context: TiebaPostRowFingerprint.identityContext,
+          identity: identity
+        )
+      }
       // 单行重配：只更新该行身份/几何，不重建整页快照、不重算整页 O(N) 身份。
       self.list.reconfigureRow(pageKey: key, index: index, identity: identity)
     }
@@ -317,7 +335,7 @@ extension TiebaThreadViewController {
     // 此前这里的 publish 会触发整页重发布：可见行逐行重贴 attributedText（每个
     // UITextView 一次全文排版，主线程 10-30ms 一卡）——两处 publish 全删。
     Task { @MainActor [weak self] in
-      defer { self?.finishOnce("threadAgree") }
+      defer { self?.finishOnce("threadAgree", epoch: epoch) }
       let resolvedPostId: String?
       if knownFirstPostId.isEmpty {
         resolvedPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
@@ -376,6 +394,9 @@ extension TiebaThreadViewController {
   }
 
   private func patchPost(_ postId: String, _ patch: (inout TiebaThreadPost) -> Void) {
+    // 内容摘要/身份按 id 缓存：改写过的楼先失效，下次整页发布/prepare 按新内容重算。
+    lastPublishedFingerprints[postId] = nil
+    lastPublishedIdentityCache[postId] = nil
     if let index = posts.firstIndex(where: { $0.id == postId }) {
       patch(&posts[index])
     } else if var parent = mainPost, parent.id == postId {
@@ -541,7 +562,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
     republishRow(postId: postId)
     let epoch = sessionEpoch
     Task { @MainActor [weak self] in
-      defer { self?.finishOnce("poll:\(postId)") }
+      defer { self?.finishOnce("poll:\(postId)", epoch: epoch) }
       do {
         try await TiebaThreadActionAPI.votePoll(
           threadId: targetThreadId,
@@ -595,7 +616,7 @@ extension TiebaThreadViewController: TiebaPostRowInlineActionHost {
     }()
     let epoch = sessionEpoch
     Task { @MainActor [weak self] in
-      defer { self?.finishOnce("disagree:\(postId)") }
+      defer { self?.finishOnce("disagree:\(postId)", epoch: epoch) }
       do {
         try await TiebaThreadActionAPI.setDisagree(
           threadId: targetThreadId,

@@ -145,8 +145,11 @@ enum TiebaCookieStore {
     storage.cookies?.forEach { storage.deleteCookie($0) }
 
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+      // 清全部站点数据而不只是 Cookie：localStorage / IndexedDB / WebSQL / 磁盘与内存
+      // 缓存里同样可能留存登录后页面数据，「清除全部数据」不能留下这些残留。
+      let types = WKWebsiteDataStore.allWebsiteDataTypes()
       WKWebsiteDataStore.default().removeData(
-        ofTypes: [WKWebsiteDataTypeCookies],
+        ofTypes: types,
         modifiedSince: Date(timeIntervalSince1970: 0)
       ) {
         continuation.resume()

@@ -144,8 +144,8 @@ public final class TiebaStatusPill {
 
 /// 真正的胶囊视图：内部手摆 frame（不用约束 → 动画期间绝不可能因约束变化触发重排）。
 private final class TiebaStatusPillView: UIView {
-    /// iOS 27 白底立体胶囊底板（常驻复用，换语义只改色，零实时背景模糊与视图重建）。
-    private let glassBackground = UIView()
+    /// 提示胶囊底板（常驻复用，换语义只改色；经典中性表面 + 6pt 圆角，无玻璃/阴影）。
+    private let backgroundView = UIView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
 
@@ -158,14 +158,14 @@ private final class TiebaStatusPillView: UIView {
     private var revealWorkItem: DispatchWorkItem?
 
     /// 触感表面装配缓存键：layout 频繁触发时只在尺寸/圆角/主题/缩放/降透明真变时重算。
-    private struct GlassSurfaceKey: Equatable {
+    private struct SurfaceKey: Equatable {
         let size: CGSize
         let cornerRadius: CGFloat
         let userInterfaceStyle: UIUserInterfaceStyle
         let displayScale: CGFloat
         let reduceTransparency: Bool
     }
-    private var lastGlassSurfaceKey: GlassSurfaceKey?
+    private var lastSurfaceKey: SurfaceKey?
 
     private let contentInset: CGFloat = 14.0
     private let iconSize: CGFloat = 18.0
@@ -198,18 +198,18 @@ private final class TiebaStatusPillView: UIView {
         isAccessibilityElement = true
         accessibilityTraits = .staticText
 
-        glassBackground.isUserInteractionEnabled = false
-        glassBackground.layer.cornerCurve = .continuous
-        insertSubview(glassBackground, at: 0)
-        configureGlassBackground()
+        backgroundView.isUserInteractionEnabled = false
+        backgroundView.layer.cornerCurve = .continuous
+        insertSubview(backgroundView, at: 0)
+        configureBackground()
 
         iconView.contentMode = .scaleAspectFit
         iconView.isUserInteractionEnabled = false
         iconView.isAccessibilityElement = false
         addSubview(iconView)
 
-        titleLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .systemFont(ofSize: 13.0, weight: .medium)
+        titleLabel.font = TiebaSimpleText.font(
+            size: TiebaDesignSystem.Typography.footnote, weight: .medium
         )
         titleLabel.adjustsFontForContentSizeCategory = true
         titleLabel.textColor = .label
@@ -229,7 +229,7 @@ private final class TiebaStatusPillView: UIView {
             UITraitUserInterfaceStyle.self,
             UITraitDisplayScale.self,
         ]) { (view: TiebaStatusPillView, _: UITraitCollection) in
-            view.configureGlassBackground(force: true)
+            view.configureBackground(force: true)
         }
         NotificationCenter.default.addObserver(
             self,
@@ -240,28 +240,32 @@ private final class TiebaStatusPillView: UIView {
     }
 
     @objc private func handleReduceTransparencyChange() {
-        configureGlassBackground(force: true)
+        configureBackground(force: true)
     }
 
-    /// 按当前 style 与明暗主题更新 iOS 27 白底立体表面（零视图重建）。
-    /// 缓存上次 bounds/圆角/trait/降透明：相同输入直接跳过（layoutSubviews 每趟都会调）。
-    private func configureGlassBackground(force: Bool = false) {
-        let radius = max(bounds.height / 2.0, minimumHeight / 2.0)
-        let key = GlassSurfaceKey(
+    /// 更新提示胶囊表面（elevated 语义底 + 1px 细边框 + 6pt 连续圆角，无玻璃/阴影）。
+    /// 缓存上次 bounds/trait：相同输入直接跳过（layoutSubviews 每趟都会调）。
+    private func configureBackground(force: Bool = false) {
+        let radius = TiebaDesignSystem.Radius.micro
+        let key = SurfaceKey(
             size: bounds.size,
             cornerRadius: radius,
             userInterfaceStyle: traitCollection.userInterfaceStyle,
             displayScale: traitCollection.displayScale,
             reduceTransparency: UIAccessibility.isReduceTransparencyEnabled
         )
-        guard force || key != lastGlassSurfaceKey else { return }
-        lastGlassSurfaceKey = key
-        TiebaGlassContainerView.applyTactileSurface(
-            to: glassBackground,
-            cornerRadius: radius,
-            elevation: .floatingBar,
-            traits: traitCollection
+        guard force || key != lastSurfaceKey else { return }
+        lastSurfaceKey = key
+        let traits = traitCollection
+        backgroundView.backgroundColor = TiebaDesignSystem.Surface.color(.primary)
+        backgroundView.layer.cornerRadius = radius
+        backgroundView.layer.cornerCurve = .continuous
+        backgroundView.layer.borderWidth = TiebaDesignSystem.Surface.borderWidth(
+            displayScale: traits.displayScale
         )
+        backgroundView.layer.borderColor = TiebaDesignSystem.Surface.borderColor()
+            .resolvedColor(with: traits)
+            .cgColor
     }
 
     /// 语义色（放在主 actor 隔离的视图里，避免在嵌套 enum 里调 UIKit 颜色）。
@@ -290,7 +294,7 @@ private final class TiebaStatusPillView: UIView {
         iconView.image = TiebaSymbols.image(style.symbolName, pointSize: 13.0, weight: .semibold)
         iconView.tintColor = styleTintColor
         if styleChanged {
-            configureGlassBackground()
+            configureBackground()
         }
     }
 
@@ -308,8 +312,8 @@ private final class TiebaStatusPillView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        glassBackground.frame = bounds
-        configureGlassBackground()
+        backgroundView.frame = bounds
+        configureBackground()
 
         let iconY = (bounds.height - iconSize) / 2.0
         iconView.frame = CGRect(x: contentInset, y: iconY, width: iconSize, height: iconSize)

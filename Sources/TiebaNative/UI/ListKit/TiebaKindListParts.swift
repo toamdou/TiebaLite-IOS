@@ -85,6 +85,10 @@ final class TiebaKindListViewCell: UICollectionViewCell {
     rowView.apply(model: model)
   }
 
+  func applyShowsBottomHairline(_ shows: Bool) {
+    rowView.showsBottomHairline = shows
+  }
+
   func applyPalette(_ palette: TiebaSimpleRowPalette) {
     rowView.palette = palette
   }
@@ -457,20 +461,17 @@ final class TiebaKindFooterView: UICollectionReusableView {
     }
   }
 
-  /// 「重试」按钮：系统液态玻璃配置（UIButtonConfiguration.glassButtonConfiguration，
-  /// iOS 26 起可用；部署目标 26 = 恒走此支）。样式与原来那颗「加载更多」药丸逐值一致
-  /// （圆角胶囊 / 13pt semibold / 文字宽 + 56），只有文案与**出现时机**变了：
-  /// 只在翻页失败（.retry）时出现，正常态一律不显示。
+  /// 「重试」按钮：经典中性按钮配置 + 6pt 圆角（不再叠系统玻璃材质）。
+  /// 字号 / 内边距 / 出现时机不变：只在翻页失败（.retry）时出现，正常态不显示。
   private static func retryConfiguration(palette: TiebaSimpleRowPalette) -> UIButton.Configuration {
-    // 降级：.glass() 是 iOS 26 起；17 退回经典 gray（胶囊/字号/色/内边距逐值不变）。
-    var config: UIButton.Configuration =
-      if #available(iOS 26.0, *) { .glass() } else { .gray() }
-    config.cornerStyle = .capsule
+    var config: UIButton.Configuration = .tinted()
+    config.cornerStyle = .fixed
+    config.background.cornerRadius = TiebaDesignSystem.Radius.micro
     config.baseForegroundColor = palette.base.primary
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
       var outgoing = incoming
-      outgoing.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-        for: .systemFont(ofSize: 13, weight: .semibold)
+      outgoing.font = TiebaSimpleText.font(
+        size: TiebaDesignSystem.Typography.footnote, weight: .semibold
       )
       return outgoing
     }

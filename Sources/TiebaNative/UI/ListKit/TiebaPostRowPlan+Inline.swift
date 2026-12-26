@@ -22,7 +22,7 @@ extension TiebaPostRowPlan {
     if isContext, inputs.images.isEmpty == false, inputs.imagesGrid == false {
       flushGap()
       let side: CGFloat = 64
-      let spacing: CGFloat = 6
+      let spacing: CGFloat = TiebaDesignSystem.Space.s
       if inputs.imagesHidden {
         imagePlaceholderFrames = [
           CGRect(x: contentX, y: y, width: contentW, height: 40)
@@ -49,7 +49,7 @@ extension TiebaPostRowPlan {
       flushGap()
       let count = min(inputs.images.count, TiebaPostRowLayout.maxImages)
       let rowHeight: CGFloat = 40
-      let rowSpacing: CGFloat = 6
+      let rowSpacing: CGFloat = TiebaDesignSystem.Space.s
       var y2 = y
       for _ in 0..<count {
         imagePlaceholderFrames.append(CGRect(x: contentX, y: y2, width: contentW, height: rowHeight))
@@ -212,7 +212,7 @@ extension TiebaPostRowPlan {
           maxLines: TiebaPostRowLayout.pollTitleLineLimit
         )
         pollTitleFrame = CGRect(x: pollX, y: cursorY, width: pollW, height: height)
-        cursorY += height + 10
+        cursorY += height + TiebaDesignSystem.Space.s
       }
       for _ in poll.options {
         pollOptionFrames.append(CGRect(

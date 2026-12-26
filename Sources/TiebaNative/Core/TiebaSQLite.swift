@@ -421,7 +421,9 @@ final class TiebaSQLite: Sendable {
   /// 关系型表 schema，与旧实现迁移前的 visit_history / search_history 两段逐字
   /// 一致。老版本设备上的 tiebalite.db 可能只有 kv 表（旧实现建表没跑过 / 库被
   /// 重建），所以每次建连接都补一次，查表不再 no such table。
-  private static let relationalSchema = """
+  /// 主库 baseline 迁移（TiebaDatabaseSchema.migrateBaseline）也引用同一份，
+  /// 避免两处 DDL 各自漂移。
+  static let relationalSchema = """
     CREATE TABLE IF NOT EXISTS search_history (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       forum_id TEXT NOT NULL DEFAULT '',
@@ -613,12 +615,16 @@ final class TiebaSQLite: Sendable {
   func commit(database: String) throws {
     try connections.withLock { table in
       guard let connection = table[database], connection.transactionDepth > 0 else { return }
-      connection.transactionDepth -= 1
-      if connection.transactionDepth == 0 {
+      let nextDepth = connection.transactionDepth - 1
+      if nextDepth == 0 {
         try executeTransactionControlLocked(connection.handle, sql: "COMMIT;")
       } else {
         try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
       }
+      // 只有 COMMIT/RELEASE 成功后才收敛深度：失败时事务仍可能打开，保留深度让
+      // 调用方走 rollback（与 rollback 自己失败时摘连接同一口径），避免后续 begin 撞
+      // "cannot start a transaction within a transaction"。
+      connection.transactionDepth = nextDepth
     }
   }
 

@@ -46,14 +46,15 @@ extension TiebaForumViewController {
     let view = TiebaForumBoardListView(boardIndex: index)
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
+    clearBoardListSurface(view.content)
     view.content.contentInsetTop = 0
     let bottomInset = self.view.safeAreaInsets.bottom + fabBottomClearance
     view.content.contentInsetBottom = bottomInset
     view.content.collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
       top: 0, left: 0, bottom: bottomInset, right: 0
     )
-    view.content.entranceAnimationEnabled =
-      TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+    // 首屏从板块骨架一次性切到完整行：不叠行级错峰淡入，避免骨架→内容闪一下。
+    view.content.entranceAnimationEnabled = false
     view.onListEvent = { [weak self] boardIndex, event in
       self?.handleListEvent(event, boardIndex: boardIndex)
     }
@@ -177,16 +178,16 @@ extension TiebaForumViewController {
     pagingView.translatesAutoresizingMaskIntoConstraints = false
     view.insertSubview(pagingView, belowSubview: fab)
     // 内容全屏出血：pagingView 铺到屏幕顶，初始页头由主表 contentInset.top（安全区顶）
-    // 放到导航栏下方；滚动时内容从透明导航栏背后穿过，由 topFrost 柔和虚化。
-    view.insertSubview(topFrost, belowSubview: fab)
+    // 放到导航栏下方；滚动时内容从透明导航栏背后穿过。
     NSLayoutConstraint.activate([
       pagingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       pagingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       pagingView.topAnchor.constraint(equalTo: view.topAnchor),
       pagingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
-    pagingView.backgroundColor = TiebaListAppearance.pageBackground
+    let pageBackground = TiebaForumSurface.pageBackground
+    pagingView.mainTableView.backgroundColor = pageBackground
+    pagingView.backgroundColor = pageBackground
     pagingView.mainTableView.showsVerticalScrollIndicator = false
     // 主表只负责页头滚动，状态栏点按回顶/系统跟踪的唯一名额交给当前板块子列表。
     pagingView.mainTableView.scrollsToTop = false
@@ -201,36 +202,46 @@ extension TiebaForumViewController {
     }
     header.applyPalette(currentHeaderPalette)
     // JXPagingView 会把 tableHeaderView 拉满容器宽；外面包一层居中宿主，
-    // 页头本体按有效列宽（iPad 700pt）布局，与列表行同列。
+    // 页头本体按有效列宽（iPad 700pt）布局，与列表行同列。板块栏独立为吸顶
+    // section header（pinHeaderHost），随滚只收起吧头、分段栏停在安全区下方。
     let headerContainer = UIView()
     headerContainer.backgroundColor = .clear
     header.translatesAutoresizingMaskIntoConstraints = false
     headerContainer.addSubview(header)
-    // 板块栏随页头一起滚出：不再作为 pin section header 常驻顶部。
-    boardsBar.translatesAutoresizingMaskIntoConstraints = false
-    headerContainer.addSubview(boardsBar)
     let headerWidth = max(forumColumnWidth(for: resolvedHeaderContainerWidth()), 1)
     let headerWidthConstraint = header.widthAnchor.constraint(equalToConstant: headerWidth)
-    let barHeight = max(boardsBar.preferredHeight, 1)
-    let barHeightConstraint = boardsBar.heightAnchor.constraint(equalToConstant: barHeight)
-    boardsBarHeightConstraint = barHeightConstraint
     NSLayoutConstraint.activate([
       header.centerXAnchor.constraint(equalTo: headerContainer.centerXAnchor),
       header.topAnchor.constraint(equalTo: headerContainer.topAnchor),
+      header.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
       headerWidthConstraint,
-      boardsBar.topAnchor.constraint(equalTo: header.bottomAnchor),
-      boardsBar.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
-      boardsBar.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
-      barHeightConstraint,
-      boardsBar.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
     ])
     pagingHeader = header
     pagingHeaderContainer = headerContainer
     pagingHeaderWidthConstraint = headerWidthConstraint
+
+    pinHeaderHost.backgroundColor = pageBackground
+    pinHeaderHost.clipsToBounds = false
+    boardsBar.translatesAutoresizingMaskIntoConstraints = false
+    pinHeaderHost.addSubview(boardsBar)
+    let barHeight = max(boardsBar.preferredHeight, 1)
+    let barHeightConstraint = boardsBar.heightAnchor.constraint(equalToConstant: barHeight)
+    boardsBarHeightConstraint = barHeightConstraint
+    // 板块栏与内容列同宽（≤700 居中），自身内部左右 16 内边距与帖子行内容边缘对齐。
+    let barFill = boardsBar.widthAnchor.constraint(equalTo: pinHeaderHost.widthAnchor)
+    barFill.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      boardsBar.centerXAnchor.constraint(equalTo: pinHeaderHost.centerXAnchor),
+      boardsBar.centerYAnchor.constraint(equalTo: pinHeaderHost.centerYAnchor),
+      boardsBar.leadingAnchor.constraint(greaterThanOrEqualTo: pinHeaderHost.leadingAnchor),
+      boardsBar.trailingAnchor.constraint(lessThanOrEqualTo: pinHeaderHost.trailingAnchor),
+      boardsBar.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      barFill,
+      barHeightConstraint,
+    ])
     lastPinHeaderHeight = Int(barHeight.rounded())
     let measuredHeaderHeight = pagingHeaderHeight(forWidth: headerWidth)
     lastPagingHeaderHeight = measuredHeaderHeight
-    lastPagingTableHeaderHeight = measuredHeaderHeight + lastPinHeaderHeight
     pagingView.defaultSelectedIndex = currentTab
     pagingView.reloadData()
     applyInsets()
@@ -247,6 +258,7 @@ extension TiebaForumViewController {
     pagingView.isHidden = false
     boardsBar.isHidden = false
     applyBoardState(for: currentTab)
+    updateCompactTitle()
     view.setNeedsLayout()
   }
 
@@ -308,16 +320,13 @@ extension TiebaForumViewController {
     syncFabForCurrentBoard()
   }
 
-  /// 切板/横滑落位：新板块若在顶部则把降下的 FAB 重新露出；并清方向门，
-  /// 避免上一板块的已认定方向压住下一次收起。
+  /// 切板/横滑落位：清方向门并隐藏 FAB（每个板块独立滚动；是否需要重新出现
+  /// 由用户在该板块继续滚动且越过深滚阈值决定），避免上一板块的方向态压住下一次显现。
   func syncFabForCurrentBoard() {
     fabDirectionGate = TiebaScrollDirectionGate()
-    if isAtTrueTop() {
-      wasAtTop = true
-      revealFabIfHidden()
-    } else {
-      wasAtTop = false
-    }
+    wasAtTop = isAtTrueTop()
+    hideFabIfVisible()
+    updateCompactTitleVisibility()
   }
 
   /// 横滑落位（JXPagingListContainerView 回调 listDidAppear）：同步选中态并补首次加载。
@@ -440,7 +449,8 @@ extension TiebaForumViewController {
     fabDirectionGate = TiebaScrollDirectionGate()
     lastScrollY = 0
     wasAtTop = true
-    revealFabIfHidden()
+    // 回顶后近顶部不显示 FAB（也清掉命中/读屏焦点）。
+    hideFabIfVisible()
     let main = pagingView.mainTableView
     let mainTop = CGPoint(x: main.contentOffset.x, y: -main.adjustedContentInset.top)
     let effectiveAnimated = animated && !TiebaReduceMotion.isEnabled
@@ -448,6 +458,7 @@ extension TiebaForumViewController {
     if boards.indices.contains(currentTab) {
       boardLists[currentTab]?.scrollToTop(animated: effectiveAnimated)
     }
+    updateCompactTitleVisibility()
   }
 
   @discardableResult
@@ -465,17 +476,39 @@ extension TiebaForumViewController {
     return pagingView.mainTableView
   }
 
-  /// 板块栏高度随 Dynamic Type 自适应；变化时更新页头内高度约束并让主表重测页头高度。
+  /// 板块栏高度随 Dynamic Type 自适应；变化时更新吸顶栏高度约束并让主表重测页头高度。
   func updateBoardsBarMetrics() {
     boardsBar.refreshForContentSizeChange()
     guard pagingBuilt else { return }
     let height = Int(boardsBar.preferredHeight.rounded())
     if height != lastPinHeaderHeight {
-      lastPinHeaderHeight = height
-      boardsBarHeightConstraint?.constant = CGFloat(height)
+      pinHeaderHeightNeedsReload = true
     }
     headerHeightNeedsUpdate = true
     view.setNeedsLayout()
+  }
+
+  /// 字号/偏好变化时刷新辅助页头（各板块置顶小标题 + 紧凑导航标题）。
+  func refreshAuxiliaryHeadersForContentSizeChange() {
+    compactTitleView.refreshForContentSizeChange()
+    for board in boardLists.values {
+      board.content.refreshHeaderForContentSizeChange()
+    }
+  }
+
+  /// 紧凑导航标题随 Hero 折叠进度显隐：页头基本收起后淡入，回到顶部淡出。
+  func updateCompactTitleVisibility() {
+    guard isViewLoaded, pagingBuilt else {
+      compactTitleView.setVisibility(0)
+      return
+    }
+    let main = pagingView.mainTableView
+    let minY = mainTableMinOffsetY()
+    let maxY = mainTableMaxOffsetY()
+    let range = max(maxY - minY, 1)
+    let progress = min(max((main.contentOffset.y - minY) / range, 0), 1)
+    let reveal = min(max((progress - 0.55) / 0.45, 0), 1)
+    compactTitleView.setVisibility(reveal)
   }
 }
 
@@ -484,7 +517,7 @@ extension TiebaForumViewController {
 extension TiebaForumViewController: JXPagingViewDelegate {
   func tableHeaderViewHeight(in pagingView: JXPagingView) -> Int {
     let width = forumColumnWidth(for: resolvedHeaderContainerWidth())
-    return pagingHeaderHeight(forWidth: width) + Int(boardsBar.preferredHeight.rounded())
+    return pagingHeaderHeight(forWidth: width)
   }
 
   func tableHeaderView(in pagingView: JXPagingView) -> UIView {
@@ -492,11 +525,11 @@ extension TiebaForumViewController: JXPagingViewDelegate {
   }
 
   func heightForPinSectionHeader(in pagingView: JXPagingView) -> Int {
-    0
+    max(Int(boardsBar.preferredHeight.rounded()), 1)
   }
 
   func viewForPinSectionHeader(in pagingView: JXPagingView) -> UIView {
-    pinHeaderPlaceholder
+    pinHeaderHost
   }
 
   func numberOfLists(in pagingView: JXPagingView) -> Int {

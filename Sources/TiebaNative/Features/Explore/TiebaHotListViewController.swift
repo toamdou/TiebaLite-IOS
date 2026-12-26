@@ -6,6 +6,8 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: makeLayout())
   let refreshControl = UIRefreshControl()
   let stateView = TiebaStateContentView()
+  /// 榜单结构骨架（排名行 + 页头占位），替代通用帖子行骨架；加载态覆盖全屏。
+  let skeletonView = TiebaHotSkeletonView()
   /// 供发现页 chrome 收缩的只读滚动位置。
   var chromeScrollOffsetY: CGFloat = 0
   var onChromeScrollChange: ((CGFloat) -> Void)?
@@ -23,6 +25,8 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   /// 应用内字号/外观档偏好订阅（设置页改字号后返回/在屏时即时重载热榜）。
   var typographyObservation: TiebaPreferenceObservation?
   var lastTypographyGeneration: UInt64 = 0
+  /// 外观档世代：卡片/扁平切换必须换页键重测（卡面圆角/边距不同）。
+  var lastAppearanceGeneration: UInt64 = 0
   /// 上次布局宽度：宽度变化时让组合布局按新宽度重算居中列。
   private var lastLayoutWidth: CGFloat = 0
   var lastAppliedInsetsTop: CGFloat = -1
@@ -44,12 +48,10 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
   var footerState: TiebaKindFooterState = .none
   /// 落地时所用屏蔽表/过滤偏好指纹：聚焦发现条目被其它页面改动时据此重筛缓存行。
   var lastFilterSignature = ""
-  /// 首屏 fluid 入场（照帖子页/首页）：只在首次拿到内容的这一批可见行播一次，
-  /// 滚动进屏不重播（与入口动画偏好无关，纯首屏装饰）。
-  var entrancePending = false
-  var hasPlayedEntrance = false
   /// 状态/列表切换代际：新切换/直接落位作废旧动画 completion，避免旧回调反向隐藏新内容。
   var stateTransitionGeneration = 0
+  /// 切分类时保留真实页头（下划线指示线平滑移动 + 内联 spinner），只在首次加载/重试整页骨架。
+  var preserveHeaderOnEmptyLoad = false
 
   override func viewDidLoad() {
     super.viewDidLoad()
@@ -58,9 +60,9 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
     stateView.tintColor = TiebaChromeTheme.current.tint
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
     stateView.isHidden = true
-    // 热榜骨架：通用列表行（旧实现同款：row 变体、8 行）
-    stateView.skeletonVariant = .row
-    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 0, right: 16)
+    // 加载态走独立榜单骨架（TiebaHotSkeletonView）；状态块不再混用通用行骨架。
+    stateView.skeletonVariant = nil
+    skeletonView.isHidden = true
     collectionView.backgroundColor = .clear
     collectionView.dataSource = self
     collectionView.delegate = self
@@ -81,7 +83,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     refreshControl.addTarget(self, action: #selector(handleRefreshControl), for: .valueChanged)
     collectionView.refreshControl = refreshControl
-    for subview in [collectionView, stateView] as [UIView] {
+    for subview in [collectionView, skeletonView, stateView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -90,6 +92,10 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       collectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       collectionView.topAnchor.constraint(equalTo: view.topAnchor),
       collectionView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      skeletonView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      skeletonView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
+      skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -101,6 +107,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       controller.contentSizeDidChange()
     }
     lastTypographyGeneration = TiebaTypography.generation
+    lastAppearanceGeneration = TiebaListAppearance.generation
     typographyObservation = TiebaPreferenceChange.observe(keys: [
       TiebaTypography.bodySizeKey,
       TiebaTypography.uiSizeKey,

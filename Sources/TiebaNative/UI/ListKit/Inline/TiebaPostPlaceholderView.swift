@@ -10,12 +10,14 @@ final class TiebaPostPlaceholderView: UIView {
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    layer.cornerRadius = 10
+    layer.cornerRadius = TiebaDesignSystem.Radius.media
     layer.cornerCurve = .continuous
     iconView.contentMode = .scaleAspectFit
     addSubview(iconView)
     // 帖内媒体占位条（"[图片]"/"[视频已屏蔽]"）：属于帖子卡片内容，走正文级。
-    label.font = TiebaSimpleText.bodyFont(size: 13, weight: .regular)
+    label.font = TiebaSimpleText.bodyFont(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular
+    )
     addSubview(label)
   }
 

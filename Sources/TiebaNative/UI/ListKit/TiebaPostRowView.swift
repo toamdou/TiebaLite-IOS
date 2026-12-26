@@ -58,6 +58,11 @@ final class TiebaPostRowView: UIView {
 
   let cardView = UIView()
   var avatarView: TiebaForumAvatarView?
+  /// 主贴元信息行（吧名 · 作者 · 时间）：可点作者；替代旧 hero 大头像列。
+  let heroMetaControl = TiebaPostHitControl(frame: .zero)
+  let heroMetaLabel = UILabel()
+  /// 连续回复行左缘的轻关系竖线（仅楼中楼 compactReply 子回复）。
+  let railView = UIView()
   let titleLabel = UILabel()
   let nameLabel = UILabel()
   let metaLabel = UILabel()
@@ -115,9 +120,10 @@ final class TiebaPostRowView: UIView {
   var gifBadges: [ObjectIdentifier: UILabel] = [:]
   var videoView: TiebaInlineVideoView?
   var audioView: TiebaAudioPillView?
-  let subPostsControl = UIControl()
-  /// 楼中楼预览框：浅底圆角矩形，垫在预览文字下面（非交互）。
+  let subPostsControl = TiebaPostHitControl(frame: .zero)
+  /// 楼中楼引用区：无独立卡片底/圆角，仅左侧 2pt 关系细线 + 引用文字。
   let subPostsBox = UIView()
+  let subPostsRail = UIView()
   // 楼中楼预览同样是 TextNode：两行截断（truncationType = .end，与 UILabel 的 byTruncatingTail 同口径）。
   // 名字不再单独一个 UILabel —— 它与冒号、正文合成同一条富文本（见 TiebaPostRowText.subPostLine），
   // 否则两个排版引擎在同一行盒里的首行基线会差出一两个点。
@@ -246,20 +252,11 @@ final class TiebaPostHitControl: UIControl {
 
 /// 工具栏胶囊：frame 是 ≥44pt 的命中框，内部 pill 保持 30pt 视觉高度。
 ///
-/// iOS 26/27 观感：旧的 `UIColor.quaternarySystemFill` 实心胶囊在新系统里"平、脏"。
-/// 现在 pill 是「白底玻璃 + 柔和阴影」的浮层（见 TiebaGlassContainerView.makeLightGlassSurface），
-/// 选中态仍用主色极淡 tint 表达，不再换底色。
+/// 2026-12 视觉规范：不再叠玻璃材质/阴影/高光边；未选中是中性次级面（secondary
+/// surface + 细边框），选中态仍用浅品牌底 + 品牌文字（圆角统一 6pt）。
 final class TiebaPostPillButton: UIButton {
-  /// iOS 27 白底立体药丸（彻底移除滚动楼层 cell 内的实时 UIGlassEffect 背景模糊，大幅降低帖子页 120Hz 滑动 GPU 功耗）。
   private let pill = UIView()
   private let tintOverlay = UIView()
-  private struct SurfaceKey: Equatable {
-    let size: CGSize
-    let radius: CGFloat
-    let style: UIUserInterfaceStyle
-    let scale: CGFloat
-  }
-  private var lastSurfaceKey: SurfaceKey?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -296,23 +293,20 @@ final class TiebaPostPillButton: UIButton {
     )
     pill.frame = nextFrame
     tintOverlay.frame = pill.bounds
-    let radius = visualHeight / 2
+    let radius = TiebaDesignSystem.Radius.micro
+    pill.layer.cornerRadius = radius
     tintOverlay.layer.cornerRadius = radius
-    let key = SurfaceKey(
-      size: nextFrame.size,
-      radius: radius,
-      style: traitCollection.userInterfaceStyle,
-      scale: max(traitCollection.displayScale, 1)
-    )
-    if key != lastSurfaceKey {
-      lastSurfaceKey = key
-      TiebaGlassContainerView.applyTactileSurface(
-        to: pill,
-        cornerRadius: radius,
-        elevation: .pill,
-        traits: traitCollection
-      )
-    }
+    let traits = traitCollection
+    let scale = max(traits.displayScale, 1)
+    pill.backgroundColor = TiebaChromeTheme.current.surface(.secondary)
+    pill.layer.borderWidth = TiebaDesignSystem.Surface.borderWidth(displayScale: scale)
+    pill.layer.borderColor = TiebaDesignSystem.Surface.borderColor()
+      .resolvedColor(with: traits)
+      .cgColor
+    pill.layer.shadowOpacity = 0
+    pill.layer.shadowRadius = 0
+    pill.layer.shadowOffset = .zero
+    pill.layer.shadowPath = nil
   }
 }
 

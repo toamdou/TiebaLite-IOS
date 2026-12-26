@@ -67,6 +67,12 @@ extension TiebaPostRowView {
     onEvent?(.avatar)
   }
 
+  /// 主贴元信息行点按：保留作者点击能力（与头像点击同走 .avatar 事件）。
+  @objc func handleHeroMeta() {
+    TiebaSceneHaptics.fire("press")
+    onEvent?(.avatar)
+  }
+
   @objc func handleAgree() {
     TiebaSceneHaptics.fire("like")
     onEvent?(.agree)
@@ -153,7 +159,7 @@ extension TiebaPostRowView {
       UIAction(title: "复制内容", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
         self?.onEvent?(.copyContent)
       },
-      UIAction(title: "分享链接", image: UIImage(systemName: "link")) { [weak self] _ in
+      UIAction(title: "复制链接", image: UIImage(systemName: "link")) { [weak self] _ in
         self?.onEvent?(.copyLink)
       },
     ])
@@ -170,7 +176,11 @@ extension TiebaPostRowView {
     titleMenu = UIMenu(children: [
       UIAction(title: "复制标题", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
         self?.onEvent?(.copyTitle)
-      }
+      },
+      // 底栏改为阅读工具栏后（不再放复制按钮），复制链接保留在标题长按菜单。
+      UIAction(title: "复制链接", image: UIImage(systemName: "link")) { [weak self] _ in
+        self?.onEvent?(.copyLink)
+      },
     ])
     titleMenuInteraction?.presentEditMenu(
       with: UIEditMenuConfiguration(
@@ -182,24 +192,33 @@ extension TiebaPostRowView {
 
   @objc func handleMenu() {
     TiebaSceneHaptics.fire("sheet-present")
-    let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-    sheet.addAction(UIAlertAction(title: "复制内容", style: .default) { [weak self] _ in
-      self?.onEvent?(.copyContent)
-    })
-    sheet.addAction(UIAlertAction(title: "分享", style: .default) { [weak self] _ in
-      self?.onEvent?(.share)
-    })
-    sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { [weak self] _ in
-      self?.onEvent?(.copyLink)
-    })
-    sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+    let actions: [TiebaActionSheetViewController.Action] = [
+      TiebaActionSheetViewController.Action(
+        title: "复制内容",
+        iconName: "doc.on.doc"
+      ) { [weak self] in
+        self?.onEvent?(.copyContent)
+      },
+      TiebaActionSheetViewController.Action(
+        title: "分享",
+        iconName: "square.and.arrow.up"
+      ) { [weak self] in
+        self?.onEvent?(.share)
+      },
+      TiebaActionSheetViewController.Action(
+        title: "复制链接",
+        iconName: "link"
+      ) { [weak self] in
+        self?.onEvent?(.copyLink)
+      },
+    ]
     guard let presenter = TiebaViewHosts.viewController(for: self) else { return }
-    if let popover = sheet.popoverPresentationController {
-      popover.sourceView = menuButton
-      popover.sourceRect = menuButton.bounds
-      popover.permittedArrowDirections = .up
-    }
-    presenter.present(sheet, animated: true)
+    TiebaActionSheetViewController.present(
+      title: "更多操作",
+      actions: actions,
+      cancelTitle: "取消",
+      from: presenter
+    )
   }
 
   // MARK: 工具
@@ -216,7 +235,7 @@ extension TiebaPostRowView {
       string: " · \(count)",
       attributes: [
         .font: TiebaPostRowLayout.replyCountFont,
-        .foregroundColor: palette.primary,
+        .foregroundColor: TiebaAccessibleColors.metadata,
       ]
     ))
     if let pageLabel, pageLabel.isEmpty == false {
@@ -443,6 +462,7 @@ extension TiebaPostRowView: @MainActor UIEditMenuInteractionDelegate {
     // 菜单收掉就把缓存的那份 UIMenu 放掉：它捕获的是行事件，留着等于替旧行续命。
     if interaction === titleMenuInteraction { titleMenu = nil }
     if interaction === rowBlankMenuInteraction { rowBlankMenu = nil }
+    if interaction === selectionMenuInteraction { selectionMenu = nil }
   }
 }
 

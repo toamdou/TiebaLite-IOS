@@ -119,29 +119,27 @@ extension TiebaFeedRowView {
 
   // MARK: - 交互（右上角菜单 / 操作栏按压反馈）
 
-  /// 右上角「更多」：与旧实现的三键 ActionSheet（标题 + 菜单项… + 取消）同形态——
-  /// iOS 侧本就是 UIAlertController(.actionSheet)，这里直出同一控件。
+  /// 右上角「更多」：统一自绘操作菜单弹层（标题 + 菜单项… + 取消）。
   /// 动作只回传上层（不感兴趣面板/屏蔽/复制标题全在业务层），原生不猜业务。
   @objc func handleMenuButtonTap() {
     guard let model, !model.menuOptions.isEmpty,
           let host = TiebaTopViewController.find() else { return }
-    // 旧实现在弹面板前触发 press 触觉（同款）。
+    // 防连点：上一张菜单仍在呈现/已是顶层弹层时不再叠加第二张。
+    guard !(host is TiebaActionSheetViewController),
+          host.presentedViewController == nil else { return }
+    // 弹面板前触发 press 触觉（与原实现同款）。
     TiebaSceneHaptics.fire("press")
-    let sheet = UIAlertController(
-      title: model.titleText.isEmpty ? "帖子" : model.titleText,
-      message: nil,
-      preferredStyle: .actionSheet
-    )
-    for option in model.menuOptions {
-      sheet.addAction(UIAlertAction(title: Self.menuTitle(for: option), style: .default) { [weak self] _ in
+    let actions: [TiebaActionSheetViewController.Action] = model.menuOptions.map { option in
+      .init(title: Self.menuTitle(for: option)) { [weak self] in
         self?.onMenuAction?(option)
-      })
+      }
     }
-    sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-    // iPad/大屏 popover 锚点（iPhone 上 actionSheet 忽略）。
-    sheet.popoverPresentationController?.sourceView = menuButton
-    sheet.popoverPresentationController?.sourceRect = menuButton.bounds
-    host.present(sheet, animated: true)
+    TiebaActionSheetViewController.present(
+      title: model.titleText.isEmpty ? "帖子" : model.titleText,
+      actions: actions,
+      cancelTitle: "取消",
+      from: host
+    )
   }
 
   /// 菜单项文案与旧实现 closeMenuOptions 的组装逻辑逐字对齐。
@@ -245,17 +243,9 @@ extension TiebaFeedRowView {
 
   /// 实时触觉档位 → 强度缩放；nil = 该效果已关闭（off），默认适中（0.8）。
   /// 档位表与 TiebaSceneHaptics.realtimeScale 一致（那边只暴露 imageLiftPop）。
+  /// 解析结果按偏好原始串缓存，偏好变更自动失效（主线程长按不再每次跑 JSON）。
   private func likeChargeScale() -> Double? {
-    guard let raw = TiebaPreferenceSnapshot.string("hapticsRealtimeStyles"),
-          let data = raw.data(using: .utf8),
-          let table = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    else { return 0.8 }
-    switch table[TiebaFeedRowHapticIds.likeCharge] as? String {
-    case "off": return nil
-    case "light": return 0.55
-    case "strong": return 1
-    default: return 0.8
-    }
+    TiebaLikeChargeStyleCache.scale()
   }
 
   /// 点赞 pop：1→1.35（damping 12 / stiffness 380 / mass 0.6）→ 1（MOMENTUM）。
@@ -417,5 +407,48 @@ extension TiebaFeedRowView: UIContextMenuInteractionDelegate {
     animator: UIContextMenuInteractionAnimating?
   ) {
     TiebaSceneHaptics.playImageLift()
+  }
+}
+
+// MARK: - 实时触觉档位缓存（点赞蓄力）
+
+/// 与 TiebaSceneHaptics 同口径的 `hapticsRealtimeStyles` 档位解析，只是把结果
+/// 缓存在主 actor 内存里：偏好写入时由 TiebaPreferenceChange 广播清空，下次
+/// 长按才重新解析；长按路径本身不再同步 `JSONSerialization.jsonObject`。
+@MainActor
+private enum TiebaLikeChargeStyleCache {
+  private struct Entry {
+    let raw: String?
+    let scale: Double?
+  }
+
+  private static var entry: Entry?
+  /// 观察 token 必须持有（释放即注销订阅）。
+  private static var changeToken: TiebaPreferenceObservation?
+
+  static func scale() -> Double? {
+    if changeToken == nil {
+      changeToken = TiebaPreferenceChange.observe(keys: ["hapticsRealtimeStyles"]) {
+        entry = nil
+      }
+    }
+    let raw = TiebaPreferenceSnapshot.string("hapticsRealtimeStyles")
+    if let entry, entry.raw == raw { return entry.scale }
+    let scale = parse(raw)
+    entry = Entry(raw: raw, scale: scale)
+    return scale
+  }
+
+  private static func parse(_ raw: String?) -> Double? {
+    guard let raw,
+          let data = raw.data(using: .utf8),
+          let table = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    else { return 0.8 }
+    switch table[TiebaFeedRowHapticIds.likeCharge] as? String {
+    case "off": return nil
+    case "light": return 0.55
+    case "strong": return 1
+    default: return 0.8
+    }
   }
 }

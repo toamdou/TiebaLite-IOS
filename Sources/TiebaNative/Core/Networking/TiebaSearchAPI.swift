@@ -82,8 +82,47 @@ enum TiebaSearchAPI {
     return cache
   }()
 
+  /// 搜索缓存的作用域：账号变化时整表清空，清除数据/切号也会让代次 +1，
+  /// 避免切号前发出的请求在切号后把旧账号结果写回缓存。
+  private struct ThreadPageCacheState {
+    var accountKey = ""
+    var generation: UInt64 = 0
+  }
+
+  private static let threadPageCacheState = TiebaMutex(ThreadPageCacheState())
+
   static func clearThreadPageCache() {
-    threadPageCache.removeAllObjects()
+    threadPageCacheState.withLock { state in
+      state.generation &+= 1
+      threadPageCache.removeAllObjects()
+    }
+  }
+
+  private static func prepareThreadPageCache() -> (account: String, generation: UInt64) {
+    let account = TiebaPageCache.currentAccountKey()
+    return threadPageCacheState.withLock { state in
+      if state.accountKey != account {
+        state.accountKey = account
+        state.generation &+= 1
+        threadPageCache.removeAllObjects()
+      }
+      return (account, state.generation)
+    }
+  }
+
+  private static func cacheThreadPageIfCurrent(
+    _ box: ThreadPageBox,
+    forKey key: NSString,
+    account: String,
+    generation: UInt64
+  ) {
+    threadPageCacheState.withLock { state in
+      guard state.generation == generation,
+        state.accountKey == account,
+        TiebaPageCache.currentAccountKey() == account
+      else { return }
+      threadPageCache.setObject(box, forKey: key)
+    }
   }
 
   static func threads(
@@ -91,8 +130,11 @@ enum TiebaSearchAPI {
     page: Int,
     order: Int
   ) async throws -> (hits: [ThreadHit], hasMore: Bool) {
-    let cacheKey = "\(keyword)\u{1F}\(page)\u{1F}\(order)" as NSString
-    if let box = threadPageCache.object(forKey: cacheKey), box.isFresh {
+    let cacheContext = prepareThreadPageCache()
+    let cacheKey = "\(cacheContext.account)\u{1F}\(keyword)\u{1F}\(page)\u{1F}\(order)" as NSString
+    if let box = threadPageCache.object(forKey: cacheKey), box.isFresh,
+      TiebaPageCache.currentAccountKey() == cacheContext.account
+    {
       return (box.hits, box.hasMore)
     }
     let root = try await getJSON(
@@ -118,7 +160,12 @@ enum TiebaSearchAPI {
       return ThreadHit(id: id, keyword: keyword, item: typed)
     }
     let hasMore = (TiebaSimpleRowParser.double(data["has_more"] ?? data["hasMore"]) ?? 0) == 1
-    threadPageCache.setObject(ThreadPageBox(hits: hits, hasMore: hasMore), forKey: cacheKey)
+    cacheThreadPageIfCurrent(
+      ThreadPageBox(hits: hits, hasMore: hasMore),
+      forKey: cacheKey,
+      account: cacheContext.account,
+      generation: cacheContext.generation
+    )
     return (hits, hasMore)
   }
 
@@ -258,9 +305,12 @@ enum TiebaSearchAPI {
       let full = big.isEmpty ? (src.isEmpty ? small : src) : big
       let rawW = TiebaSimpleRowParser.double(raw["width"]) ?? 300
       let rawH = TiebaSimpleRowParser.double(raw["height"]) ?? 300
-      let baseW = rawW > 0 ? rawW : 300
-      let finalW = ratioFactor != nil ? baseW : rawW
-      let finalH = ratioFactor.map { baseW * $0 } ?? rawH
+      // 网络尺寸可能是 NaN/Inf/负数/超大值：先夹到有限正区间，避免沿宽高比与
+      // 布局几何传播成 NaN/Inf，最终让 UIKit 布局计算异常。
+      let safeW = rawW.isFinite && rawW > 0 ? min(rawW, 100_000) : 300
+      let safeH = rawH.isFinite && rawH > 0 ? min(rawH, 100_000) : 300
+      let finalW = safeW
+      let finalH = ratioFactor.map { safeW * $0 } ?? safeH
       medias.append(TiebaTypedFeedMedia(
         src: compressed,
         smallSrc: full,

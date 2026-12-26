@@ -49,7 +49,9 @@ extension TiebaForumViewController {
     guard let view = boardLists[index] else { return }
     let overlay = view.stateView
     overlay.isDark = TiebaChromeTheme.current.dark
+    overlay.backgroundColor = TiebaForumSurface.pageBackground
     if boardPermanentErrors.contains(index) {
+      view.syncPinnedHeader(visiblePinnedCount: 0, hasRows: false, palette: currentPalette)
       overlay.applyListState(
         .empty(
           image: "exclamationmark.triangle",
@@ -61,10 +63,36 @@ extension TiebaForumViewController {
       overlay.isHidden = false
       return
     }
-    if !filteredInputs(for: index).isEmpty {
-      overlay.isHidden = true
+    let inputs = filteredInputs(for: index)
+    if !inputs.isEmpty {
+      let pinnedCount = visiblePinnedRowCount(in: inputs)
+      if view.content.itemCount > 0 {
+        overlay.isHidden = true
+        // 行已真正落地：按当前可见置顶前缀挂出置顶小标题（0 条时卸载）。
+        view.syncPinnedHeader(
+          visiblePinnedCount: pinnedCount,
+          hasRows: true,
+          palette: currentPalette
+        )
+      } else {
+        // 数据已到但整页行仍在后台测量：保持骨架，等 setPage 落地同一拍再隐藏
+        // （revealWhenReady 在行记录落地后回调），避免骨架先撤、列表空白闪一下。
+        // 置顶头必须在行落地后才挂，否则 hasRows 会因页头高度提前放行 reveal。
+        view.syncPinnedHeader(visiblePinnedCount: 0, hasRows: false, palette: currentPalette)
+        overlay.applyListState(.loading)
+        overlay.isHidden = false
+        // 行落地同一拍：先按最终置顶数挂上小标题并撤骨架，避免骨架先撤、页头后补造成跳动。
+        view.content.revealWhenReady { [weak self, weak overlay] in
+          guard let self, self.boardLists[index] != nil else {
+            overlay?.isHidden = true
+            return
+          }
+          self.applyBoardState(for: index)
+        }
+      }
       return
     }
+    view.syncPinnedHeader(visiblePinnedCount: 0, hasRows: false, palette: currentPalette)
     if loadingBoards.contains(index) {
       overlay.applyListState(.loading)
     } else if let message = boardErrors[index] {
@@ -460,6 +488,7 @@ extension TiebaForumViewController {
       view.content.footerState = .none
       view.endRefreshing()
       driver(for: index).publishTypedFeed(fresh: true) { [] }
+      view.syncPinnedHeader(visiblePinnedCount: 0, hasRows: false, palette: currentPalette)
       view.stateView.applyListState(.loading)
       view.stateView.isHidden = false
     }
@@ -610,34 +639,57 @@ extension TiebaForumViewController {
     var inputs: [TiebaTypedFeedRowInput] = []
     inputs.reserveCapacity(buckets[tab].count + 4)
 
-    @inline(__always) func appendIfVisible(_ thread: TiebaTypedFeedItem, timeType: String) {
+    @inline(__always) func appendIfVisible(
+      _ thread: TiebaTypedFeedItem,
+      timeType: String,
+      pinned: Bool
+    ) -> Bool {
       if !blockFilter.isEmpty {
         let text = "\(thread.title) \(thread.abstractText)"
-        if blockFilter.isContentBlocked(text.strippedEmoji) { return }
+        if blockFilter.isContentBlocked(text.strippedEmoji) { return false }
       }
       if !blockFilter.users.isEmpty,
          blockFilter.isUserBlocked(uid: thread.authorId, name: thread.authorName) {
-        return
+        return false
       }
       inputs.append(TiebaTypedFeedRowInput(
         item: thread,
         options: options,
         expanded: expandedIds.contains(thread.id),
         timeType: timeType,
-        flushContent: true
+        flushContent: true,
+        forumStyle: true,
+        forumPinned: pinned
       ))
+      return true
     }
 
+    // 置顶前缀：跨桶去重后的置顶按原顺序输出；默认前 3 条进置顶区（轻量置顶标识），
+    // 第 4 条起不丢弃、不改变顺序，按普通阅读行继续排在置顶行之后。
+    var visiblePinnedCount = 0
     for thread in pinnedThreads() {
-      appendIfVisible(thread, timeType: "last")
+      let isPinnedRow = visiblePinnedCount < TiebaForumPinnedSection.maxVisiblePinned
+      if appendIfVisible(thread, timeType: "last", pinned: isPinnedRow) {
+        visiblePinnedCount += 1
+      }
     }
     for thread in buckets[tab] where !thread.isTop {
-      appendIfVisible(thread, timeType: timeType)
+      _ = appendIfVisible(thread, timeType: timeType, pinned: false)
     }
     if tab == currentTab {
       rowCache = (version, inputs)
     }
     return inputs
+  }
+
+  /// 置顶前缀中实际挂出「置顶」标识的可见行数（前缀一旦结束不再计入）。
+  func visiblePinnedRowCount(in inputs: [TiebaTypedFeedRowInput]) -> Int {
+    var count = 0
+    for input in inputs {
+      guard input.forumPinned else { break }
+      count += 1
+    }
+    return count
   }
 
   func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
@@ -660,6 +712,7 @@ extension TiebaForumViewController {
       fresh: fresh,
       onLanded: { [weak self] in
         guard let self else { return }
+        if self.boards.indices.contains(tab) { self.applyBoardState(for: tab) }
         if self.loadMoreAwaitingBoard == tab {
           self.loadMoreAwaitingBoard = nil
           self.isLoadingMore = false
@@ -682,6 +735,9 @@ extension TiebaForumViewController {
   // MARK: - 列表头
 
   func headerSpec() -> [String: Any] {
+    let board = boards.indices.contains(currentTab) ? boards[currentTab] : nil
+    let showSort = board?.kind == .latest
+    let showClassify = board?.supportsClassify == true
     var spec: [String: Any] = [
       "kind": "forum",
       "forumName": forumName,
@@ -689,8 +745,13 @@ extension TiebaForumViewController {
       "loggedIn": isLoggedIn,
       "sortType": sortType,
       "hasClassifies": !classifies.isEmpty,
-      // 分页就绪：分段/排序/分类三行由吸顶板块栏接管，吧头只留吧名片。
-      "hideBoardRows": pagingBuilt,
+      // 一级分段并入 Hero 底部（取真实 boards / 回退三档），不再隐藏旧分段行。
+      "hideBoardRows": false,
+      "primaryTitles": boards.map(\.title),
+      "primaryBoardIndexes": Array(boards.indices),
+      // 排序/分类入口由当前板块语义派生：最新档给排序，精品档给分类。
+      "showSortControl": showSort,
+      "showClassifyControl": showClassify,
     ]
     if let card {
       var cardSpec: [String: Any] = [
@@ -722,10 +783,19 @@ extension TiebaForumViewController {
     let spec = headerSpec()
     pagingHeader?.update(spec: spec)
     stateHeader?.update(spec: spec)
+    updateCompactTitle()
     // 页头高可能随字段变化（会员数/等级文案/等级徽章），重新量一次。
     lastPagingHeaderHeight = -1
     headerHeightNeedsUpdate = true
     view.setNeedsLayout()
     refreshMoreMenu()
+  }
+
+  /// 紧凑导航标题：数据/主题变化时同步吧名与头像，显隐由折叠进度驱动。
+  func updateCompactTitle() {
+    let rawAvatar = card?.avatar ?? ""
+    let avatarURL = TiebaSimpleRowParser.avatarURL(rawAvatar)?.absoluteString ?? rawAvatar
+    compactTitleView.update(forumName: forumName, avatarURL: avatarURL)
+    updateCompactTitleVisibility()
   }
 }

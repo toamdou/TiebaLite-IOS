@@ -26,16 +26,32 @@ enum TiebaSkeletonVariant: String {
   case card
   /// 36 圆头像 + 两行文本
   case row
+  /// 帖子详情阅读态：首格 16 圆主贴卡（元信息/标题/正文/媒体/卡内工具栏），其余为连续回复行
+  case threadReading
+  /// 楼中楼阅读态：首格父楼 16 圆主卡 + 「全部回复」标题条，其余为紧凑子回复连续行
+  case subpostsReading
+  /// 吧页整页骨架：Hero + 一级分段 + 二级板块栏 + 置顶区 + 帖子流（单个复合 cell）
+  case forum
+  /// 吧页板块子页骨架：置顶区 + 帖子流（不含 Hero/板块栏，单个复合 cell）
+  case forumBoard
 
-  /// thread/post 由内容自然撑高（与真实卡片同构，真卡片落地零位移）。
-  var isNaturalHeight: Bool { self == .thread || self == .post }
+  /// 自然高度变体由内容自然撑高（与真实行同构，真卡片落地零位移）。
+  var isNaturalHeight: Bool {
+    switch self {
+    case .thread, .post, .threadReading, .subpostsReading, .forum, .forumBoard: return true
+    case .card, .row: return false
+    }
+  }
+
+  /// 吧页复合骨架变体：整块只渲染一个 cell（忽略外部传入的 count）。
+  var isCompositeForumVariant: Bool { self == .forum || self == .forumBoard }
 
   /// 固定行高变体的缺省行高 = 各界面真实行高（card 大图 232 / row 通用行 88）。
   var defaultItemHeight: CGFloat? {
     switch self {
     case .card: return 232
     case .row: return 88
-    case .thread, .post: return nil
+    case .thread, .post, .threadReading, .subpostsReading, .forum, .forumBoard: return nil
     }
   }
 }
@@ -44,25 +60,29 @@ enum TiebaSkeletonVariant: String {
 
 /// 卡片行几何（外边距/内距/头像/内容列/操作栏）**直接引用 TiebaFeedRowLayout**，
 /// 不在本文件另抄一套；这里只放骨架独有的圆角/间距/post 卡几何。
+/// 2026-12 视觉规范：圆角只用 6/10/16 token，间距只用 4/8/12/16 网格。
 private enum TiebaSkeletonMetrics {
-  /// 圆角：chip 8 / card / cardLarge 24（连续曲率）。卡面与媒体圆角不在本文件
-  /// 另立数字：直接跟随信息流行几何（扁平档无卡面 0 圆角、卡片档 Radius.card）。
-  static let chipRadius: CGFloat = 8
+  /// 小控件/条块圆角统一 6pt（Radius.micro）。
+  static let chipRadius: CGFloat = TiebaDesignSystem.Radius.micro
   /// 卡面圆角 = TiebaFeedRowLayout.cardRadius（扁平档 0 / 卡片档 Radius.card=16）。
   static var cardRadius: CGFloat { TiebaFeedRowLayout.cardRadius }
-  static let cardLargeRadius: CGFloat = 24
+  /// 大图块是图片/内嵌媒体：统一 10pt（Radius.media），不做旧式 24 大圆。
+  static let cardLargeRadius: CGFloat = TiebaDesignSystem.Radius.media
   /// 媒体块圆角 = 信息流媒体圆角（扁平档 10 / 卡片档 concentric 推导）。
   static var mediaRadius: CGFloat { TiebaFeedRowLayout.cardMediaCornerRadius }
-  /// 列表行距（SkeletonList list gap = Spacing.md）
-  static let listGap: CGFloat = 12
-  static let gapSmall: CGFloat = 8
-  static let gapTiny: CGFloat = 4
-  // post 楼层卡（PostCard 同形：padding 16 / 头像 36 / 头部 marginBottom 10）
-  static let postPadding: CGFloat = 16
-  static let postAvatar: CGFloat = 36
-  static let postHeaderBottom: CGFloat = 10
-  static let postBodyGap: CGFloat = 8
-  static let postActionTop: CGFloat = 12
+  /// 列表行距（SkeletonList list gap = 12，Space.ms）。
+  static let listGap: CGFloat = TiebaDesignSystem.Space.ms
+  static let gapSmall: CGFloat = TiebaDesignSystem.Space.s
+  static let gapTiny: CGFloat = TiebaDesignSystem.Space.xs
+  // post 楼层卡（PostCard 同形：padding 16 / 头像 36 / 头部到正文 12）
+  static let postPadding: CGFloat = TiebaDesignSystem.Space.m
+  static let postAvatar: CGFloat = TiebaPostRowLayout.avatarSide
+  static let postHeaderBottom: CGFloat = TiebaDesignSystem.Space.ms
+  static let postBodyGap: CGFloat = TiebaDesignSystem.Space.s
+  static let postActionTop: CGFloat = TiebaDesignSystem.Space.ms
+  /// 扫光时长与相邻格错峰（统一语义常量，避免各页各写一套时长）。
+  static let shimmerDuration: CFTimeInterval = 1.6
+  static let shimmerStagger: CFTimeInterval = 0.12
   /// 卡片细描边 = hairline（StyleSheet.hairlineWidth）：取调用视图 trait 的
   /// displayScale（UIScreen.main 自 iOS 26 起废弃）。
   static func hairline(for traits: UITraitCollection) -> CGFloat {
@@ -236,7 +256,7 @@ final class TiebaSkeletonBoneView: UIView {
     // 三档值 + keyTimes：0 → 0.78 走完全程，0.78 → 1 停在画外（两次扫光之间的静默期）。
     sweep.values = [start, end, end]
     sweep.keyTimes = [0, 0.78, 1]
-    sweep.duration = 1.6
+    sweep.duration = TiebaSkeletonMetrics.shimmerDuration
     sweep.repeatCount = .infinity
     sweep.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut)]
     sweep.beginTime = CACurrentMediaTime() + shimmerDelay
@@ -258,6 +278,9 @@ final class TiebaSkeletonCellView: UIView {
   private var borderSurfaces: [UIView] = []
   private var mediaBlock: UIView?
   private var mediaHeightConstraint: NSLayoutConstraint?
+  /// 随行宽动态调整的边距约束（iPhone 16 / iPad 行宽 700 时卡片外距归 0），
+  /// 与真实行 TiebaThreadReadingStyle.cardMarginH 同源，落地不横向跳。
+  private var dynamicMarginConstraints: [(constraint: NSLayoutConstraint, base: CGFloat, sign: CGFloat)] = []
   /// 外观档变化登记（registerForTraitChanges；traitCollectionDidChange 已废弃）。
   private var styleRegistration: UITraitChangeRegistration?
 
@@ -271,6 +294,7 @@ final class TiebaSkeletonCellView: UIView {
   init(
     variant: TiebaSkeletonVariant,
     withMedia: Bool,
+    position: Int = 0,
     placeholderColor: UIColor,
     cardColor: UIColor,
     borderColor: UIColor
@@ -287,6 +311,20 @@ final class TiebaSkeletonCellView: UIView {
     case .post: buildPost()
     case .card: buildCard()
     case .row: buildRow()
+    case .forum: buildForum(includeHero: true)
+    case .forumBoard: buildForum(includeHero: false)
+    case .threadReading:
+      if position == 0 {
+        buildThreadReadingHero(withMedia: withMedia)
+      } else {
+        buildReadingReply(compact: false, withMedia: withMedia)
+      }
+    case .subpostsReading:
+      if position == 0 {
+        buildSubpostsReadingParent()
+      } else {
+        buildReadingReply(compact: true, withMedia: withMedia)
+      }
     }
     // 动态色转 CGColor 后不随外观走：首帧解析 + trait 真变时重解析。
     styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
@@ -302,6 +340,16 @@ final class TiebaSkeletonCellView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // 卡片/回复边距随行宽动态（与真实 plan 同源）：iPhone 16pt 页距、iPad 行宽 700 时归 0。
+    if bounds.width > 0, dynamicMarginConstraints.isEmpty == false {
+      let margin = TiebaThreadReadingStyle.cardMarginH(forRowWidth: bounds.width)
+      for entry in dynamicMarginConstraints {
+        let next = entry.sign * (margin + entry.base)
+        if abs(entry.constraint.constant - next) > 0.25 {
+          entry.constraint.constant = next
+        }
+      }
+    }
     // thread 媒体块高 = min(round(内容列宽 × 0.75), 单图上限)：上限取自
     // TiebaFeedRowLayout.singleMediaHeight 的同一常量，否则首帧灰块比真图高、落地跳一次。
     if let mediaBlock, let mediaHeightConstraint, let container = mediaBlock.superview {
@@ -485,29 +533,44 @@ final class TiebaSkeletonCellView: UIView {
   // MARK: post（PostCard 同形）
 
   private func buildPost() {
-    // 帖子页的楼层行在 TiebaPostRowPlan 里是**固定扁平**：
-    // 通栏、无卡面、无描边、无圆角，内容左内白 16、上 14、下 20，且回复行**没有**
-    // 底部操作条（点赞/更多在作者行内）。
-    //
-    // 骨架以前读 TiebaPostRowLayout.cardMarginH / cardRadius —— 那两个是「外观档」
-    // 的转发，卡片档下是 16 / 14 —— 于是骨架是卡片、首包落地是扁平：整块横移 16pt、
-    // 圆角消失、每格还多出 26pt 高。用户看到的就是"卡片突然变成扁平化"。
-    // 现在骨架直接照抄扁平的几何，落地只换内容不换形状。
-    let container = UIView()
-    container.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(container)
+    // 帖子页楼层行统一卡片：页边距 16、上下各 6（相邻卡净距 12）、16 圆角卡面 + 细边框，
+    // 卡内留白 16（回复上 12）、头像 36、正文列从头像列右侧 12 起排。
+    // 骨架与 TiebaPostRowPlan 共用 TiebaPostRowLayout 常量，落地换内容不换形状。
+    let card = makeSurface(radius: TiebaPostRowLayout.cardRadius)
+    addSubview(card)
     let inner = UIView()
     inner.translatesAutoresizingMaskIntoConstraints = false
-    container.addSubview(inner)
+    card.addSubview(inner)
     NSLayoutConstraint.activate([
-      container.leadingAnchor.constraint(equalTo: leadingAnchor),
-      container.trailingAnchor.constraint(equalTo: trailingAnchor),
-      container.topAnchor.constraint(equalTo: topAnchor),
-      container.bottomAnchor.constraint(equalTo: bottomAnchor),
-      inner.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: TiebaPostRowLayout.replyInset),
-      inner.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -TiebaPostRowLayout.replyInset),
-      inner.topAnchor.constraint(equalTo: container.topAnchor, constant: TiebaPostRowLayout.replyTopPadding),
-      inner.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -TiebaPostRowLayout.replyBottomPadding),
+      card.leadingAnchor.constraint(
+        equalTo: leadingAnchor,
+        constant: TiebaPostRowLayout.cardMarginH
+      ),
+      card.trailingAnchor.constraint(
+        equalTo: trailingAnchor,
+        constant: -TiebaPostRowLayout.cardMarginH
+      ),
+      card.topAnchor.constraint(equalTo: topAnchor, constant: TiebaPostRowLayout.cardMarginV),
+      card.bottomAnchor.constraint(
+        equalTo: bottomAnchor,
+        constant: -TiebaPostRowLayout.cardMarginV
+      ),
+      inner.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor,
+        constant: TiebaPostRowLayout.cardPadding
+      ),
+      inner.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor,
+        constant: -TiebaPostRowLayout.cardPadding
+      ),
+      inner.topAnchor.constraint(
+        equalTo: card.topAnchor,
+        constant: TiebaPostRowLayout.replyTopPadding
+      ),
+      inner.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor,
+        constant: -TiebaPostRowLayout.replyBottomPadding
+      ),
     ])
 
     let avatar = makeBlock(radius: TiebaPostRowLayout.avatarSide / 2)
@@ -541,7 +604,7 @@ final class TiebaSkeletonCellView: UIView {
       // 正文列与真实行同源：头像列右边 12pt 起。
       body.leadingAnchor.constraint(
         equalTo: inner.leadingAnchor,
-        constant: TiebaPostRowLayout.avatarSide + 12
+        constant: TiebaPostRowLayout.avatarSide + TiebaDesignSystem.Space.ms
       ),
       body.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
       body.topAnchor.constraint(
@@ -594,7 +657,8 @@ final class TiebaSkeletonCellView: UIView {
     container.translatesAutoresizingMaskIntoConstraints = false
     addSubview(container)
 
-    let avatar = makeBlock(radius: 18)
+    let avatarSide: CGFloat = 36
+    let avatar = makeBlock(radius: avatarSide / 2)
     let column = UIStackView()
     column.axis = .vertical
     column.spacing = TiebaSkeletonMetrics.gapTiny
@@ -616,13 +680,600 @@ final class TiebaSkeletonCellView: UIView {
       container.centerYAnchor.constraint(equalTo: centerYAnchor),
       avatar.leadingAnchor.constraint(equalTo: container.leadingAnchor),
       avatar.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-      avatar.widthAnchor.constraint(equalToConstant: 36),
-      avatar.heightAnchor.constraint(equalToConstant: 36),
-      container.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+      avatar.widthAnchor.constraint(equalToConstant: avatarSide),
+      avatar.heightAnchor.constraint(equalToConstant: avatarSide),
+      container.heightAnchor.constraint(greaterThanOrEqualToConstant: avatarSide),
       column.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: TiebaSkeletonMetrics.gapSmall),
       column.trailingAnchor.constraint(equalTo: container.trailingAnchor),
       column.centerYAnchor.constraint(equalTo: container.centerYAnchor),
     ])
+  }
+
+  // MARK: threadReading / subpostsReading（与 TiebaPostRowPlan 最终结构同形）
+
+  /// 记录随行宽变化的边距约束：初始取 iPhone 16pt 页面边距，layoutSubviews 按
+  /// 实际 bounds.width 更新为 `cardMarginH(forRowWidth:)` + base（iPad 700 列时卡片外距归 0）。
+  private func registerDynamicMargin(
+    _ constraint: NSLayoutConstraint,
+    base: CGFloat,
+    sign: CGFloat
+  ) {
+    constraint.constant = sign * (TiebaDesignSystem.Space.m + base)
+    dynamicMarginConstraints.append((constraint, base, sign))
+  }
+
+  /// 主贴 16pt 主卡骨架：元信息 → 标题（两行示意）→ 正文 → 媒体 → 细分隔线 → 回复数/筛选胶囊。
+  /// 行高自然撑出，与落地后的 TiebaPostRowPlan .hero 结构对应。
+  private func buildThreadReadingHero(withMedia: Bool) {
+    let card = makeSurface(radius: TiebaThreadReadingStyle.cardRadius)
+    addSubview(card)
+    let inner = UIView()
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(inner)
+
+    let cardLeading = card.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
+    let cardTrailing = card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
+    registerDynamicMargin(cardLeading, base: 0, sign: 1)
+    registerDynamicMargin(cardTrailing, base: 0, sign: -1)
+    NSLayoutConstraint.activate([
+      cardLeading, cardTrailing,
+      card.topAnchor.constraint(equalTo: topAnchor, constant: TiebaPostRowLayout.cardMarginV),
+      // 与 TiebaPostRowPlan .hero rowHeight = cardFrame.maxY + cardMarginV 同高，
+      // 真实主贴落地时骨架高度不跳。
+      card.bottomAnchor.constraint(
+        equalTo: bottomAnchor, constant: -TiebaPostRowLayout.cardMarginV
+      ),
+      inner.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: TiebaPostRowLayout.cardPadding
+      ),
+      inner.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -TiebaPostRowLayout.cardPadding
+      ),
+      inner.topAnchor.constraint(
+        equalTo: card.topAnchor, constant: TiebaPostRowLayout.cardPadding
+      ),
+      // 主贴卡底呼吸 8pt（视觉与 plan 的 toolbar 下留白一致）。
+      inner.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.s
+      ),
+    ])
+
+    let meta = makeBar(height: 12, width: 156)
+    let titleStack = UIStackView()
+    titleStack.axis = .vertical
+    titleStack.spacing = 5
+    titleStack.alignment = .leading
+    titleStack.translatesAutoresizingMaskIntoConstraints = false
+    let title1 = makeBar(height: 18)
+    let title2 = makeBar(height: 18)
+    titleStack.addArrangedSubview(title1)
+    titleStack.addArrangedSubview(title2)
+    title1.widthAnchor.constraint(equalTo: titleStack.widthAnchor, multiplier: 0.92).isActive = true
+    title2.widthAnchor.constraint(equalTo: titleStack.widthAnchor, multiplier: 0.58).isActive = true
+
+    let bodyStack = UIStackView()
+    bodyStack.axis = .vertical
+    bodyStack.spacing = 6
+    bodyStack.alignment = .leading
+    bodyStack.translatesAutoresizingMaskIntoConstraints = false
+    let body1 = makeBar(height: 14)
+    let body2 = makeBar(height: 14)
+    bodyStack.addArrangedSubview(body1)
+    bodyStack.addArrangedSubview(body2)
+    body1.widthAnchor.constraint(equalTo: bodyStack.widthAnchor).isActive = true
+    body2.widthAnchor.constraint(equalTo: bodyStack.widthAnchor, multiplier: 0.78).isActive = true
+
+    let divider = makeBlock(radius: 0)
+    divider.translatesAutoresizingMaskIntoConstraints = false
+
+    let toolbar = UIView()
+    toolbar.translatesAutoresizingMaskIntoConstraints = false
+    let replyCount = makeBar(height: 10, width: 92)
+    let lzChip = makeBar(height: 12, width: 44)
+    let sortChip = makeBar(height: 12, width: 40)
+    for view in [replyCount, lzChip, sortChip] {
+      toolbar.addSubview(view)
+    }
+    for view in [meta, titleStack, bodyStack, divider, toolbar] {
+      inner.addSubview(view)
+    }
+    NSLayoutConstraint.activate([
+      meta.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      meta.topAnchor.constraint(equalTo: inner.topAnchor),
+      titleStack.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      titleStack.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+      titleStack.topAnchor.constraint(equalTo: meta.bottomAnchor, constant: 10),
+      bodyStack.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      bodyStack.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+      bodyStack.topAnchor.constraint(equalTo: titleStack.bottomAnchor, constant: 16),
+      divider.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      divider.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+      divider.heightAnchor.constraint(equalToConstant: 1),
+      toolbar.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      toolbar.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+      toolbar.heightAnchor.constraint(equalToConstant: 22),
+      toolbar.bottomAnchor.constraint(equalTo: inner.bottomAnchor),
+      replyCount.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor),
+      replyCount.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
+      sortChip.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
+      sortChip.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
+      lzChip.trailingAnchor.constraint(equalTo: sortChip.leadingAnchor, constant: -8),
+      lzChip.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
+    ])
+
+    var lastBlock: UIView = bodyStack
+    if withMedia {
+      let media = makeBlock(radius: TiebaThreadReadingStyle.mediaRadius)
+      inner.addSubview(media)
+      let height = media.heightAnchor.constraint(equalToConstant: 0)
+      NSLayoutConstraint.activate([
+        media.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+        media.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+        media.topAnchor.constraint(equalTo: bodyStack.bottomAnchor, constant: 16),
+        height,
+      ])
+      mediaBlock = media
+      mediaHeightConstraint = height
+      lastBlock = media
+    }
+    let dividerTop = divider.topAnchor.constraint(equalTo: lastBlock.bottomAnchor, constant: 16)
+    dividerTop.isActive = true
+    toolbar.topAnchor.constraint(equalTo: divider.bottomAnchor, constant: 6).isActive = true
+  }
+
+  /// 连续回复行骨架（同帖/楼中楼共用）：
+  ///   · 帖内回复：头像 36 + 内容列 12，无外卡，行底发丝线对齐内容列；
+  ///   · 楼中楼子回复 compact：头像 30 + gap 8 + 8pt 缩进、上下 4pt、左侧 2pt 轻关系线。
+  private func buildReadingReply(compact: Bool, withMedia: Bool) {
+    let avatarSide: CGFloat = compact
+      ? TiebaPostRowLayout.subReplyAvatarSide
+      : TiebaPostRowLayout.avatarSide
+    let avatarGap: CGFloat = compact
+      ? TiebaPostRowLayout.subReplyAvatarGap
+      : TiebaPostRowLayout.avatarGap
+    let indent: CGFloat = compact ? TiebaPostRowLayout.subReplyIndent : 0
+    let topPad: CGFloat = compact
+      ? TiebaPostRowLayout.subReplyTopPadding
+      : TiebaPostRowLayout.replyTopPadding
+    let bottomPad: CGFloat = compact
+      ? TiebaPostRowLayout.subReplyBottomPadding
+      : TiebaPostRowLayout.replyBottomPadding
+    // 与 plan 同式：头像列 x = cardMarginH + cardPadding + indent（iPhone 另加 16 页边距的
+    // 部分是动态 cardMarginH 本身，不能把 TiebaPostRowLayout.replyInset 再叠一次）。
+    let contentBase = TiebaPostRowLayout.cardPadding
+
+    let avatar = makeBlock(radius: avatarSide / 2)
+    addSubview(avatar)
+    let column = UIStackView()
+    column.axis = .vertical
+    column.spacing = 6
+    column.alignment = .leading
+    column.translatesAutoresizingMaskIntoConstraints = false
+    let name = makeBar(height: 12, width: compact ? 84 : 104)
+    let body1 = makeBar(height: 14)
+    let body2 = makeBar(height: 14)
+    column.addArrangedSubview(name)
+    column.addArrangedSubview(body1)
+    column.addArrangedSubview(body2)
+    body1.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+    body2.widthAnchor.constraint(
+      equalTo: column.widthAnchor,
+      multiplier: withMedia ? 0.58 : 0.78
+    ).isActive = true
+    if withMedia {
+      let media = makeBlock(radius: TiebaThreadReadingStyle.mediaRadius)
+      column.addArrangedSubview(media)
+      media.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
+      let height = media.heightAnchor.constraint(equalToConstant: 0)
+      height.isActive = true
+      mediaBlock = media
+      mediaHeightConstraint = height
+    }
+    addSubview(column)
+
+    let hairline = makeBlock(radius: 0)
+    hairline.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(hairline)
+
+    let avatarLeading = avatar.leadingAnchor.constraint(
+      equalTo: leadingAnchor,
+      constant: TiebaDesignSystem.Space.m + contentBase + indent
+    )
+    registerDynamicMargin(avatarLeading, base: contentBase + indent, sign: 1)
+    let columnTrailing = column.trailingAnchor.constraint(
+      equalTo: trailingAnchor,
+      constant: -(TiebaDesignSystem.Space.m + TiebaPostRowLayout.cardPadding)
+    )
+    registerDynamicMargin(columnTrailing, base: TiebaPostRowLayout.cardPadding, sign: -1)
+    NSLayoutConstraint.activate([
+      avatarLeading,
+      avatar.topAnchor.constraint(equalTo: topAnchor, constant: topPad),
+      avatar.widthAnchor.constraint(equalToConstant: avatarSide),
+      avatar.heightAnchor.constraint(equalToConstant: avatarSide),
+      column.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: avatarGap),
+      columnTrailing,
+      column.topAnchor.constraint(equalTo: topAnchor, constant: topPad),
+      hairline.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+      hairline.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+      hairline.heightAnchor.constraint(equalToConstant: 1),
+      hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+      column.bottomAnchor.constraint(
+        equalTo: hairline.topAnchor,
+        constant: -max(bottomPad - 1, 0)
+      ),
+    ])
+
+    if compact {
+      let rail = makeBlock(radius: TiebaPostRowLayout.relationRailWidth / 2)
+      addSubview(rail)
+      NSLayoutConstraint.activate([
+        rail.leadingAnchor.constraint(
+          equalTo: avatar.leadingAnchor,
+          constant: -TiebaDesignSystem.Space.s
+        ),
+        rail.topAnchor.constraint(equalTo: avatar.topAnchor),
+        rail.widthAnchor.constraint(equalToConstant: TiebaPostRowLayout.relationRailWidth),
+        rail.bottomAnchor.constraint(equalTo: column.bottomAnchor),
+      ])
+    }
+  }
+
+  /// 楼中楼首格：父楼 16pt 上下文主卡（头像 36 / 正文列 48 + 「展开全文」位置省略）+
+  /// 卡外「全部 N 条回复」标题条 + 内容列底发丝线（与子回复连续行相接）。
+  private func buildSubpostsReadingParent() {
+    let card = makeSurface(radius: TiebaThreadReadingStyle.cardRadius)
+    addSubview(card)
+    let inner = UIView()
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(inner)
+    let cardLeading = card.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16)
+    let cardTrailing = card.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
+    registerDynamicMargin(cardLeading, base: 0, sign: 1)
+    registerDynamicMargin(cardTrailing, base: 0, sign: -1)
+    NSLayoutConstraint.activate([
+      cardLeading, cardTrailing,
+      card.topAnchor.constraint(equalTo: topAnchor, constant: TiebaPostRowLayout.cardMarginV),
+      inner.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: TiebaPostRowLayout.cardPadding
+      ),
+      inner.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -TiebaPostRowLayout.cardPadding
+      ),
+      inner.topAnchor.constraint(
+        equalTo: card.topAnchor, constant: TiebaPostRowLayout.replyTopPadding
+      ),
+      inner.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -TiebaPostRowLayout.replyBottomPadding
+      ),
+    ])
+
+    let avatar = makeBlock(radius: TiebaPostRowLayout.avatarSide / 2)
+    let name = makeBar(height: 12, width: 104)
+    let chip = makeBar(height: 12, width: 30)
+    let meta = makeBar(height: 10, width: 132)
+    let bodyStack = UIStackView()
+    bodyStack.axis = .vertical
+    bodyStack.spacing = 6
+    bodyStack.alignment = .leading
+    bodyStack.translatesAutoresizingMaskIntoConstraints = false
+    let body1 = makeBar(height: 14)
+    let body2 = makeBar(height: 14)
+    bodyStack.addArrangedSubview(body1)
+    bodyStack.addArrangedSubview(body2)
+    body1.widthAnchor.constraint(equalTo: bodyStack.widthAnchor).isActive = true
+    body2.widthAnchor.constraint(equalTo: bodyStack.widthAnchor, multiplier: 0.7).isActive = true
+    for view in [avatar, name, chip, meta, bodyStack] {
+      inner.addSubview(view)
+    }
+    let contentIndent = TiebaPostRowLayout.avatarSide + TiebaPostRowLayout.avatarGap
+    NSLayoutConstraint.activate([
+      avatar.leadingAnchor.constraint(equalTo: inner.leadingAnchor),
+      avatar.topAnchor.constraint(equalTo: inner.topAnchor),
+      avatar.widthAnchor.constraint(equalToConstant: TiebaPostRowLayout.avatarSide),
+      avatar.heightAnchor.constraint(equalToConstant: TiebaPostRowLayout.avatarSide),
+      name.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: contentIndent),
+      name.topAnchor.constraint(equalTo: inner.topAnchor),
+      chip.leadingAnchor.constraint(equalTo: name.trailingAnchor, constant: 6),
+      chip.centerYAnchor.constraint(equalTo: name.centerYAnchor),
+      meta.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+      meta.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 6),
+      bodyStack.leadingAnchor.constraint(equalTo: inner.leadingAnchor, constant: contentIndent),
+      bodyStack.trailingAnchor.constraint(equalTo: inner.trailingAnchor),
+      bodyStack.topAnchor.constraint(equalTo: meta.bottomAnchor, constant: 12),
+      bodyStack.bottomAnchor.constraint(equalTo: inner.bottomAnchor),
+    ])
+
+    let section = UIView()
+    section.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(section)
+    let sectionTitle = makeBar(height: 12, width: 126)
+    section.addSubview(sectionTitle)
+    // 与 TiebaSubpostsParentHeaderView 同几何：「全部 N 条回复」标题/发丝线固定在行内
+    // 16pt 页边距（iPad 行宽本身已是 700 居中列，不再叠动态卡片外边距）。
+    let sectionLeading = sectionTitle.leadingAnchor.constraint(
+      equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m
+    )
+    NSLayoutConstraint.activate([
+      section.leadingAnchor.constraint(equalTo: leadingAnchor),
+      section.trailingAnchor.constraint(equalTo: trailingAnchor),
+      section.topAnchor.constraint(equalTo: card.bottomAnchor, constant: TiebaPostRowLayout.cardMarginV),
+      section.heightAnchor.constraint(equalToConstant: 34),
+      sectionLeading,
+      sectionTitle.centerYAnchor.constraint(equalTo: section.centerYAnchor),
+    ])
+
+    let hairline = makeBlock(radius: 0)
+    hairline.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(hairline)
+    NSLayoutConstraint.activate([
+      hairline.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      hairline.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      hairline.heightAnchor.constraint(equalToConstant: 1),
+      hairline.topAnchor.constraint(equalTo: section.bottomAnchor),
+      hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+  }
+
+  // MARK: forum / forumBoard（吧页连续阅读面复合骨架）
+
+  private func makeForumBar(
+    height: CGFloat,
+    width: CGFloat? = nil,
+    radius: CGFloat = TiebaDesignSystem.Radius.micro
+  ) -> UIView {
+    let view = makeBlock(radius: radius)
+    view.heightAnchor.constraint(equalToConstant: height).isActive = true
+    if let width {
+      // 低于 required：极端窄屏（分屏最小宽）下允许压缩，避免约束冲突。
+      let widthConstraint = view.widthAnchor.constraint(equalToConstant: width)
+      widthConstraint.priority = .defaultHigh
+      widthConstraint.isActive = true
+    }
+    return view
+  }
+
+  private func makeForumLine() -> UIView {
+    let height = 1 / max(traitCollection.displayScale, 1)
+    let line = makeBlock(radius: 0)
+    line.heightAnchor.constraint(equalToConstant: height).isActive = true
+    return line
+  }
+
+  private func makeForumHeroBlock() -> UIView {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.s
+    stack.translatesAutoresizingMaskIntoConstraints = false
+
+    let headerRow = UIStackView()
+    headerRow.axis = .horizontal
+    headerRow.alignment = .center
+    headerRow.spacing = TiebaDesignSystem.Space.ms
+    let avatar = makeForumBar(height: 56, width: 56, radius: 28)
+    let titleColumn = UIStackView()
+    titleColumn.axis = .vertical
+    titleColumn.alignment = .leading
+    titleColumn.spacing = 6
+    titleColumn.addArrangedSubview(makeForumBar(height: 20, width: 100))
+    titleColumn.addArrangedSubview(makeForumBar(height: 12, width: 84))
+    titleColumn.addArrangedSubview(makeForumBar(height: 12, width: 68))
+    titleColumn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    titleColumn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    let actions = UIStackView()
+    actions.axis = .horizontal
+    actions.alignment = .center
+    actions.spacing = TiebaDesignSystem.Space.s
+    actions.setContentHuggingPriority(.required, for: .horizontal)
+    actions.setContentCompressionResistancePriority(.required, for: .horizontal)
+    actions.addArrangedSubview(makeForumBar(height: 32, width: 48))
+    actions.addArrangedSubview(makeForumBar(height: 32, width: 48))
+    headerRow.addArrangedSubview(avatar)
+    headerRow.addArrangedSubview(titleColumn)
+    headerRow.addArrangedSubview(actions)
+    stack.addArrangedSubview(headerRow)
+
+    // 简介两行占位（最多 2 行）
+    let intro = UIStackView()
+    intro.axis = .vertical
+    intro.alignment = .leading
+    intro.spacing = 6
+    let introLine1 = makeForumBar(height: 12)
+    intro.addArrangedSubview(introLine1)
+    introLine1.widthAnchor.constraint(equalTo: intro.widthAnchor).isActive = true
+    let introLine2 = makeForumBar(height: 12)
+    intro.addArrangedSubview(introLine2)
+    introLine2.widthAnchor.constraint(equalTo: intro.widthAnchor, multiplier: 0.64)
+      .isActive = true
+    stack.addArrangedSubview(intro)
+    return stack
+  }
+
+  private func makeForumPrimaryTabsBlock() -> UIView {
+    let container = UIView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    let row = UIStackView()
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 24
+    row.translatesAutoresizingMaskIntoConstraints = false
+    row.addArrangedSubview(makeForumBar(height: 14, width: 44))
+    row.addArrangedSubview(makeForumBar(height: 14, width: 44))
+    row.addArrangedSubview(makeForumBar(height: 14, width: 44))
+    container.addSubview(row)
+    let line = makeForumLine()
+    line.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(line)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      row.centerYAnchor.constraint(equalTo: container.centerYAnchor, constant: -2),
+      line.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    return container
+  }
+
+  private func makeForumBoardsBarBlock() -> UIView {
+    let container = UIView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    let row = UIStackView()
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = TiebaDesignSystem.Space.s
+    row.translatesAutoresizingMaskIntoConstraints = false
+    row.addArrangedSubview(makeForumBar(height: 32, width: 56))
+    row.addArrangedSubview(makeForumBar(height: 32, width: 64))
+    row.addArrangedSubview(makeForumBar(height: 32, width: 56))
+    container.addSubview(row)
+    let line = makeForumLine()
+    line.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(line)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      row.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+      line.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    return container
+  }
+
+  private func makeForumPinnedHeaderBlock() -> UIView {
+    let container = UIView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.heightAnchor.constraint(equalToConstant: 36).isActive = true
+    let icon = makeForumBar(height: 12, width: 12)
+    let label = makeForumBar(height: 12, width: 40)
+    let line = makeForumLine()
+    for subview in [icon, label, line] {
+      subview.translatesAutoresizingMaskIntoConstraints = false
+      container.addSubview(subview)
+    }
+    NSLayoutConstraint.activate([
+      icon.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      icon.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+      label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+      label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+      line.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
+      line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      line.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+    ])
+    return container
+  }
+
+  private func makeForumRowPlaceholder() -> UIView {
+    let row = UIView()
+    row.translatesAutoresizingMaskIntoConstraints = false
+    let inner = UIStackView()
+    inner.axis = .vertical
+    inner.alignment = .fill
+    inner.spacing = TiebaDesignSystem.Space.s
+    inner.isLayoutMarginsRelativeArrangement = true
+    inner.layoutMargins = UIEdgeInsets(
+      top: TiebaDesignSystem.Space.s,
+      left: 0,
+      bottom: TiebaDesignSystem.Space.s,
+      right: 0
+    )
+    inner.insetsLayoutMarginsFromSafeArea = false
+    inner.translatesAutoresizingMaskIntoConstraints = false
+    row.addSubview(inner)
+    NSLayoutConstraint.activate([
+      inner.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+      inner.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+      inner.topAnchor.constraint(equalTo: row.topAnchor),
+      inner.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+    ])
+
+    let header = UIStackView()
+    header.axis = .horizontal
+    header.alignment = .center
+    header.spacing = TiebaDesignSystem.Space.s
+    header.addArrangedSubview(makeForumBar(height: 36, width: 36, radius: 18))
+    header.addArrangedSubview(makeForumBar(height: 13, width: 86))
+    header.addArrangedSubview(makeForumBar(height: 11, width: 50))
+    inner.addArrangedSubview(header)
+
+    inner.addArrangedSubview(makeForumBar(height: 17))
+
+    let abstractStack = UIStackView()
+    abstractStack.axis = .vertical
+    abstractStack.alignment = .leading
+    abstractStack.spacing = 5
+    let line1 = makeForumBar(height: 14)
+    abstractStack.addArrangedSubview(line1)
+    line1.widthAnchor.constraint(equalTo: abstractStack.widthAnchor).isActive = true
+    let line2 = makeForumBar(height: 14)
+    abstractStack.addArrangedSubview(line2)
+    line2.widthAnchor.constraint(equalTo: abstractStack.widthAnchor, multiplier: 0.68)
+      .isActive = true
+    inner.addArrangedSubview(abstractStack)
+
+    let actions = UIStackView()
+    actions.axis = .horizontal
+    actions.alignment = .center
+    actions.spacing = TiebaDesignSystem.Space.l
+    for _ in 0..<3 {
+      let group = UIStackView()
+      group.axis = .horizontal
+      group.alignment = .center
+      group.spacing = 6
+      group.addArrangedSubview(makeForumBar(height: 18, width: 18))
+      group.addArrangedSubview(makeForumBar(height: 11, width: 30))
+      actions.addArrangedSubview(group)
+    }
+    actions.heightAnchor.constraint(equalToConstant: 44).isActive = true
+    inner.addArrangedSubview(actions)
+
+    let line = makeForumLine()
+    line.translatesAutoresizingMaskIntoConstraints = false
+    row.addSubview(line)
+    NSLayoutConstraint.activate([
+      line.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+      line.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+      line.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+    ])
+    return row
+  }
+
+  private func buildForum(includeHero: Bool) {
+    let root = UIStackView()
+    root.axis = .vertical
+    root.alignment = .fill
+    root.spacing = 0
+    root.isLayoutMarginsRelativeArrangement = true
+    root.layoutMargins = UIEdgeInsets(
+      top: includeHero ? TiebaDesignSystem.Space.m : 0,
+      left: TiebaDesignSystem.Space.m,
+      bottom: TiebaDesignSystem.Space.l,
+      right: TiebaDesignSystem.Space.m
+    )
+    root.insetsLayoutMarginsFromSafeArea = false
+    root.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(root)
+    NSLayoutConstraint.activate([
+      root.leadingAnchor.constraint(equalTo: leadingAnchor),
+      root.trailingAnchor.constraint(equalTo: trailingAnchor),
+      root.topAnchor.constraint(equalTo: topAnchor),
+      root.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    if includeHero {
+      let hero = makeForumHeroBlock()
+      root.addArrangedSubview(hero)
+      root.setCustomSpacing(TiebaDesignSystem.Space.s, after: hero)
+      root.addArrangedSubview(makeForumPrimaryTabsBlock())
+      root.addArrangedSubview(makeForumBoardsBarBlock())
+    }
+    root.addArrangedSubview(makeForumPinnedHeaderBlock())
+    root.addArrangedSubview(makeForumRowPlaceholder())
+    root.addArrangedSubview(makeForumRowPlaceholder())
+    let feedCount = includeHero ? 3 : 4
+    for _ in 0..<feedCount {
+      root.addArrangedSubview(makeForumRowPlaceholder())
+    }
   }
 }
 
@@ -631,10 +1282,12 @@ final class TiebaSkeletonCellView: UIView {
 /// 骨架列表（对齐旧实现骨架列表）：默认 8 格；
 /// thread/post 行高自然撑出，card/row 缺省 232/88。
 final class TiebaSkeletonList: UIView {
+  /// 默认骨架单元数（全 App 统一口径；各页可显式传入更少/更多）。
+  static let defaultCount = 8
   /// 形状（换值即重建，供搜索页按 tab 切换 thread/row）。
   var variant: TiebaSkeletonVariant = .thread { didSet { if variant != oldValue { rebuild() } } }
   /// 单元数量（默认 8）。
-  var count: Int = 8 { didSet { if count != oldValue { rebuild() } } }
+  var count: Int = TiebaSkeletonList.defaultCount { didSet { if count != oldValue { rebuild() } } }
   /// 单个单元高度（仅 row/card 需要；nil 用变体缺省行高）。
   var itemHeight: CGFloat? { didSet { if itemHeight != oldValue { rebuild() } } }
 
@@ -672,7 +1325,7 @@ final class TiebaSkeletonList: UIView {
 
   init(
     variant: TiebaSkeletonVariant = .thread,
-    count: Int = 8,
+    count: Int = TiebaSkeletonList.defaultCount,
     itemHeight: CGFloat? = nil
   ) {
     self.variant = variant
@@ -705,6 +1358,7 @@ final class TiebaSkeletonList: UIView {
     for name in [
       UIApplication.didEnterBackgroundNotification,
       UIApplication.willEnterForegroundNotification,
+      UIApplication.didBecomeActiveNotification,
       UIAccessibility.reduceMotionStatusDidChangeNotification,
       TiebaMotionWiring.decorationGateDidChange,
       .NSProcessInfoPowerStateDidChange,
@@ -770,11 +1424,14 @@ final class TiebaSkeletonList: UIView {
     }
     stack.spacing = variant.isNaturalHeight ? 0 : TiebaSkeletonMetrics.listGap
     let height = itemHeight ?? variant.defaultItemHeight
-    for index in 0..<max(count, 0) {
+    // 吧页复合骨架（forum / forumBoard）整块只渲染 1 个 cell，忽略 count。
+    let cellCount = variant.isCompositeForumVariant ? 1 : max(count, 0)
+    for index in 0..<cellCount {
       let cell = TiebaSkeletonCellView(
         variant: variant,
         // 真实信息流图文混排：骨架按半数带图交替，首格即含图片占位
         withMedia: index % 2 == 0,
+        position: index,
         placeholderColor: placeholderColor,
         cardColor: cardColor,
         borderColor: borderColor
@@ -806,7 +1463,9 @@ final class TiebaSkeletonList: UIView {
     isPulsing = true
     for (index, cell) in pulseHosts.enumerated() {
       // 每格错开 0.12s：一道光波自上而下走过整个骨架列表，而不是所有格子同时闪。
-      cell.setShimmering(true, delay: Double(index) * 0.12)
+      cell.setShimmering(
+        true, delay: Double(index) * TiebaSkeletonMetrics.shimmerStagger
+      )
     }
   }
 

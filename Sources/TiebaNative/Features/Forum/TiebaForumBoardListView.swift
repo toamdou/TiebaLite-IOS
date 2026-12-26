@@ -3,6 +3,123 @@ import UIKit
 
 // MARK: - 板块子页列表（F-A：JXPagingView 的横向子页）
 
+/// 置顶区常量：默认最多在置顶区展示 3 条；多出的置顶仍按原顺序作为普通阅读行保留。
+enum TiebaForumPinnedSection {
+  static let maxVisiblePinned = 3
+}
+
+/// 吧页置顶区小标题：图钉 + 「置顶」+ 右延发丝线；无卡面/无阴影/透明底。
+/// 作为板块列表的自定义滚动头（customHeaderView）挂在帖子流最上方。
+@MainActor
+final class TiebaForumPinnedSectionHeaderView: UIView, TiebaKindListHeaderView {
+  var onAction: ((TiebaKindListHeaderAction, [String: Any]) -> Void)?
+
+  private let iconView = UIImageView()
+  private let titleLabel = UILabel()
+  private let ruleView = UIView()
+  private var palette: TiebaSimpleRowPalette = .default
+  private var traitRegistration: UITraitChangeRegistration?
+
+  private static let mediumHeight: CGFloat = 36
+  private static let iconSize: CGFloat = 12
+  private static let iconSpacing: CGFloat = 6
+  private static let ruleSpacing: CGFloat = 10
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    isOpaque = false
+    iconView.image = UIImage(
+      systemName: "pin.fill",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+    )
+    iconView.contentMode = .scaleAspectFit
+    iconView.isAccessibilityElement = false
+    addSubview(iconView)
+    titleLabel.text = "置顶"
+    titleLabel.font = Self.font()
+    titleLabel.numberOfLines = 1
+    titleLabel.lineBreakMode = .byClipping
+    titleLabel.isAccessibilityElement = false
+    addSubview(titleLabel)
+    ruleView.isUserInteractionEnabled = false
+    addSubview(ruleView)
+    isAccessibilityElement = true
+    accessibilityLabel = "置顶帖子"
+    accessibilityTraits = .header
+    applyColors()
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (view: TiebaForumPinnedSectionHeaderView, _: UITraitCollection) in
+      view.applyColors()
+      view.setNeedsLayout()
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private static func font() -> UIFont {
+    TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote,
+      weight: .semibold
+    )
+  }
+
+  func applyPalette(_ palette: TiebaSimpleRowPalette) {
+    guard palette != self.palette else { return }
+    self.palette = palette
+    applyColors()
+  }
+
+  private func applyColors() {
+    iconView.tintColor = palette.base.primary
+    titleLabel.font = Self.font()
+    titleLabel.textColor = palette.base.text
+    ruleView.backgroundColor = TiebaForumSurface.hairlineColor
+  }
+
+  func headerHeight(forWidth width: CGFloat) -> CGFloat {
+    let lineHeight = ceil(Self.font().lineHeight)
+    return max(Self.mediumHeight, lineHeight + TiebaDesignSystem.Space.m)
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let inset = TiebaDesignSystem.Space.m
+    let centerY = bounds.height / 2
+    let iconSize = Self.iconSize
+    iconView.frame = CGRect(
+      x: inset,
+      y: centerY - iconSize / 2,
+      width: iconSize,
+      height: iconSize
+    )
+    let font = Self.font()
+    let lineHeight = ceil(font.lineHeight)
+    let textWidth = ceil(
+      ("置顶" as NSString).size(withAttributes: [.font: font]).width
+    )
+    titleLabel.frame = CGRect(
+      x: iconView.frame.maxX + Self.iconSpacing,
+      y: centerY - lineHeight / 2,
+      width: textWidth,
+      height: lineHeight
+    )
+    let thickness = TiebaForumSurface.hairlineThickness(
+      displayScale: traitCollection.displayScale)
+    let ruleX = titleLabel.frame.maxX + Self.ruleSpacing
+    ruleView.frame = CGRect(
+      x: ruleX,
+      y: centerY - thickness / 2,
+      width: max(bounds.width - inset - ruleX, 0),
+      height: thickness
+    )
+  }
+}
+
 /// 一个板块子页 = 现有 `TiebaKindListContentView` 的薄包装。
 ///
 /// 职责只有四件：
@@ -23,6 +140,8 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   let content: TiebaKindListContentView
   /// 该板块自己的骨架/空态/错误重试覆盖层（分页就绪后不再用全屏 stateView）。
   let stateView = TiebaStateContentView()
+  /// 置顶区小标题（复用同一实例，避免反复重建滚动头）。
+  let pinnedHeader = TiebaForumPinnedSectionHeaderView()
 
   /// 列表事件（行点击、菜单、触底、刷新请求……）按板块下标转发。
   var onListEvent: ((Int, TiebaKindListEvent) -> Void)?
@@ -55,10 +174,10 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
     content.entranceAnimationEnabled = false
     stateView.translatesAutoresizingMaskIntoConstraints = false
     stateView.isHidden = true
-    stateView.backgroundColor = TiebaListAppearance.pageBackground
-    stateView.skeletonVariant = .thread
-    stateView.skeletonCount = 6
-    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
+    stateView.backgroundColor = TiebaForumSurface.pageBackground
+    stateView.skeletonVariant = .forumBoard
+    stateView.skeletonCount = 1
+    stateView.skeletonInsets = .zero
     addSubview(stateView)
     NSLayoutConstraint.activate([
       stateView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -84,6 +203,32 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   @available(*, unavailable)
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  /// 同步置顶小标题的挂载状态：
+  /// - 仅当该页已有落地行（`hasRows`）且存在可见置顶行时挂出，避免行未落地时
+  ///   页头高度让 `revealWhenReady` 提前撤掉骨架；
+  /// - 复用同一 `pinnedHeader` 实例，不反复重建滚动头。
+  func syncPinnedHeader(
+    visiblePinnedCount: Int,
+    hasRows: Bool,
+    palette: TiebaSimpleRowPalette
+  ) {
+    pinnedHeader.applyPalette(palette)
+    let shouldShow = hasRows && visiblePinnedCount > 0
+    let target: TiebaForumPinnedSectionHeaderView? = shouldShow ? pinnedHeader : nil
+    let current = content.customHeaderView
+    let same: Bool
+    switch (current, target) {
+    case (nil, nil):
+      same = true
+    case let (left?, right?):
+      same = (left as AnyObject) === (right as AnyObject)
+    default:
+      same = false
+    }
+    guard !same else { return }
+    content.customHeaderView = target
   }
 
   // MARK: - 列表外壳接口

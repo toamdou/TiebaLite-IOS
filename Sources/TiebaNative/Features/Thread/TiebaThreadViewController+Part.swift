@@ -26,6 +26,15 @@ extension TiebaThreadViewController {
     let signature = "\(forumName)|\(avatar)|\(showsForumNameForCache)|\(theme.dark)|\(theme.tint.description)|\(theme.navTint.description)|\(TiebaTypography.generation)"
     if let cachedForumBarSignature, cachedForumBarSignature == signature,
        let cachedForumBarItems {
+      // 缓存命中：复用同一组 item（头像不重载），但阅读上下文随数据/滚动同步：
+      // 标题到达后渐显、当前滚动进度即时落位（签名不含标题，不触发重排导航栏）。
+      if let item = cachedForumBarItems.compactMap({
+        $0.customView as? TiebaThreadForumAvatarItem
+      }).first {
+        item.setReadingSource(readingSourceLabel)
+        item.setThreadTitle(thread?.title ?? "")
+        item.setReadingProgress(currentForumReadingProgress())
+      }
       return cachedForumBarItems
     }
     func remember(_ items: [UIBarButtonItem]) -> [UIBarButtonItem] {
@@ -52,12 +61,55 @@ extension TiebaThreadViewController {
     // 「设置 → 贴子 → 帖子页显示吧名」关闭（需求），关闭时只留头像。
     let item = TiebaThreadForumAvatarItem(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
     item.setForumName(showsForumNameForCache ? forumName : "")
+    item.setReadingSource(readingSourceLabel)
+    // 初始显示吧名；滚动后标题渐进（单行截断）与吧名缩为次级。标题不参与缓存签名，
+    // 避免首包/翻页/主题同步时重载头像造成闪烁。
+    item.setThreadTitle(thread?.title ?? "")
+    item.setReadingProgress(currentForumReadingProgress())
     let button = item.button
     button.accessibilityLabel = label
     button.accessibilityHint = "打开吧主页"
     button.load(url: url)
     item.onTap = { [weak self] in self?.openForum() }
     return remember([UIBarButtonItem(customView: item)])
+  }
+
+  /// 当前吧头像 → 标题上下文条目（缓存复用，不重建）。
+  private var cachedForumAvatarItem: TiebaThreadForumAvatarItem? {
+    cachedForumBarItems?.compactMap { $0.customView as? TiebaThreadForumAvatarItem }.first
+  }
+
+  /// 滚动进度：顶部 8pt 内保持吧名态；8→44pt 渐显标题（单行截断），吧名淡为小号次级。
+  private func currentForumReadingProgress() -> CGFloat {
+    let scrollView = list.collectionView
+    let distance = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+    let start: CGFloat = 8
+    let span: CGFloat = 36
+    return min(max((distance - start) / span, 0), 1)
+  }
+
+  /// 列表滚动：只更新 1/20 量化进度（alpha + ≤3pt 轻位移，Reduce Motion 直接终态），
+  /// 不重建条目、不触发头像加载或整行重排。
+  func updateForumReadingContext(scrollView: UIScrollView) {
+    guard let item = cachedForumAvatarItem else { return }
+    let title = thread?.title ?? ""
+    if item.readingTitleForCache != title { item.setThreadTitle(title) }
+    item.setReadingProgress(currentForumReadingProgress())
+  }
+
+  /// 程序化回顶（切排序/只看楼主/翻页）：didScroll 被掐掉时显式把上下文收回吧名态。
+  func updateForumReadingContext(resetToTop: Bool) {
+    guard let item = cachedForumAvatarItem else { return }
+    item.setThreadTitle(thread?.title ?? "")
+    item.setReadingProgress(resetToTop ? 0 : currentForumReadingProgress())
+  }
+
+  /// 主题/字号实时刷新：复用缓存 item 时同步文字/图标色与标题态，不重新异步加载头像。
+  func refreshForumReadingAppearance() {
+    guard let item = cachedForumAvatarItem else { return }
+    item.applyThemeColors()
+    item.setThreadTitle(thread?.title ?? "")
+    item.setReadingProgress(currentForumReadingProgress())
   }
 
   private func openForum() {

@@ -1,13 +1,19 @@
-// 发现流「不感兴趣」原因面板（S3 千行拆分：从 TiebaExploreFeedViewController.swift 逐字搬出，纯搬运）。
-// 职责：多选原因 sheet（系统 insetGrouped + checkmark 附件 + 提交按钮，detent = medium）；
-//       原为同文件内的独立控制器，按成员边界整体搬到独立文件（类内 private 保持 private）。
+// 发现流「不感兴趣」原因面板（原 S3 千行拆分独立控制器）。
+//
+// 统一视觉：TiebaSheetChrome（16pt 圆角 + 抓手 + 中性表面 + 轻分隔线，无 insetGrouped
+// 灰块、无 .prominentGlass()）。结构：标题 / 简短说明 / 多选原因行（即时勾选） /
+// 固定底部主按钮「提交」+ 取消。
+//
+// 业务契约（与改前逐字一致）：
+//   · 原因 id 对齐 Kotlin DislikeReason 兜底表（1/2/3/4/5/7），不伪造服务端没有的 id；
+//     「不想看这个用户」没有对应的 dislike reason id，不在此面板内假发，屏蔽作者走独立入口；
+//   · 「不想看这个吧」= forumReasonId "7"（卡片菜单一键屏蔽吧也提交同一个 id）；
+//   · 多选，提交 selected.sorted().joined(separator: ",")；一个都没选时提交 "1"；
+//   · 防重复提交：submitted 闸 + 主按钮进入提交中态；提交中/提交后忽略再次点选与取消；
+//   · 取消/下滑直接关闭，不回调 onSubmit；网络失败提示仍由调用方页面负责。
 
 import UIKit
 
-// MARK: - 不感兴趣原因面板
-
-/// 多选原因 sheet（原 FeedContent 的 BottomSheet）：系统 insetGrouped 列表 +
-/// checkmark 附件 + 提交按钮，detent = medium。
 final class TiebaDislikeSheetViewController: UIViewController {
   private struct Reason {
     let id: String
@@ -29,22 +35,24 @@ final class TiebaDislikeSheetViewController: UIViewController {
   static let forumReasonId = "7"
 
   private let onSubmit: (String) -> Void
-  private let table = UITableView(frame: .zero, style: .insetGrouped)
-  private let header = UILabel()
-  private let submitButton = UIButton(type: .system)
+  private let chromeTitle = "为什么不想看这条内容"
+  private let chromeSubtitle = "可多选，我们会减少这类内容的推荐"
+  private var chrome: TiebaSheetChromeView?
+  private var rowsById: [String: TiebaSheetRowControl] = [:]
+  private var submitButton: TiebaSheetPrimaryButton?
   private var selected: Set<String> = []
   private var submitted = false
-  private var traitRegistration: UITraitChangeRegistration?
+  private var cancelled = false
 
   init(onSubmit: @escaping (String) -> Void) {
     self.onSubmit = onSubmit
     super.init(nibName: nil, bundle: nil)
-    modalPresentationStyle = .pageSheet
-    if let sheet = sheetPresentationController {
-      sheet.detents = [.medium()]
-      sheet.prefersGrabberVisible = true
-      sheet.preferredCornerRadius = 28
-    }
+    // 默认保持原有中等高度（紧凑），内容超高或大字号时可上拉 large + 列表自身滚动。
+    TiebaSheetChrome.configureSheetPresentation(
+      for: self,
+      detents: [.medium(), .large()],
+      selectedDetentIdentifier: .medium
+    )
   }
 
   @available(*, unavailable)
@@ -52,127 +60,69 @@ final class TiebaDislikeSheetViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    table.dataSource = self
-    table.delegate = self
-    table.backgroundColor = .clear
-    table.register(UITableViewCell.self, forCellReuseIdentifier: "reason")
-    // 降级：.prominentGlass() 是 iOS 26 起；17 退回经典 filled（标题/图标/胶囊逐值不变）。
-    var config: UIButton.Configuration =
-      if #available(iOS 26.0, *) { .prominentGlass() } else { .filled() }
-    config.title = "提交"
-    config.image = UIImage(systemName: "hand.thumbsdown.fill")
-    config.imagePadding = 8
-    config.cornerStyle = .capsule
-    config.buttonSize = .large
-    submitButton.configuration = config
-    submitButton.addAction(UIAction { [weak self] _ in
-      guard let self, !submitted else { return }
-      submitted = true
-      submitButton.isEnabled = false
-      TiebaSceneHaptics.fire("action-success")
-      onSubmit(selected.isEmpty ? "1" : selected.sorted().joined(separator: ","))
-      dismiss(animated: true)
-    }, for: .touchUpInside)
-    header.text = "我们会减少这类内容的推荐"
-    header.font = TiebaSimpleText.uiFont(style: .footnote)
-    header.adjustsFontForContentSizeCategory = true
-    header.numberOfLines = 0
-    header.textColor = TiebaExploreSurface.readableSecondary
-    header.textAlignment = .center
-    header.frame = CGRect(x: 0, y: 0, width: 0, height: 44)
-    table.tableHeaderView = header
-    for subview in [table, submitButton] as [UIView] {
-      subview.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(subview)
-    }
+    view.backgroundColor = TiebaSheetChrome.surfaceColor
+    title = chromeTitle
+
+    let chrome = TiebaSheetChromeView(
+      title: chromeTitle,
+      subtitle: chromeSubtitle,
+      cancelTitle: "取消"
+    )
+    chrome.translatesAutoresizingMaskIntoConstraints = false
+    chrome.onCancel = { [weak self] in self?.handleCancel() }
+    view.addSubview(chrome)
     NSLayoutConstraint.activate([
-      // 横屏刘海/分屏下左右让位安全区（竖屏/表单 sheet 安全区为 0，保持铺满）。
-      table.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
-      table.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
-      table.topAnchor.constraint(equalTo: view.topAnchor),
-      table.bottomAnchor.constraint(equalTo: submitButton.topAnchor, constant: -8),
-      submitButton.leadingAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 20),
-      submitButton.trailingAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -20),
-      submitButton.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
-      submitButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      chrome.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      chrome.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      chrome.topAnchor.constraint(equalTo: view.topAnchor),
+      chrome.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    title = "不感兴趣"
-    applyTheme()
-    // 独立 sheet（不在路由壳的 live host 树里）：系统深浅切换 / Dynamic Type 换档时自己兜底重刷。
-    traitRegistration = registerForTraitChanges([
-      UITraitUserInterfaceStyle.self,
-      UITraitPreferredContentSizeCategory.self,
-    ]) {
-      (vc: TiebaDislikeSheetViewController, _: UITraitCollection) in
-      DispatchQueue.main.async { [weak vc] in
-        guard let vc else { return }
-        vc.applyTheme()
-        vc.sizeHeaderToFit()
+    self.chrome = chrome
+
+    let submit = TiebaSheetPrimaryButton(title: "提交", iconName: "hand.thumbsdown.fill")
+    submit.onTap = { [weak self] in self?.handleSubmit() }
+    chrome.setPrimaryButton(submit)
+    submitButton = submit
+
+    let rows = Self.reasons.map { reason in
+      TiebaSheetActionRow(
+        configuration: TiebaSheetRowConfiguration(
+          title: reason.title,
+          showsCheckmark: true,
+          isSelected: false
+        )
+      ) { [weak self] in
+        self?.toggle(reason.id)
       }
     }
-  }
-
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
-    sizeHeaderToFit()
-  }
-
-  /// tableHeaderView 不走 Auto Layout 自适应高度：按当前表宽实测多行高度，
-  /// 旋转/分屏或 Dynamic Type 放大后重算，避免固定高度裁掉换行文案。
-  private func sizeHeaderToFit() {
-    guard table.tableHeaderView === header else { return }
-    let width = table.bounds.width > 0 ? table.bounds.width : view.bounds.width
-    guard width > 0 else { return }
-    header.preferredMaxLayoutWidth = width
-    let fitted = header.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-    let height = max(44, ceil(fitted.height) + 16)
-    guard abs(header.frame.width - width) > 0.5 || abs(header.frame.height - height) > 0.5 else {
-      return
+    let controls = chrome.addSection(title: nil, rows: rows)
+    for (index, control) in controls.enumerated() where index < Self.reasons.count {
+      rowsById[Self.reasons[index].id] = control
     }
-    header.frame = CGRect(x: 0, y: 0, width: width, height: height)
-    table.tableHeaderView = header
   }
 
-  private func applyTheme() {
-    guard isViewLoaded else { return }
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    view.tintColor = TiebaChromeTheme.current.tint
-    table.reloadData()
-  }
-}
-
-extension TiebaDislikeSheetViewController: UITableViewDataSource, UITableViewDelegate {
-  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    Self.reasons.count
-  }
-
-  func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let cell = tableView.dequeueReusableCell(withIdentifier: "reason", for: indexPath)
-    let reason = Self.reasons[indexPath.row]
-    var content = cell.defaultContentConfiguration()
-    content.text = reason.title
-    cell.contentConfiguration = content
-    let isSelected = selected.contains(reason.id)
-    cell.accessoryType = isSelected ? .checkmark : .none
-    var traits = cell.accessibilityTraits
-    if isSelected {
-      traits.insert(.selected)
-    } else {
-      traits.remove(.selected)
-    }
-    cell.accessibilityTraits = traits
-    cell.tintColor = TiebaChromeTheme.current.tint
-    return cell
-  }
-
-  func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-    tableView.deselectRow(at: indexPath, animated: false)
-    let reason = Self.reasons[indexPath.row]
-    selected.toggle(reason.id)
+  private func toggle(_ id: String) {
+    guard !submitted else { return }
+    selected.toggle(id)
+    rowsById[id]?.setRowSelected(selected.contains(id))
     TiebaSceneHaptics.fire("toggle")
-    tableView.reloadRows(at: [indexPath], with: .none)
+  }
+
+  private func handleSubmit() {
+    guard !submitted else { return }
+    submitted = true
+    submitButton?.setBusy(true, title: "提交中…")
+    chrome?.setCancelEnabled(false)
+    TiebaSceneHaptics.fire("action-success")
+    // 保持既有提交格式：未选任何原因时默认 "1"，多选按 id 升序字符串拼接。
+    let ids = selected.isEmpty ? "1" : selected.sorted().joined(separator: ",")
+    onSubmit(ids)
+    dismiss(animated: true)
+  }
+
+  private func handleCancel() {
+    guard !submitted, !cancelled else { return }
+    cancelled = true
+    dismiss(animated: true)
   }
 }

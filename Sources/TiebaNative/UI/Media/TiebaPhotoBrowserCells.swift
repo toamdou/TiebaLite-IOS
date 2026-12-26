@@ -20,8 +20,8 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     modalPresentationCapturesStatusBarAppearance = true
-    // 查看器恒黑底：顶栏圆钮/重试钮的 .glass() 与胶囊都是白前景，浅色 trait 下
-    // 系统玻璃会渲染成浅色（白图标低对比）。整屏固定深色，玻璃/菜单/弹窗统一按深色。
+    // 查看器恒黑底（纯黑，无装饰）：顶栏圆钮/重试钮都是白前景中性面（固定 6pt 圆角），
+    // 整屏固定深色，菜单/弹窗统一按深色。轻量中性面，不叠系统玻璃材质。
     overrideUserInterfaceStyle = .dark
     // [按上游调参] 交互式下拉关闭的判据与收尾：Vendor 只留旋钮（它不能反向依赖本模块），
     // 值在这里从 TiebaMotionSpec 注入 —— 全仓手感参数只有一份出处。
@@ -79,8 +79,12 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   var onLoadFailed: (() -> Void)?
   var onDismissInteractionChange: ((Bool) -> Void)?
 
-  private let spinner = UIActivityIndicatorView(style: .large)
+  /// 加载中指示：44pt 深色中性片 + 系统转圈（比裸白圈在亮图上更清晰，不铺满整页）。
+  private let loadingChip = UIView()
+  private let spinner = UIActivityIndicatorView(style: .medium)
+  /// 终态失败态：轻量深色提示片（图标/文案/重试），不铺满整页、不遮顶栏主操作。
   private let failureView = UIStackView()
+  private let failureIconView = UIImageView()
   private let failureLabel = UILabel()
   private let retryButton = UIButton(type: .system)
   private var thumbTask: Task<Void, Never>?
@@ -117,50 +121,111 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   private func commonSetup() {
     backgroundColor = .clear
     contentView.backgroundColor = .clear
+
+    // 加载指示：单层深色小片（44×44，Radius.media=10）+ 白色系统转圈。
+    loadingChip.backgroundColor = TiebaMediaVisual.stateChipSurface
+    loadingChip.layer.cornerRadius = TiebaMediaVisual.mediaSurfaceRadius
+    loadingChip.layer.cornerCurve = .continuous
+    loadingChip.clipsToBounds = true
+    loadingChip.isUserInteractionEnabled = false
+    loadingChip.isHidden = true
+    loadingChip.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(loadingChip)
     spinner.color = .white
     spinner.hidesWhenStopped = true
     spinner.translatesAutoresizingMaskIntoConstraints = false
-    contentView.addSubview(spinner)
+    loadingChip.addSubview(spinner)
     NSLayoutConstraint.activate([
-      spinner.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-      spinner.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      loadingChip.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
+      loadingChip.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      loadingChip.widthAnchor.constraint(equalToConstant: TiebaMediaVisual.minimumHitTarget),
+      loadingChip.heightAnchor.constraint(equalToConstant: TiebaMediaVisual.minimumHitTarget),
+      spinner.centerXAnchor.constraint(equalTo: loadingChip.centerXAnchor),
+      spinner.centerYAnchor.constraint(equalTo: loadingChip.centerYAnchor),
     ])
 
-    // 终态失败：不再只弹一条转瞬即逝的 toast，页内给出可点重试的失败态。
+    // 终态失败：不再只弹一条转瞬即逝的 toast，页内给出可点重试的轻量失败片
+    // （单层深色中性面 + 图标/文案/重试；不整屏遮罩，顶栏关闭/保存/分享仍可点）。
+    failureIconView.image = TiebaMediaVisual.symbolImage(
+      "exclamationmark.triangle.fill", pointSize: 18, weight: .semibold
+    )
+    failureIconView.tintColor = TiebaMediaVisual.secondaryGlyph
+    failureIconView.contentMode = .scaleAspectFit
+    failureIconView.isAccessibilityElement = false
     failureLabel.text = "图片加载失败"
-    failureLabel.textColor = .white
-    failureLabel.font = TiebaSimpleText.font(size: 15, weight: .medium)
+    failureLabel.textColor = TiebaMediaVisual.glyph
+    failureLabel.font = TiebaMediaVisual.cappedUIFont(
+      size: TiebaDesignSystem.Typography.body,
+      weight: .medium,
+      textStyle: .callout,
+      maximumPointSize: 22
+    )
     failureLabel.adjustsFontForContentSizeCategory = true
     failureLabel.numberOfLines = 0
     failureLabel.textAlignment = .center
-    var retryConfig: UIButton.Configuration =
-      if #available(iOS 26.0, *) { .glass() } else { .gray() }
+    failureLabel.accessibilityTraits = .staticText
+    var retryConfig = UIButton.Configuration.filled()
     retryConfig.title = "重试"
-    retryConfig.image = UIImage(
-      systemName: "arrow.clockwise",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+    retryConfig.image = TiebaMediaVisual.symbolImage(
+      "arrow.clockwise", pointSize: 14, weight: .semibold
     )
-    retryConfig.imagePadding = 6
-    retryConfig.baseForegroundColor = .white
-    retryConfig.cornerStyle = .capsule
+    retryConfig.imagePadding = TiebaDesignSystem.Space.xs
+    retryConfig.baseForegroundColor = TiebaMediaVisual.glyph
+    retryConfig.baseBackgroundColor = TiebaMediaVisual.controlSurface
+    retryConfig.cornerStyle = .fixed
+    retryConfig.background.cornerRadius = TiebaMediaVisual.controlRadius
+    retryConfig.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s,
+      leading: TiebaDesignSystem.Space.ms,
+      bottom: TiebaDesignSystem.Space.s,
+      trailing: TiebaDesignSystem.Space.ms
+    )
+    let retryFont = TiebaMediaVisual.cappedUIFont(
+      size: TiebaDesignSystem.Typography.action,
+      weight: .semibold,
+      textStyle: .footnote,
+      maximumPointSize: 18
+    )
+    retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+      incoming in
+      var outgoing = incoming
+      outgoing.font = retryFont
+      return outgoing
+    }
     retryButton.configuration = retryConfig
     retryButton.accessibilityLabel = "重新加载图片"
+    retryButton.accessibilityHint = "重新加载当前图片"
     retryButton.addTarget(self, action: #selector(retryTapped), for: .touchUpInside)
     failureView.axis = .vertical
     failureView.alignment = .center
-    failureView.spacing = 12
+    failureView.spacing = TiebaDesignSystem.Space.ms
+    failureView.isLayoutMarginsRelativeArrangement = true
+    failureView.directionalLayoutMargins = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.m,
+      leading: TiebaDesignSystem.Space.m,
+      bottom: TiebaDesignSystem.Space.m,
+      trailing: TiebaDesignSystem.Space.m
+    )
+    failureView.backgroundColor = TiebaMediaVisual.overlaySurfaceStrong
+    failureView.layer.cornerRadius = TiebaMediaVisual.mediaSurfaceRadius
+    failureView.layer.cornerCurve = .continuous
+    failureView.clipsToBounds = true
     failureView.isHidden = true
     failureView.translatesAutoresizingMaskIntoConstraints = false
+    failureView.addArrangedSubview(failureIconView)
     failureView.addArrangedSubview(failureLabel)
     failureView.addArrangedSubview(retryButton)
     contentView.addSubview(failureView)
     NSLayoutConstraint.activate([
       failureView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
       failureView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-      failureView.leadingAnchor.constraint(greaterThanOrEqualTo: contentView.leadingAnchor, constant: 24),
-      failureView.trailingAnchor.constraint(lessThanOrEqualTo: contentView.trailingAnchor, constant: -24),
-      retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      failureView.leadingAnchor.constraint(
+        greaterThanOrEqualTo: contentView.leadingAnchor, constant: TiebaDesignSystem.Space.l),
+      failureView.trailingAnchor.constraint(
+        lessThanOrEqualTo: contentView.trailingAnchor, constant: -TiebaDesignSystem.Space.l),
+      failureView.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+      retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: TiebaMediaVisual.minimumHitTarget),
+      retryButton.widthAnchor.constraint(greaterThanOrEqualToConstant: TiebaMediaVisual.minimumHitTarget),
     ])
     // 长按菜单挂整个 Cell（页面铺满，任意位置长按都出菜单；与旧查看器
     // TiebaPhotoContextMenu(previewEnabled:false) 的交互范围一致）。
@@ -194,7 +259,8 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     hasViewOriginal = false
     wantsLongFit = false
     longFitApplied = false
-    spinner.stopAnimating()
+    stopLoadingIndicator()
+    hideFailure()
   }
 
   // MARK: 配置 / 加载
@@ -251,7 +317,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     scrollView.maximumZoomScale = 5
     doubleTapZoomScale = 3
     wantsLongFit = item.isLongImage(in: containerSize)
-    spinner.stopAnimating()
+    stopLoadingIndicator()
 
     // 展示档已在内存缓存里（二次进入 / 预取命中）：它就是转场终点，落地时已经是
     // 最终那张位图 —— 放大动画结束时不会再"缩略图突然换成大图"。缓存未命中才走
@@ -266,7 +332,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     } else {
       // 有 thumbUrl 时旧实现只加载缩略图、不转 spinner：缩略图慢/失败期间整屏纯黑，
       // 看起来像"约 1s 后图片才突然出现"。只有已有垫图（转场 seedImage）才不转圈。
-      if imageView.image == nil { spinner.startAnimating() }
+      if imageView.image == nil { startLoadingIndicator() }
       if let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
         thumbTask = Task { [weak self] in
           guard let container = try? await TiebaPhotoBrowserImageLoader.load(thumbRequest, isGif: false) else {
@@ -324,8 +390,20 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     // 允许离屏后再次进入同一页时重新走 configure（否则 guard appliedURL 会直接返回）。
     appliedURL = nil
     hideFailure()
-    spinner.stopAnimating()
+    stopLoadingIndicator()
     stopGIFPlayback()
+  }
+
+  private func startLoadingIndicator() {
+    loadingChip.isHidden = false
+    imageView.accessibilityValue = "正在加载"
+    if !spinner.isAnimating { spinner.startAnimating() }
+  }
+
+  private func stopLoadingIndicator() {
+    if spinner.isAnimating { spinner.stopAnimating() }
+    loadingChip.isHidden = true
+    imageView.accessibilityValue = nil
   }
 
   private func hideFailure() {
@@ -333,9 +411,13 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   }
 
   private func showFailure() {
-    spinner.stopAnimating()
+    stopLoadingIndicator()
     failureView.isHidden = false
     contentView.bringSubviewToFront(failureView)
+    // 终态把读屏焦点带到失败说明（其下紧跟可点的「重试」），不留在空图上。
+    if window != nil {
+      UIAccessibility.post(notification: .layoutChanged, argument: failureLabel)
+    }
   }
 
   @objc private func retryTapped() {
@@ -350,7 +432,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     fullImageReady = false
     generation += 1
     let generation = self.generation
-    spinner.startAnimating()
+    startLoadingIndicator()
     loadFull(
       item: item,
       targetPixelSize: currentTargetPixelSize,
@@ -654,7 +736,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     if !wasFullImageReady {
       longFitApplied = false
     }
-    spinner.stopAnimating()
+    stopLoadingIndicator()
     hideFailure()
     // [修复] 不再只看 isGif 标志：字节嗅探才是权威判定（服务端对 GIF 无元数据标记）。
     if isAnimated, let data = container.data {

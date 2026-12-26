@@ -137,15 +137,20 @@ final class TiebaAudioWaveformBarView: UIView {
     let gap: CGFloat = 2
     let barWidth = max((size.width - gap * CGFloat(count - 1)) / CGFloat(count), 1)
     let radius = barWidth / 2
+    // 柱高按容器高度等比收拢（旧实现固定 24 基准，52pt 紧凑条里会上下裁切）。
+    // 容器 >= 24 时比例 = 1，绘制结果与历史逐像素一致。
+    let referenceHeight = max(heights.max() ?? 1, 1)
+    let heightScale = min(1, size.height / referenceHeight)
     let renderer = UIGraphicsImageRenderer(size: size, format: format)
     let image = renderer.image { _ in
       color.setFill()
       for (index, height) in heights.enumerated() {
         let x = CGFloat(index) * (barWidth + gap)
-        let y = (size.height - height) / 2
+        let scaledHeight = min(height * heightScale, size.height)
+        let barHeight = max(scaledHeight, barWidth)
+        let y = (size.height - barHeight) / 2
         // 圆头柱 = 一个矩形 + 上下各一个圆（移植自上游 :211-225）：比
         // UIBezierPath(roundedRect:) 便宜得多，像素结果一样（圆角半径 = 半宽）。
-        let barHeight = max(height, barWidth)
         UIBezierPath(rect: CGRect(x: x, y: y + radius, width: barWidth, height: barHeight - barWidth)).fill()
         for centerY in [y + radius, y + barHeight - radius] {
           UIBezierPath(ovalIn: CGRect(x: x, y: centerY - radius, width: barWidth, height: barWidth)).fill()

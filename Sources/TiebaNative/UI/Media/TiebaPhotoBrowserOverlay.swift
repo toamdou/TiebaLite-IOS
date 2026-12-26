@@ -11,11 +11,11 @@ final class TiebaPhotoSourceThumbnailView: UIImageView {}
 
 // MARK: - 顶栏 chrome overlay（关闭 + 页码/标题 + 保存/分享）
 
-/// 旧查看器顶栏（旧实现 topBar / topBarButton）：黑色玻璃条 +
-/// 左侧 40pt 圆形关闭钮（xmark 22 bold、白 10% 底、按压 0.55 透明度）+
-/// 中间 "n/N" 16pt semibold 与 13pt 上下文标题 + 右侧保存/分享 40pt 圆钮。
+/// 查看器顶栏（旧实现 topBar / topBarButton）：单层深色半透明条 +
+/// 左侧 40pt 关闭钮（xmark 22 bold、按压 0.55 透明度）+
+/// 中间 "n/N" 16pt semibold 与 13pt 上下文标题 + 右侧保存/分享 40pt 按钮。
 /// 动作（save/share）由 session 转给原生 ActionController 执行。
-/// 顶栏底/圆钮走系统液态玻璃（部署底线 iOS 26，UIGlassEffect 恒可用）。
+/// 2026-12：顶栏与按钮统一中性面 + 固定 6pt 圆角，不再叠系统玻璃材质/阴影。
 final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   var onClose: (() -> Void)?
   /// 顶栏动作：与长按菜单同一套枚举（单一事实来源）。
@@ -26,27 +26,19 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   private static let bottomPadding: CGFloat = 8
   private static let minimumTopPadding: CGFloat = 30
 
-  /// 顶栏底材质：系统液态玻璃（部署底线 iOS 26，恒可用），装配走全仓唯一入口。
-  /// 顶栏恒深色（查看器黑底），玻璃带深色调保证白字/白图标可读。
-  private let blur = TiebaGlassContainerView.makeEffect(
-    tint: UIColor(red: 28 / 255, green: 28 / 255, blue: 30 / 255, alpha: 0.4))
-  /// A1（报告 37 第一优先）：顶栏这一行里的三块玻璃（关闭 + 保存 + 分享，各一枚圆钮）放进同一个
-  /// UIGlassContainerEffect 容器 —— 与吧首页顶栏同一做法（见 UI/Components/TiebaGlassContainerView）。
-  /// 容器自己没有材质、不参与渲染；相邻两枚圆钮的中心距 = 40 + 8 = 48 ≫ spacing 7.0
-  /// ⇒ **稳态观感一字不变**（A1 原来在弹层的落点随 UI/Popups 目录删除，这里重建）。
-  private let glassHost = TiebaGlassContainerView()
+  /// 顶栏底：单层深色半透明面（2026-12 规范移除系统玻璃材质）。
+  /// 顶栏恒深色（查看器黑底），保证白字/白图标可读。
+  private let topBackdrop = UIView()
+  /// 顶栏按钮的普通宿主容器（无材质，只负责几何锚点）。
+  private let buttonHost = UIView()
   private let closeButton = TiebaPhotoBrowserCircleButton(type: .custom)
   /// C3：iPad 指针交互实例必须被**强引用**（UIPointerInteraction.delegate 是 weak），故留一个属性。
   private var closePointer: TiebaPointerInteraction?
   /// 保存 / 分享各自的圆形指针高亮（同 closePointer 的强引用理由）。
   private var actionPointers: [TiebaPointerInteraction] = []
-  /// 保存 / 分享：各自一枚 40pt 圆形玻璃钮（用户口径：**每个按钮各自圆形、不共用背景**）。
-  /// 改前（C1 移植）：两颗挤在一整块 80×40 玻璃胶囊里（那个分组胶囊组件已随之整文件删除）——
-  ///       用户看到的是"一个矩形背景里两个图标"，明确要求退回"各自圆形"。
-  /// 改后：与左侧关闭钮**同一套**（TiebaPhotoBrowserCircleButton + .glass() + cornerStyle =
-  ///       .capsule，40×40 方形 ⇒ 圆角 = 高度/2 = 20），三颗圆钮同形同材质、各持各的玻璃。
+  /// 保存 / 分享：各自一枚 40pt 小控件按钮（中性面 + 6pt 圆角，无玻璃材质）。
   /// 反馈口径全部保留：按下即时 0.55 + 松开 0.2s 回弹（TiebaPhotoBrowserCircleButton）、
-  /// 指针圆形高亮（actionPointers）、入场凝聚（playEntrance，见 setVisible）。
+  /// 指针高亮（actionPointers）、入场凝聚（playEntrance，见 setVisible）。
   private let saveButton = TiebaPhotoBrowserCircleButton(type: .custom)
   private let shareButton = TiebaPhotoBrowserCircleButton(type: .custom)
   private let counterLabel = UILabel()
@@ -76,42 +68,41 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   private func build() {
     backgroundColor = .clear
 
-    blur.isUserInteractionEnabled = false
-    blur.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(blur)
+    topBackdrop.backgroundColor = TiebaMediaVisual.overlaySurface
+    topBackdrop.isUserInteractionEnabled = false
+    topBackdrop.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(topBackdrop)
 
-    // A1：容器铺满整条顶栏（玻璃件都在它的 contentView 里，空白区照旧由本视图接管命中，
-    // 与改前逐点相同 —— 容器的 hitTest 只认内容子视图，见 TiebaGlassContainerView）。
-    glassHost.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(glassHost)
+    buttonHost.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(buttonHost)
     NSLayoutConstraint.activate([
-      glassHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-      glassHost.trailingAnchor.constraint(equalTo: trailingAnchor),
-      glassHost.topAnchor.constraint(equalTo: topAnchor),
-      glassHost.bottomAnchor.constraint(equalTo: bottomAnchor),
+      buttonHost.leadingAnchor.constraint(equalTo: leadingAnchor),
+      buttonHost.trailingAnchor.constraint(equalTo: trailingAnchor),
+      buttonHost.topAnchor.constraint(equalTo: topAnchor),
+      buttonHost.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
 
     configureButton(closeButton, symbol: "xmark", weight: .bold, label: "关闭图片查看器")
     closeButton.addTarget(self, action: #selector(handleClose), for: .touchUpInside)
-    // C1 退回用户口径：保存 / 分享 = 两枚**各自独立**的圆形玻璃钮（同一个 configureButton，
-    // 与关闭钮同形同材质；不再有共用背景的胶囊）。
+    // 保存 / 分享 = 两枚各自独立的小控件按钮（同一个 configureButton，无玻璃材质）。
     configureButton(saveButton, symbol: "square.and.arrow.down", weight: .medium, label: "保存到相册")
     saveButton.addTarget(self, action: #selector(handleSave), for: .touchUpInside)
     configureButton(shareButton, symbol: "square.and.arrow.up", weight: .medium, label: "分享图片")
     shareButton.addTarget(self, action: #selector(handleShare), for: .touchUpInside)
 
-    counterLabel.textColor = .white
+    counterLabel.textColor = TiebaMediaVisual.glyph
     // 页码 = 数字：等宽 tabular + Dynamic Type（与列表数字同一口径）。
     counterLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 16, weight: .semibold))
     counterLabel.adjustsFontForContentSizeCategory = true
     counterLabel.textAlignment = .center
 
     titleLabel.text = title
-    titleLabel.textColor = UIColor.white.withAlphaComponent(0.85)
-    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .medium)
+    titleLabel.textColor = TiebaMediaVisual.secondaryGlyph
+    titleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .medium)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textAlignment = .center
-    titleLabel.numberOfLines = 1
+    titleLabel.numberOfLines = 2
     titleLabel.lineBreakMode = .byTruncatingTail
     titleLabel.isHidden = (title?.isEmpty ?? true)
 
@@ -137,10 +128,10 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     centerLeadingConstraint = centerLeading
     centerTrailingConstraint = centerTrailing
     NSLayoutConstraint.activate([
-      blur.topAnchor.constraint(equalTo: topAnchor),
-      blur.leadingAnchor.constraint(equalTo: leadingAnchor),
-      blur.trailingAnchor.constraint(equalTo: trailingAnchor),
-      blur.bottomAnchor.constraint(equalTo: bottomAnchor),
+      topBackdrop.topAnchor.constraint(equalTo: topAnchor),
+      topBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+      topBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+      topBackdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
       centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
       centerStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
       centerLeading,
@@ -155,18 +146,19 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     label: String
   ) {
     button.translatesAutoresizingMaskIntoConstraints = false
-    button.tintColor = .white
+    button.tintColor = TiebaMediaVisual.glyph
     let image = UIImage(
       systemName: symbol,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: weight)
     )
-    // 系统液态玻璃圆钮；17 退回经典 gray（白前景/胶囊/尺寸逐值不变）。
-    // 降级：.glass() 是 iOS 26 起。
-    var config: UIButton.Configuration =
-      if #available(iOS 26.0, *) { .glass() } else { .gray() }
+    // 小控件统一单层中性深色实面 + 6pt 圆角（无玻璃材质/无阴影；白前景高对比）。
+    var config = UIButton.Configuration.filled()
     config.image = image
-    config.baseForegroundColor = .white
-    config.cornerStyle = .capsule
+    config.baseForegroundColor = TiebaMediaVisual.glyph
+    config.baseBackgroundColor = TiebaMediaVisual.controlSurface
+    config.cornerStyle = .fixed
+    config.background.cornerRadius = TiebaMediaVisual.controlRadius
+    config.contentInsets = .zero
     button.configuration = config
     button.accessibilityLabel = label
     // M-B：按压液态反馈（只动 layer.transform；高速滚动期 TiebaMotionWiring 直接落终值，
@@ -177,8 +169,7 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
       action: #selector(handleButtonPressUp(_:)),
       for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
     )
-    // A1：玻璃圆钮进顶栏的玻璃容器（三枚圆钮同一个 UIGlassContainerEffect）。
-    glassHost.contentView.addSubview(button)
+    buttonHost.addSubview(button)
     NSLayoutConstraint.activate([
       button.widthAnchor.constraint(equalToConstant: Self.buttonSize),
       button.heightAnchor.constraint(equalToConstant: Self.buttonSize),
@@ -213,19 +204,17 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     NSLayoutConstraint.activate([top, leading, trailing, height])
     heightConstraint = height
 
-    // A1：几何锚点从本视图换成玻璃容器（容器与 bounds 等值 ⇒ 位置逐值不变）。
     let closeLeading = closeButton.leadingAnchor.constraint(
-      equalTo: glassHost.leadingAnchor,
+      equalTo: buttonHost.leadingAnchor,
       constant: Self.horizontalPadding
     )
     closeLeadingConstraint = closeLeading
     closeLeading.isActive = true
-    topPaddingConstraint = closeButton.topAnchor.constraint(equalTo: glassHost.topAnchor, constant: Self.minimumTopPadding)
+    topPaddingConstraint = closeButton.topAnchor.constraint(equalTo: buttonHost.topAnchor, constant: Self.minimumTopPadding)
     topPaddingConstraint?.isActive = true
-    // 保存 / 分享各自贴右排开（右→左：保存、分享），8pt 缝（= 旧两圆钮的间距）；
-    // 高度由 configureButton 的 40×40 + cornerStyle .capsule 给（方形 ⇒ 圆角 = 高度/2 = 20）。
+    // 保存 / 分享各自贴右排开（右→左：保存、分享），8pt 缝；尺寸 40×40、6pt 圆角。
     let saveTrailing = saveButton.trailingAnchor.constraint(
-      equalTo: glassHost.trailingAnchor,
+      equalTo: buttonHost.trailingAnchor,
       constant: -Self.horizontalPadding
     )
     saveTrailingConstraint = saveTrailing
@@ -303,15 +292,22 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   /// 续跑，不会跳回 0/1 再重播；`allowUserInteraction` 让动画期间仍可点按。
   func setVisible(_ visible: Bool, animated: Bool) {
     isUserInteractionEnabled = visible
-    // C5（按报告给的 scale + alpha 近似，**不引私有 CAFilter**）：保存/分享两枚圆钮从"略小 +
+    // 隐藏的 chrome 不再被 VoiceOver 聚焦（只读图片本体/页码聚合标签）。
+    accessibilityElementsHidden = !visible
+    if !visible {
+      // 收起立即撤掉按钮入场动画，避免隐藏视图上继续空转 CA 关键帧。
+      layer.removeAllAnimations()
+    }
+    // C5（按报告给的 scale + alpha 近似，**不引私有 CAFilter**）：保存/分享两枚按钮从"略小 +
     // 透明"凝聚出来，几何与材质各有各的节奏（B1 的烘焙关键帧；逐字搬自原分组件的 playEntrance，
-    // 分组形态退回两枚独立圆钮后节奏参数不能跟着丢）。关闭钮照旧不参与（与改前一致）。
+    // 分组形态退回两枚独立按钮后节奏参数不能跟着丢）。关闭钮照旧不参与（与改前一致）。
     if visible {
       saveButton.playEntrance(staggerIndex: 0)
       shareButton.playEntrance(staggerIndex: 1)
     }
     let target: CGFloat = visible ? 1 : 0
-    guard animated else {
+    guard animated, !TiebaReduceMotion.isEnabled else {
+      layer.removeAllAnimations()
       alpha = target
       return
     }
@@ -358,6 +354,10 @@ final class TiebaPhotoBrowserCircleButton: UIButton {
         alpha = 0.55
       } else {
         alpha = 1.0
+        guard !TiebaReduceMotion.isEnabled else {
+          layer.removeAnimation(forKey: "opacity")
+          return
+        }
         layer.animateAlpha(from: 0.55, to: 1.0, duration: TiebaAnimationDuration.tapFeedback)
       }
     }

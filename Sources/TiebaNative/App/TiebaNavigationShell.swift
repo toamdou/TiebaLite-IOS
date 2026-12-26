@@ -34,7 +34,10 @@ public final class TiebaRootNavigationController: UINavigationController {
       withConfiguration: UIImage.SymbolConfiguration(weight: .semibold)
     )
     navigationBar.backIndicatorTransitionMaskImage = navigationBar.backIndicatorImage
-    navigationBar.tintColor = .label
+    // 导航栏按钮色跟随应用主题（默认 navTint = label；工具栏主色调档位由
+    // TiebaNavigator.applyTheme 继续写入同一 token）。不写任何 UINavigationBarAppearance：
+    // 系统栏材质/滚动边缘效果交还 UIKit，避免退出自动渲染管线。
+    navigationBar.tintColor = TiebaChromeTheme.current.navTint
     // 保留系统导航栏的大标题能力开关（各屏统一 .never，见 syncNativeScreenChrome）；
     // 不写 UINavigationBarAppearance，材质/折叠动画交给系统 Liquid Glass。
     navigationBar.prefersLargeTitles = true
@@ -131,15 +134,11 @@ public final class TiebaMainTabBarController: UITabBarController {
 
   func applyTheme(_ theme: TiebaChromeTheme) {
     self.theme = theme
+    // 选中 = 品牌色，未选中 = 中性色（增强对比用 label），统一由主题语义色给值。
     tabBar.tintColor = theme.tint
-    // 未选中 tab 用柔和但可读的次级灰，避免底栏四个黑字成为视觉重心。
-    tabBar.unselectedItemTintColor = UIColor { traits in
-      if traits.accessibilityContrast == .high { return .label }
-      return traits.userInterfaceStyle == .dark
-        ? UIColor(white: 0.63, alpha: 1)
-        : UIColor(red: 0.42, green: 0.42, blue: 0.44, alpha: 1)
-    }
+    tabBar.unselectedItemTintColor = theme.unselectedControl
     view.backgroundColor = theme.background
+    view.tintColor = theme.tint
     // ⚠️ 不写 tabBar.standardAppearance / scrollEdgeAppearance：任何 bar 级
     // appearance 写入都会让 UIKit 退出自动 Liquid Glass 渲染管线，底栏退化成
     // 旧磨砂（实心色带）。保持 appearance 原生态，由系统渲染真液态玻璃。
@@ -185,7 +184,12 @@ public final class TiebaMainTabBarController: UITabBarController {
         ? .automatic
         : (tabBarMinimizeEnabled ? .onScrollDown : .never)
     }
-    if modeChanged { onSidebarModeChange?(regular) }
+    if modeChanged {
+      // mode 切换可能重建底栏/侧边栏视图：重新落一次主题（tint/中性未选中色/底色），
+      // 保证 iPad 侧边栏与 iPhone 底栏是同一套颜色。
+      applyTheme(theme)
+      onSidebarModeChange?(regular)
+    }
     guard regular else { return }
     // 默认收起放在 viewDidAppear 落定（见下）：viewWillAppear 时系统侧边栏
     // 可能尚未建好，此时写 isHidden 会被随后的首次布局覆盖回展开。
@@ -585,9 +589,26 @@ public final class TiebaRouteHostViewController: UIViewController {
   /// trait 源；值仍取自 navigator 的同一主题决定，不新增判据。
   func syncNativeScreenChrome() {
     let child = nativeChild
-    child.overrideUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
+    // 离屏宿主是子页 trait 源（压栈前 eager loadView 尚未入窗）；只在真的换了
+    // 深浅档时写入，避免每次出现/主题广播都重触发整棵子树的 trait 刷新。
+    let style: UIUserInterfaceStyle = TiebaChromeTheme.current.dark ? .dark : .light
+    if child.overrideUserInterfaceStyle != style {
+      child.overrideUserInterfaceStyle = style
+    }
     // 全仓页面统一小标题；姿态落在宿主 navigationItem 上，避免压栈页带出大标题。
+    // 页面标题 / 返回按钮 / 右侧操作的基线全部由系统栏统一提供，页面不再叠自绘顶部栏。
     navigationItem.largeTitleDisplayMode = .never
+    if let navBar = navigationController?.navigationBar {
+      let desired = TiebaChromeTheme.current.navTint
+      let traits = navBar.traitCollection
+      if let current = navBar.tintColor,
+        current.resolvedColor(with: traits) == desired.resolvedColor(with: traits)
+      {
+        // 已是目标色。
+      } else {
+        navBar.tintColor = desired
+      }
+    }
     guard let screen = child as? TiebaNativeScreen else { return }
     // 屏声明优先；没声明时回落到路由表标题（如「我的」这类纯静态标题的根屏，
     // 页面里不必重复抄一份字符串）。

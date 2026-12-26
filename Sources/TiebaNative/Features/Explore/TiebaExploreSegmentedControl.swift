@@ -1,54 +1,36 @@
-// 发现页顶部栏：iOS 26 液态玻璃分段控件（支持横向分页 1:1 跟手联动 + 弹簧落位 + 弹性拉伸）。
-// 外框采用系统原生 UIGlassEffect（isInteractive = true），不叠乳白死底；
-// 滑动分页时指示器实时跟随 progress 产生微妙液滴拉伸感，松手后以 120Hz 真弹簧收势。
-import QuartzCore
+// 动态页顶部分段栏（重构版，按用户修正方案）：
+// 纯透明底（与页面同背景）——无轨道填充/无玻璃/无磨砂/无阴影/无悬浮胶囊；
+// 选中项 = 品牌色文字 + 底部品牌色短线（指示器平滑横移，仅水平跟手，无液滴形变）；
+// 高度固定 44–48pt，始终完整可点击；Dynamic Type 在必要时按段宽安全缩放不裁切。
+// 保持原有公开调用 API（applyTheme / setSelectedSegmentIndex / setScrollProgress /
+// finishScrollTracking / setChromeCompact / selectedSegmentIndex）完全兼容。
 import UIKit
 
 final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate {
   private enum Metrics {
-    static let visualHeight: CGFloat = 38
-    static let horizontalInset: CGFloat = 4
-    static let verticalInset: CGFloat = 4
-    static let minimumSegmentWidth: CGFloat = 64
+    static let visualHeight: CGFloat = 48
+    static let minimumSegmentWidth: CGFloat = 56
     static let minimumHitHeight: CGFloat = 44
-    /// 四个双字分段在 402/375pt 屏宽内并排仍不截断的封顶字号（56 + 24 内边距 ≈ 80pt/段）。
-    static let maximumSegmentPointSize: CGFloat = 28
-    static let indicatorDampingRatio: CGFloat = 0.82
+    static let maximumSegmentPointSize: CGFloat = 22
+    static let minimumTitleScaleFactor: CGFloat = 0.5
+    static let indicatorDuration: TimeInterval = 0.20
+    static let indicatorWidth: CGFloat = 22
+    static let indicatorHeight: CGFloat = 3
+    static let indicatorBottomInset: CGFloat = 4
   }
 
-  private static let indicatorAnimationKey = "tieba.explore.segment.spring"
+  private static let indicatorAnimationKey = "tieba.explore.segment.slide"
 
-  /// 未选中态文字色：保持 ≥4.5:1 可读对比度；开启增强对比度直接升至 .label。
+  /// 未选中态文字：中性次级墨色，亮/暗/增强对比下均清晰可读。
   private static let unselectedTextColor = UIColor { trait in
     if trait.accessibilityContrast == .high { return .label }
     return trait.userInterfaceStyle == .dark
-      ? UIColor(white: 0.70, alpha: 1)
+      ? UIColor(white: 0.68, alpha: 1)
       : UIColor(red: 0.36, green: 0.36, blue: 0.40, alpha: 1)
   }
 
-  /// 选中胶囊表面色：浅色模式下清透白玻璃高光，深色模式下柔和半透提亮。
-  private static let indicatorFillColor = UIColor { trait in
-    if trait.accessibilityContrast == .high {
-      return trait.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.28)
-        : UIColor.black.withAlphaComponent(0.14)
-    }
-    return trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.19)
-      : UIColor.white.withAlphaComponent(0.88)
-  }
-
-  /// 非 iOS 26 降级时的玻璃微描边（iOS 26 由 UIGlassEffect 原生光学边缘负责）。
-  private static let fallbackBorderColor = UIColor { trait in
-    trait.userInterfaceStyle == .dark
-      ? UIColor.white.withAlphaComponent(0.16)
-      : UIColor.black.withAlphaComponent(0.06)
-  }
-
   private let buttons: [UIButton]
-  /// 透明 + 轻微模糊的轨道：系统 ultraThin 材质 + 极细描边；降低透明度时退回实色底。
-  private let glassBackdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-  /// 选中态抬升胶囊：浅色模式纯白微浮雕 + 接触阴影，深色模式高对比提亮，120Hz 弹簧跟手滑移。
+  /// 选中短线：品牌色，仅一条短指示线，无背景块/无阴影。
   private let indicator = UIView()
   private let panGesture = UIPanGestureRecognizer()
   private(set) var selectedSegmentIndex = 0
@@ -57,13 +39,9 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   private var panStartIndicatorX: CGFloat = 0
   private var panPreviewIndex = 0
   private var visualHighlightedIndex = 0
-  private var isChromeCompact = false
   private var isTrackingExternalScroll = false
   private var externalProgress: CGFloat = 0
   private var visualFrame: CGRect = .zero
-  /// 阴影 path 缓存：bounds/尺寸未变时不重建 UIBezierPath（滚动/布局高频路径）。
-  private var lastIndicatorShadowSize: CGSize = .zero
-  private var lastChromeShadowFrame: CGRect = .zero
   private var traitRegistration: UITraitChangeRegistration?
 
   init(titles: [String]) {
@@ -75,25 +53,18 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     translatesAutoresizingMaskIntoConstraints = false
     isAccessibilityElement = false
     backgroundColor = .clear
-    setupGlass()
     setupIndicator()
     setupButtons()
     setupPanGesture()
     updateButtonStates(visualIndex: 0)
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleReduceTransparencyChange),
-      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
-      object: nil
-    )
+    applySurfaceColors()
     traitRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
       UITraitAccessibilityContrast.self,
       UITraitUserInterfaceStyle.self,
     ]) { (control: TiebaExploreSegmentedControl, _: UITraitCollection) in
+      control.applySurfaceColors()
       control.updateButtonStates(visualIndex: control.visualHighlightedIndex)
-      control.updateBorderAppearance()
-      control.updateChromeShadow()
       control.invalidateIntrinsicContentSize()
       control.setNeedsLayout()
     }
@@ -102,14 +73,6 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  isolated deinit {
-    NotificationCenter.default.removeObserver(self)
-  }
-
-  @objc private func handleReduceTransparencyChange() {
-    updateBorderAppearance()
-  }
-
   override var intrinsicContentSize: CGSize {
     let widest = buttons.reduce(CGFloat(Metrics.minimumSegmentWidth)) { partial, button in
       max(partial, ceil(button.intrinsicContentSize.width))
@@ -117,9 +80,12 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     let buttonHeight = buttons.reduce(CGFloat.zero) { partial, button in
       max(partial, button.intrinsicContentSize.height)
     }
-    let visualHeight = max(Metrics.visualHeight, ceil(buttonHeight) + Metrics.verticalInset * 2)
-    let width = CGFloat(buttons.count) * widest + Metrics.horizontalInset * 2
-    return CGSize(width: ceil(width), height: max(Metrics.minimumHitHeight, visualHeight))
+    let visualHeight = max(
+      Metrics.minimumHitHeight,
+      max(Metrics.visualHeight, ceil(buttonHeight) + TiebaDesignSystem.Space.s)
+    )
+    let width = CGFloat(buttons.count) * widest
+    return CGSize(width: ceil(width), height: visualHeight)
   }
 
   override func layoutSubviews() {
@@ -127,127 +93,73 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     let buttonHeight = buttons.reduce(CGFloat.zero) { partial, button in
       max(partial, button.intrinsicContentSize.height)
     }
-    let preferredVisualHeight = max(
-      Metrics.visualHeight,
-      ceil(buttonHeight) + Metrics.verticalInset * 2
-    )
-    let visualHeight = min(bounds.height, preferredVisualHeight)
+    let preferred = max(
+      Metrics.visualHeight, ceil(buttonHeight) + TiebaDesignSystem.Space.s)
+    let visualHeight = min(max(bounds.height, Metrics.minimumHitHeight), max(bounds.height, preferred))
     visualFrame = CGRect(
       x: 0,
-      y: (bounds.height - visualHeight) / 2,
+      y: max((bounds.height - visualHeight) / 2, 0),
       width: bounds.width,
       height: visualHeight
     )
-    glassBackdrop.frame = visualFrame
-    glassBackdrop.layer.cornerRadius = visualFrame.height / 2
-
-    let content = visualFrame.insetBy(dx: Metrics.horizontalInset, dy: Metrics.verticalInset)
-    guard content.width > 0, content.height > 0, !buttons.isEmpty else { return }
-    let segmentWidth = content.width / CGFloat(buttons.count)
+    guard bounds.width > 0, !buttons.isEmpty else { return }
+    let segmentWidth = bounds.width / CGFloat(buttons.count)
     for (index, button) in buttons.enumerated() {
       button.frame = CGRect(
-        x: content.minX + CGFloat(index) * segmentWidth,
+        x: CGFloat(index) * segmentWidth,
         y: 0,
         width: segmentWidth,
         height: bounds.height
       )
+      Self.applyTitleScaling(to: button)
     }
 
     let sizeChanged = lastLayoutSize != bounds.size
     lastLayoutSize = bounds.size
+    bringSubviewToFront(indicator)
     if isTrackingExternalScroll {
       applyIndicatorForProgress(externalProgress)
     } else {
       let selectedFrame = indicatorFrame(for: selectedSegmentIndex)
       if sizeChanged {
         indicator.layer.removeAnimation(forKey: Self.indicatorAnimationKey)
-        indicator.transform = .identity
         indicator.frame = selectedFrame
       } else if indicator.layer.animation(forKey: Self.indicatorAnimationKey) == nil {
-        indicator.transform = .identity
         indicator.frame = selectedFrame
       }
     }
-    let indicatorRadius = indicator.bounds.height / 2
-    if indicator.layer.cornerRadius != indicatorRadius {
-      indicator.layer.cornerRadius = indicatorRadius
-    }
-    if indicator.bounds.size != lastIndicatorShadowSize {
-      lastIndicatorShadowSize = indicator.bounds.size
-      indicator.layer.shadowPath = UIBezierPath(
-        roundedRect: indicator.bounds,
-        cornerRadius: indicatorRadius
-      ).cgPath
-    }
-    if visualFrame != lastChromeShadowFrame {
-      updateChromeShadow()
-    }
   }
 
+  /// 选中短线：固定宽度居中于当前段、贴近底边（留 4pt 呼吸）。
   private func indicatorFrame(for index: Int) -> CGRect {
     guard buttons.indices.contains(index) else { return .zero }
+    let buttonFrame = buttons[index].frame
+    let width = min(Metrics.indicatorWidth, max(buttonFrame.width - TiebaDesignSystem.Space.m, 8))
+    let y = max(
+      visualFrame.maxY - Metrics.indicatorBottomInset - Metrics.indicatorHeight,
+      visualFrame.minY)
     return CGRect(
-      x: buttons[index].frame.minX,
-      y: visualFrame.minY + Metrics.verticalInset,
-      width: buttons[index].frame.width,
-      height: max(visualFrame.height - Metrics.verticalInset * 2, 0)
+      x: buttonFrame.midX - width / 2,
+      y: y,
+      width: width,
+      height: Metrics.indicatorHeight
     )
   }
 
-  private func updateBorderAppearance() {
-    let isDark = traitCollection.userInterfaceStyle == .dark
-    let scale = max(traitCollection.displayScale, 1)
-    let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
-    if reduceTransparency {
-      if glassBackdrop.effect != nil { glassBackdrop.effect = nil }
-      glassBackdrop.backgroundColor = isDark
-        ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: 1)
-        : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: 1)
-    } else {
-      if glassBackdrop.effect == nil {
-        glassBackdrop.effect = UIBlurEffect(style: .systemUltraThinMaterial)
-      }
-      glassBackdrop.backgroundColor = .clear
-    }
-    glassBackdrop.layer.borderWidth = 1 / scale
-    glassBackdrop.layer.borderColor = (
-      isDark
-        ? UIColor.white.withAlphaComponent(0.10)
-        : UIColor.black.withAlphaComponent(0.055)
-    ).cgColor
-    indicator.backgroundColor = TiebaGlassContainerView.tactileSurfaceColor(
-      for: .pill,
-      traits: traitCollection
-    )
-    indicator.layer.borderWidth = 1 / scale
-    indicator.layer.borderColor = (
-      isDark
-        ? UIColor.white.withAlphaComponent(0.14)
-        : UIColor.black.withAlphaComponent(0.04)
-    ).cgColor
-    indicator.layer.shadowOpacity = isDark ? 0.28 : 0.10
+  private func applySurfaceColors() {
+    backgroundColor = .clear
+    indicator.backgroundColor = TiebaHomeAccessibleColor.brandForeground
+    indicator.layer.cornerRadius = TiebaDesignSystem.Radius.micro
+    indicator.layer.cornerCurve = .continuous
+    indicator.layer.shadowOpacity = 0
   }
 
-  private func updateChromeShadow() {
-    lastChromeShadowFrame = visualFrame
-    guard visualFrame.width > 1, visualFrame.height > 1 else { return }
-    layer.shadowColor = UIColor.black.cgColor
-    layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.36 : 0.10
-    layer.shadowRadius = 16
-    layer.shadowOffset = CGSize(width: 0, height: 5)
-    layer.shadowPath = UIBezierPath(
-      roundedRect: visualFrame,
-      cornerRadius: visualFrame.height / 2
-    ).cgPath
-  }
+  // MARK: - 外部入口（签名兼容）
 
-  // MARK: - 外部入口
-
-  /// 主题变化：重刷自绘色（胶囊/描边/阴影）与选中态，不重建按钮。
+  /// 主题变化：重刷文字/指示器颜色与选中态，不重建按钮。
   func applyTheme() {
+    applySurfaceColors()
     updateButtonStates(visualIndex: visualHighlightedIndex)
-    updateBorderAppearance()
-    updateChromeShadow()
     invalidateIntrinsicContentSize()
     setNeedsLayout()
   }
@@ -266,6 +178,7 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   }
 
   /// 横向分页滚动时的 1:1 连续进度驱动（progress ∈ [0, count - 1]，支持边缘阻尼回弹）。
+  /// 指示器只做水平位移，不改宽高（无液滴拉伸/压缩）。
   func setScrollProgress(_ progress: CGFloat) {
     guard !buttons.isEmpty else { return }
     isTrackingExternalScroll = true
@@ -286,26 +199,14 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     isTrackingExternalScroll = false
     selectedSegmentIndex = index
     externalProgress = CGFloat(index)
-    indicator.transform = .identity
     updateButtonStates(visualIndex: index)
     moveIndicator(to: index, animated: false)
   }
 
-  /// 纵向滚动时的轻收纳态：柔和缩小 5% 并轻收 2pt，保持可点击、不生硬消失。
+  /// 兼容旧调用签名：新规范下固定顶部栏不缩放/不变透明/不悬浮，保持终态。
   func setChromeCompact(_ compact: Bool, animated: Bool) {
-    guard compact != isChromeCompact else { return }
-    isChromeCompact = compact
-    let apply = {
-      self.transform = compact
-        ? CGAffineTransform(translationX: 0, y: -2).scaledBy(x: 0.95, y: 0.95)
-        : .identity
-      self.alpha = compact ? 0.92 : 1.0
-    }
-    guard animated, !TiebaReduceMotion.isEnabled else {
-      apply()
-      return
-    }
-    TiebaMotionSpec.snappy(apply)
+    transform = .identity
+    alpha = 1
   }
 
   private func applyIndicatorForProgress(_ rawProgress: CGFloat) {
@@ -313,7 +214,7 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     let segmentWidth = first.frame.width
     guard segmentWidth > 0 else { return }
     let maxIdx = CGFloat(buttons.count - 1)
-    // 边缘轻微橡皮筋阻尼，避免滑出胶囊外框。
+    // 边缘轻微阻尼，避免短线滑出栏外（只影响位置）。
     let effectiveProgress: CGFloat
     if rawProgress < 0 {
       effectiveProgress = rawProgress * 0.18
@@ -323,46 +224,27 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
       effectiveProgress = rawProgress
     }
     let centerX = first.frame.midX + effectiveProgress * segmentWidth
-    let height = max(visualFrame.height - Metrics.verticalInset * 2, 0)
-    indicator.transform = .identity
-    indicator.bounds = CGRect(x: 0, y: 0, width: segmentWidth, height: height)
-    indicator.center = CGPoint(x: centerX, y: visualFrame.midY)
-
-    // 中间态（靠近 x.5）轻微横向拉伸 6%，模拟液态玻璃液滴流动感。
-    if !TiebaReduceMotion.isEnabled {
-      let clamped = min(max(rawProgress, 0), maxIdx)
-      let frac = clamped - floor(clamped)
-      let stretch = sin(frac * .pi) * 0.06
-      if stretch > 0.001 {
-        indicator.transform = CGAffineTransform(scaleX: 1 + stretch, y: 1 - stretch * 0.35)
-      }
-    }
+    let width = min(
+      Metrics.indicatorWidth,
+      max(segmentWidth - TiebaDesignSystem.Space.m, 8))
+    let y = max(
+      visualFrame.maxY - Metrics.indicatorBottomInset - Metrics.indicatorHeight,
+      visualFrame.minY)
+    indicator.frame = CGRect(
+      x: centerX - width / 2,
+      y: y,
+      width: width,
+      height: Metrics.indicatorHeight
+    )
   }
 
   // MARK: - 装配
 
-  private func setupGlass() {
-    glassBackdrop.isUserInteractionEnabled = false
-    glassBackdrop.contentView.isUserInteractionEnabled = false
-    glassBackdrop.layer.cornerRadius = Metrics.visualHeight / 2
-    glassBackdrop.layer.cornerCurve = .continuous
-    glassBackdrop.clipsToBounds = true
-    updateBorderAppearance()
-    addSubview(glassBackdrop)
-  }
-
   private func setupIndicator() {
     indicator.isUserInteractionEnabled = false
-    indicator.backgroundColor = TiebaGlassContainerView.tactileSurfaceColor(
-      for: .pill,
-      traits: traitCollection
-    )
+    indicator.backgroundColor = TiebaHomeAccessibleColor.brandForeground
     indicator.layer.cornerCurve = .continuous
-    indicator.layer.shadowColor = UIColor.black.cgColor
-    indicator.layer.shadowOpacity = traitCollection.userInterfaceStyle == .dark ? 0.28 : 0.10
-    indicator.layer.shadowRadius = 6
-    indicator.layer.shadowOffset = CGSize(width: 0, height: 2)
-    insertSubview(indicator, aboveSubview: glassBackdrop)
+    addSubview(indicator)
   }
 
   private func setupButtons() {
@@ -383,9 +265,10 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     var config = UIButton.Configuration.plain()
     config.title = title
     config.image = nil
-    config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+    config.contentInsets = NSDirectionalEdgeInsets(
+      top: 0, leading: TiebaDesignSystem.Space.xs, bottom: 0, trailing: TiebaDesignSystem.Space.xs)
     config.baseForegroundColor = unselectedTextColor
-    config.titleLineBreakMode = .byTruncatingTail
+    config.titleLineBreakMode = .byClipping
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
       var outgoing = incoming
       outgoing.font = Self.segmentFont(weight: .medium)
@@ -397,23 +280,32 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     button.accessibilityLabel = title
     button.accessibilityHint = "切换动态内容分类"
     button.accessibilityTraits = .button
+    Self.applyTitleScaling(to: button)
     button.configurationUpdateHandler = { button in
-      button.alpha = button.isHighlighted ? 0.72 : 1
-      TiebaLiquidAnimation.press(
-        button,
-        isPressed: button.isHighlighted,
-        animated: TiebaMotionWiring.isPressFeedbackAnimated,
-        scale: 0.95
-      )
+      // 顶部分段栏无缩放/无回弹/无透明度变化：仅文字/指示器状态切换。
+      button.alpha = 1
+      Self.applyTitleScaling(to: button)
     }
     return button
   }
 
+  /// 单行标题自适应段宽：优先整体缩放而非截断（窄屏/大字号不裁切）。
+  private static func applyTitleScaling(to button: UIButton) {
+    guard let label = button.titleLabel else { return }
+    if !label.adjustsFontSizeToFitWidth { label.adjustsFontSizeToFitWidth = true }
+    if label.minimumScaleFactor != Metrics.minimumTitleScaleFactor {
+      label.minimumScaleFactor = Metrics.minimumTitleScaleFactor
+    }
+    if label.numberOfLines != 1 { label.numberOfLines = 1 }
+    if label.lineBreakMode != .byClipping { label.lineBreakMode = .byClipping }
+  }
+
   private static func segmentFont(weight: UIFont.Weight) -> UIFont {
-    // 跟随系统 Dynamic Type + 应用内界面字号；封顶 28pt：AX 档仍明显放大，
-    // 但不会把胶囊撑出屏宽导致四段标题尾部截断（大字号下胶囊高度/宽度自适应）。
     let metrics = UIFontMetrics(forTextStyle: .footnote)
-    let base = UIFont.systemFont(ofSize: 14 * TiebaTypography.uiScale(), weight: weight)
+    let base = UIFont.systemFont(
+      ofSize: TiebaDesignSystem.Typography.action * TiebaTypography.uiScale(),
+      weight: weight
+    )
     return metrics.scaledFont(for: base, maximumPointSize: Metrics.maximumSegmentPointSize)
   }
 
@@ -432,13 +324,16 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     for (index, button) in buttons.enumerated() {
       let isSelected = index == visualIndex
       var config = button.configuration
-      config?.baseForegroundColor = isSelected ? .label : Self.unselectedTextColor
+      config?.baseForegroundColor = isSelected
+        ? TiebaHomeAccessibleColor.brandForeground
+        : Self.unselectedTextColor
       config?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
         var outgoing = incoming
         outgoing.font = Self.segmentFont(weight: isSelected ? .semibold : .medium)
         return outgoing
       }
       button.configuration = config
+      Self.applyTitleScaling(to: button)
       var traits = button.accessibilityTraits
       if isSelected {
         traits.insert(.selected)
@@ -454,32 +349,22 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     let targetFrame = indicatorFrame(for: index)
     guard targetFrame.width > 0 else { return }
     let key = Self.indicatorAnimationKey
-    indicator.transform = .identity
-    if !animated || TiebaReduceMotion.isEnabled {
-      indicator.layer.removeAnimation(forKey: key)
+    indicator.layer.removeAnimation(forKey: key)
+    guard animated, !TiebaReduceMotion.isEnabled, indicator.frame != .zero else {
       indicator.frame = targetFrame
       return
     }
-
-    let fromX = indicator.layer.presentation()?.position.x ?? indicator.center.x
-    indicator.layer.removeAnimation(forKey: key)
-    indicator.frame = targetFrame
-
-    let spring = CASpringAnimation(keyPath: "position.x")
-    let mass = TiebaMotionSpec.Spring.ios26Mass
-    let stiffness = TiebaMotionSpec.Spring.ios26Stiffness
-    spring.mass = mass
-    spring.stiffness = stiffness
-    spring.damping = 2 * sqrt(stiffness * mass) * Metrics.indicatorDampingRatio
-    spring.fromValue = fromX
-    spring.toValue = targetFrame.midX
-    spring.duration = spring.settlingDuration
-    spring.isRemovedOnCompletion = true
-    TiebaAnimationFrameRate.align(spring, to: self)
-    indicator.layer.add(spring, forKey: key)
+    // 仅水平位移平滑横移 200ms ease-in-out；无弹簧/无缩放拉伸。
+    UIView.animate(
+      withDuration: Metrics.indicatorDuration,
+      delay: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]
+    ) {
+      self.indicator.frame = targetFrame
+    }
   }
 
-  // MARK: - 胶囊内直接跟手拖动
+  // MARK: - 栏内直接跟手拖动（仅预览/落位，不拉伸）
 
   override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
     guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
@@ -487,17 +372,16 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     return abs(velocity.x) > abs(velocity.y)
   }
 
-  @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
-    switch gesture.state {
+  @objc private func handlePan(_ pan: UIPanGestureRecognizer) {
+    switch pan.state {
     case .began:
       isTrackingExternalScroll = false
-      panStartIndicatorX = indicator.layer.presentation()?.position.x ?? indicator.center.x
+      panStartIndicatorX = indicator.center.x
       panPreviewIndex = selectedSegmentIndex
       indicator.layer.removeAnimation(forKey: Self.indicatorAnimationKey)
-      indicator.transform = .identity
     case .changed:
       guard let first = buttons.first, let last = buttons.last else { return }
-      let proposedX = panStartIndicatorX + gesture.translation(in: self).x
+      let proposedX = panStartIndicatorX + pan.translation(in: self).x
       let x = min(max(proposedX, first.frame.midX), last.frame.midX)
       indicator.center = CGPoint(x: x, y: indicator.center.y)
       let preview = nearestIndex(to: x)
@@ -507,7 +391,7 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
         updateButtonStates(visualIndex: preview)
       }
     case .ended:
-      let projectedX = indicator.center.x + gesture.velocity(in: self).x * 0.08
+      let projectedX = indicator.center.x + pan.velocity(in: self).x * 0.08
       let target = nearestIndex(to: projectedX)
       let previous = selectedSegmentIndex
       selectedSegmentIndex = target

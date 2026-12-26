@@ -55,6 +55,7 @@ enum TiebaFeedAPI {
   private struct UserLikeCursor {
     var unix = 0
     var day = ""
+    var uid = ""
   }
 
   private static let userLikeCursor = TiebaMutex(UserLikeCursor())
@@ -63,13 +64,14 @@ enum TiebaFeedAPI {
 
   private static func cursorDay() -> String { cursorDayFormatter.string(from: Date()) }
 
-  /// 当前应当使用的游标：跨天 → 0（重新拉，不走增量）。
-  private static func currentUserLikeUnix() -> Int {
+  /// 当前应当使用的游标：跨天或切号 → 0（重新拉，不走增量）。
+  private static func currentUserLikeUnix(uid: String) -> Int {
     let today = cursorDay()
     return userLikeCursor.withLock { cursor in
-      guard cursor.day == today else {
+      guard cursor.uid == uid, cursor.day == today else {
         cursor.unix = 0
         cursor.day = today
+        cursor.uid = uid
         return 0
       }
       return cursor.unix
@@ -78,11 +80,12 @@ enum TiebaFeedAPI {
 
   /// 成功响应带回的服务端游标：只前进不后退（并发/乱序响应下单调，语义仍是
   /// "记住最近一次成功请求的 requestUnix"），并刷新按天作用域的日期。
-  private static func advanceUserLikeUnix(_ next: Int) {
+  /// 只接受当前账号/当天作用域的响应：切号后迟到的旧账号响应直接丢弃。
+  private static func advanceUserLikeUnix(_ next: Int, uid: String) {
     let today = cursorDay()
     userLikeCursor.withLock { cursor in
+      guard cursor.uid == uid, cursor.day == today else { return }
       if next > cursor.unix { cursor.unix = next }
-      cursor.day = today
     }
   }
 
@@ -122,8 +125,8 @@ enum TiebaFeedAPI {
   }
 
   static func userLike(pageTag: String, loadType: Int) async throws -> UserLikePage {
-    let unix = currentUserLikeUnix()
     let uid = TiebaBackgroundSnapshot.shared.uid
+    let unix = currentUserLikeUnix(uid: uid)
     let data = try await TiebaForumAPI.protoPost(
       path: "/c/f/concern/userlike",
       cmd: "309474",
@@ -145,7 +148,7 @@ enum TiebaFeedAPI {
       return TiebaFeedDirectDecoder.typedUserLikePage(response)
     }.value
     if decoded.requestUnix > 0 {
-      advanceUserLikeUnix(Int(decoded.requestUnix))
+      advanceUserLikeUnix(Int(decoded.requestUnix), uid: uid)
     }
     return UserLikePage(items: decoded.items, pageTag: decoded.pageTag, hasMore: decoded.hasMore)
   }

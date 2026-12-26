@@ -342,12 +342,16 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   /// 那一趟正是"首屏要立刻画准"的时刻。
   private func syncRemeasureWindow(count: Int) -> ClosedRange<Int> {
     guard count > 0 else { return 0...0 }
-    let visible = collectionView.indexPathsForVisibleItems.map(\.item)
+    let visible = collectionView.indexPathsForVisibleItems
+      .map(\.item)
+      .filter { $0 >= 0 && $0 < count }
     guard let low = visible.min(), let high = visible.max() else {
       return 0...min(count - 1, 8)
     }
     let buffer = Self.syncRemeasureBuffer
-    return max(low - buffer, 0)...min(high + buffer, count - 1)
+    let lower = max(low - buffer, 0)
+    let upper = min(high + buffer, count - 1)
+    return lower...max(lower, upper)
   }
 
   /// 整页帧高：按 (pageKey, itemWidth, 行数) 缓存 + 权威位图。

@@ -213,21 +213,25 @@ extension TiebaGIFPlayer {
         } else {
             self.privateFrames.countLimit = max(1, frameBufferSize)
         }
-        self.frameIndex = 0
-        self.accumulatedTime = 0
-        self.completedLoops = 0
-        self.framesTotal = 0
-        self.delays = []
-        self.loopCount = 0
-        self.didPurgeWhileOffscreen = false
-        self.didFinishPlayback = false
+        // 其余播放态（frameIndex / accum / loops / framesTotal / delays / loopCount /
+        // didPurgeWhileOffscreen / didFinishPlayback …）已由函数开头的 recycle() 统一复位，
+        // 这里不再重复初始化第二遍（单一复位路径，避免两处漂移）。
 
         // 先同步上首帧：调用方传进来的 imageView 可能还是空白的，
         // 等第一个 display link 回调（最多 16ms）再出图会闪一下白。
         if let firstFrame {
             // [修复 R3-3] 调用方（查看器/列表）刚刚把解码好的首帧上屏了；这里直接把它当第 0 帧缓存起来，
             // 省掉一次完整解码。**不覆盖 imageView.image**（屏幕上已经是这一帧，覆盖只会造成同帧重绘）。
-            self.frames.setObject(firstFrame, forKey: NSNumber(value: 0))
+            if let sharedFrames, let shareKey {
+                TiebaGIFFrameShare.shared.noteRequest(
+                    key: shareKey, frames: sharedFrames, frameIndex: 0
+                )
+                TiebaGIFFrameShare.shared.store(
+                    firstFrame, at: 0, key: shareKey, frames: sharedFrames
+                )
+            } else {
+                self.privateFrames.setObject(firstFrame, forKey: NSNumber(value: 0))
+            }
             self.cachedFrameCountStorage += 1
             if imageView.image == nil {
                 imageView.image = firstFrame

@@ -64,13 +64,48 @@ extension TiebaHomeViewController {
     }
   }
 
+  /// 字段级相等：`TiebaForumInfo` 未声明 Equatable，这里显式覆盖所有展示/排序输入
+  /// 字段（含 levelName），避免局部刷新漏判或误判。
+  func forumFieldsEqual(_ lhs: TiebaForumInfo, _ rhs: TiebaForumInfo) -> Bool {
+    lhs.forumId == rhs.forumId
+      && lhs.forumName == rhs.forumName
+      && lhs.avatar == rhs.avatar
+      && lhs.memberCount == rhs.memberCount
+      && lhs.levelId == rhs.levelId
+      && lhs.levelName == rhs.levelName
+      && lhs.isSign == rhs.isSign
+  }
+
+  func forumsEqual(_ lhs: [TiebaForumInfo], _ rhs: [TiebaForumInfo]) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    for index in lhs.indices where !forumFieldsEqual(lhs[index], rhs[index]) {
+      return false
+    }
+    return true
+  }
+
+  /// 下次 applyList 需重配全部在屏行（主题/字号/外观档变化）。只清内容快照，
+  /// 保留最后 ID 列表以便走「同 ID 仅 reload 变化项」的 diffable 局部更新。
+  func invalidateAppliedForumsCache() {
+    lastAppliedForums = []
+  }
+
   func sortedForums() -> [TiebaForumInfo] {
-    forums.sorted { lhs, rhs in
+    // 最多 1000 个关注吧：服务器顺序/内容与排序档都未变时直接复用上次排序结果，
+    // 避免每次刷新都重跑全量 localizedStandardCompare 排序。
+    if let cached = sortedForumsCache, cached.mode == sortMode,
+      forumsEqual(cached.source, forums)
+    {
+      return cached.result
+    }
+    let result = forums.sorted { lhs, rhs in
       if sortMode == .name {
         return lhs.forumName.localizedStandardCompare(rhs.forumName) == .orderedAscending
       }
       return lhs.levelId > rhs.levelId
     }
+    sortedForumsCache = (source: forums, mode: sortMode, result: result)
+    return result
   }
 
   // MARK: - 数据
@@ -84,7 +119,8 @@ extension TiebaHomeViewController {
       pendingFollowedForumsRefresh = true
       if force { pendingFollowedForumsForceRefresh = true }
       if isUserRefresh { pendingFollowedForumsUserRefresh = true }
-      endRefreshingAndRestoreTopIfNeeded()
+      // 用户下拉刷新撞上在途请求：刷新动画保持到补拉结束，不能提前收掉。
+      if !isUserRefresh { endRefreshingAndRestoreTopIfNeeded() }
       return
     }
     // 账号已变（切号/登出）：旧账号请求立即作废（cancel + 响应按 uid 丢弃），新账号的
@@ -93,11 +129,13 @@ extension TiebaHomeViewController {
     followedForumsTask = nil
     let accountChanged = followedForumsUid != uid
     followedForumsUid = uid
+    if accountChanged { isUserRefresh = false }
     pendingFollowedForumsRefresh = false
     pendingFollowedForumsForceRefresh = false
     pendingFollowedForumsUserRefresh = false
     followedForumsGeneration += 1
     let generation = followedForumsGeneration
+    let userRefreshAtStart = isUserRefresh
     guard isLoggedIn else {
       isLoading = false
       isUserRefresh = false
@@ -109,7 +147,7 @@ extension TiebaHomeViewController {
     if accountChanged, !forums.isEmpty {
       // 切号：旧账号关注列表不能留在屏上（加载失败时会永久残留旧账号行）。
       forums = []
-      lastAppliedForumSignatures = [:]
+      invalidateAppliedForumsCache()
       hasLoadedOnce = false
       showState(.loading)
     }
@@ -124,7 +162,6 @@ extension TiebaHomeViewController {
         {
           self.followedForumsTask = nil
           self.isLoading = false
-          self.endRefreshingAndRestoreTopIfNeeded()
           let shouldReload = self.pendingFollowedForumsRefresh
           let forceReload = self.pendingFollowedForumsForceRefresh
           let userRefresh = self.pendingFollowedForumsUserRefresh
@@ -136,6 +173,7 @@ extension TiebaHomeViewController {
             self.loadFollowedForums(force: forceReload)
           } else {
             self.isUserRefresh = false
+            self.endRefreshingAndRestoreTopIfNeeded()
           }
         }
       }
@@ -151,17 +189,16 @@ extension TiebaHomeViewController {
         if forums.isEmpty {
           showState(compactState(
             image: "tray",
-            text: "还没有关注的贴吧",
-            secondary: "去动态页发现感兴趣的贴吧",
-            buttonID: "retry",
-            buttonTitle: "刷新",
-            buttonIcon: "arrow.clockwise"
+            text: "还没有关注贴吧",
+            secondary: "关注感兴趣的贴吧后，会在这里集中查看",
+            buttonID: "explore",
+            buttonTitle: "发现贴吧",
+            buttonIcon: "square.grid.2x2"
           ), animated: true)
         } else {
-          startEntrance()
           showList(animated: true)
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("action-success") }
+        if userRefreshAtStart { TiebaSceneHaptics.fire("action-success") }
       } catch {
         guard !Task.isCancelled, generation == self.followedForumsGeneration,
           uid == TiebaUserAPI.uid
@@ -182,51 +219,146 @@ extension TiebaHomeViewController {
             style: .error
           )
         }
-        if isUserRefresh { TiebaSceneHaptics.fire("action-fail") }
+        if userRefreshAtStart { TiebaSceneHaptics.fire("action-fail") }
       }
     }
   }
 
-  private func forumSignature(_ forum: TiebaForumInfo) -> String {
-    "\(forum.displayName)|\(forum.avatar)|\(forum.memberCount)|\(forum.levelId)|\(forum.isSign)"
+  /// 当前应呈现的列表项：上下文区 / 最近访问 / 列表标题行 / 连续吧行；状态项始终保留一项。
+  private func targetItemIDs() -> [String] {
+    if isShowingSkeleton { return [Self.stateItemID] }
+    guard isLoggedIn else { return [Self.stateItemID] }
+    var items: [String] = [Self.contextItemID]
+    if showsRecentBar { items.append(Self.recentItemID) }
+    if !displayedForums.isEmpty {
+      items.append(Self.listTitleItemID)
+      items.append(contentsOf: displayedForums.map(\.forumId))
+    } else if activeState != nil {
+      items.append(Self.stateItemID)
+    }
+    return items
+  }
+
+  private func contextSignature() -> String {
+    let signed = forums.filter(\.isSign).count
+    return "\(isLoggedIn)|\(forums.count)|\(signed)|\(TiebaSignService.shared.isSigning)"
+  }
+
+  private func recentSignature() -> String {
+    let pref = TiebaPreferenceSnapshot.bool("homePageShowHistoryForum", default: true)
+    let body = recentForums.map { "\($0.forumName)|\($0.avatar)" }.joined(separator: "\u{1F}")
+    return "\(isLoggedIn)|\(pref)|\(historyExpanded)|\(body)"
+  }
+
+  private func listTitleSignature() -> String {
+    "\(sortMode.rawValue)|\(displayedForums.count)"
+  }
+
+  private func stateSignature() -> String {
+    guard let state = activeState else { return "" }
+    let logged = isLoggedIn
+    let skeleton = isShowingSkeleton
+    let prefix = "\(logged)|\(skeleton)|"
+    switch state {
+    case .loading: return prefix + "loading"
+    case .empty(_, let text, let secondary, let retry):
+      return prefix + "empty|\(text)|\(secondary ?? "")|\(retry ?? "")"
+    case .error(let message, _, let retry):
+      return prefix + "error|\(message)|\(retry)"
+    case .login(let text, let secondary):
+      return prefix + "login|\(text)|\(secondary)"
+    case .custom(_, let text, let secondary, let buttons):
+      return prefix + "custom|\(text ?? "")|\(secondary ?? "")|"
+        + buttons.map { "\($0.id):\($0.title)" }.joined(separator: ",")
+    }
   }
 
   func applyList(animated: Bool = false) {
     displayedForums = sortedForums()
-    let currentIdentifiers = dataSource?.snapshot().itemIdentifiers
-    var snapshot = NSDiffableDataSourceSnapshot<String, String>()
-    snapshot.appendSections(["main"])
-    if activeState != nil {
-      // 有状态就是"列表里只有状态这一项"：列表保持可见（下拉刷新因此始终可达）。
-      snapshot.appendItems([Self.stateItemID], toSection: "main")
-      lastAppliedForumSignatures = [:]
-      // 状态项内容由 stateView 就地更新；标识未变时无需再次 apply。
-      guard currentIdentifiers != snapshot.itemIdentifiers else { return }
+    displayedForumsByID = Dictionary(
+      displayedForums.map { ($0.forumId, $0) }, uniquingKeysWith: { _, latest in latest })
+    let targetIDs = targetItemIDs()
+    let contextSig = contextSignature()
+    let recentSig = recentSignature()
+    let titleSig = listTitleSignature()
+    let stateSig = stateSignature()
+    let currentSnapshot = dataSource?.snapshot()
+    let existingIDs = currentSnapshot?.itemIdentifiers ?? []
+    let sameIdentifiers = targetIDs == existingIDs
+
+    var changedIDs: [String] = []
+    if sameIdentifiers {
+      if targetIDs.contains(Self.contextItemID), contextSig != lastAppliedContextSignature {
+        changedIDs.append(Self.contextItemID)
+      }
+      if targetIDs.contains(Self.recentItemID), recentSig != lastAppliedRecentSignature {
+        changedIDs.append(Self.recentItemID)
+      }
+      if targetIDs.contains(Self.listTitleItemID), titleSig != lastAppliedListTitleSignature {
+        changedIDs.append(Self.listTitleItemID)
+      }
+      if targetIDs.contains(Self.stateItemID),
+        stateSig != lastAppliedStateSignature || !lastAppliedStateShown
+      {
+        changedIDs.append(Self.stateItemID)
+      }
+      if targetIDs.contains(Self.listTitleItemID), !displayedForums.isEmpty {
+        let previous = lastAppliedForums
+        if previous.count == displayedForums.count {
+          for index in displayedForums.indices
+          where !forumFieldsEqual(previous[index], displayedForums[index]) {
+            changedIDs.append(displayedForums[index].forumId)
+          }
+        } else {
+          changedIDs.append(contentsOf: displayedForums.map(\.forumId))
+        }
+      }
+      lastAppliedForums = displayedForums
+      lastAppliedForumIDs = displayedForums.map(\.forumId)
+      lastAppliedContextSignature = contextSig
+      lastAppliedRecentSignature = recentSig
+      lastAppliedListTitleSignature = titleSig
+      lastAppliedStateSignature = stateSig
+      lastAppliedStateShown = activeState != nil
+      guard !changedIDs.isEmpty, var snapshot = currentSnapshot else { return }
+      snapshot.reloadItems(changedIDs)
       dataSource?.apply(snapshot, animatingDifferences: false)
       return
     }
-    let ids = displayedForums.map(\.forumId)
-    snapshot.appendItems(ids, toSection: "main")
-    let signatures = Dictionary(
-      displayedForums.map { ($0.forumId, forumSignature($0)) },
-      uniquingKeysWith: { _, last in last }
-    )
-    let sameIdentifiers = currentIdentifiers == snapshot.itemIdentifiers
-    if sameIdentifiers {
-      // 同 ID 列表：只重载内容真正变化的行；全都没变就跳过整次 apply。
-      let changedIds = ids.filter { lastAppliedForumSignatures[$0] != signatures[$0] }
-      lastAppliedForumSignatures = signatures
-      guard !changedIds.isEmpty else { return }
-      snapshot.reloadItems(changedIds)
-    } else {
-      lastAppliedForumSignatures = signatures
-    }
+
+    // 空快照的首个状态项也走这里（状态视图内容由 stateView 就地更新）。
+    var snapshot = NSDiffableDataSourceSnapshot<String, String>()
+    snapshot.appendSections(["main"])
+    snapshot.appendItems(targetIDs, toSection: "main")
+    lastAppliedForums = displayedForums
+    lastAppliedForumIDs = displayedForums.map(\.forumId)
+    lastAppliedContextSignature = contextSig
+    lastAppliedRecentSignature = recentSig
+    lastAppliedListTitleSignature = titleSig
+    lastAppliedStateSignature = stateSig
+    lastAppliedStateShown = activeState != nil
+    lastAppliedItemIDs = targetIDs
+    // 骨架/状态 → 列表：整块 200ms 淡入（无逐行弹跳）；列表重排与 Reduce Motion 直接终态。
     let shouldAnimate = animated
+      && activeState == nil
       && TiebaReduceMotion.allowsDecorations
       && view.window != nil
-      && entrancePending == false
-    // 用 diffable 自带动画代替整屏 collectionView 交叉溶解（避免离屏合成掉帧）。
-    dataSource?.apply(snapshot, animatingDifferences: shouldAnimate)
+      && !existingIDs.isEmpty
+    guard shouldAnimate else {
+      collectionView.alpha = 1
+      dataSource?.apply(snapshot, animatingDifferences: false)
+      return
+    }
+    collectionView.alpha = 0
+    dataSource?.apply(snapshot, animatingDifferences: false)
+    collectionView.layoutIfNeeded()
+    UIView.animate(
+      withDuration: 0.20,
+      delay: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
+    ) {
+      self.collectionView.alpha = 1
+    }
   }
 
   // MARK: - 状态
@@ -234,38 +366,26 @@ extension TiebaHomeViewController {
   /// 状态 = 列表的一项（改前：stateView 显示 + collectionView 隐藏，两套视图轮流占位；
   /// 空态下下拉刷新不可达，只能靠状态块里的「刷新」按钮兜底）。
   func showState(_ state: TiebaState, animated: Bool = false) {
-    let wasShowingContent = activeState == nil
     activeState = state
     stateView.isHidden = false
-    let applyState = {
-      self.stateView.state = state
-      if case .loading = state { return }
-      // 系统 ContentUnavailableView 层级 + 更小的符号；避开大图与大阴影 CTA。
-      self.stateView.imageSize = 30
-      self.stateView.imageColor = TiebaHomeAccessibleColor.tertiaryIcon
-      self.stateView.textStyle = "headline"
-      self.stateView.textWeight = "semibold"
-      self.stateView.secondaryStyle = "subheadline"
-      self.stateView.secondaryColor = TiebaHomeAccessibleColor.secondaryText
-    }
-    if animated, wasShowingContent == false,
-      TiebaReduceMotion.allowsDecorations,
-      view.window != nil
-    {
-      stateView.alpha = 0
-      applyState()
-      TiebaMotionSpec.snappy { self.stateView.alpha = 1 }
+    stateView.state = state
+    if case .loading = state {
+      // 独立骨架由宿主 cell 切换（见 applyList / dataSource）。
     } else {
-      applyState()
-      stateView.alpha = 1
+      stateView.imageSize = 30
+      stateView.imageColor = TiebaHomeAccessibleColor.tertiaryIcon
+      stateView.textStyle = "headline"
+      stateView.textWeight = "semibold"
+      stateView.secondaryStyle = "subheadline"
+      stateView.secondaryColor = TiebaHomeAccessibleColor.secondaryText
     }
-    applyList(animated: animated && wasShowingContent)
+    stateView.alpha = 1
+    applyList(animated: animated)
   }
 
   func showList(animated: Bool = false) {
-    let hadState = activeState != nil
     activeState = nil
-    applyList(animated: animated && hadState)
+    applyList(animated: animated)
   }
 
   func compactState(
@@ -280,7 +400,7 @@ extension TiebaHomeViewController {
       "id": buttonID,
       "title": buttonTitle,
       "style": "bordered",
-      "capsule": true,
+      "capsule": false,
     ]
     if let buttonIcon { raw["icon"] = buttonIcon }
     return .custom(
@@ -294,62 +414,27 @@ extension TiebaHomeViewController {
   var compactLoginState: TiebaState {
     compactState(
       image: "person.crop.circle",
-      text: "尚未登录",
-      secondary: "登录后查看关注的贴吧和最新动态",
+      text: "登录后管理你的关注贴吧",
+      secondary: "同步关注列表、签到状态和浏览记录",
       buttonID: "login",
       buttonTitle: "登录百度账号",
       buttonIcon: "person.crop.circle.badge.checkmark"
     )
   }
 
-  /// 未登录：头像用克制的 SF 占位；列表换成紧凑、玻璃 CTA 的登录引导。
+  /// 未登录：列表项换成内容区引导（登录 / 先去逛逛），不居中大空白。
   func applyLoginState(animated: Bool = false) {
     let loggedIn = isLoggedIn
     lastAppliedLoginState = loggedIn
-    avatarView.isHidden = loggedIn == false
-    signedOutAvatarGlyph.isHidden = loggedIn
-    if loggedIn {
-      let uid = TiebaUserAPI.uid
-      if let cached = cachedAccountAvatar, cached.uid == uid {
-        avatarView.configure(
-          url: TiebaSimpleRowParser.avatarURL(cached.portrait)?.absoluteString ?? "",
-          initial: cached.initials
-        )
-      } else {
-        avatarView.configure(url: "", initial: uid.isEmpty ? "吧" : "贴")
-      }
-      // 账号档案缓存是 KV JSON：放后台解析，回来只刷头像（不阻塞出现/切号帧）。
-      loadAccountAvatarAsync(uid: uid)
-    } else {
-      accountAvatarTask?.cancel()
-      accountAvatarTask = nil
-      cachedAccountAvatar = nil
-      avatarView.configure(url: "", initial: "")
-    }
-    avatarControl.accessibilityLabel = loggedIn ? "个人中心" : "登录百度账号"
-    avatarControl.accessibilityHint = loggedIn ? "打开我的主页" : "前往登录"
     guard loggedIn else {
       forums = []
       showState(compactLoginState, animated: animated)
       return
     }
-  }
-
-  /// 后台解析账号档案（KV JSON）后回主线程刷新顶栏头像；只接受当前登录 uid 的结果。
-  func loadAccountAvatarAsync(uid: String) {
-    accountAvatarTask?.cancel()
-    accountAvatarTask = Task { @MainActor [weak self] in
-      let info = await Task.detached(priority: .userInitiated) {
-        () -> (uid: String, portrait: String, initials: String) in
-        let account = TiebaUserAPI.currentAccount()
-        return (account?.uid ?? uid, account?.portrait ?? "", account?.initials ?? "吧")
-      }.value
-      guard let self, !Task.isCancelled, self.isLoggedIn, TiebaUserAPI.uid == info.uid else { return }
-      self.cachedAccountAvatar = info
-      self.avatarView.configure(
-        url: TiebaSimpleRowParser.avatarURL(info.portrait)?.absoluteString ?? "",
-        initial: info.initials
-      )
+    if activeState != nil, forums.isEmpty, !hasLoadedOnce {
+      showState(.loading)
+    } else {
+      applyList()
     }
   }
 
@@ -367,7 +452,6 @@ extension TiebaHomeViewController {
       let loaded = SortMode(rawValue: raw) ?? .level
       guard loaded != self.sortMode else { return }
       self.sortMode = loaded
-      self.applySignButton()
       self.applyList()
     }
   }

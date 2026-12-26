@@ -1,4 +1,4 @@
-//  签到结果的玻璃胶囊提示。
+//  签到结果的状态提示胶囊（经典中性表面 + 6pt 圆角，不再叠玻璃材质）。
 //  从 Core/Networking/TiebaSignService.swift 拆出：提示视图属于 UI 层，
 //  Core 只通过 TiebaAppHooks.showSignToast 请求弹一条结果提示。
 
@@ -11,14 +11,37 @@ private final class TiebaSignToastView: UIView {
   private static let verticalPadding: CGFloat = 9
   private static let contentGap: CGFloat = 6
   private static let indicatorSize: CGFloat = 18
-  /// 胶囊圆角取卡片档 token（原 18 字面量；视觉上仍是圆角浮条）。
-  private static let cornerRadius: CGFloat = TiebaDesignSystem.Radius.card
+  /// 提示胶囊统一小控件圆角（Radius.micro = 6）。
+  private static let cornerRadius: CGFloat = TiebaDesignSystem.Radius.micro
+
+  /// 成功/失败只染小图标，低饱和且不整块铺色（亮暗/增强对比分别取值）。
+  private static let successTint = UIColor { traits in
+    if traits.accessibilityContrast == .high {
+      return traits.userInterfaceStyle == .dark
+        ? UIColor(red: 0.62, green: 0.86, blue: 0.70, alpha: 1)
+        : UIColor(red: 0.13, green: 0.42, blue: 0.26, alpha: 1)
+    }
+    return traits.userInterfaceStyle == .dark
+      ? UIColor(red: 0.44, green: 0.71, blue: 0.55, alpha: 1)
+      : UIColor(red: 0.24, green: 0.54, blue: 0.37, alpha: 1)
+  }
+  private static let failureTint = UIColor { traits in
+    if traits.accessibilityContrast == .high {
+      return traits.userInterfaceStyle == .dark
+        ? UIColor(red: 0.92, green: 0.68, blue: 0.60, alpha: 1)
+        : UIColor(red: 0.48, green: 0.19, blue: 0.13, alpha: 1)
+    }
+    return traits.userInterfaceStyle == .dark
+      ? UIColor(red: 0.82, green: 0.58, blue: 0.49, alpha: 1)
+      : UIColor(red: 0.68, green: 0.35, blue: 0.28, alpha: 1)
+  }
 
   private let iconView = UIImageView()
   private let label = UILabel()
   private var hideWorkItem: DispatchWorkItem?
   /// 每次 show 自增：迟到的隐藏 completion 若已换代（期间来了新提示）不再移除新内容。
   private var generation = 0
+  private var styleRegistration: UITraitChangeRegistration?
 
   init() {
     super.init(frame: .zero)
@@ -32,9 +55,15 @@ private final class TiebaSignToastView: UIView {
     isAccessibilityElement = true
     accessibilityTraits = .staticText
 
-    let backdrop = TiebaGlassContainerView.makeEffect()
-    backdrop.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(backdrop)
+    backgroundColor = TiebaDesignSystem.Surface.color(.primary)
+    layer.borderWidth = TiebaDesignSystem.Surface.hairline
+    updateBorderColor()
+    styleRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (view: TiebaSignToastView, _: UITraitCollection) in
+      view.updateBorderColor()
+    }
 
     iconView.tintColor = .label
     iconView.contentMode = .scaleAspectFit
@@ -44,8 +73,8 @@ private final class TiebaSignToastView: UIView {
 
     label.textColor = .label
     // Dynamic Type：跟随系统字号档（与状态胶囊同口径）。
-    label.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
-      for: .systemFont(ofSize: 14, weight: .medium)
+    label.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.action, weight: .medium
     )
     label.adjustsFontForContentSizeCategory = true
     label.isAccessibilityElement = false
@@ -60,11 +89,6 @@ private final class TiebaSignToastView: UIView {
     addSubview(label)
 
     NSLayoutConstraint.activate([
-      backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
-      backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
-      backdrop.topAnchor.constraint(equalTo: topAnchor),
-      backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
-
       iconView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.horizontalPadding),
       iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
       iconView.widthAnchor.constraint(equalToConstant: Self.indicatorSize),
@@ -85,6 +109,12 @@ private final class TiebaSignToastView: UIView {
     hideWorkItem?.cancel()
   }
 
+  private func updateBorderColor() {
+    layer.borderColor = TiebaDesignSystem.Surface.borderColor()
+      .resolvedColor(with: traitCollection)
+      .cgColor
+  }
+
   func show(success: Bool, text: String) {
     generation &+= 1
     let token = generation
@@ -93,6 +123,7 @@ private final class TiebaSignToastView: UIView {
     iconView.image = UIImage(
       systemName: success ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
     )
+    iconView.tintColor = success ? Self.successTint : Self.failureTint
     label.text = text
     accessibilityLabel = text
     if UIAccessibility.isVoiceOverRunning {
@@ -143,6 +174,13 @@ private final class TiebaSignToastView: UIView {
   }
 }
 
+/// 宿主可声明 Toast 需要避让的底部高度（如固定底部操作栏），避免提示盖住主按钮。
+@MainActor
+protocol TiebaSignToastHosting: AnyObject {
+  /// 相对宿主安全区底部额外上移的距离（pt，正数向上）。
+  var signToastBottomOffset: CGFloat { get }
+}
+
 /// 提示门面：TiebaNavigator 在 install 时把它接进 TiebaAppHooks.showSignToast，
 /// Core 侧（TiebaSignService）只发"弹一条签到结果"，不认识任何视图类型。
 @MainActor
@@ -150,16 +188,20 @@ enum TiebaSignToast {
   /// 当前在屏/在途的提示：新提示进来时先立即移除旧的，避免叠出多个隐藏浮层。
   private static weak var activeToast: TiebaSignToastView?
 
-  /// 贴宿主视图底部居中、安全区上方 24pt（旧 TiebaSignService.toast 的落点，逐点相同）。
+  /// 贴宿主视图底部居中、安全区上方 24pt（有固定底栏的宿主按 `TiebaSignToastHosting` 避让）。
   /// success = false 时图标为感叹号（失败/未登录提示不再冒充成功勾号）。
   static func show(_ text: String, success: Bool = true, on presenter: UIViewController) {
     activeToast?.dismissImmediately()
     let pill = TiebaSignToastView()
     presenter.view.addSubview(pill)
     pill.translatesAutoresizingMaskIntoConstraints = false
+    let bottomOffset = (presenter as? TiebaSignToastHosting)?.signToastBottomOffset ?? 24
     NSLayoutConstraint.activate([
       pill.centerXAnchor.constraint(equalTo: presenter.view.centerXAnchor),
-      pill.bottomAnchor.constraint(equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+      pill.bottomAnchor.constraint(
+        equalTo: presenter.view.safeAreaLayoutGuide.bottomAnchor,
+        constant: -max(bottomOffset, 16)
+      ),
       pill.leadingAnchor.constraint(greaterThanOrEqualTo: presenter.view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
       pill.trailingAnchor.constraint(lessThanOrEqualTo: presenter.view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
     ])

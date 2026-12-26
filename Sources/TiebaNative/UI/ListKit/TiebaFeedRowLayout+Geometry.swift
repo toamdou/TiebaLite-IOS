@@ -22,6 +22,23 @@ extension TiebaFeedRowLayout {
     let fontScale: CGFloat
     let fonts: Fonts
     let lineHeights: LineHeights
+    /// 是否吧页连续流样式（默认 false；下列几何字段默认值与原全局常量逐值一致）。
+    let forumStyle: Bool
+    let cardMarginH: CGFloat
+    let cardMarginV: CGFloat
+    let cardPaddingX: CGFloat
+    let cardPaddingTop: CGFloat
+    let cardPaddingBottom: CGFloat
+    let cardRadius: CGFloat
+    let drawsRowHairline: Bool
+    let paragraphGap: CGFloat
+    let showMoreGap: CGFloat
+    let contentColumnGap: CGFloat
+    let flushContentTopGap: CGFloat
+    let actionRowMinHeight: CGFloat
+    let actionIconSize: CGFloat
+    let actionRowTopGap: CGFloat
+    let actionGroupGap: CGFloat
   }
 
   /// 文本可用宽度（唯一的宽度换算入口）。
@@ -47,19 +64,45 @@ extension TiebaFeedRowLayout {
     return CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds]).midY
   }
 
-  /// 单图高度：round(clamp(W_c × h/w, 1, 520))（旧实现 heightOf）。
+  /// 单图高度：round(clamp(W_c × h/w, 1, mediaHeightMax))（旧实现 heightOf）。
+  /// 对非有限/非正/异常宽高比做防御性钳制，保证永远返回有限值且正常图片结果不变。
   static func singleMediaHeight(for media: TiebaFeedRowMedia, columnWidth: CGFloat) -> CGFloat {
-    let ratio = media.height > 0 && media.width > 0 ? CGFloat(media.height / media.width) : 1
-    let width = columnWidth > 0 ? columnWidth : 300
-    return (min(max(width * max(ratio, 0.01), 1), mediaHeightMax)).rounded()
+    let width: CGFloat
+    if columnWidth.isFinite, columnWidth > 0 {
+      width = min(max(columnWidth, 1), 100_000)
+    } else {
+      width = 300
+    }
+    let ratio: CGFloat
+    if media.width.isFinite, media.height.isFinite, media.width > 0, media.height > 0 {
+      let raw = CGFloat(media.height / media.width)
+      ratio = raw.isFinite && raw > 0 ? min(max(raw, 0.01), 100) : 1
+    } else {
+      ratio = 1
+    }
+    let rawHeight = width * ratio
+    let height = rawHeight.isFinite ? rawHeight : mediaFallbackHeight
+    return min(max(height, 1), mediaHeightMax).rounded()
   }
 
-  /// 多图带行高：round(clamp(min(W_c / rᵢ), 160, 340))（MultiImageStrip）。
+  /// 多图带行高：round(clamp(min(W_c / rᵢ), 160, 300))（MultiImageStrip）。
+  /// 媒体宽高比异常（NaN/∞/<=0）回落到 1，最终高度恒有限。
   static func stripHeight(for media: [TiebaFeedRowMedia], columnWidth: CGFloat) -> CGFloat {
-    let width = columnWidth > 0 ? columnWidth : 300
-    let natural = media.map { width / max($0.aspectRatio, 0.01) }
+    let width: CGFloat
+    if columnWidth.isFinite, columnWidth > 0 {
+      width = min(max(columnWidth, 1), 100_000)
+    } else {
+      width = 300
+    }
+    let natural: [CGFloat] = media.map { item in
+      let ratio = item.aspectRatio
+      guard ratio.isFinite, ratio > 0 else { return mediaFallbackHeight }
+      let height = width / max(ratio, 0.01)
+      return height.isFinite ? height : mediaFallbackHeight
+    }
     let base = natural.min() ?? mediaFallbackHeight
-    return min(max(base, stripHeightMin), stripHeightMax).rounded()
+    let safeBase = base.isFinite ? base : mediaFallbackHeight
+    return min(max(safeBase, stripHeightMin), stripHeightMax).rounded()
   }
 
   /// Issue #5 网格几何（动态页/吧页/帖子页同一套口径，见 TiebaPostRowPlan 的网格分支）：

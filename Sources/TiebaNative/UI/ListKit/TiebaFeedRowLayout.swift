@@ -129,12 +129,16 @@ nonisolated enum TiebaFeedRowLayout {
   /// 也是系统 inset 列表的标准档。原 10 与页面其余部分对不齐（2026-09-19）。
   // 设计风格统一从这里出：扁平档 = 内容通栏 + 行底 hairline；卡片档 = 白卡浮在
   // 中性页面底上。禁止在行视图里另写一套边距（测量/绘制必须同源）。
-  static var cardMarginH: CGFloat { TiebaListAppearance.isFlat ? 0 : 16 }
+  static var cardMarginH: CGFloat { TiebaListAppearance.isFlat ? 0 : TiebaDesignSystem.Space.m }
   /// 帖间距：扁平档上下各 6pt ⇒ 相邻两帖之间 12pt 呼吸 + 1px 发际线（style.txt §信息流）。
-  static var cardMarginV: CGFloat { TiebaListAppearance.isFlat ? 6 : 4 }
-  static var cardPaddingX: CGFloat { TiebaListAppearance.isFlat ? 16 : 12 }
-  static var cardPaddingTop: CGFloat { TiebaListAppearance.isFlat ? 12 : 12 }
-  static var cardPaddingBottom: CGFloat { TiebaListAppearance.isFlat ? 10 : 8 }
+  static var cardMarginV: CGFloat { TiebaListAppearance.isFlat ? 6 : TiebaDesignSystem.Space.xs }
+  static var cardPaddingX: CGFloat {
+    TiebaListAppearance.isFlat ? TiebaDesignSystem.Space.m : TiebaDesignSystem.Space.ms
+  }
+  static var cardPaddingTop: CGFloat { TiebaDesignSystem.Space.ms }
+  static var cardPaddingBottom: CGFloat {
+    TiebaListAppearance.isFlat ? 10 : TiebaDesignSystem.Space.s
+  }
   /// 行卡面圆角：扁平档没有卡面，自然为 0；卡片档跟随设计令牌（文档：16pt）。
   static var cardRadius: CGFloat { TiebaListAppearance.isFlat ? 0 : TiebaDesignSystem.Radius.card }
   /// 扁平档在行底画 1 物理像素 hairline；卡片档靠间距分隔，不画。
@@ -142,19 +146,16 @@ nonisolated enum TiebaFeedRowLayout {
 
   // ── 媒体圆角（style.txt：图片/视频 10pt 圆角；卡片档必须与卡面同心）──
   /// 媒体统一圆角常量（A 队列表预取/下采样也引用这一处，避免两套数字）。
-  static let mediaCornerRadius: CGFloat = 10
-  /// 卡片档内图圆角：外圆角 − 卡内边距（同心圆）；扁平档没有外卡面，直接 10。
-  static var cardMediaCornerRadius: CGFloat {
-    TiebaListAppearance.isFlat
-      ? mediaCornerRadius
-      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPaddingX)
-  }
+  /// 2026-12 规范：图片/内嵌媒体固定 media 档 10pt，不再按卡面做同心推导。
+  static let mediaCornerRadius: CGFloat = TiebaDesignSystem.Radius.media
+  /// 卡片档内图圆角：与媒体圆角同一 token（10pt）。
+  static var cardMediaCornerRadius: CGFloat { TiebaDesignSystem.Radius.media }
 
   // ── 头部（单行：36pt 头像 + 15.5pt 昵称 + 12pt 等宽元信息）──
   // 用户反馈（2026-12-07）「动态页吧头像和吧名太小，要贴吧应有尺寸」：24→36、13.5→15.5。
   static let avatarSize: CGFloat = 36
-  static let avatarCornerRadius: CGFloat = 18
-  static let avatarGap: CGFloat = 8
+  static let avatarCornerRadius: CGFloat = avatarSize / 2
+  static let avatarGap: CGFloat = TiebaDesignSystem.Space.s
   static let contentIndent: CGFloat = avatarSize + avatarGap // 32
   /// 帖内块间距（style.txt：帖内 4–6pt）。
   static let contentColumnGap: CGFloat = 5
@@ -190,8 +191,8 @@ nonisolated enum TiebaFeedRowLayout {
   static let headerTextGap: CGFloat = 4
   /// 昵称与元信息之间的统一分隔（style.txt：`· 5小时前 · 广东`）。
   static let metaSeparator = " · "
-  /// 精 / 置顶微徽章（位图内绘：4pt 微圆角实底，随字号档取行高）。
-  static let microBadgeCornerRadius: CGFloat = 4
+  /// 精 / 置顶微徽章（位图内绘：小控件圆角 6pt，随字号档取行高）。
+  static let microBadgeCornerRadius: CGFloat = TiebaDesignSystem.Radius.micro
   static let microBadgePaddingH: CGFloat = 5
   static let microBadgeImageScale: CGFloat = 3
   /// 右上角菜单钮（旧实现 closeButton 宽高 26）。
@@ -227,7 +228,7 @@ nonisolated enum TiebaFeedRowLayout {
     let bannerText: UIFont
     let badge: UIFont
 
-    init(fontScale: CGFloat) {
+    init(fontScale: CGFloat, forumStyle: Bool = false) {
       // 字阶（style.txt 信息流）：昵称 13.5 medium、标题 16 semibold/22、摘要 14.5/20、
       // 作者 13.5、元信息 12 等宽数字。原 17/15 的排版在通栏密度下太松。
       displayName = Self.scaled(size: 15.5, weight: .medium, style: .subheadline, scale: fontScale)
@@ -238,7 +239,13 @@ nonisolated enum TiebaFeedRowLayout {
       // 用户反馈（2026-12-04）「动态页标题和正文太小」：标题 16→17、摘要 14.5→15.5、
       // 昵称 13.5→14.5，仍保持信息流密度（一行标题 + 两行摘要）。
       title = Self.scaled(size: 16.5, weight: .semibold, style: .headline, scale: fontScale)
-      abstract = Self.scaled(size: 14.5, weight: .regular, style: .subheadline, scale: fontScale)
+      // 吧页连续阅读流：正文 15.5（规范 15–16），仅 forumStyle 生效。
+      abstract = Self.scaled(
+        size: forumStyle ? 15.5 : 14.5,
+        weight: .regular,
+        style: .subheadline,
+        scale: fontScale
+      )
       showMore = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
       quoteForum = Self.scaled(size: 12, weight: .semibold, style: .footnote, scale: fontScale)
       quoteTitle = Self.scaled(size: 14, weight: .semibold, style: .subheadline, scale: fontScale)
@@ -284,10 +291,10 @@ nonisolated enum TiebaFeedRowLayout {
     let actionText: CGFloat
     let bannerText: CGFloat
 
-    init(fontScale: CGFloat) {
+    init(fontScale: CGFloat, forumStyle: Bool = false) {
       subhead = Self.scaled(18, style: .subheadline, scale: fontScale)
       title = Self.scaled(22.5, style: .headline, scale: fontScale)
-      abstract = Self.scaled(20.5, style: .subheadline, scale: fontScale)
+      abstract = Self.scaled(forumStyle ? 21.5 : 20.5, style: .subheadline, scale: fontScale)
       quoteForum = Self.scaled(17, style: .footnote, scale: fontScale)
       quoteTitle = Self.scaled(20, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(20, style: .subheadline, scale: fontScale)
@@ -307,9 +314,14 @@ nonisolated enum TiebaFeedRowLayout {
   // fontScale 取值域极小（偏好 0.8–2.0，通常恒 1）——一页 20 行 ≈ 280 次重复
   // 解析。按 fontScale 缓存，系统字号档变化整体失效（UIFont 不可变、CGFloat
   // 值线程安全；测量在后台队列，访问走锁）。
+  private struct TypographyKey: Hashable {
+    let fontScale: CGFloat
+    let forumStyle: Bool
+  }
+
   private static let typographyLock = NSLock()
-  nonisolated(unsafe) private static var fontsCache: [CGFloat: Fonts] = [:]
-  nonisolated(unsafe) private static var lineHeightsCache: [CGFloat: LineHeights] = [:]
+  nonisolated(unsafe) private static var fontsCache: [TypographyKey: Fonts] = [:]
+  nonisolated(unsafe) private static var lineHeightsCache: [TypographyKey: LineHeights] = [:]
 
   private static let typographyCacheReset: Void = {
     NotificationCenter.default.addObserver(
@@ -325,41 +337,74 @@ nonisolated enum TiebaFeedRowLayout {
     return ()
   }()
 
-  static func geometry(containerWidth: CGFloat, fontScale: CGFloat) -> Geometry {
+  static func geometry(
+    containerWidth: CGFloat,
+    fontScale: CGFloat,
+    forumStyle: Bool = false
+  ) -> Geometry {
     _ = typographyCacheReset
     let width = max(containerWidth, 0)
-    let cardWidth = max(width - cardMarginH * 2, 0)
-    let contentWidth = max(cardWidth - cardPaddingX * 2, 0)
+    // 吧页连续流：固定页面边距 16 + 无卡面 padding + 帖间上下 8（相邻行 16pt）
+    // + 底部 1px hairline + 操作栏 44 高 / 图标 18；其余页面逐值沿用既有全局常量。
+    let marginH: CGFloat = forumStyle ? TiebaDesignSystem.Space.m : cardMarginH
+    let marginV: CGFloat = forumStyle ? TiebaDesignSystem.Space.s : cardMarginV
+    let paddingX: CGFloat = forumStyle ? 0 : cardPaddingX
+    let paddingTop: CGFloat = forumStyle ? TiebaDesignSystem.Space.s : cardPaddingTop
+    let paddingBottom: CGFloat = forumStyle ? TiebaDesignSystem.Space.s : cardPaddingBottom
+    let radius: CGFloat = forumStyle ? 0 : cardRadius
+    let hairline = forumStyle ? true : drawsRowHairline
+    let cardWidth = max(width - marginH * 2, 0)
+    let contentWidth = max(cardWidth - paddingX * 2, 0)
     let textColumnWidth = max(contentWidth - contentIndent, 0)
-    let typography = cachedTypography(fontScale: fontScale)
+    let typography = cachedTypography(fontScale: fontScale, forumStyle: forumStyle)
     return Geometry(
       containerWidth: width,
       cardWidth: cardWidth,
       contentWidth: contentWidth,
       textColumnWidth: textColumnWidth,
       stripViewportWidth: cardWidth,
-      stripLeadInset: cardPaddingX + contentIndent,
+      stripLeadInset: paddingX + contentIndent,
       fontScale: fontScale,
       fonts: typography.fonts,
-      lineHeights: typography.lineHeights
+      lineHeights: typography.lineHeights,
+      forumStyle: forumStyle,
+      cardMarginH: marginH,
+      cardMarginV: marginV,
+      cardPaddingX: paddingX,
+      cardPaddingTop: paddingTop,
+      cardPaddingBottom: paddingBottom,
+      cardRadius: radius,
+      drawsRowHairline: hairline,
+      paragraphGap: forumStyle ? TiebaDesignSystem.Space.s : 4,
+      showMoreGap: forumStyle ? TiebaDesignSystem.Space.xs : 2,
+      contentColumnGap: forumStyle ? TiebaDesignSystem.Space.s : Self.contentColumnGap,
+      flushContentTopGap: forumStyle ? TiebaDesignSystem.Space.ms : Self.flushContentTopGap,
+      actionRowMinHeight: forumStyle ? 44 : Self.actionRowMinHeight,
+      actionIconSize: forumStyle ? 18 : Self.actionIconSize,
+      actionRowTopGap: forumStyle ? TiebaDesignSystem.Space.xs : Self.actionRowTopGap,
+      actionGroupGap: forumStyle ? TiebaDesignSystem.Space.m : Self.actionGroupGap
     )
   }
 
-  private static func cachedTypography(fontScale: CGFloat) -> (fonts: Fonts, lineHeights: LineHeights) {
-    typographyLock.withLock {
+  private static func cachedTypography(
+    fontScale: CGFloat,
+    forumStyle: Bool
+  ) -> (fonts: Fonts, lineHeights: LineHeights) {
+    let key = TypographyKey(fontScale: fontScale, forumStyle: forumStyle)
+    return typographyLock.withLock {
       let fonts: Fonts
-      if let cached = fontsCache[fontScale] {
+      if let cached = fontsCache[key] {
         fonts = cached
       } else {
-        fonts = Fonts(fontScale: fontScale)
-        fontsCache[fontScale] = fonts
+        fonts = Fonts(fontScale: fontScale, forumStyle: forumStyle)
+        fontsCache[key] = fonts
       }
       let lineHeights: LineHeights
-      if let cached = lineHeightsCache[fontScale] {
+      if let cached = lineHeightsCache[key] {
         lineHeights = cached
       } else {
-        lineHeights = LineHeights(fontScale: fontScale)
-        lineHeightsCache[fontScale] = lineHeights
+        lineHeights = LineHeights(fontScale: fontScale, forumStyle: forumStyle)
+        lineHeightsCache[key] = lineHeights
       }
       return (fonts, lineHeights)
     }

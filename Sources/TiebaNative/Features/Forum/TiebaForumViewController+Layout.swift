@@ -132,23 +132,26 @@ extension TiebaForumViewController {
   }
 
   func applyFabConfiguration() {
-    // 用系统 .glass() 圆钮：材质随深浅色自适应（暗色为深色玻璃 + 浅色图标），
-    // 不再用 .prominentGlass()（其把 tintColor 当填充，曾把暗色图标底色渲成近白）。
-    var config: UIButton.Configuration = if #available(iOS 26.0, *) {
-      .glass()
-    } else {
-      .gray()
-    }
+    // 降低存在感：圆形 + 单色中性表面 + 发丝描边，无玻璃/无投影/无强材质。
+    var config = UIButton.Configuration.filled()
     config.cornerStyle = .capsule
     config.image = UIImage(
       systemName: fabFunction == "back_to_top" ? "arrow.up" : "arrow.clockwise",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 21, weight: .semibold)
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 19, weight: .semibold)
     )
-    let foreground = TiebaSimpleRowPalette.default.base.text
+    let foreground = TiebaChromeTheme.current.labelColor
     config.baseForegroundColor = foreground
-    config.baseBackgroundColor = nil
+    config.baseBackgroundColor = TiebaDesignSystem.Surface.color(.secondary)
+    config.background.strokeColor = TiebaForumSurface.hairlineColor
+    config.background.strokeWidth = 1 / max(fab.traitCollection.displayScale, 1)
+    config.contentInsets = .zero
     fab.tintColor = foreground
+    fab.backgroundColor = .clear
     fab.configuration = config
+    fab.layer.shadowOpacity = 0
+    fab.layer.shadowRadius = 0
+    fab.layer.shadowOffset = .zero
+    fab.layer.shadowPath = nil
     fab.accessibilityLabel = fabFunction == "back_to_top" ? "回到顶部" : "刷新"
     fab.accessibilityHint = fabFunction == "back_to_top" ? "回到列表顶部" : "刷新当前分段"
   }
@@ -181,22 +184,23 @@ extension TiebaForumViewController {
     fab.layer.add(animation, forKey: key)
   }
 
-  func revealFabIfHidden() {
+  func revealFabIfHidden(animated: Bool = true) {
     guard fabHidden, fabFunction != "hide", fab.isHidden == false else { return }
     fabHidden = false
     fab.isUserInteractionEnabled = true
     fab.accessibilityElementsHidden = false
-    setFabPresentation(scale: 1, animated: true, spring: true)
+    fab.isAccessibilityElement = true
+    setFabPresentation(scale: 1, animated: animated, spring: false)
   }
 
-  func hideFabIfVisible() {
+  func hideFabIfVisible(animated: Bool = true) {
     guard fabFunction != "hide", fab.isHidden == false, fabHidden == false else { return }
     fabHidden = true
-    // 下滑藏出屏幕后同步退出命中/读屏焦点，避免 VoiceOver 仍聚焦到屏外按钮。
+    // 藏出屏幕后同步退出命中/读屏焦点，避免 VoiceOver 仍聚焦到屏外按钮。
     fab.isUserInteractionEnabled = false
     fab.accessibilityElementsHidden = true
-    // 只做下滑位移，不再手写缩放（原生玻璃按钮的按压态由系统负责）。
-    setFabPresentation(scale: 1, animated: true, spring: true)
+    fab.isAccessibilityElement = false
+    setFabPresentation(scale: 1, animated: animated, spring: false)
   }
 
   /// 刷新符号转一圈：只在 FAB 刷新入口触发，不改滚动路径；Reduce Motion 下不动。
@@ -221,12 +225,9 @@ extension TiebaForumViewController {
 
   func applyInsets() {
     lastLayoutSafeAreaInsets = view.safeAreaInsets
-    guard pagingBuilt else {
-      layoutTopFrost()
-      return
-    }
+    guard pagingBuilt else { return }
     // 吧页通栏：pagingView 铺满全屏（含状态栏/导航栏背后），由主表 contentInset.top
-    // 把初始页头放到安全区下方；滚上去后页头/正文从导航栏背后穿过，由 topFrost 柔和虚化。
+    // 把初始页头放到安全区下方；滚上去后页头/正文从导航栏背后穿过。
     // JXPagingView 在 pinSectionHeaderVerticalOffset == 0 时不会清 mainTableView.contentInset。
     let safeTop = max(view.safeAreaInsets.top, 0)
     let main = pagingView.mainTableView
@@ -254,22 +255,7 @@ extension TiebaForumViewController {
         board.content.collectionView.verticalScrollIndicatorInsets = indicatorInsets
       }
     }
-    layoutTopFrost()
-  }
-
-  /// 导航栏背后的透明+轻模糊边缘层：固定贴屏幕顶，随安全区/主题/尺寸重排。
-  func layoutTopFrost() {
-    guard isViewLoaded else { return }
-    let width = view.bounds.width
-    let top = max(view.safeAreaInsets.top, 0)
-    let height = min(view.bounds.height, top + topFrostFadeHeight)
-    guard width > 0, height > 0 else { return }
-    topFrost.configure(
-      frame: CGRect(x: 0, y: 0, width: width, height: height),
-      solidHeight: top,
-      fallbackColor: view.backgroundColor ?? TiebaListAppearance.pageBackground,
-      traits: traitCollection
-    )
+    updateCompactTitleVisibility()
   }
 
   /// 主色跟导航壳的主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
@@ -279,8 +265,9 @@ extension TiebaForumViewController {
   }
 
   func applyPalette() {
-    // 去灰：页面/内容面统一回系统背景，主题色只留给可操作控件与小型状态点。
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    // 统一连续页面表面：Hero / 吸顶板块栏 / 帖子流 / 骨架共用同一页面底。
+    let pageBackground = TiebaForumSurface.pageBackground
+    view.backgroundColor = pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     var palette = TiebaChromePalette.listPalette()
     palette.base.card = TiebaAccessibleColors.elevatedSurface
@@ -298,23 +285,48 @@ extension TiebaForumViewController {
     currentHeaderPalette = headerPalette
     for board in boardLists.values {
       board.content.palette = palette
-      board.stateView.backgroundColor = TiebaListAppearance.pageBackground
+      // 扁平档容器表面按旧主题底色烘焙；主题切换后重刷容器与在屏行，再把容器
+      // 置透明让页面底透出来（连续阅读面由页面统一承托）。
+      board.content.refreshVisibleRowsSurface()
+      clearBoardListSurface(board.content)
+      board.stateView.backgroundColor = pageBackground
       board.stateView.isDark = dark
+      board.pinnedHeader.applyPalette(palette)
+    }
+    // 板块列表自身的 listAppearance 观察者可能晚于页面观察者回调，异步再收一次透明，
+    // 保证切到旧「扁平」档后容器也不会回铺不透明底（页面底由外层统一承托）。
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      for board in self.boardLists.values { self.clearBoardListSurface(board.content) }
     }
     pagingHeader?.applyPalette(headerPalette)
-    // 板块栏选中态用全对比 label（palette.onChip 是次级 metadata，选中/未选中
-    // 仅差透明度，在浅色玻璃兜底下几乎分不出来）。
-    boardsBar.applyColors(chip: palette.base.chip, onChip: .label)
+    // 吸顶二级板块栏：浅品牌选中底 + 品牌文字，未选中中性次级文字，底透明。
+    boardsBar.applyColors(
+      chip: .secondarySystemFill,
+      onChip: palette.base.onChip,
+      accent: palette.base.primary
+    )
+    pinHeaderHost.backgroundColor = pageBackground
+    stateView.backgroundColor = pageBackground
     stateView.isDark = dark
+    stateHeaderHost.backgroundColor = pageBackground
+    fab.tintColor = TiebaChromeTheme.current.labelColor
     applyFabConfiguration()
     // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
     // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
     if pagingBuilt {
-      pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
-      pagingView.backgroundColor = TiebaListAppearance.pageBackground
+      pagingView.mainTableView.backgroundColor = pageBackground
+      pagingView.backgroundColor = pageBackground
     }
-    layoutTopFrost()
     stateHeader?.applyPalette(headerPalette)
+  }
+
+  /// 列表容器透明：分组页面底由外层视图绘制，卡片行自己画 16pt 圆角表面。
+  func clearBoardListSurface(_ content: TiebaKindListContentView) {
+    content.backgroundColor = .clear
+    content.isOpaque = false
+    content.collectionView.backgroundColor = .clear
+    content.collectionView.isOpaque = false
   }
 
   /// 暗色下把作为填充色的主题主色压深，直到白字对比度 ≥4.5:1（保持色相）。
@@ -347,26 +359,34 @@ extension TiebaForumViewController {
   func applyPreferences() {
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     let hidesFab = fabFunction == "hide"
-    let wasHidden = fab.isHidden
+    let wasHiddenByPreference = fab.isHidden
     fab.isHidden = hidesFab
-    if hidesFab {
-      fab.isUserInteractionEnabled = false
-      fab.accessibilityElementsHidden = true
-    } else if wasHidden {
-      fab.isUserInteractionEnabled = true
-      fab.accessibilityElementsHidden = false
-    }
     applyFabConfiguration()
+    fabPressActive = false
+    fabDirectionGate = TiebaScrollDirectionGate()
     if hidesFab {
       fabHidden = true
-      fabPressActive = false
-      setFabPresentation(scale: 0.92, animated: false, spring: true)
-    } else if wasHidden {
-      fabHidden = false
-      setFabPresentation(scale: 1, animated: true, spring: true)
+      fab.isUserInteractionEnabled = false
+      fab.accessibilityElementsHidden = true
+      fab.isAccessibilityElement = false
+      setFabPresentation(scale: 0.92, animated: false, spring: false)
+    } else {
+      // 近顶部默认隐藏：只有当前滚动已较深才允许出现，不在页首露头。
+      let shouldShow = pagingBuilt && combinedScrollOffsetY() >= fabRevealThreshold()
+      let shouldHide = !shouldShow
+      let changed = fabHidden != shouldHide
+      fabHidden = shouldHide
+      fab.isUserInteractionEnabled = !shouldHide
+      fab.accessibilityElementsHidden = shouldHide
+      fab.isAccessibilityElement = !shouldHide
+      setFabPresentation(
+        scale: 1,
+        animated: changed && !wasHiddenByPreference,
+        spring: false
+      )
     }
-    let entrance = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
-    for board in boardLists.values { board.content.entranceAnimationEnabled = entrance }
+    // 帖子/吧内帖子/楼中楼固定骨架→内容一次性落地：行级入场在此三页关闭。
+    for board in boardLists.values { board.content.entranceAnimationEnabled = false }
     if pagingBuilt { applyInsets() }
   }
 }

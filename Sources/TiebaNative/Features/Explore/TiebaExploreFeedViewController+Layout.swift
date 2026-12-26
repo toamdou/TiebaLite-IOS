@@ -19,8 +19,16 @@ extension TiebaExploreFeedViewController {
     if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
       list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
     }
-    // 骨架屏和列表用同一静止位口径，否则加载态首屏会顶到玻璃栏下面。
-    stateView.skeletonInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
+    // 状态内容区让出固定顶栏（空/错/登录态在剩余区域内排版，AX 大字号滚动不钻到栏下）。
+    let stateTop = max(view.safeAreaInsets.top, chromeTopInset)
+    if let stateTopConstraint, abs(stateTopConstraint.constant - stateTop) > 0.5 {
+      stateTopConstraint.constant = stateTop
+    }
+    // 骨架屏和列表同一静止位口径，避免加载态首屏顶到顶栏下或与内容错位。
+    stateView.skeletonInsets = UIEdgeInsets(
+      top: top, left: 0, bottom: TiebaDesignSystem.Space.l, right: 0)
+    feedSkeleton.setInsets(
+      top: top, bottom: view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra)
   }
 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
@@ -34,10 +42,11 @@ extension TiebaExploreFeedViewController {
     list.palette = palette
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
-    // D2-3：外观档为扁平（通栏微距流）时去左右内缩，让行真正通栏；
-    // 卡片档保留 16pt 呼吸（与吧页/首页同一口径）。
-    let inset: CGFloat = TiebaListAppearance.isFlat ? 0 : 16
-    if list.horizontalInset != inset { list.horizontalInset = inset }
+    // 推荐/关注统一连续阅读面：行模型自身（forumStyle）已带 16pt 页面边距，
+    // 列表不再额外内缩，避免出现 32pt 双倍边距；iPad 居中由行容器宽度 + 列表列宽负责。
+    if list.horizontalInset != 0 { list.horizontalInset = 0 }
+    // 页面底与 forumStyle 行同一真源（不受卡片/扁平档切换影响，避免底色断层）。
+    list.pageBackgroundOverride = TiebaForumSurface.pageBackground
   }
 
   /// 入场动画开关（现读偏好；批次判定在列表内，见 endEntranceBatch）。
@@ -60,8 +69,23 @@ extension TiebaExploreFeedViewController {
   /// 列表始终在底下接收下拉手势，状态区由 stateView 绘制（等价于 backgroundView 行为）。
   func showState(_ state: TiebaState, animated: Bool = false) {
     listVisibilityGeneration += 1
+    if case .loading = state {
+      // 加载态：独立连续阅读骨架（stateView 隐藏，避免通用 spinner/卡片骨架混入）；
+      // 列表可能还留有上一账号/上一词条的旧行（整页重推在后台测量），先藏起来防穿透。
+      stateView.isHidden = true
+      stateView.alpha = 1
+      list.isHidden = true
+      feedSkeleton.alpha = 1
+      feedSkeleton.isHidden = false
+      return
+    }
+    let wasSkeleton = feedSkeleton.isHidden == false
+    feedSkeleton.isHidden = true
+    feedSkeleton.alpha = 1
+    // 空/错/登录态保持列表在底下（行数为空）承接下拉刷新；列表本身不绘制卡面。
+    list.isHidden = false
     let shouldAnimate = animated
-      && stateView.isHidden
+      && (stateView.isHidden || wasSkeleton)
       && !TiebaReduceMotion.isEnabled
       && view.window != nil
     stateView.state = state
@@ -90,10 +114,11 @@ extension TiebaExploreFeedViewController {
   func showList() {
     listVisibilityGeneration += 1
     let generation = listVisibilityGeneration
-    // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
+    // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态/骨架先消失、正文空白。
     list.revealWhenReady { [weak self] in
       guard let self, generation == self.listVisibilityGeneration else { return }
-      let fromState = self.stateView.isHidden == false
+      let fromSkeleton = self.feedSkeleton.isHidden == false
+      let fromState = self.stateView.isHidden == false || fromSkeleton
       self.list.isHidden = false
       self.list.isUserInteractionEnabled = true
       self.scheduleTopAnchorAfterRefresh()
@@ -103,13 +128,16 @@ extension TiebaExploreFeedViewController {
       guard shouldAnimate else {
         self.stateView.isHidden = true
         self.stateView.alpha = 1
+        self.feedSkeleton.isHidden = true
+        self.feedSkeleton.alpha = 1
         self.list.alpha = 1
         self.list.transform = .identity
         return
       }
       self.list.alpha = 0
       self.list.transform = CGAffineTransform(translationX: 0, y: 6)
-      self.stateView.alpha = 1
+      self.stateView.alpha = self.stateView.isHidden ? 0 : 1
+      self.feedSkeleton.alpha = fromSkeleton ? 1 : 0
       TiebaAnimation.animate(
         curve: .easeOut,
         duration: TiebaAnimationDuration.stateChange,
@@ -118,11 +146,14 @@ extension TiebaExploreFeedViewController {
           self.list.alpha = 1
           self.list.transform = .identity
           self.stateView.alpha = 0
+          self.feedSkeleton.alpha = 0
         },
         completion: { [weak self] _ in
           guard let self, generation == self.listVisibilityGeneration else { return }
           self.stateView.isHidden = true
           self.stateView.alpha = 1
+          self.feedSkeleton.isHidden = true
+          self.feedSkeleton.alpha = 1
           self.list.alpha = 1
           self.list.transform = .identity
           self.scheduleTopAnchorAfterRefresh()

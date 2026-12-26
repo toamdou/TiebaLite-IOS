@@ -85,13 +85,16 @@ final class TiebaSplashController: Sendable {
     }
     guard let splash else { return }
     // 淡出用系统 UIView.animate：判据③的直接例子 —— 转场引擎那套包装在这里没有任何额外能力
-    // （不可中断、不可拖拽），只是更绕。
+    // （不可中断、不可拖拽），只是更绕。减弱动态效果时收敛到统一短淡出时长。
     let remove = {
       splash.view.removeFromSuperview()
     }
-    if fade && duration > 0 {
+    let effectiveDuration = TiebaReduceMotion.isEnabled
+      ? min(duration, TiebaReduceMotion.fadeDuration)
+      : duration
+    if fade && effectiveDuration > 0 {
       // 入口已 @MainActor：UIView.animate 与视图操作都在主 actor 上直接执行。
-      UIView.animate(withDuration: duration, animations: {
+      UIView.animate(withDuration: effectiveDuration, animations: {
         splash.view.alpha = 0
       }, completion: { _ in
         remove()

@@ -7,24 +7,68 @@ import UIKit
 /// 终局那层壳删掉时它一行都不用改。
 ///
 /// 排版用系统的 `UIContentUnavailableConfiguration`（iOS 17+）而不是自绘竖排
-/// 堆栈：旧页面是 SwiftUI 的 `ContentUnavailableView`，两者是同一套系统排版
-/// （图标尺寸、字号、次级文字颜色、行距全由系统决定），自绘必然漂移。
+/// 堆栈：旧页面是 SwiftUI 的 `ContentUnavailableView`，两者是同一套系统排版。
+/// 颜色与按钮走统一设计 token：分组页面底 + 品牌实心主操作（圆角 6、14pt semibold、
+/// 对比安全前景），不再叠液态玻璃/胶囊，并随主题、深浅、增强对比、Dynamic Type 刷新。
 public final class TiebaNotFoundViewController: UIViewController, TiebaNativeScreen {
+  private var traitRegistration: UITraitChangeRegistration?
+
   public override func viewDidLoad() {
     super.viewDidLoad()
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (controller: TiebaNotFoundViewController, _: UITraitCollection) in
+      controller.applyAppearance()
+    }
+    applyAppearance()
+  }
+
+  /// 应用主题切换（导航壳 refreshScreenTheme 回调）时重落颜色与按钮前景。
+  public func screenThemeDidChange() {
+    guard isViewLoaded else { return }
+    applyAppearance()
+  }
+
+  private func applyAppearance() {
+    let theme = TiebaChromeTheme.current
+    view.backgroundColor = theme.groupedBackground
+
     var config = UIContentUnavailableConfiguration.empty()
     config.image = UIImage(systemName: "questionmark.folder")
+    config.imageProperties.tintColor = theme.metadataLabel
     config.text = "页面不存在"
     config.secondaryText = "你访问的链接可能已失效或不存在"
+    config.textProperties.color = .label
+    config.secondaryTextProperties.color = theme.metadataLabel
 
-    // 旧页面是 SwiftUI `.glassProminent` + `.capsule`，UIKit 对应 iOS 26 的
-    // Configuration.prominentGlass()（17 上退回经典 filled）。刻意不设 tintColor：
-    // 资源目录无 AccentColor，旧页面 accent 就是系统默认蓝，设成应用主色反而会变。
-    var button: UIButton.Configuration = if #available(iOS 26.0, *) { .prominentGlass() } else { .filled() }
-    button.title = "返回首页"
-    button.image = UIImage(systemName: "house")
-    button.imagePadding = 6
-    button.cornerStyle = .capsule
+    // 主操作：品牌实心底 + 对比安全前景 + 小按钮圆角（Radius.micro=6），
+    // 不再用 `.prominentGlass()` + `.capsule` 的玻璃胶囊堆叠。
+    let buttonTitle = "返回首页"
+    var button: UIButton.Configuration = .filled()
+    button.title = buttonTitle
+    if let image = UIImage(systemName: "house") {
+      button.image = image
+      button.imagePadding = TiebaDesignSystem.Space.xs
+    }
+    button.cornerStyle = .fixed
+    button.background.cornerRadius = TiebaDesignSystem.Radius.micro
+    button.background.backgroundColor = theme.tint
+    button.baseForegroundColor = theme.onTint
+    button.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s,
+      leading: TiebaDesignSystem.Space.m,
+      bottom: TiebaDesignSystem.Space.s,
+      trailing: TiebaDesignSystem.Space.m
+    )
+    let actionFont = TiebaTypography.uiFont(.action, weight: .semibold)
+    button.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+      incoming in
+      var outgoing = incoming
+      outgoing.font = actionFont
+      return outgoing
+    }
     config.button = button
     config.buttonProperties.primaryAction = UIAction { _ in
       TiebaSceneHaptics.fire("press")

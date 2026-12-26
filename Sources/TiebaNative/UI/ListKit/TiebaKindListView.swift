@@ -138,6 +138,27 @@ public final class TiebaKindListContentView: UIView {
   /// 批次边界 = 首个布局趟的 willDisplay 走完，见 endEntranceBatch）。
   public var entranceAnimationEnabled: Bool = true
 
+  /// 页面底覆盖：nil = 默认沿用 `TiebaListAppearance`（向后兼容，行为不变）。
+  /// 连续阅读面列表（推荐/关注/搜索）由页面设为与 `forumStyle` 行一致的页面底，
+  /// 让容器/滚动回弹底与行底色同色，不受卡片/扁平档切换影响。
+  public var pageBackgroundOverride: UIColor? {
+    didSet {
+      guard pageBackgroundOverride != oldValue else { return }
+      applyFlatSurface()
+    }
+  }
+
+  /// 简单行底部分割线（默认 false = 存量列表不变；搜索页贴吧/用户结果开启，
+  /// 与帖子 forumStyle 行的细线节奏一致）。
+  public var showsSimpleRowHairlines: Bool = false {
+    didSet {
+      guard showsSimpleRowHairlines != oldValue else { return }
+      for case let cell as TiebaKindListViewCell in collectionView.visibleCells {
+        cell.applyShowsBottomHairline(showsSimpleRowHairlines)
+      }
+    }
+  }
+
   /// 内缩下限（调用方声明值；生效值见 horizontalInset 的 getter）。
   var declaredHorizontalInset: CGFloat = 0
 
@@ -471,6 +492,7 @@ public final class TiebaKindListContentView: UIView {
         self.notifyPageDataMissing()
       }
       cell.apply(model: model)
+      cell.applyShowsBottomHairline(self.showsSimpleRowHairlines)
       if self.canPlayEntranceAnimation {
         cell.playEntrance(index: item.index)
       }

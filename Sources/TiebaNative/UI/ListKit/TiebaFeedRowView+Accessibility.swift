@@ -41,7 +41,11 @@ extension TiebaFeedRowView {
     if model.titleText.isEmpty == false,
       let frame = plan.titleFrame,
       let element = makeTapAccessibilityElement(
-        label: model.titleText, frame: frame, traits: .link, hint: "打开帖子")
+        label: model.isForumPinned ? "置顶，\(model.titleText)" : model.titleText,
+        frame: frame,
+        traits: .link,
+        hint: "打开帖子"
+      )
     {
       elements.append(element)
     }

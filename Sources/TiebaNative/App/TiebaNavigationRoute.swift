@@ -11,7 +11,7 @@ import Foundation
 // 只产出类型化路由再交给它——两套构造逻辑必然漂移。
 
 /// 呈现方式。login 与 thread/[id]/more 在旧实现里是 formSheet，
-/// 其余一律压栈。
+/// 其余一律压栈。底部弹窗圆角统一取 `TiebaDesignSystem.Radius.sheet`（16）。
 public enum TiebaRoutePresentation: Equatable {
   case push
   case sheet(detents: [CGFloat], grabber: Bool, cornerRadius: CGFloat)
@@ -100,12 +100,14 @@ public enum TiebaRouteTable {
     entry(
       "login",
       title: "登录",
-      presentation: .sheet(detents: [1.0], grabber: true, cornerRadius: 28)
+      presentation: .sheet(
+        detents: [1.0], grabber: true, cornerRadius: TiebaDesignSystem.Radius.sheet)
     ),
     entry(
       "thread/[id]/more",
       title: "",
-      presentation: .sheet(detents: [0.3, 0.55, 0.9], grabber: true, cornerRadius: 28),
+      presentation: .sheet(
+        detents: [0.3, 0.55, 0.9], grabber: true, cornerRadius: TiebaDesignSystem.Radius.sheet),
       chrome: .hidden
     ),
     // 找不到页面（原 +not-found）：保留同样语义，避免深链打到未知路由时无反馈。

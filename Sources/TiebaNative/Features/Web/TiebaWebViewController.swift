@@ -1,6 +1,6 @@
 // TiebaWebViewController —— 内置浏览器（旧实现 webview 页的原生重建）
 //
-// 整屏原生：工具栏（自绘行）+ WKWebView + 加载骨架/失败页。
+// 整屏原生：产品导航层（返回/关闭/前进/刷新/标题/更多）+ 顶部细进度条 + WKWebView + 统一失败空态。
 //
 // 逐项对齐旧实现（行为是硬指标，勿"顺手优化"）：
 //   · 路由参数：TiebaRoute.webview(url:title:) 的类型化值（原生解析，旧实现侧不参与）。
@@ -14,14 +14,14 @@
 //     那一帧的加载是渲染顺序的副产物；WKWebView 一旦 load 就拉起 ~200MB 的
 //     WebContent 进程（见 TiebaCookieStore 注释），为一个正在被关掉的页面付这笔钱
 //     没有道理（用户可见行为不变）。
-//   · 加载态：工具栏标题「加载中…」+ 主色小转圈 + 屏幕顶部骨架（4 张卡片）+
-//     底部 2pt 主色加载条；骨架不拦触摸（旧实现为指针穿透）。
-//   · 工具按钮：关闭 / 后退 / 前进 / 刷新 / 更多（分享链接、复制链接、在 Safari
-//     中打开、取消）。后退不可用时不置灰（点它 = router.back() 兜底退出，仅视觉
+//   · 加载态：内容区顶部 2pt 细进度条（真实 WKWebView.estimatedProgress KVO 驱动，
+//     完成淡出、Reduce Motion 直接终态，不遮内容、不拦触摸）；标题为空时显示「加载中…」。
+//   · 工具按钮：关闭 / 后退 / 前进 / 刷新 / 更多（UIMenu：分享链接、复制链接、
+//     在 Safari 中打开）。后退不可用时不置灰（点它 = router.back() 兜底退出，仅视觉
 //     0.3 透明）；前进不可用 = 真禁用（不触发触觉）；每个动作前 press 触觉。
 //   · 内容进程崩溃：恢复加载态并 reload（避免黑屏 + 假 loading 结束）。
-//   · 加载失败：系统状态块（图标/标题/说明/重试）盖住正文区，重试回原地址——
-//     原实现失败后只剩一片空白（2026-09-15 补齐）。
+//   · 加载失败：统一状态空态（图标/标题/说明/重试/返回）盖住正文区（工具栏上下文仍在），
+//     重试回原地址、返回走既有路由。
 //   · 非 http(s) scheme（weixin:// 等）：旧行为是点了没反应，现在交回系统打开。
 //   · target="_blank" / window.open：单标签浏览器就地加载。
 //   · UA 用平台默认：旧实现同样没设（登录页那条 UA 是 passport 专用伪装，不通用）。
@@ -45,13 +45,16 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   ]
   /// 缺省/兜底地址（旧实现缺省值 `https://tieba.baidu.com`）
   private static let defaultURL = "https://tieba.baidu.com"
+  /// 工具栏图标按钮视觉边长（40pt，命中区由按钮外扩到 44pt）。
+  private static let toolButtonSize: CGFloat = 40
+  /// 最小可点命中边长（HIG）。
+  private static let minHitTarget: CGFloat = 44
 
   // MARK: - 页面状态（旧实现的状态变量）
   /// 初始地址（空串 = 走 defaultURL，见 viewDidAppear）。
   private let url: String
   private let webView: WKWebView
   private var isLoading = true
-  private var isPageVisible = false
   private var canGoBack = false
   private var canGoForward = false
   private var currentURL = ""
@@ -68,17 +71,19 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 视图
   private let toolbar = UIView()
   private let toolbarRow = UIStackView()
+  private let hairline = UIView()
   private let titleLabel = UILabel()
-  private let spinner = UIActivityIndicatorView(style: .medium)
   private let closeButton = TiebaToolbarIconButton(symbol: "xmark", slot: 22, label: "关闭")
   private let backButton = TiebaToolbarIconButton(symbol: "chevron.left", slot: 22, label: "后退")
   private let forwardButton = TiebaToolbarIconButton(symbol: "chevron.right", slot: 22, label: "前进")
   private let refreshButton = TiebaToolbarIconButton(symbol: "arrow.clockwise", slot: 20, label: "刷新")
   private let moreButton = TiebaToolbarIconButton(symbol: "ellipsis", slot: 22, label: "更多")
-  private let loadingBar = UIView()
-  private let loadingOverlay = TiebaWebLoadingOverlayView()
+  private let progressBar = TiebaWebProgressBarView()
   private let errorView = TiebaStateContentView()
   private var hairlineHeightConstraint: NSLayoutConstraint?
+  /// KVO：真实加载进度（顶部细进度条）/ 页面标题（标题栏更新）。
+  private var progressObservation: NSKeyValueObservation?
+  private var titleObservation: NSKeyValueObservation?
 
   init(url: String, title: String) {
     self.url = url
@@ -108,29 +113,24 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     webView.uiDelegate = self
     setUpToolbar()
     setUpWebView()
-    setUpLoadingChrome()
-    for name in [
-      UIApplication.didEnterBackgroundNotification,
-      UIApplication.willEnterForegroundNotification,
-    ] {
-      NotificationCenter.default.addObserver(
-        self,
-        selector: #selector(handleAppLifecycleChange),
-        name: name,
-        object: nil
-      )
-    }
+    setUpErrorView()
+    setUpProgressBar()
+    observeWebViewProgressAndTitle()
     updateChrome()
   }
 
   isolated deinit {
+    progressObservation?.invalidate()
+    titleObservation?.invalidate()
+    progressObservation = nil
+    titleObservation = nil
+    // 观察者/ cookie 观察者清理（离屏已摘；deinit 兜底防强引用残留）。
+    removeCookieObserver()
     NotificationCenter.default.removeObserver(self)
   }
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
-    isPageVisible = true
-    updateToolbarSpinner()
     guard !didPerformInitialNavigation else { return }
     didPerformInitialNavigation = true
     let raw = url
@@ -145,31 +145,16 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
 
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
-    isPageVisible = true
-    // SafariVC 覆盖再回来：观察者重新装上（load 时装过一次），加载态骨架恢复呼吸。
+    // SafariVC 覆盖再回来：观察者重新装上（load 时装过一次）。
     if didLoadOnce { installCookieObserver() }
-    loadingOverlay.setPulsing(isLoading)
-    // 主题/深浅可能在离开期间变化：重取 toolbar/errorView 底色与主色。
+    // 主题/深浅可能在离开期间变化：重取页面/工具栏/错误页底色与主色。
     updateChrome()
-  }
-
-  override func viewWillDisappear(_ animated: Bool) {
-    super.viewWillDisappear(animated)
-    isPageVisible = false
-    updateToolbarSpinner()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
-    isPageVisible = false
     // WKHTTPCookieStore 是进程级单例、强引用观察者，离屏必须摘（同登录页 WebView）。
     removeCookieObserver()
-    loadingOverlay.setPulsing(false)
-    updateToolbarSpinner()
-  }
-
-  @objc private func handleAppLifecycleChange() {
-    updateToolbarSpinner()
   }
 
   override func viewDidLayoutSubviews() {
@@ -187,85 +172,86 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 布局
 
   private func setUpToolbar() {
-    // toolbar 底色 = 主题分组底（默认主题浅 #F2F2F7 / 深跟随 systemGroupedBackground；
-    // 自定义主题跟主题底，避免栏内外两色）。
-    toolbar.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    // 导航层与页面同底（页背景），无栏内外两色断层；底部一条发丝线界定内容区。
+    toolbar.backgroundColor = TiebaChromeTheme.current.pageBackground
     toolbar.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(toolbar)
 
-    let hairline = UIView()
-    hairline.backgroundColor = .separator  // colors.separator（默认主题逐值一致）
+    hairline.backgroundColor = TiebaChromeTheme.current.separatorColor
     hairline.translatesAutoresizingMaskIntoConstraints = false
     toolbar.addSubview(hairline)
     hairlineHeightConstraint = hairline.heightAnchor.constraint(equalToConstant: 0.5)
 
     toolbarRow.axis = .horizontal
     toolbarRow.alignment = .center
-    toolbarRow.spacing = 4  // gap: Spacing.xs
+    toolbarRow.spacing = TiebaDesignSystem.Space.xs
     toolbarRow.translatesAutoresizingMaskIntoConstraints = false
     toolbar.addSubview(toolbarRow)
 
-    // 标题区：转圈 + 标题，左右各 8（titleContainer paddingHorizontal: Spacing.sm）。
-    let titleRow = UIStackView(arrangedSubviews: [spinner, titleLabel])
+    // 标题区：单行标题（左右各 8），页面加载态由顶部细进度条承担。
+    let titleRow = UIStackView(arrangedSubviews: [titleLabel])
     titleRow.axis = .horizontal
     titleRow.alignment = .center
-    titleRow.spacing = 6  // gap: 6
     titleRow.isLayoutMarginsRelativeArrangement = true
-    titleRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+    titleRow.directionalLayoutMargins = NSDirectionalEdgeInsets(
+      top: 0, leading: TiebaDesignSystem.Space.s,
+      bottom: 0, trailing: TiebaDesignSystem.Space.s)
     titleRow.setContentHuggingPriority(.defaultLow, for: .horizontal)
     titleRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-    titleLabel.font = TiebaSimpleText.font(size: 16, weight: .medium)  // fontSize 16 / weight 500
+    titleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .medium)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label  // colors.text
     titleLabel.numberOfLines = 1
     titleLabel.lineBreakMode = .byTruncatingTail
     titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
     titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    spinner.hidesWhenStopped = true
-    spinner.setContentHuggingPriority(.required, for: .horizontal)
-    spinner.setContentCompressionResistancePriority(.required, for: .horizontal)
-    // loader: marginRight Spacing.xs=4 + gap 6 = 10
-    titleRow.setCustomSpacing(10, after: spinner)
 
     closeButton.onTap = { [weak self] in self?.handleClose() }
     backButton.onTap = { [weak self] in self?.handleGoBack() }
     forwardButton.onTap = { [weak self] in self?.handleGoForward() }
     refreshButton.onTap = { [weak self] in self?.handleRefresh() }
-    moreButton.onTap = { [weak self] in self?.presentMoreMenu() }
+    // 更多：轻量 UIMenu（同一组动作：分享链接 / 复制链接 / 在 Safari 中打开）。
+    moreButton.accessibilityHint = "分享、复制链接或在 Safari 中打开"
+    moreButton.menu = makeMoreMenu()
+    moreButton.showsMenuAsPrimaryAction = true
     // 顺序：关闭 / 后退 / 前进 / 刷新 / 标题（flex:1）/ 更多（原 toolbarRow 的声明序）。
     for button in [closeButton, backButton, forwardButton, refreshButton] {
       button.translatesAutoresizingMaskIntoConstraints = false
       toolbarRow.addArrangedSubview(button)
       NSLayoutConstraint.activate([
-        button.widthAnchor.constraint(equalToConstant: 40),  // toolBtn 40x40
-        button.heightAnchor.constraint(equalToConstant: 40),
+        button.widthAnchor.constraint(equalToConstant: Self.toolButtonSize),
+        button.heightAnchor.constraint(equalToConstant: Self.toolButtonSize),
       ])
     }
     toolbarRow.addArrangedSubview(titleRow)
     moreButton.translatesAutoresizingMaskIntoConstraints = false
     toolbarRow.addArrangedSubview(moreButton)
     NSLayoutConstraint.activate([
-      moreButton.widthAnchor.constraint(equalToConstant: 40),
-      moreButton.heightAnchor.constraint(equalToConstant: 40),
+      moreButton.widthAnchor.constraint(equalToConstant: Self.toolButtonSize),
+      moreButton.heightAnchor.constraint(equalToConstant: Self.toolButtonSize),
     ])
 
     // 工具栏内容在 iPad 上收进 700pt 可读列并居中（HStack 内容不再被拉散）；
-    // 行高下限 44，Dynamic Type 放大时随标题自然增高（不再定死在 44 裁字）。
-    let rowFill = toolbarRow.widthAnchor.constraint(equalTo: toolbar.widthAnchor, constant: -16)
+    // 页面左右边距 16；行高下限 44，Dynamic Type 放大时随标题自然增高（不裁字）。
+    let rowFill = toolbarRow.widthAnchor.constraint(
+      equalTo: toolbar.widthAnchor, constant: -(TiebaDesignSystem.Space.m * 2))
     rowFill.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
       toolbar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       toolbar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       toolbar.topAnchor.constraint(equalTo: view.topAnchor),
 
-      // toolbarRow: 高度 >= 44、水平 8pt 栅格、顶部让出状态栏（原 paddingTop: insets.top）。
+      // toolbarRow: 高度 >= 44、左右 16pt 页面边距、顶部让出状态栏（原 paddingTop: insets.top）。
       toolbarRow.centerXAnchor.constraint(equalTo: toolbar.centerXAnchor),
       toolbarRow.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
-      toolbarRow.leadingAnchor.constraint(greaterThanOrEqualTo: toolbar.leadingAnchor, constant: 8),
-      toolbarRow.trailingAnchor.constraint(lessThanOrEqualTo: toolbar.trailingAnchor, constant: -8),
+      toolbarRow.leadingAnchor.constraint(
+        greaterThanOrEqualTo: toolbar.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      toolbarRow.trailingAnchor.constraint(
+        lessThanOrEqualTo: toolbar.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
       toolbarRow.topAnchor.constraint(equalTo: toolbar.safeAreaLayoutGuide.topAnchor),
-      toolbarRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      toolbarRow.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minHitTarget),
       toolbar.bottomAnchor.constraint(equalTo: toolbarRow.bottomAnchor),
       rowFill,
 
@@ -279,54 +265,97 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
 
   private func setUpWebView() {
     webView.translatesAutoresizingMaskIntoConstraints = false
+    let theme = TiebaChromeTheme.current
+    webView.backgroundColor = theme.pageBackground
+    webView.scrollView.backgroundColor = theme.pageBackground
+    webView.underPageBackgroundColor = theme.pageBackground
     view.addSubview(webView)
+    // 内容列：手机全宽；iPad / 宽屏收进 700pt 可读列并居中（页面底色与外侧一致，无断层）。
+    let fillWidth = webView.widthAnchor.constraint(equalTo: view.widthAnchor)
+    fillWidth.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
-      webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      webView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      webView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      fillWidth,
       webView.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
       webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
   }
 
-  private func setUpLoadingChrome() {
-    // 骨架覆盖整屏（原 loadingOverlay 是 absolute top0/left0/right0/bottom0，
-    // 覆盖到工具栏之上），指针穿透。
-    loadingOverlay.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(loadingOverlay)
-    // 加载条：页面最底部 2pt 主色（原 loadingBar 在 WebView 之后、高度 2）。
-    loadingBar.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(loadingBar)
+  /// 顶部细进度条：贴在网页内容区上缘，真实 estimatedProgress 驱动，不挡内容/不拦触摸。
+  private func setUpProgressBar() {
+    progressBar.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(progressBar)
     NSLayoutConstraint.activate([
-      loadingOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      loadingOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      loadingOverlay.topAnchor.constraint(equalTo: view.topAnchor),
-      loadingOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
-      loadingBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      loadingBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      loadingBar.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      loadingBar.heightAnchor.constraint(equalToConstant: 2),
+      progressBar.leadingAnchor.constraint(equalTo: webView.leadingAnchor),
+      progressBar.trailingAnchor.constraint(equalTo: webView.trailingAnchor),
+      progressBar.topAnchor.constraint(equalTo: webView.topAnchor),
+      progressBar.heightAnchor.constraint(equalToConstant: TiebaWebProgressBarView.lineHeight),
     ])
-    setUpErrorView()
   }
 
-  /// 失败页盖在 WebView 上（顶到工具栏底下）：正文区整块被失败态替掉，
-  /// 重试按钮回原地址。
+  /// 失败页盖在 WebView 上（顶到工具栏底下）：正文区整块被统一空态替掉，
+  /// 重试回原地址，返回走既有路由；工具栏/标题上下文保持可用。
   private func setUpErrorView() {
     errorView.backgroundColor = TiebaChromeTheme.current.pageBackground
     errorView.isHidden = true
     errorView.onButtonPress = { [weak self] id in
-      guard id == "retry" else { return }
-      self?.retryFailedLoad()
+      guard let self else { return }
+      switch id {
+      case "retry":
+        self.retryFailedLoad()
+      case "back":
+        // TiebaStateContentView 已在按钮动作里给过 press 触觉，这里直接走路由。
+        if self.webView.canGoBack {
+          self.webView.goBack()
+        } else {
+          _ = TiebaNavigator.shared.goBack()
+        }
+      default:
+        break
+      }
     }
     errorView.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(errorView)
+    let fillWidth = errorView.widthAnchor.constraint(equalTo: view.widthAnchor)
+    fillWidth.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
-      errorView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      errorView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      errorView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      errorView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
+      fillWidth,
       errorView.topAnchor.constraint(equalTo: webView.topAnchor),
       errorView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
+  }
+
+  private func observeWebViewProgressAndTitle() {
+    progressObservation = webView.observe(\.estimatedProgress, options: [.new]) {
+      [weak self] _, change in
+      let value = change.newValue ?? 0
+      Task { @MainActor [weak self] in
+        self?.progressDidChange(value)
+      }
+    }
+    titleObservation = webView.observe(\.title, options: [.new]) { [weak self] _, change in
+      let title = change.newValue ?? nil
+      Task { @MainActor [weak self] in
+        guard let self, let title else { return }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != self.pageTitle else { return }
+        self.pageTitle = trimmed
+        self.updateChrome()
+      }
+    }
+  }
+
+  private func progressDidChange(_ value: Double) {
+    guard isLoading else { return }
+    if progressBar.isHidden { progressBar.reveal() }
+    progressBar.setProgress(CGFloat(value))
+  }
+
+  private func finishProgressBar(animated: Bool) {
+    progressBar.finish(animated: animated && !TiebaReduceMotion.isEnabled)
   }
 
   private func retryFailedLoad() {
@@ -341,33 +370,32 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
 
   private func updateChrome() {
     let theme = TiebaChromeTheme.current
+    // 页面/导航层/失败页/网页容器统一同底（外加发丝分隔线），无断层、无双层玻璃。
     view.backgroundColor = theme.pageBackground
-    toolbar.backgroundColor = theme.groupedBackground
+    toolbar.backgroundColor = theme.pageBackground
+    hairline.backgroundColor = theme.separatorColor
     errorView.backgroundColor = theme.pageBackground
-    spinner.color = theme.tint  // colors.primary
-    loadingBar.backgroundColor = theme.tint
-    loadingOverlay.accentColor = theme.tint
-    titleLabel.text = pageTitle.isEmpty ? "加载中…" : pageTitle
-    updateToolbarSpinner()
-    loadingOverlay.isHidden = !isLoading
-    loadingBar.isHidden = !isLoading
-    loadingOverlay.setPulsing(isLoading)
+    progressBar.applyTheme(theme)
+    webView.backgroundColor = theme.pageBackground
+    webView.scrollView.backgroundColor = theme.pageBackground
+    webView.underPageBackgroundColor = theme.pageBackground
+    titleLabel.text = displayTitle
+    titleLabel.textColor = .label
     // 后退不置灰（仅视觉 0.3）；前进真禁用（原 disabled={!canGoForward}）。
     backButton.alpha = canGoBack ? 1 : 0.3
     forwardButton.alpha = canGoForward ? 1 : 0.3
     forwardButton.isEnabled = canGoForward
   }
 
-  /// 工具栏转圈只在加载中 + 页面可见 + 前台旋转；离屏/后台立即停表。
-  private func updateToolbarSpinner() {
-    spinner.isHidden = !isLoading
-    let shouldSpin = isLoading && isPageVisible && viewIfLoaded?.window != nil
-      && UIApplication.shared.applicationState == .active
-    if shouldSpin {
-      if !spinner.isAnimating { spinner.startAnimating() }
-    } else if spinner.isAnimating {
-      spinner.stopAnimating()
+  /// 标题栏文案：页面标题（旧实现 title 优先）→ 加载中占位 → 域名兜底（加载完成后不再常驻「加载中…」）。
+  private var displayTitle: String {
+    let trimmed = pageTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !trimmed.isEmpty { return trimmed }
+    if isLoading { return "加载中…" }
+    if let host = webView.url?.host ?? URL(string: currentURL)?.host, !host.isEmpty {
+      return host
     }
+    return "网页"
   }
 
   /// 导航状态同步（原 onNavigationStateChange：canGoBack/canGoForward/currentUrl/title）。
@@ -388,6 +416,9 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     currentURL = urlString
     updateChrome()
     installCookieObserver()
+    // 新一轮加载：从 0 亮起细进度条（随后由真实 estimatedProgress KVO 推进）。
+    progressBar.reset()
+    progressBar.reveal()
     // **先发起加载**，再并行把 Foundation 的会话 cookie 灌进 WK 存储。
     // 改前是"逐条 await setCookie 的完成回调、全部落定才 load"：任一回调不来
     //（跨进程 IPC 回调没有超时保证），load 就永远不会发出 —— 本页没有超时安全网，
@@ -451,26 +482,29 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     TiebaNavigator.shared.selectTab(0)
   }
 
-  /// 「…」菜单：分享链接 / 复制链接 / 在 Safari 中打开 / 取消
-  ///（原 ActionSheetIOS，注释明写就是 UIKit 的 UIAlertController.actionSheet）。
-  private func presentMoreMenu() {
-    let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
-    sheet.addAction(UIAlertAction(title: "分享链接", style: .default) { [weak self] _ in
-      self?.shareLink()
-    })
-    sheet.addAction(UIAlertAction(title: "复制链接", style: .default) { [weak self] _ in
-      self?.copyLink()
-    })
-    sheet.addAction(UIAlertAction(title: "在 Safari 中打开", style: .default) { [weak self] _ in
-      guard let self else { return }
-      self.openInBrowser(self.currentURL)
-    })
-    sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-    if let popover = sheet.popoverPresentationController {
-      popover.sourceView = moreButton
-      popover.sourceRect = moreButton.bounds
-    }
-    present(sheet, animated: true)
+  /// 「…」轻量 UIMenu：与旧 ActionSheet 动作一致（分享链接 / 复制链接 / 在 Safari 中打开）。
+  private func makeMoreMenu() -> UIMenu {
+    UIMenu(children: [
+      UIAction(
+        title: "分享链接",
+        image: UIImage(systemName: "square.and.arrow.up")
+      ) { [weak self] _ in
+        self?.shareLink()
+      },
+      UIAction(
+        title: "复制链接",
+        image: UIImage(systemName: "doc.on.doc")
+      ) { [weak self] _ in
+        self?.copyLink()
+      },
+      UIAction(
+        title: "在 Safari 中打开",
+        image: UIImage(systemName: "safari")
+      ) { [weak self] _ in
+        guard let self else { return }
+        self.openInBrowser(self.currentURL)
+      },
+    ])
   }
 
   /// 分享链接。原 `Share.share({message: currentUrl, title: pageTitle})`：iOS 侧
@@ -577,6 +611,8 @@ extension TiebaWebViewController: WKNavigationDelegate {
     errorView.isHidden = true
     syncNavigationState()
     updateChrome()
+    progressBar.reveal()
+    progressBar.setProgress(CGFloat(webView.estimatedProgress))
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -585,6 +621,8 @@ extension TiebaWebViewController: WKNavigationDelegate {
     errorView.isHidden = true
     syncNavigationState()
     updateChrome()
+    progressBar.setProgress(1)
+    finishProgressBar(animated: true)
   }
 
   func webView(
@@ -600,6 +638,7 @@ extension TiebaWebViewController: WKNavigationDelegate {
     // 原 onLoadEnd 在 loadingError 路径同样触发 → loading 收尾（不看 title/nav）。
     isLoading = false
     updateChrome()
+    finishProgressBar(animated: true)
     showLoadFailure(error)
   }
 
@@ -608,13 +647,23 @@ extension TiebaWebViewController: WKNavigationDelegate {
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
     isLoading = false
     updateChrome()
+    finishProgressBar(animated: true)
     showLoadFailure(error)
   }
 
-  /// 加载失败页 = 系统状态块（图标/标题/说明/重试按钮全由系统排版）。
+  /// 加载失败页 = 统一空态（图标 / 标题 / 说明 / 重试 + 返回，Token 由 TiebaStateContentView 提供）。
   private func showLoadFailure(_ error: Error) {
     failedURL = webView.url?.absoluteString ?? (url.isEmpty ? Self.defaultURL : url)
-    errorView.state = .error(message: error.localizedDescription)
+    let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+    errorView.state = .custom(
+      image: "exclamationmark.triangle",
+      text: "加载失败",
+      secondary: message.isEmpty ? "请检查网络连接后重试" : message,
+      buttons: [
+        TiebaStateButton(raw: ["id": "retry", "title": "重试", "style": "borderedProminent"]),
+        TiebaStateButton(raw: ["id": "back", "title": "返回", "style": "bordered"]),
+      ]
+    )
     errorView.isHidden = false
   }
 
@@ -636,6 +685,8 @@ extension TiebaWebViewController: WKNavigationDelegate {
     // 渲染进程崩溃：恢复加载态并 reload（避免黑屏 + 假 loading 结束）。
     isLoading = true
     updateChrome()
+    progressBar.reveal()
+    progressBar.setProgress(CGFloat(webView.estimatedProgress))
     webView.reload()
   }
 }
@@ -716,30 +767,32 @@ extension TiebaWebViewController: WKHTTPCookieStoreObserver {
 /// 所以这里也用 imageView.frame = 图槽 + scaleToFill，而不是按 pointSize 缩放。
 /// 按压反馈：M-B 起接 TiebaLiquidAnimation.press（0.97 液态缩放，只动 layer.transform）；
 /// 高速滚动期 TiebaMotionWiring.isPressFeedbackAnimated=false 直接落终值，RM 由组件内部兜底。
-final class TiebaToolbarIconButton: UIControl {
+final class TiebaToolbarIconButton: UIButton {
   var onTap: (() -> Void)?
+  private static let minHitTarget: CGFloat = 44
 
-  private let imageView = UIImageView()
+  /// 图槽 = 容器边长；命中区外扩到 44pt，视觉尺寸不变。
+  private let glyphView = UIImageView()
 
   init(symbol: String, slot: CGFloat, label: String) {
     super.init(frame: .zero)
     isAccessibilityElement = true
     accessibilityLabel = label
     accessibilityTraits = .button
-    imageView.contentMode = .scaleToFill
-    imageView.image = UIImage(
+    glyphView.contentMode = .scaleToFill
+    glyphView.image = UIImage(
       systemName: symbol,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: UIFont.systemFontSize)
     )
-    imageView.tintColor = .label  // colors.text
-    imageView.translatesAutoresizingMaskIntoConstraints = false
-    imageView.isUserInteractionEnabled = false
-    addSubview(imageView)
+    glyphView.tintColor = .label  // colors.text
+    glyphView.translatesAutoresizingMaskIntoConstraints = false
+    glyphView.isUserInteractionEnabled = false
+    addSubview(glyphView)
     NSLayoutConstraint.activate([
-      imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
-      imageView.centerYAnchor.constraint(equalTo: centerYAnchor),
-      imageView.widthAnchor.constraint(equalToConstant: slot),
-      imageView.heightAnchor.constraint(equalToConstant: slot),
+      glyphView.centerXAnchor.constraint(equalTo: centerXAnchor),
+      glyphView.centerYAnchor.constraint(equalTo: centerYAnchor),
+      glyphView.widthAnchor.constraint(equalToConstant: slot),
+      glyphView.heightAnchor.constraint(equalToConstant: slot),
     ])
     addTarget(self, action: #selector(handleTap), for: .touchUpInside)
     addTarget(self, action: #selector(handlePressDown), for: [.touchDown, .touchDragEnter])
@@ -757,8 +810,8 @@ final class TiebaToolbarIconButton: UIControl {
   /// 按钮间 4pt 间距，不互相抢触摸也不改布局。
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-    let dx = max((44 - bounds.width) / 2, 0)
-    let dy = max((44 - bounds.height) / 2, 0)
+    let dx = max((Self.minHitTarget - bounds.width) / 2, 0)
+    let dy = max((Self.minHitTarget - bounds.height) / 2, 0)
     return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 
@@ -770,98 +823,5 @@ final class TiebaToolbarIconButton: UIControl {
 
   @objc private func handlePressUp() {
     TiebaLiquidAnimation.press(self, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
-  }
-}
-
-// MARK: - 加载骨架
-
-/// 加载骨架（旧实现 webview 页的骨架：card 变体 4 行 + 底部
-/// 「正在加载页面…」提示）：卡片几何/呼吸动画/占位色全部由 TiebaSkeletonList
-/// 提供（旧实现的骨架组件在原生重建，勿在此另画一套）。
-final class TiebaWebLoadingOverlayView: UIView {
-  private let skeletonList = TiebaSkeletonList(variant: .card, count: 4)
-  private let hintSpinner = UIActivityIndicatorView(style: .medium)
-  private var isPulsing = false
-
-  /// 提示行转圈的颜色（原 ActivityIndicator color={colors.primary}）。
-  var accentColor: UIColor? {
-    didSet { hintSpinner.color = accentColor }
-  }
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    isUserInteractionEnabled = false  // 骨架不拦触摸（旧实现为指针穿透）
-    backgroundColor = .clear
-    skeletonList.contentInsets = UIEdgeInsets(top: 16, left: 16, bottom: 0, right: 16)
-    addSubview(skeletonList)
-
-    let hintLabel = UILabel()
-    hintLabel.text = "正在加载页面…"
-    hintLabel.font = TiebaSimpleText.uiFont(style: .footnote)
-    hintLabel.adjustsFontForContentSizeCategory = true
-    hintLabel.textColor = .secondaryLabel  // colors.textSecondary
-    let hintRow = UIStackView(arrangedSubviews: [hintSpinner, hintLabel])
-    hintRow.axis = .horizontal
-    hintRow.alignment = .center
-    hintRow.spacing = 8  // loadingHint gap: Spacing.sm
-    hintRow.isLayoutMarginsRelativeArrangement = true
-    hintRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0)
-    hintRow.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(hintRow)
-
-    NSLayoutConstraint.activate([
-      skeletonList.leadingAnchor.constraint(equalTo: leadingAnchor),
-      skeletonList.trailingAnchor.constraint(equalTo: trailingAnchor),
-      skeletonList.topAnchor.constraint(equalTo: topAnchor),
-      hintRow.centerXAnchor.constraint(equalTo: centerXAnchor),
-      hintRow.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
-    let center = NotificationCenter.default
-    for name in [
-      UIApplication.didEnterBackgroundNotification,
-      UIApplication.willEnterForegroundNotification,
-    ] {
-      center.addObserver(self, selector: #selector(handleLifecycleChange), name: name, object: nil)
-    }
-  }
-
-  isolated deinit {
-    NotificationCenter.default.removeObserver(self)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  override var isHidden: Bool {
-    didSet { if isHidden != oldValue { updateSpinner() } }
-  }
-
-  override func didMoveToWindow() {
-    super.didMoveToWindow()
-    updateSpinner()
-  }
-
-  @objc private func handleLifecycleChange() {
-    updateSpinner()
-  }
-
-  /// 呼吸开关（只在加载态跑；停止时清掉动画并复位）。重复置同值时短路，
-  /// 避免每次导航状态刷新都重启一次呼吸。
-  func setPulsing(_ on: Bool) {
-    if isPulsing != on { isPulsing = on }
-    skeletonList.isSuspended = !on
-    updateSpinner()
-  }
-
-  /// 底部「正在加载页面…」转圈只在加载态 + 在屏 + 前台时转；加载完成/隐藏/离页/后台
-  /// 立刻停表（旧实现 init 里无脑 startAnimating 且永不 stop —— 隐藏覆盖层里空转耗电）。
-  private func updateSpinner() {
-    let shouldSpin = isPulsing && !isHidden && window != nil
-      && UIApplication.shared.applicationState == .active
-    if shouldSpin {
-      if !hintSpinner.isAnimating { hintSpinner.startAnimating() }
-    } else if hintSpinner.isAnimating {
-      hintSpinner.stopAnimating()
-    }
   }
 }

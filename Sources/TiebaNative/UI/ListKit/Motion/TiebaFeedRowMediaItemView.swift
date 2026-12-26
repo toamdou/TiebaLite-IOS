@@ -91,14 +91,15 @@ final class TiebaFeedRowMediaItemView: UIView {
     moreOverlay.backgroundColor = UIColor.black.withAlphaComponent(0.5)
     moreOverlay.isHidden = true
     moreOverlay.layer.masksToBounds = true
-    moreLabel.font = TiebaSimpleText.font(size: 24, weight: .bold)
+    moreLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.heading, weight: .bold
+    )
     moreLabel.textColor = .white
     moreLabel.textAlignment = .center
     moreOverlay.addSubview(moreLabel)
     addSubview(moreOverlay)
 
     playBackdrop.backgroundColor = UIColor.black.withAlphaComponent(0.48)
-    playBackdrop.layer.cornerRadius = 22
     playBackdrop.isHidden = true
     addSubview(playBackdrop)
 
@@ -417,6 +418,8 @@ final class TiebaFeedRowMediaItemView: UIView {
       width: 44,
       height: 44
     )
+    // 圆形播放底衬：角半径随固定 44pt 尺寸取半（几何圆，不写死特殊圆角数字）。
+    playBackdrop.layer.cornerRadius = playBackdrop.bounds.height / 2
     playBadge.frame = CGRect(
       x: bounds.midX - 20,
       y: bounds.midY - 20,

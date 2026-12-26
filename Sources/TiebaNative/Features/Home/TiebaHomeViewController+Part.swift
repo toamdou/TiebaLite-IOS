@@ -1,5 +1,5 @@
-// TiebaHomeViewController 的第二片（由 TiebaHomeViewController.swift 拆出，逐字搬运；成员跨文件可见性只在确实被引用的那一处放宽）。
-
+// TiebaHomeViewController 的第二片（重构版）：单元格 / 独立骨架 / 列表代理。
+// 连续关注吧行、我的关注上下文区、最近访问快捷栏、列表标题行与状态列表项。
 import UIKit
 
 extension TiebaHomeViewController {
@@ -7,7 +7,6 @@ extension TiebaHomeViewController {
     let key = Self.sortKey
     let value = sortMode.rawValue
     let previous = sortSaveTask
-    // 排序偏好写盘不阻塞点击反馈；链式等待保证最后一版按点击顺序落盘。
     sortSaveTask = Task.detached(priority: .utility) {
       if let previous { await previous.value }
       try? TiebaKvStore.shared.set(key: key, value: value)
@@ -18,7 +17,6 @@ extension TiebaHomeViewController {
 // MARK: - 列表代理
 
 extension TiebaHomeViewController: UICollectionViewDelegate {
-  /// 轻吸附：回落点已非常接近顶部/底部时收齐最后几十 pt，不做强分页。
   func scrollViewWillEndDragging(
     _ scrollView: UIScrollView,
     withVelocity velocity: CGPoint,
@@ -38,78 +36,112 @@ extension TiebaHomeViewController: UICollectionViewDelegate {
 
   func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
     collectionView.deselectItem(at: indexPath, animated: false)
-    guard displayedForums.indices.contains(indexPath.item) else { return }
+    guard let itemID = dataSource?.itemIdentifier(for: indexPath),
+      let forum = displayedForumsByID[itemID]
+    else { return }
     TiebaSceneHaptics.fire("press")
-    openForum(displayedForums[indexPath.item].forumName)
-  }
-
-  /// 首屏入场批次边界：首个布局趟里所有 willDisplay 走完（下个 runloop 清标志），
-  /// 之后滚动回填的 cell 不再播入场。
-  func collectionView(
-    _ collectionView: UICollectionView,
-    willDisplay cell: UICollectionViewCell,
-    forItemAt indexPath: IndexPath
-  ) {
-    guard entrancePending, !entranceClearScheduled else { return }
-    entranceClearScheduled = true
-    DispatchQueue.main.async { [weak self] in
-      self?.entrancePending = false
-    }
+    openForum(forum.forumName)
   }
 }
 
-// MARK: - 吧单元格
+extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
+  func collectionView(
+    _ collectionView: UICollectionView,
+    layout collectionViewLayout: UICollectionViewLayout,
+    sizeForItemAt indexPath: IndexPath
+  ) -> CGSize {
+    let width = max(
+      collectionView.bounds.width - layout.sectionInset.left - layout.sectionInset.right, 0)
+    guard let itemID = dataSource?.itemIdentifier(for: indexPath) else {
+      return CGSize(width: width, height: 44)
+    }
+    let height: CGFloat
+    if itemID == Self.stateItemID {
+      if isShowingSkeleton {
+        let available = collectionView.bounds.height - collectionView.adjustedContentInset.top
+          - collectionView.adjustedContentInset.bottom - layout.sectionInset.top
+          - layout.sectionInset.bottom
+        height = max(available, 320)
+      } else if !isLoggedIn {
+        height = welcomeView.fittingHeight(forWidth: width)
+      } else {
+        height = TiebaHomeStateCell.height
+      }
+    } else if itemID == Self.contextItemID {
+      height = TiebaHomeContextCell.height(traits: traitCollection)
+    } else if itemID == Self.recentItemID {
+      height = TiebaHomeRecentCell.height(expanded: historyExpanded)
+    } else if itemID == Self.listTitleItemID {
+      height = TiebaHomeListTitleCell.height
+    } else {
+      height = TiebaHomeForumCell.height(traits: traitCollection)
+    }
+    return CGSize(width: width.rounded(.down), height: ceil(height))
+  }
+}
+
+// MARK: - 几何
+
+enum TiebaHomeRowMetrics {
+  static var rowTitleFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.title, weight: .semibold)
+  }
+  static var rowNameFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.title, weight: .semibold)
+  }
+  static var rowMetaFont: UIFont {
+    TiebaHomeAccessibleColor.tabular(
+      TiebaDesignSystem.Typography.footnote, .regular, .footnote)
+  }
+  static var actionFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .medium)
+  }
+  static var buttonFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .semibold)
+  }
+  static var chipFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .medium)
+  }
+
+  static func isAccessibility(_ traits: UITraitCollection) -> Bool {
+    traits.preferredContentSizeCategory.isAccessibilityCategory
+  }
+}
+
+// MARK: - 关注吧连续行
 
 final class TiebaHomeForumCell: UICollectionViewCell {
   static let reuseID = "TiebaHomeForumCell"
 
   var onUnfollow: (() -> Void)?
 
-  private let card = UIView()
-  /// 行底通栏发际线（扁平档用；单列时才是"行与行的分隔"，双列由网格间距分隔）。
-  private let rowHairline = UIView()
-  /// 34pt 吧徽（D2-1 行高 52pt：34 圆角 10 吧徽 + 15pt 吧名 + 12pt 副文）。
-  private let avatar = TiebaForumAvatarView(size: 34)
+  private let avatar = TiebaForumAvatarView(size: 48)
   private let nameLabel = UILabel()
   private let metaLabel = UILabel()
   private let chip = UIView()
   private let chipStack = UIStackView()
   private let levelLabel = UILabel()
   private let checkIcon = UIImageView()
-  private var textToChip: NSLayoutConstraint?
-  private var textToEdge: NSLayoutConstraint?
-  private var playedEntrance = false
-  /// 卡面材质缓存：bounds/显示缩放/主题/外观档/圆角未变时不重复调用 applyTactileSurface
-  ///（避免滚动/复用每次 layoutSubviews 重建阴影 path 与 CGColor）。
-  private struct SurfaceKey: Equatable {
-    var width: CGFloat
-    var height: CGFloat
-    var displayScale: CGFloat
-    var isDark: Bool
-    var contrast: UIAccessibilityContrast
-    var isFlat: Bool
-    var cornerRadius: CGFloat
-    var themeBackground: UIColor
+  private let rowHairline = UIView()
+  private var textTrailingToChip: NSLayoutConstraint?
+  private var textTrailingToEdge: NSLayoutConstraint?
+  private var lastForum: TiebaForumInfo?
+  private var lastShowsHairline = true
 
-    static func == (lhs: SurfaceKey, rhs: SurfaceKey) -> Bool {
-      lhs.width == rhs.width
-        && lhs.height == rhs.height
-        && lhs.displayScale == rhs.displayScale
-        && lhs.isDark == rhs.isDark
-        && lhs.contrast == rhs.contrast
-        && lhs.isFlat == rhs.isFlat
-        && lhs.cornerRadius == rhs.cornerRadius
-        && lhs.themeBackground.isEqual(rhs.themeBackground)
-    }
+  static func height(traits: UITraitCollection) -> CGFloat {
+    let ax = TiebaHomeRowMetrics.isAccessibility(traits)
+    let nameLines: CGFloat = ax ? 2 : 1
+    let metaLines: CGFloat = ax ? 2 : 1
+    let textHeight = ceil(TiebaHomeRowMetrics.rowNameFont.lineHeight) * nameLines
+      + TiebaDesignSystem.Space.xxs
+      + ceil(TiebaHomeRowMetrics.rowMetaFont.lineHeight) * metaLines
+    return max(72, textHeight + TiebaDesignSystem.Space.l)
   }
-  private var lastSurfaceKey: SurfaceKey?
-  private var lastConfiguredFlat: Bool?
-  private var lastConfiguredRadius: CGFloat?
-  private var lastConfiguredSurfaceColor: UIColor?
-  private var appliedTypographyGeneration: UInt64 = 0
 
   override init(frame: CGRect) {
     super.init(frame: frame)
+    backgroundColor = .clear
+    contentView.backgroundColor = .clear
     isAccessibilityElement = true
     accessibilityTraits = .button
     accessibilityCustomActions = [UIAccessibilityCustomAction(
@@ -119,195 +151,142 @@ final class TiebaHomeForumCell: UICollectionViewCell {
       onUnfollow()
       return true
     }]
-    // 卡面几何/底色由外观档给（扁平档 = 无圆角、底色 = 页面底色，见 TiebaListAppearance）。
-    card.layer.cornerRadius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
-    card.layer.cornerCurve = .continuous
-    card.translatesAutoresizingMaskIntoConstraints = false
-    contentView.addSubview(card)
-    nameLabel.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-    nameLabel.adjustsFontForContentSizeCategory = true
+
+    avatar.translatesAutoresizingMaskIntoConstraints = false
+    avatar.isUserInteractionEnabled = false
     nameLabel.numberOfLines = 1
-    // 计数（关注数）等宽数字：数值变化不左右抖。
-    metaLabel.font = TiebaHomeAccessibleColor.tabular(12, .regular, .caption1)
-    metaLabel.adjustsFontForContentSizeCategory = true
+    nameLabel.lineBreakMode = .byTruncatingTail
+    nameLabel.textColor = TiebaHomeAccessibleColor.primaryText
+    metaLabel.numberOfLines = 1
+    metaLabel.lineBreakMode = .byTruncatingTail
     metaLabel.textColor = TiebaHomeAccessibleColor.secondaryText
-    // D2-6：等级数字等宽（tabular figures），换级不左右抖。
-    levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
-    levelLabel.adjustsFontForContentSizeCategory = true
-    appliedTypographyGeneration = TiebaTypography.generation
-    checkIcon.contentMode = .center
-    checkIcon.image = TiebaSymbols.image("checkmark", pointSize: 10, weight: .semibold)
-    checkIcon.tintColor = .systemGreen
-    let textColumn = UIStackView(arrangedSubviews: [nameLabel, metaLabel])
-    textColumn.axis = .vertical
-    textColumn.spacing = 2
-    textColumn.translatesAutoresizingMaskIntoConstraints = false
-    // 去掉灰绿方框：极细 6pt 低饱和胶囊，仅承载 Lv 数字。
+
     chip.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     chip.layer.cornerCurve = .continuous
+    chip.backgroundColor = UIColor.tertiarySystemFill
     chip.translatesAutoresizingMaskIntoConstraints = false
     chipStack.axis = .horizontal
-    chipStack.spacing = 2
     chipStack.alignment = .center
+    chipStack.spacing = TiebaDesignSystem.Space.xxs
     chipStack.translatesAutoresizingMaskIntoConstraints = false
+    levelLabel.textColor = TiebaHomeAccessibleColor.secondaryText
+    checkIcon.contentMode = .center
+    checkIcon.image = TiebaSymbols.image("checkmark", pointSize: 10, weight: .semibold)
+    checkIcon.tintColor = TiebaChromeTheme.current.tint
     chipStack.addArrangedSubview(levelLabel)
     chipStack.addArrangedSubview(checkIcon)
     chip.addSubview(chipStack)
-    avatar.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(avatar)
-    card.addSubview(textColumn)
-    card.addSubview(chip)
-    let toChip = textColumn.trailingAnchor.constraint(
-      lessThanOrEqualTo: chip.leadingAnchor, constant: -8)
-    let toEdge = textColumn.trailingAnchor.constraint(
-      lessThanOrEqualTo: card.trailingAnchor, constant: -14)
-    textToChip = toChip
-    textToEdge = toEdge
-    NSLayoutConstraint.activate([
-      card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
-      card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-      card.topAnchor.constraint(equalTo: contentView.topAnchor),
-      card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-      avatar.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
-      avatar.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-      textColumn.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: 10),
-      textColumn.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-      toChip,
-      chip.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
-      chip.centerYAnchor.constraint(equalTo: card.centerYAnchor),
-      chipStack.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: 5),
-      chipStack.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -5),
-      chipStack.topAnchor.constraint(equalTo: chip.topAnchor, constant: 2),
-      chipStack.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -2),
-    ])
-    card.addInteraction(UIContextMenuInteraction(delegate: self))
-    rowHairline.isHidden = true
-    // 裸 UIView 默认吃触摸：发际线叠在 card 之上，不关掉会吞掉行底 1px 带上的长按。
+
+    let textColumn = UIStackView(arrangedSubviews: [nameLabel, metaLabel])
+    textColumn.axis = .vertical
+    textColumn.alignment = .fill
+    textColumn.spacing = TiebaDesignSystem.Space.xxs
+    textColumn.translatesAutoresizingMaskIntoConstraints = false
+
+    contentView.addSubview(avatar)
+    contentView.addSubview(textColumn)
+    contentView.addSubview(chip)
+    rowHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
     rowHairline.isUserInteractionEnabled = false
+    rowHairline.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(rowHairline)
+
+    let toChip = textColumn.trailingAnchor.constraint(
+      lessThanOrEqualTo: chip.leadingAnchor, constant: -TiebaDesignSystem.Space.s)
+    let toEdge = textColumn.trailingAnchor.constraint(
+      lessThanOrEqualTo: contentView.trailingAnchor)
+    textTrailingToChip = toChip
+    textTrailingToEdge = toEdge
+
+    NSLayoutConstraint.activate([
+      avatar.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      avatar.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      avatar.widthAnchor.constraint(equalToConstant: 48),
+      avatar.heightAnchor.constraint(equalToConstant: 48),
+
+      textColumn.leadingAnchor.constraint(
+        equalTo: avatar.trailingAnchor, constant: TiebaDesignSystem.Space.ms),
+      textColumn.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      textColumn.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 8),
+      textColumn.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -8),
+
+      chip.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      chip.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      chipStack.leadingAnchor.constraint(equalTo: chip.leadingAnchor, constant: TiebaDesignSystem.Space.s),
+      chipStack.trailingAnchor.constraint(equalTo: chip.trailingAnchor, constant: -TiebaDesignSystem.Space.s),
+      chipStack.topAnchor.constraint(equalTo: chip.topAnchor, constant: TiebaDesignSystem.Space.xs),
+      chipStack.bottomAnchor.constraint(equalTo: chip.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
+
+      rowHairline.leadingAnchor.constraint(
+        equalTo: contentView.leadingAnchor, constant: 48 + TiebaDesignSystem.Space.ms),
+      rowHairline.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      rowHairline.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+      rowHairline.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Surface.hairline),
+    ])
+    contentView.addInteraction(UIContextMenuInteraction(delegate: self))
     registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
       UITraitAccessibilityContrast.self,
-      UITraitDisplayScale.self,
       UITraitPreferredContentSizeCategory.self,
     ]) { (cell: TiebaHomeForumCell, _: UITraitCollection) in
-      cell.lastSurfaceKey = nil
+      cell.checkIcon.tintColor = TiebaChromeTheme.current.tint
+      cell.rowHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
+      if let forum = cell.lastForum {
+        cell.configure(forum: forum, showsHairline: cell.lastShowsHairline)
+      } else {
+        cell.applyTypography()
+      }
       cell.setNeedsLayout()
     }
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    let thickness = 1 / max(traitCollection.displayScale, 1)
-    // insetGrouped 语义：发际线从文字列起点缩进（吧徽 38 + 左 14 + 间 10 ≈ 62pt），
-    // 不再从屏幕左缘拉满一条"断线"。
-    let indent: CGFloat = rowHairline.isHidden ? 0 : 58
-    rowHairline.frame = CGRect(
-      x: indent,
-      y: bounds.height - thickness,
-      width: max(bounds.width - indent, 0),
-      height: thickness
-    )
-    let flat = TiebaListAppearance.isFlat
-    let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
-    let key = SurfaceKey(
-      width: bounds.width,
-      height: bounds.height,
-      displayScale: traitCollection.displayScale,
-      isDark: traitCollection.userInterfaceStyle == .dark,
-      contrast: traitCollection.accessibilityContrast,
-      isFlat: flat,
-      cornerRadius: radius,
-      themeBackground: TiebaListAppearance.pageBackground
-    )
-    guard key != lastSurfaceKey else { return }
-    lastSurfaceKey = key
-    if flat == false {
-      TiebaGlassContainerView.applyTactileSurface(
-        to: card,
-        cornerRadius: radius,
-        elevation: .card,
-        traits: traitCollection
-      )
-    } else {
-      card.layer.borderWidth = 0
-      card.layer.borderColor = nil
-      card.layer.shadowOpacity = 0
-      card.layer.shadowPath = nil
-    }
+    applyTypography()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  /// - Parameter showsHairline: 扁平档 + 单列时才画行底发际线（双列由 4pt 网格间距
-  ///   分隔，画半宽线反而像断线）。
-  /// 主题变化时由页面调用：清掉卡面/底色缓存，下一次布局与配置重新取色。
-  func invalidateTheme() {
-    lastSurfaceKey = nil
-    lastConfiguredFlat = nil
-    lastConfiguredRadius = nil
-    lastConfiguredSurfaceColor = nil
-    if TiebaListAppearance.isFlat {
-      card.backgroundColor = TiebaListAppearance.rowSurface(card: .systemBackground)
-    }
-    setNeedsLayout()
+  private func applyTypography() {
+    nameLabel.font = TiebaHomeRowMetrics.rowNameFont
+    metaLabel.font = TiebaHomeRowMetrics.rowMetaFont
+    levelLabel.font = TiebaHomeAccessibleColor.tabular(
+      TiebaDesignSystem.Typography.caption, .semibold, .caption1)
   }
 
   func configure(forum: TiebaForumInfo, showsHairline: Bool) {
-    let typographyGeneration = TiebaTypography.generation
-    if appliedTypographyGeneration != typographyGeneration {
-      appliedTypographyGeneration = typographyGeneration
-      nameLabel.font = TiebaSimpleText.font(size: 15, weight: .semibold)
-      metaLabel.font = TiebaHomeAccessibleColor.tabular(12, .regular, .caption1)
-      levelLabel.font = TiebaHomeAccessibleColor.tabular(11, .semibold, .caption1)
-    }
-    let flat = TiebaListAppearance.isFlat
-    let radius = TiebaListAppearance.surfaceRadius(TiebaDesignSystem.Radius.card)
-    let surfaceColor = TiebaListAppearance.rowSurface(card: .systemBackground)
-    // 外观档/圆角/主题底色变化才重写底色与圆角；同档复用时保留已应用的表层材质，
-    // 让 layoutSubviews 的 SurfaceKey 命中缓存、不再重建阴影。
-    if lastConfiguredFlat != flat || lastConfiguredRadius != radius
-      || (flat && !(lastConfiguredSurfaceColor?.isEqual(surfaceColor) ?? false))
-    {
-      lastConfiguredFlat = flat
-      lastConfiguredRadius = radius
-      lastConfiguredSurfaceColor = surfaceColor
-      if card.isOpaque != flat { card.isOpaque = flat }
-      card.layer.cornerRadius = radius
-      if flat {
-        card.backgroundColor = surfaceColor
-      } else {
-        lastSurfaceKey = nil
-      }
-    }
-    rowHairline.backgroundColor = .separator
+    lastForum = forum
+    lastShowsHairline = showsHairline
+    applyTypography()
+    nameLabel.font = TiebaHomeRowMetrics.rowNameFont
+    metaLabel.font = TiebaHomeRowMetrics.rowMetaFont
+    levelLabel.font = TiebaHomeAccessibleColor.tabular(
+      TiebaDesignSystem.Typography.caption, .semibold, .caption1)
+    let ax = TiebaHomeRowMetrics.isAccessibility(traitCollection)
+    nameLabel.numberOfLines = ax ? 2 : 1
+    metaLabel.numberOfLines = ax ? 2 : 1
     rowHairline.isHidden = !showsHairline
+    rowHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
     avatar.configure(
       url: TiebaSimpleRowParser.avatarURL(forum.avatar)?.absoluteString ?? "",
       initial: forum.displayName.isEmpty ? "吧" : String(forum.displayName.prefix(1))
     )
-    let accessibilityLayout = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-    let lines = accessibilityLayout ? 2 : 1
-    if nameLabel.numberOfLines != lines { nameLabel.numberOfLines = lines }
     nameLabel.text = "\(forum.displayName)吧"
     let memberText = forum.memberCount > 0 ? TiebaForumFormat.count(forum.memberCount) : nil
-    metaLabel.text = memberText.map { "\($0) 关注" }
-    metaLabel.isHidden = memberText == nil
-    let wantChip = !accessibilityLayout
-    if textToChip?.isActive != wantChip { textToChip?.isActive = wantChip }
-    if textToEdge?.isActive != accessibilityLayout { textToEdge?.isActive = accessibilityLayout }
+    var parts: [String] = []
+    if let memberText { parts.append("\(memberText) 关注") }
+    parts.append(forum.isSign ? "已签到" : "未签到")
+    metaLabel.text = parts.joined(separator: " · ")
+    metaLabel.textColor = forum.isSign
+      ? TiebaHomeAccessibleColor.secondaryText
+      : TiebaHomeAccessibleColor.secondaryText
     levelLabel.text = forum.levelId > 0 ? "Lv.\(forum.levelId)" : nil
-    levelLabel.textColor = TiebaHomeAccessibleColor.secondaryText
     checkIcon.isHidden = !forum.isSign
-    chip.isHidden = accessibilityLayout || (forum.levelId <= 0 && forum.isSign == false)
-    chip.backgroundColor = UIColor.tertiarySystemFill.withAlphaComponent(0.72)
-    // 始终写入无障碍文案（不按当前 VoiceOver 开关分支）：使用中开启读屏后，
-    // 已在屏上的复用行无需等下一次 configure 才能被正确朗读。
+    chip.isHidden = forum.levelId <= 0 && forum.isSign == false
+    let useChip = !ax && !chip.isHidden
+    if textTrailingToChip?.isActive != useChip { textTrailingToChip?.isActive = useChip }
+    if textTrailingToEdge?.isActive != !useChip { textTrailingToEdge?.isActive = !useChip }
     var spoken: [String] = ["\(forum.displayName)吧"]
     if let memberText { spoken.append("\(memberText)关注") }
     if forum.levelId > 0 { spoken.append("等级\(forum.levelId)") }
-    if forum.isSign { spoken.append("已签到") }
+    spoken.append(forum.isSign ? "已签到" : "未签到")
     accessibilityLabel = spoken.joined(separator: "，")
     accessibilityHint = "打开贴吧"
   }
@@ -315,46 +294,21 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   override var isHighlighted: Bool {
     didSet {
       guard oldValue != isHighlighted else { return }
-      let apply = {
-        self.card.alpha = self.isHighlighted ? 0.86 : 1
-        self.card.transform = self.isHighlighted
-          ? CGAffineTransform(scaleX: 0.975, y: 0.975)
-          : .identity
+      UIView.animate(
+        withDuration: 0.12,
+        delay: 0,
+        options: [.beginFromCurrentState, .allowUserInteraction]
+      ) {
+        self.contentView.alpha = self.isHighlighted ? 0.72 : 1
       }
-      guard TiebaMotionWiring.isPressFeedbackAnimated else {
-        apply()
-        return
-      }
-      TiebaMotionSpec.animate(
-        .snappy,
-        motion: {
-          self.card.transform = self.isHighlighted
-            ? CGAffineTransform(scaleX: 0.975, y: 0.975)
-            : .identity
-        },
-        fade: { self.card.alpha = self.isHighlighted ? 0.86 : 1 }
-      )
     }
-  }
-
-  /// 首屏入场（原 EntranceRow）：参数与其余三族共用 TiebaEntrance。
-  func playEntrance(index: Int) {
-    guard !playedEntrance else { return }
-    playedEntrance = true
-    TiebaEntrance.play(on: self, index: index)
   }
 
   override func prepareForReuse() {
     super.prepareForReuse()
-    // 复用复位是 TiebaEntrance 的明写契约：只清标记不清 layer 上的在途动画的话，
-    // 首屏入场后立刻滚动，旧动画的 from 值（opacity 0 / y+12）会压住新行的内容。
-    TiebaEntrance.cancel(on: self)
-    playedEntrance = false
     alpha = 1
+    contentView.alpha = 1
     transform = .identity
-    card.layer.removeAllAnimations()
-    card.alpha = 1
-    card.transform = .identity
     onUnfollow = nil
   }
 }
@@ -376,81 +330,456 @@ extension TiebaHomeForumCell: UIContextMenuInteractionDelegate {
   }
 }
 
-// MARK: - 最近访问药丸
+// MARK: - 「我的关注」上下文区
 
-final class TiebaHistoryPill: UIControl {
-  private let surface = UIView()
-  private let avatar = TiebaForumAvatarView(size: 20)
-  private let label = UILabel()
-  private var surfaceHeightConstraint: NSLayoutConstraint?
+final class TiebaHomeContextCell: UICollectionViewCell {
+  static let reuseID = "TiebaHomeContextCell"
+
+  var onSign: (() -> Void)?
+
+  private let card = UIView()
+  private let titleLabel = UILabel()
+  private let statusLabel = UILabel()
+  private let signButton = UIButton(type: .system)
+  private var forumCount = 0
+  private var signedCount = 0
+  private var isSigning = false
+
+  static func height(traits: UITraitCollection) -> CGFloat {
+    let ax = TiebaHomeRowMetrics.isAccessibility(traits)
+    let lines: CGFloat = ax ? 2 : 1
+    let titleLine = ceil(
+      TiebaSimpleText.font(
+        size: TiebaDesignSystem.Typography.title, weight: .semibold).lineHeight) * lines
+    let statusLine = ceil(
+      TiebaSimpleText.font(
+        size: TiebaDesignSystem.Typography.footnote, weight: .regular).lineHeight) * lines
+    let buttonLine = max(
+      44, ceil(TiebaHomeRowMetrics.buttonFont.lineHeight) + TiebaDesignSystem.Space.l)
+    return TiebaDesignSystem.Space.m + titleLine + TiebaDesignSystem.Space.xs
+      + statusLine + TiebaDesignSystem.Space.ms + buttonLine
+      + TiebaDesignSystem.Space.m + TiebaDesignSystem.Space.ms
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
-    // 父级行高 44pt 承接命中；视觉胶囊仍保持 26pt 居中（Dynamic Type 下随行高放大）。
-    surface.backgroundColor = .tertiarySystemFill
-    surface.layer.cornerRadius = 13
-    surface.layer.cornerCurve = .continuous
-    surface.isUserInteractionEnabled = false
-    label.font = TiebaSimpleText.font(size: 13, weight: .medium)
-    label.adjustsFontForContentSizeCategory = true
-    label.numberOfLines = 1
-    let stack = UIStackView(arrangedSubviews: [avatar, label])
-    stack.axis = .horizontal
-    stack.alignment = .center
-    stack.spacing = 6
-    stack.isUserInteractionEnabled = false
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    surface.addSubview(stack)
-    addSubview(surface)
-    surface.translatesAutoresizingMaskIntoConstraints = false
-    let heightConstraint = surface.heightAnchor.constraint(equalToConstant: 26)
-    surfaceHeightConstraint = heightConstraint
+    contentView.backgroundColor = .clear
+
+    card.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(card)
+    titleLabel.text = "我的关注"
+    titleLabel.textColor = TiebaHomeAccessibleColor.primaryText
+    titleLabel.numberOfLines = 1
+    titleLabel.accessibilityTraits = .header
+
+    statusLabel.numberOfLines = 2
+    statusLabel.lineBreakMode = .byWordWrapping
+    statusLabel.textColor = TiebaHomeAccessibleColor.secondaryText
+
+    signButton.translatesAutoresizingMaskIntoConstraints = false
+    signButton.accessibilityHint = "为关注的贴吧批量签到"
+    signButton.addAction(UIAction { [weak self] _ in self?.onSign?() }, for: .touchUpInside)
+    signButton.configurationUpdateHandler = { button in
+      let pressed = button.isHighlighted && button.isEnabled
+      let apply = {
+        button.alpha = pressed ? 0.86 : (button.isEnabled ? 1 : 0.6)
+        button.transform = pressed
+          ? CGAffineTransform(scaleX: 0.985, y: 0.985) : .identity
+      }
+      guard !TiebaReduceMotion.isEnabled else {
+        apply()
+        return
+      }
+      UIView.animate(
+        withDuration: 0.12, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+        animations: apply)
+    }
+
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    statusLabel.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(titleLabel)
+    card.addSubview(statusLabel)
+    card.addSubview(signButton)
+
     NSLayoutConstraint.activate([
-      surface.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
-      surface.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-      surface.centerYAnchor.constraint(equalTo: centerYAnchor),
-      heightConstraint,
-      stack.leadingAnchor.constraint(equalTo: surface.leadingAnchor, constant: 8),
-      stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor, constant: -10),
-      stack.topAnchor.constraint(equalTo: surface.topAnchor),
-      stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
-      label.widthAnchor.constraint(lessThanOrEqualToConstant: 140),
+      card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      card.topAnchor.constraint(equalTo: contentView.topAnchor),
+      card.bottomAnchor.constraint(
+        equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
+
+      titleLabel.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      titleLabel.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      titleLabel.topAnchor.constraint(
+        equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
+
+      statusLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+      statusLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+      statusLabel.topAnchor.constraint(
+        equalTo: titleLabel.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
+
+      signButton.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+      signButton.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+      signButton.topAnchor.constraint(
+        equalTo: statusLabel.bottomAnchor, constant: TiebaDesignSystem.Space.ms),
+      signButton.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+      signButton.heightAnchor.constraint(
+        greaterThanOrEqualToConstant: max(
+          44, ceil(TiebaHomeRowMetrics.buttonFont.lineHeight) + TiebaDesignSystem.Space.l)),
     ])
-    isAccessibilityElement = true
-    accessibilityTraits = .button
-  }
-
-  /// 按当前字号更新视觉胶囊高度（默认 26pt，AX 下随行高增长）。
-  func applyContentSizeMetrics() {
-    label.font = TiebaSimpleText.font(size: 13, weight: .medium)
-    let line = ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight)
-    surfaceHeightConstraint?.constant = max(26, line + 10)
-    setNeedsLayout()
-  }
-
-  /// 命中区至少 44pt（父行高 44pt 时垂直方向已满，这里兜底横向/字号更大时）。
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    let dx = max(44 - bounds.width, 0) / 2
-    let dy = max(44 - bounds.height, 0) / 2
-    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+    registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+      UITraitDisplayScale.self,
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (cell: TiebaHomeContextCell, _: UITraitCollection) in
+      cell.applySurface()
+      cell.applyText()
+      cell.updateContent()
+    }
+    applySurface()
+    applyText()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    surface.layer.cornerRadius = surface.bounds.height / 2
+  private func applySurface() {
+    TiebaDesignSystem.Surface.applyCard(to: card, traits: traitCollection)
   }
+
+  private func applyText() {
+    titleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.title, weight: .semibold)
+    statusLabel.font = TiebaHomeRowMetrics.rowMetaFont
+    let ax = TiebaHomeRowMetrics.isAccessibility(traitCollection)
+    titleLabel.numberOfLines = ax ? 2 : 1
+  }
+
+  func configure(forumCount: Int, signedCount: Int, isSigning: Bool) {
+    self.forumCount = forumCount
+    self.signedCount = signedCount
+    self.isSigning = isSigning
+    applySurface()
+    applyText()
+    updateContent()
+  }
+
+  func updateSignState(isSigning: Bool, forumCount: Int, signedCount: Int) {
+    self.isSigning = isSigning
+    self.forumCount = forumCount
+    self.signedCount = signedCount
+    updateContent()
+  }
+
+  private func updateContent() {
+    if forumCount == 0 {
+      statusLabel.text = "0 个贴吧 · 今日暂无可签到"
+    } else {
+      statusLabel.text = "\(forumCount) 个贴吧 · 今日已签 \(signedCount)/\(forumCount)"
+    }
+    let allSigned = forumCount > 0 && signedCount >= forumCount
+    let title: String
+    if isSigning {
+      title = "签到中…"
+    } else if allSigned {
+      title = "今日已全部签到"
+    } else {
+      title = "一键签到"
+    }
+    var config = UIButton.Configuration.filled()
+    config.title = title
+    config.image = UIImage(
+      systemName: allSigned ? "checkmark.seal.fill" : "checkmark.seal",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold))
+    config.imagePadding = TiebaDesignSystem.Space.s
+    config.cornerStyle = .fixed
+    config.background.cornerRadius = TiebaDesignSystem.Radius.media
+    config.baseBackgroundColor = TiebaHomeAccessibleColor.brand
+    config.baseForegroundColor = TiebaHomeAccessibleColor.onBrand
+    config.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s,
+      leading: TiebaDesignSystem.Space.m,
+      bottom: TiebaDesignSystem.Space.s,
+      trailing: TiebaDesignSystem.Space.m)
+    config.titleLineBreakMode = .byTruncatingTail
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = TiebaHomeRowMetrics.buttonFont
+      return outgoing
+    }
+    signButton.configuration = config
+    signButton.isEnabled = !isSigning
+    signButton.accessibilityLabel = "一键签到"
+    signButton.accessibilityValue = forumCount == 0
+      ? "今日暂无可签到" : "已签到 \(signedCount) / \(forumCount)"
+    signButton.accessibilityHint = isSigning ? "正在签到" : "为关注的贴吧批量签到"
+  }
+}
+
+// MARK: - 最近访问横向快捷栏
+
+final class TiebaHomeRecentCell: UICollectionViewCell {
+  static let reuseID = "TiebaHomeRecentCell"
+
+  var onToggleExpand: (() -> Void)?
+  var onOpenForum: ((String) -> Void)?
+  var onMore: (() -> Void)?
+
+  private let headerRow = UIView()
+  private let titleLabel = UILabel()
+  private let toggleButton = UIButton(type: .system)
+  private let moreButton = UIButton(type: .system)
+  private let pillsScroll = UIScrollView()
+  private let pillsStack = UIStackView()
+  private var headerHeightConstraint: NSLayoutConstraint?
+  private var pillsHeightConstraint: NSLayoutConstraint?
+  private var lastSignature = ""
+  private var lastExpanded: Bool?
+  private var lastForums: [TiebaHomeViewController.RecentForum] = []
+
+  static func headerHeight() -> CGFloat {
+    // 标题行内「更多 / 展开」按钮命中区 ≥44pt，行高不能低于 44 以免裁掉热区。
+    max(44, ceil(TiebaHomeRowMetrics.rowTitleFont.lineHeight) + 8)
+  }
+  static func chipRowHeight() -> CGFloat {
+    max(44, ceil(TiebaHomeRowMetrics.chipFont.lineHeight) + 16)
+  }
+  static func height(expanded: Bool) -> CGFloat {
+    let base = TiebaDesignSystem.Space.s * 2 + headerHeight() + TiebaDesignSystem.Space.xs
+    return expanded ? base + chipRowHeight() : base
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    contentView.backgroundColor = .clear
+
+    titleLabel.text = "最近访问"
+    titleLabel.textColor = TiebaHomeAccessibleColor.primaryText
+    titleLabel.numberOfLines = 1
+    titleLabel.accessibilityTraits = .header
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+    toggleButton.translatesAutoresizingMaskIntoConstraints = false
+    var toggleConfig = UIButton.Configuration.plain()
+    toggleConfig.image = UIImage(
+      systemName: "chevron.up",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+    toggleConfig.baseForegroundColor = TiebaHomeAccessibleColor.secondaryText
+    toggleConfig.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s, leading: TiebaDesignSystem.Space.s,
+      bottom: TiebaDesignSystem.Space.s, trailing: TiebaDesignSystem.Space.s)
+    toggleButton.configuration = toggleConfig
+    toggleButton.accessibilityLabel = "收起最近访问"
+    toggleButton.addAction(UIAction { [weak self] _ in self?.onToggleExpand?() }, for: .touchUpInside)
+
+    moreButton.translatesAutoresizingMaskIntoConstraints = false
+    var moreConfig = UIButton.Configuration.plain()
+    moreConfig.title = "更多"
+    moreConfig.baseForegroundColor = TiebaHomeAccessibleColor.brandForeground
+    moreConfig.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s, leading: TiebaDesignSystem.Space.s,
+      bottom: TiebaDesignSystem.Space.s, trailing: TiebaDesignSystem.Space.s)
+    moreConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = TiebaHomeRowMetrics.actionFont
+      return outgoing
+    }
+    moreButton.configuration = moreConfig
+    moreButton.accessibilityLabel = "查看全部访问历史"
+    moreButton.addAction(UIAction { [weak self] _ in self?.onMore?() }, for: .touchUpInside)
+
+    headerRow.translatesAutoresizingMaskIntoConstraints = false
+    headerRow.addSubview(titleLabel)
+    headerRow.addSubview(toggleButton)
+    headerRow.addSubview(moreButton)
+    contentView.addSubview(headerRow)
+
+    pillsScroll.translatesAutoresizingMaskIntoConstraints = false
+    pillsScroll.showsHorizontalScrollIndicator = false
+    pillsScroll.alwaysBounceHorizontal = true
+    pillsScroll.showsVerticalScrollIndicator = false
+    pillsScroll.contentInsetAdjustmentBehavior = .never
+    pillsScroll.scrollsToTop = false
+    pillsStack.translatesAutoresizingMaskIntoConstraints = false
+    pillsStack.axis = .horizontal
+    pillsStack.alignment = .center
+    pillsStack.spacing = TiebaDesignSystem.Space.s
+    pillsScroll.addSubview(pillsStack)
+    contentView.addSubview(pillsScroll)
+
+    let hh = headerRow.heightAnchor.constraint(equalToConstant: Self.headerHeight())
+    headerHeightConstraint = hh
+    let ph = pillsScroll.heightAnchor.constraint(equalToConstant: Self.chipRowHeight())
+    pillsHeightConstraint = ph
+
+    NSLayoutConstraint.activate([
+      headerRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      headerRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      headerRow.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.s),
+      hh,
+
+      titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
+      titleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+      toggleButton.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor),
+      toggleButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+      toggleButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      toggleButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+
+      moreButton.trailingAnchor.constraint(equalTo: toggleButton.leadingAnchor),
+      moreButton.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+      moreButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      titleLabel.trailingAnchor.constraint(
+        lessThanOrEqualTo: moreButton.leadingAnchor, constant: -TiebaDesignSystem.Space.s),
+
+      pillsScroll.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      pillsScroll.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      pillsScroll.topAnchor.constraint(
+        equalTo: headerRow.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
+      ph,
+      pillsScroll.bottomAnchor.constraint(
+        equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+
+      pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),
+      pillsStack.trailingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.trailingAnchor),
+      pillsStack.topAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.topAnchor),
+      pillsStack.bottomAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.bottomAnchor),
+      pillsStack.heightAnchor.constraint(equalTo: pillsScroll.frameLayoutGuide.heightAnchor),
+    ])
+    registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (cell: TiebaHomeRecentCell, _: UITraitCollection) in
+      cell.lastSignature = ""
+      cell.lastExpanded = nil
+      cell.configure(recentForums: cell.lastForums, expanded: !cell.pillsScroll.isHidden)
+    }
+    applyTypography()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func applyTypography() {
+    titleLabel.font = TiebaHomeRowMetrics.rowTitleFont
+    headerHeightConstraint?.constant = Self.headerHeight()
+    pillsHeightConstraint?.constant = Self.chipRowHeight()
+  }
+
+  func configure(recentForums: [TiebaHomeViewController.RecentForum], expanded: Bool) {
+    lastForums = recentForums
+    applyTypography()
+    pillsScroll.isHidden = !expanded
+    pillsHeightConstraint?.constant = expanded ? Self.chipRowHeight() : 0
+    if lastExpanded != expanded {
+      lastExpanded = expanded
+      var config = toggleButton.configuration ?? .plain()
+      config.image = UIImage(
+        systemName: expanded ? "chevron.up" : "chevron.down",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+      toggleButton.configuration = config
+      toggleButton.accessibilityLabel = expanded ? "收起最近访问" : "展开最近访问"
+    }
+    let signature = (expanded ? "1|" : "0|")
+      + recentForums.map { "\($0.forumName)|\($0.avatar)" }.joined(separator: "\u{1F}")
+    if signature != lastSignature {
+      lastSignature = signature
+      rebuildPills(recentForums)
+    }
+  }
+
+  private func rebuildPillsIfNeeded(force: Bool) {
+    guard force, !pillsStack.arrangedSubviews.isEmpty else { return }
+    // 字号变化后按当前胶囊重测高度，标签字形自动跟随；胶囊高度由内部约束决定。
+    pillsStack.setNeedsLayout()
+    setNeedsLayout()
+  }
+
+  private func rebuildPills(_ forums: [TiebaHomeViewController.RecentForum]) {
+    pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    for forum in forums {
+      let chip = TiebaHomeRecentChip()
+      chip.configure(name: forum.forumName, avatar: forum.avatar)
+      chip.addAction(UIAction { [weak self] _ in
+        self?.onOpenForum?(forum.forumName)
+      }, for: .touchUpInside)
+      pillsStack.addArrangedSubview(chip)
+    }
+  }
+}
+
+final class TiebaHomeRecentChip: UIControl {
+  private let avatar = TiebaForumAvatarView(size: 24)
+  private let label = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = TiebaChromeTheme.current.surface(.secondary)
+    layer.cornerRadius = TiebaDesignSystem.Radius.media
+    layer.cornerCurve = .continuous
+    avatar.translatesAutoresizingMaskIntoConstraints = false
+    avatar.isUserInteractionEnabled = false
+    label.font = TiebaHomeRowMetrics.chipFont
+    label.textColor = TiebaHomeAccessibleColor.primaryText
+    label.numberOfLines = 1
+    label.lineBreakMode = .byTruncatingTail
+    let stack = UIStackView(arrangedSubviews: [avatar, label])
+    stack.axis = .horizontal
+    stack.alignment = .center
+    stack.spacing = TiebaDesignSystem.Space.s
+    stack.isUserInteractionEnabled = false
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.ms),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.ms),
+      stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: TiebaDesignSystem.Space.s),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+      avatar.widthAnchor.constraint(equalToConstant: 24),
+      avatar.heightAnchor.constraint(equalToConstant: 24),
+      label.widthAnchor.constraint(lessThanOrEqualToConstant: 150),
+      widthAnchor.constraint(greaterThanOrEqualToConstant: 88),
+    ])
+    isAccessibilityElement = true
+    accessibilityTraits = .button
+    registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+      UITraitPreferredContentSizeCategory.self,
+    ]) {
+      (chip: TiebaHomeRecentChip, _: UITraitCollection) in
+      chip.backgroundColor = TiebaChromeTheme.current.surface(.secondary)
+      chip.label.font = TiebaHomeRowMetrics.chipFont
+      chip.setNeedsLayout()
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func configure(name: String, avatar portrait: String) {
     label.text = name
+    label.font = TiebaHomeRowMetrics.chipFont
+    backgroundColor = TiebaChromeTheme.current.surface(.secondary)
     avatar.configure(
       url: TiebaSimpleRowParser.avatarURL(portrait)?.absoluteString ?? "",
       initial: name.isEmpty ? "吧" : String(name.prefix(1))
     )
     accessibilityLabel = "进入\(name)吧"
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    let dy = max(44 - bounds.height, 0) / 2
+    return bounds.insetBy(dx: 0, dy: -dy).contains(point)
   }
 
   override var isHighlighted: Bool {
@@ -459,32 +788,140 @@ final class TiebaHistoryPill: UIControl {
       let apply = {
         self.alpha = self.isHighlighted ? 0.72 : 1
         self.transform = self.isHighlighted
-          ? CGAffineTransform(scaleX: 0.96, y: 0.96)
-          : .identity
+          ? CGAffineTransform(scaleX: 0.97, y: 0.97) : .identity
       }
-      guard TiebaMotionWiring.isPressFeedbackAnimated else {
+      guard !TiebaReduceMotion.isEnabled else {
         apply()
         return
       }
-      TiebaMotionSpec.animate(
-        .snappy,
-        motion: {
-          self.transform = self.isHighlighted
-            ? CGAffineTransform(scaleX: 0.96, y: 0.96)
-            : .identity
-        },
-        fade: { self.alpha = self.isHighlighted ? 0.72 : 1 }
-      )
+      UIView.animate(
+        withDuration: 0.12, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction],
+        animations: apply)
     }
+  }
+}
+
+// MARK: - 列表标题行（排序入口）
+
+final class TiebaHomeListTitleCell: UICollectionViewCell {
+  static let reuseID = "TiebaHomeListTitleCell"
+
+  var onSort: (() -> Void)?
+
+  private let titleLabel = UILabel()
+  private let countLabel = UILabel()
+  private let sortButton = UIButton(type: .system)
+  private let hairline = UIView()
+  private var lastSortMode: TiebaHomeViewController.SortMode = .level
+
+  static var height: CGFloat {
+    max(44, ceil(TiebaHomeRowMetrics.rowTitleFont.lineHeight) + 18)
+  }
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    contentView.backgroundColor = .clear
+
+    titleLabel.text = "关注的贴吧"
+    titleLabel.textColor = TiebaHomeAccessibleColor.primaryText
+    titleLabel.numberOfLines = 1
+    titleLabel.accessibilityTraits = .header
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+    countLabel.textColor = TiebaHomeAccessibleColor.secondaryText
+    countLabel.numberOfLines = 1
+    countLabel.translatesAutoresizingMaskIntoConstraints = false
+
+    sortButton.translatesAutoresizingMaskIntoConstraints = false
+    sortButton.showsMenuAsPrimaryAction = false
+    sortButton.addAction(UIAction { [weak self] _ in self?.onSort?() }, for: .touchUpInside)
+
+    hairline.backgroundColor = UIColor.separator.withAlphaComponent(0.08)
+    hairline.isUserInteractionEnabled = false
+    hairline.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(titleLabel)
+    contentView.addSubview(countLabel)
+    contentView.addSubview(sortButton)
+    contentView.addSubview(hairline)
+
+    titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+    titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    countLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    countLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+    NSLayoutConstraint.activate([
+      titleLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      titleLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      countLabel.leadingAnchor.constraint(
+        equalTo: titleLabel.trailingAnchor, constant: TiebaDesignSystem.Space.s),
+      countLabel.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      countLabel.trailingAnchor.constraint(
+        lessThanOrEqualTo: sortButton.leadingAnchor, constant: -TiebaDesignSystem.Space.s),
+      sortButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      sortButton.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      sortButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      sortButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      hairline.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+      hairline.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+      hairline.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+      hairline.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Surface.hairline),
+    ])
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (cell: TiebaHomeListTitleCell, _: UITraitCollection) in
+      cell.applyFonts()
+    }
+    applyFonts()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func applyFonts() {
+    titleLabel.font = TiebaHomeRowMetrics.rowTitleFont
+    countLabel.font = TiebaHomeRowMetrics.rowMetaFont
+    applySortButton()
+  }
+
+  private func applySortButton() {
+    var config = UIButton.Configuration.plain()
+    let title = lastSortMode == .level ? "按等级" : "按名称"
+    config.title = title
+    config.image = UIImage(
+      systemName: "arrow.up.arrow.down",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+    config.imagePadding = TiebaDesignSystem.Space.xs
+    config.baseForegroundColor = TiebaHomeAccessibleColor.secondaryText
+    config.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s, leading: TiebaDesignSystem.Space.s,
+      bottom: TiebaDesignSystem.Space.s, trailing: 0)
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var outgoing = incoming
+      outgoing.font = TiebaHomeRowMetrics.actionFont
+      return outgoing
+    }
+    sortButton.configuration = config
+    sortButton.accessibilityLabel = "关注吧排序"
+    sortButton.accessibilityValue = title
+    sortButton.accessibilityHint = "切换排序方式"
+    hairline.backgroundColor = UIColor.separator.withAlphaComponent(0.08)
+  }
+
+  func configure(sortMode: TiebaHomeViewController.SortMode, count: Int) {
+    lastSortMode = sortMode
+    countLabel.text = "\(count) 个"
+    applyFonts()
   }
 }
 
 // MARK: - 状态列表项
 
-/// 把 TiebaStateContentView 装成列表项的宿主 cell（报告 31 §一-1：空态/加载态是"列表里的一项"）。
-/// 页面同时只存在一个状态项，所以状态视图实例由页面持有、这里只负责挂进来。
 final class TiebaHomeStateCell: UICollectionViewCell {
   static let reuseID = "TiebaHomeStateCell"
+  static var height: CGFloat {
+    max(210, ceil(TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.title, weight: .semibold).lineHeight) * 2 + 156)
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -512,239 +949,235 @@ final class TiebaHomeStateCell: UICollectionViewCell {
       hostedView.topAnchor.constraint(equalTo: contentView.topAnchor),
       hostedView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
     ])
-  }
-}
-
-extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
-  /// 「最近访问」= 列表第一个可滚 Section Header：高度由登录态/偏好/折叠态派生；
-  /// 0 = 不出现（原先固定占掉的 92pt 全部还给内容）。
-  func collectionView(
-    _ collectionView: UICollectionView,
-    layout collectionViewLayout: UICollectionViewLayout,
-    referenceSizeForHeaderInSection section: Int
-  ) -> CGSize {
-    let height = historyHeaderHeight
-    guard height > 0 else { return .zero }
-    return CGSize(width: collectionView.bounds.width, height: height)
-  }
-
-  /// 状态项高度 = 列表可见区高度（状态块因此在可见区居中，且列表仍可下拉刷新）；
-  /// 吧卡片仍用 viewDidLayoutSubviews 算出的 itemSize。
-  func collectionView(
-    _ collectionView: UICollectionView,
-    layout collectionViewLayout: UICollectionViewLayout,
-    sizeForItemAt indexPath: IndexPath
-  ) -> CGSize {
-    guard dataSource?.itemIdentifier(for: indexPath) == Self.stateItemID else {
-      return layout.itemSize
+    // 状态切换（骨架 → 空/错/欢迎/加载）：内容 200ms 淡入；Reduce Motion 直接终态。
+    guard !TiebaReduceMotion.isEnabled, window != nil else {
+      hostedView.alpha = 1
+      return
     }
-    let inset = collectionView.adjustedContentInset
-    let width = max(
-      collectionView.bounds.width - layout.sectionInset.left - layout.sectionInset.right, 0
-    )
-    // 状态项占满可见区：扣掉列表 section 上下内白，否则内容比视口高 32pt，
-    // 空/欢迎态静止时也能被多拖出一段（多余滚动 + 底部留白）。
-    let sectionVertical = layout.sectionInset.top + layout.sectionInset.bottom
-    let viewportHeight = max(
-      collectionView.bounds.height - inset.top - inset.bottom - sectionVertical, 320
-    )
-    // 未登录欢迎区嵌在状态项里（内层已关滚动）：AX 大字号下让状态项随内容增高，
-    // 由外层列表承接滚动，避免内容被裁掉。
-    let height = isLoggedIn
-      ? viewportHeight
-      : max(viewportHeight, welcomeView.fittingHeight(forWidth: width))
-    return CGSize(width: width, height: height)
+    hostedView.alpha = 0
+    UIView.animate(
+      withDuration: 0.20,
+      delay: 0,
+      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
+    ) {
+      hostedView.alpha = 1
+    }
   }
 }
 
-// MARK: - 最近访问 section header
+// MARK: - 独立骨架（上下文区 + 最近访问栏 + 关注吧行）
 
-/// 「最近访问」从"固定钉在顶栏下方、不可滚动的一整块"收编为列表第一个可滚
-/// Section Header：标题行 28pt（13pt .semibold 次级标题 + 极简折叠 chevron），
-/// 展开时再叠一条 30pt 横向吧胶囊行。高度由 TiebaHomeViewController.historyHeaderHeight
-/// 统一给出（flow layout 代理），内部只负责摆内容。
-final class TiebaHomeHistoryHeaderView: UICollectionReusableView {
-  static let reuseID = "TiebaHomeHistoryHeaderView"
-
-  var onToggle: (() -> Void)?
-  var onOpenForum: ((String) -> Void)?
-
-  private let titleLabel = UILabel()
-  private let toggleButton = TiebaHomeHitButton(type: .system)
-  private let pillsScroll = UIScrollView()
-  private let pillsStack = UIStackView()
-  /// iPad 可读宽度列：标题/折叠钮/最近访问胶囊与 700pt 居中列表列对齐。
-  private let columnGuide = UILayoutGuide()
-  /// 标题行/药丸行至少 44pt（HIG 最小命中）；AX 下按 13pt 实际行高继续放宽。
-  private lazy var toggleHeightConstraint = toggleButton.heightAnchor.constraint(equalToConstant: 44)
-  private lazy var pillsHeightConstraint = pillsScroll.heightAnchor.constraint(equalToConstant: 44)
-  private var pillHeightConstraints: [NSLayoutConstraint] = []
-
-  private static func titleLineHeight() -> CGFloat {
-    ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight)
-  }
-
-  private static func titleRowHeight() -> CGFloat {
-    max(44, ceil(TiebaSimpleText.font(size: 13, weight: .semibold).lineHeight + 12.5))
-  }
-
-  private static func pillRowHeight() -> CGFloat {
-    max(44, ceil(TiebaSimpleText.font(size: 13, weight: .medium).lineHeight + 14))
-  }
-
-  /// Section Header 高度（flow layout 代理消费）：默认字号下 44 / 92（两行各 44 命中），
-  /// AX 随字号放大。
-  static func height(expanded: Bool) -> CGFloat {
-    let titleRow = titleRowHeight()
-    guard expanded else { return titleRow }
-    return max(92, ceil(titleRow + pillRowHeight() + 4))
+final class TiebaHomeSkeletonView: UIView {
+  private var bones: [TiebaSkeletonBoneView] = []
+  private var rowHairlines: [UIView] = []
+  private let highlightColor = UIColor { traits in
+    traits.userInterfaceStyle == .dark
+      ? UIColor.white.withAlphaComponent(0.14)
+      : UIColor.white.withAlphaComponent(0.55)
   }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
-    titleLabel.text = "最近访问"
-    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
-    titleLabel.adjustsFontForContentSizeCategory = true
-    titleLabel.textColor = TiebaHomeAccessibleColor.secondaryText
-    titleLabel.numberOfLines = 1
-    titleLabel.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(titleLabel)
-
-    var toggle = UIButton.Configuration.plain()
-    toggle.image = UIImage(systemName: "chevron.up")
-    toggle.imagePadding = 3
-    toggle.baseForegroundColor = TiebaHomeAccessibleColor.brandForeground
-    toggle.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 8, bottom: 2, trailing: 10)
-    toggle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 13, weight: .semibold)
-      return outgoing
+    translatesAutoresizingMaskIntoConstraints = false
+    isAccessibilityElement = true
+    accessibilityLabel = "内容加载中"
+    accessibilityTraits = .updatesFrequently
+    build()
+    registerForTraitChanges([
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (view: TiebaHomeSkeletonView, _: UITraitCollection) in
+      view.refreshColors()
     }
-    toggleButton.configuration = toggle
-    toggleButton.addAction(UIAction { [weak self] _ in self?.onToggle?() }, for: .touchUpInside)
-    // 无障碍：按钮是纯图标 + 动态标题，补 label/trait（VoiceOver 读"展开/收起最近访问"）。
-    toggleButton.accessibilityLabel = "展开最近访问"
-    toggleButton.accessibilityTraits = .button
-    toggleButton.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(toggleButton)
-
-    pillsScroll.showsHorizontalScrollIndicator = false
-    pillsScroll.contentInset = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 16)
-    pillsScroll.clipsToBounds = true
-    pillsScroll.translatesAutoresizingMaskIntoConstraints = false
-    pillsStack.axis = .horizontal
-    pillsStack.spacing = 8
-    pillsStack.alignment = .center
-    pillsStack.translatesAutoresizingMaskIntoConstraints = false
-    pillsScroll.addSubview(pillsStack)
-    addSubview(pillsScroll)
-    addLayoutGuide(columnGuide)
-    let columnFill = columnGuide.widthAnchor.constraint(equalTo: widthAnchor)
-    columnFill.priority = UILayoutPriority(999)
-
-    NSLayoutConstraint.activate([
-      columnGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
-      columnGuide.topAnchor.constraint(equalTo: topAnchor),
-      columnGuide.bottomAnchor.constraint(equalTo: bottomAnchor),
-      columnGuide.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor),
-      columnGuide.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-      columnGuide.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
-      columnFill,
-      titleLabel.leadingAnchor.constraint(equalTo: columnGuide.leadingAnchor, constant: 16),
-      titleLabel.centerYAnchor.constraint(equalTo: toggleButton.centerYAnchor),
-      toggleButton.trailingAnchor.constraint(equalTo: columnGuide.trailingAnchor, constant: -6),
-      toggleButton.topAnchor.constraint(equalTo: topAnchor),
-      toggleHeightConstraint,
-      titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: toggleButton.leadingAnchor, constant: -4),
-      pillsScroll.leadingAnchor.constraint(equalTo: columnGuide.leadingAnchor),
-      pillsScroll.trailingAnchor.constraint(equalTo: columnGuide.trailingAnchor),
-      pillsScroll.topAnchor.constraint(equalTo: toggleButton.bottomAnchor, constant: 1),
-      pillsHeightConstraint,
-      pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),
-      pillsStack.trailingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.trailingAnchor),
-      pillsStack.topAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.topAnchor),
-      pillsStack.bottomAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.bottomAnchor),
-    ])
-    applyContentSizeMetrics()
-    // Dynamic Type 变化：行高约束就地重算（列表由页面统一 invalidateLayout 触发）。
-    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
-      (view: Self, _: UITraitCollection) in
-      view.applyContentSizeMetrics()
-    }
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleReduceMotionChange),
+      name: UIAccessibility.reduceMotionStatusDidChangeNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleReduceMotionChange),
+      name: UIApplication.didBecomeActiveNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleReduceMotionChange),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  private var lastExpandedState: Bool?
-  private var lastForumSignature: [String] = []
-  private static let chevronUpIcon = UIImage(systemName: "chevron.up")
-  private static let chevronDownIcon = UIImage(systemName: "chevron.down")
+  isolated deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
 
-  func configure(recentForums: [TiebaHomeViewController.RecentForum], expanded: Bool) {
-    pillsScroll.isHidden = expanded == false
-    if lastExpandedState != expanded {
-      lastExpandedState = expanded
-      var toggle = toggleButton.configuration ?? .plain()
-      toggle.image = expanded ? Self.chevronUpIcon : Self.chevronDownIcon
-      toggle.title = expanded ? "收起" : "展开"
-      toggleButton.configuration = toggle
-      toggleButton.accessibilityLabel = expanded ? "收起最近访问" : "展开最近访问"
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    updateShimmer()
+  }
+
+  override var isHidden: Bool {
+    didSet { updateShimmer() }
+  }
+
+  @objc private func handleReduceMotionChange() {
+    updateShimmer()
+  }
+
+  private func makeBone(radius: CGFloat) -> TiebaSkeletonBoneView {
+    let bone = TiebaSkeletonBoneView(radius: radius)
+    bone.backgroundColor = .systemGray5
+    bone.setShimmerHighlight(highlightColor)
+    bone.translatesAutoresizingMaskIntoConstraints = false
+    bones.append(bone)
+    return bone
+  }
+
+  private func build() {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.ms
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stack.topAnchor.constraint(equalTo: topAnchor),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+    ])
+
+    // 1) 上下文区占位卡
+    let card = UIView()
+    TiebaDesignSystem.Surface.applyCard(to: card)
+    card.translatesAutoresizingMaskIntoConstraints = false
+    let cardTitle = makeBone(radius: TiebaDesignSystem.Radius.micro)
+    let cardMeta = makeBone(radius: TiebaDesignSystem.Radius.micro)
+    let cardButton = makeBone(radius: TiebaDesignSystem.Radius.media)
+    card.addSubview(cardTitle)
+    card.addSubview(cardMeta)
+    card.addSubview(cardButton)
+    NSLayoutConstraint.activate([
+      cardTitle.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      cardTitle.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
+      cardTitle.widthAnchor.constraint(equalToConstant: 96),
+      cardTitle.heightAnchor.constraint(equalToConstant: 20),
+      cardMeta.leadingAnchor.constraint(equalTo: cardTitle.leadingAnchor),
+      cardMeta.topAnchor.constraint(equalTo: cardTitle.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
+      cardMeta.widthAnchor.constraint(equalToConstant: 190),
+      cardMeta.heightAnchor.constraint(equalToConstant: 14),
+      cardButton.leadingAnchor.constraint(equalTo: cardTitle.leadingAnchor),
+      cardButton.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      cardButton.topAnchor.constraint(equalTo: cardMeta.bottomAnchor, constant: TiebaDesignSystem.Space.ms),
+      cardButton.heightAnchor.constraint(equalToConstant: 44),
+      cardButton.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+    ])
+    stack.addArrangedSubview(card)
+
+    // 2) 最近访问栏占位
+    let recentBox = UIView()
+    recentBox.translatesAutoresizingMaskIntoConstraints = false
+    let recentTitle = makeBone(radius: TiebaDesignSystem.Radius.micro)
+    recentTitle.heightAnchor.constraint(equalToConstant: 16).isActive = true
+    recentTitle.widthAnchor.constraint(equalToConstant: 76).isActive = true
+    let pills = UIStackView()
+    pills.axis = .horizontal
+    pills.alignment = .center
+    pills.spacing = TiebaDesignSystem.Space.s
+    pills.translatesAutoresizingMaskIntoConstraints = false
+    for width in [94.0, 118.0, 88.0] as [CGFloat] {
+      let pill = makeBone(radius: TiebaDesignSystem.Radius.media)
+      pill.widthAnchor.constraint(equalToConstant: width).isActive = true
+      pill.heightAnchor.constraint(equalToConstant: 36).isActive = true
+      pills.addArrangedSubview(pill)
     }
-    let signature = recentForums.map { "\($0.forumName)|\($0.avatar)" }
-    if signature != lastForumSignature {
-      lastForumSignature = signature
-      pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
-      pillHeightConstraints.removeAll()
-      let pillHeight = Self.pillRowHeight()
-      for forum in recentForums {
-        let pill = TiebaHistoryPill()
-        pill.configure(name: forum.forumName, avatar: forum.avatar)
-        pill.addAction(UIAction { [weak self] _ in
-          self?.onOpenForum?(forum.forumName)
-        }, for: .touchUpInside)
-        let pillHeightConstraint = pill.heightAnchor.constraint(equalToConstant: pillHeight)
-        pillHeightConstraint.isActive = true
-        pillHeightConstraints.append(pillHeightConstraint)
-        pillsStack.addArrangedSubview(pill)
+    let titleHolder = UIStackView(arrangedSubviews: [recentTitle, UIView()])
+    titleHolder.axis = .horizontal
+    titleHolder.translatesAutoresizingMaskIntoConstraints = false
+    recentBox.addSubview(titleHolder)
+    recentBox.addSubview(pills)
+    NSLayoutConstraint.activate([
+      titleHolder.leadingAnchor.constraint(equalTo: recentBox.leadingAnchor),
+      titleHolder.trailingAnchor.constraint(equalTo: recentBox.trailingAnchor),
+      titleHolder.topAnchor.constraint(equalTo: recentBox.topAnchor),
+      titleHolder.heightAnchor.constraint(equalToConstant: 24),
+      pills.leadingAnchor.constraint(equalTo: recentBox.leadingAnchor),
+      pills.trailingAnchor.constraint(lessThanOrEqualTo: recentBox.trailingAnchor),
+      pills.topAnchor.constraint(equalTo: titleHolder.bottomAnchor, constant: 4),
+      pills.heightAnchor.constraint(equalToConstant: 44),
+      pills.bottomAnchor.constraint(equalTo: recentBox.bottomAnchor),
+    ])
+    stack.addArrangedSubview(recentBox)
+
+    // 3) 关注吧行占位（与真实连续行同几何：48 头像 + 两行文本 + 细分割线）
+    for index in 0..<5 {
+      let row = UIView()
+      row.translatesAutoresizingMaskIntoConstraints = false
+      let avatar = makeBone(radius: 24)
+      let name = makeBone(radius: TiebaDesignSystem.Radius.micro)
+      let meta = makeBone(radius: TiebaDesignSystem.Radius.micro)
+      let line = UIView()
+      line.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
+      line.translatesAutoresizingMaskIntoConstraints = false
+      rowHairlines.append(line)
+      row.addSubview(avatar)
+      row.addSubview(name)
+      row.addSubview(meta)
+      row.addSubview(line)
+      NSLayoutConstraint.activate([
+        row.heightAnchor.constraint(equalToConstant: 72),
+        avatar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+        avatar.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+        avatar.widthAnchor.constraint(equalToConstant: 48),
+        avatar.heightAnchor.constraint(equalToConstant: 48),
+        name.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: TiebaDesignSystem.Space.ms),
+        name.topAnchor.constraint(equalTo: row.topAnchor, constant: 16),
+        name.widthAnchor.constraint(equalToConstant: index % 2 == 0 ? 132 : 108),
+        name.heightAnchor.constraint(equalToConstant: 16),
+        meta.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+        meta.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 6),
+        meta.widthAnchor.constraint(equalToConstant: 186),
+        meta.heightAnchor.constraint(equalToConstant: 12),
+        line.leadingAnchor.constraint(equalTo: name.leadingAnchor),
+        line.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+        line.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+        line.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Surface.hairline),
+      ])
+      stack.addArrangedSubview(row)
+    }
+    refreshColors()
+  }
+
+  private func refreshColors() {
+    for bone in bones {
+      bone.backgroundColor = .systemGray5
+      bone.setShimmerHighlight(highlightColor)
+      bone.refreshShimmerColors()
+    }
+    for line in rowHairlines {
+      line.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
+    }
+    if let card = bones.first?.superview {
+      let container = card
+      for sub in container.subviews where sub is UIStackView { continue }
+      if !(container is UIStackView) {
+        TiebaDesignSystem.Surface.applyCard(to: container)
       }
     }
-    applyTypography()
-    applyContentSizeMetrics()
   }
 
-  /// 应用内字号变化后重刷标题与折叠按钮字体（内置字体不随 TiebaSimpleText 自动重算）。
-  private func applyTypography() {
-    titleLabel.font = TiebaSimpleText.font(size: 13, weight: .semibold)
-    var toggle = toggleButton.configuration ?? .plain()
-    toggle.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 13, weight: .semibold)
-      return outgoing
+  private func updateShimmer() {
+    let on = window != nil && !isHidden && !TiebaReduceMotion.isEnabled
+      && !ProcessInfo.processInfo.isLowPowerModeEnabled
+      && UIApplication.shared.applicationState == .active
+    for (index, bone) in bones.enumerated() {
+      bone.setShimmering(on, delay: Double(index % 6) * 0.04)
     }
-    toggleButton.configuration = toggle
-  }
-
-  /// 按当前字号重算标题行/药丸行高度（含已生成的胶囊高度与视觉胶囊高度）。
-  private func applyContentSizeMetrics() {
-    toggleHeightConstraint.constant = Self.titleRowHeight()
-    pillsHeightConstraint.constant = Self.pillRowHeight()
-    for constraint in pillHeightConstraints {
-      constraint.constant = Self.pillRowHeight()
-    }
-    for case let pill as TiebaHistoryPill in pillsStack.arrangedSubviews {
-      pill.applyContentSizeMetrics()
-    }
-    setNeedsLayout()
-  }
-}
-
-/// 命中区至少 44×44 的按钮（视觉尺寸不变，透明扩展命中）。
-final class TiebaHomeHitButton: UIButton {
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    let dx = max(44 - bounds.width, 0) / 2
-    let dy = max(44 - bounds.height, 0) / 2
-    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
   }
 }

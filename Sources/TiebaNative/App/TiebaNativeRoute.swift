@@ -37,6 +37,8 @@ public protocol TiebaNativeScreen: UIViewController {
   /// 本屏是否要求系统导航栏整条隐藏（自绘顶栏的根屏：动态页的悬浮分段胶囊）。
   /// 默认 false —— 原生栏可见、标题/搜索/右侧按钮走系统；声明 true 的屏由导航代理
   /// 在 willShow/didShow 时按屏隐藏（返回上一屏时自动还原）。
+  /// 顶部层级唯一：要么系统栏可见（标题/搜索/左右按钮全部落到宿主），要么整条隐藏
+  /// 由页面只保留一层自绘顶部栏；不要同时叠系统栏 + 自绘顶栏 + 顶部遮罩/额外安全区空白。
   var screenPrefersNavigationBarHidden: Bool { get }
   /// 应用主题变化（含**跟随系统**时的实时切换，见 TiebaAppBootstrap.observeTraitChanges）。
   /// 导航壳会对在场的每个宿主（含其子 VC 树）回调一次；需要重着色自绘内容的屏在这里

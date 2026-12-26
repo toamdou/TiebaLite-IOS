@@ -7,10 +7,12 @@ extension TiebaFeedRowView {
   /// 与重建 UIBezierPath shadowPath（跨行复用同一尺寸时直接跳过，零重复路径分配）。
   private struct FeedSurfaceToken: Equatable {
     let flat: Bool
+    let forumStyle: Bool
     let cardSize: CGSize
     let scale: CGFloat
     let isDark: Bool
     let cornerRadius: CGFloat
+    let hairlineInset: CGFloat
     /// 扁平档行底 = 主题页面底（自定义主题/纯黑档），换主题即使仍是深色也必须重落卡面。
     let backgroundFingerprint: Int
   }
@@ -28,20 +30,26 @@ extension TiebaFeedRowView {
   }
 
   /// 扁平档 = 页面底（默认 systemBackground / 自定义主题底）内容面 + 行底 1 物理像素 hairline；
-  /// 卡片档 = palette.card 卡面 + 1 物理像素描边，无 hairline。
+  /// 卡片档 = 主卡片 elevated surface + 16 圆角 + 1 物理像素细边框，无阴影/无 hairline。
   /// 只在布局/主题切换时算一次，不进入滚动逐帧逻辑。
   func updateFeedSurfaceAppearance() {
-    let flat = TiebaListAppearance.isFlat
+    let forumStyle = model?.isForumStyle == true
+    let flat = TiebaListAppearance.isFlat || forumStyle
     let scale = max(traitCollection.displayScale, 1)
+    let radius = model?.geometry.cardRadius ?? TiebaFeedRowLayout.cardRadius
+    let inset = (model?.geometry.cardMarginH ?? TiebaFeedRowLayout.cardMarginH)
+      + (model?.geometry.cardPaddingX ?? TiebaFeedRowLayout.cardPaddingX)
     let token = FeedSurfaceToken(
       flat: flat,
+      forumStyle: forumStyle,
       cardSize: cardView.bounds.size,
       scale: scale,
       isDark: traitCollection.userInterfaceStyle == .dark,
-      cornerRadius: TiebaFeedRowLayout.cardRadius,
+      cornerRadius: radius,
+      hairlineInset: inset,
       backgroundFingerprint: flat
         ? TiebaFeedBitmapKey.opaqueBackgroundFingerprint(
-            of: TiebaListAppearance.pageBackground,
+            of: TiebaFeedRowView.surfaceBackground(forumStyle: forumStyle),
             in: traitCollection
           )
         : 0
@@ -58,29 +66,26 @@ extension TiebaFeedRowView {
       needsCardSurface = true
     }
     if needsCardSurface {
-      cardView.layer.cornerRadius = TiebaFeedRowLayout.cardRadius
+      cardView.layer.cornerRadius = radius
       if flat {
-        cardView.backgroundColor = TiebaListAppearance.pageBackground
+        cardView.backgroundColor = TiebaFeedRowView.surfaceBackground(forumStyle: forumStyle)
         cardView.layer.borderWidth = 0
         cardView.layer.borderColor = nil
         cardView.layer.shadowOpacity = 0
         cardView.layer.shadowPath = nil
       } else {
-        // iOS 27 卡片档：高质感白底 + 极细描边 + shadowPath 烘焙柔和阴影（仅布局期更新一次，不逐帧重算）。
-        TiebaGlassContainerView.applyTactileSurface(
-          to: cardView,
-          cornerRadius: TiebaFeedRowLayout.cardRadius,
-          elevation: .card,
-          traits: traitCollection
-        )
+        // 2026-12 卡片档：elevated surface + 16 圆角 + 1px 细边框，无玻璃/黑投影叠加
+        // （仅在布局期/外观档变化时更新一次，不逐帧重算）。
+        TiebaDesignSystem.Surface.applyCard(to: cardView, traits: traitCollection)
       }
     }
-    rowHairline.backgroundColor = palette.separator
+    rowHairline.backgroundColor = forumStyle
+      ? TiebaForumSurface.hairlineColor
+      : palette.separator
     let hairlineVisible = flat && isCollapsing == false && model != nil
     rowHairline.isHidden = hairlineVisible == false
     guard hairlineVisible else { return }
     let thickness = 1 / scale
-    let inset = TiebaFeedRowLayout.cardMarginH + TiebaFeedRowLayout.cardPaddingX
     rowHairline.frame = CGRect(
       x: inset,
       y: bounds.height - thickness,
@@ -111,8 +116,7 @@ extension TiebaFeedRowView {
     placedToken = token
     // 帧计划在测量期已算好（模型不可变），布局期只摆 frame。
     let plan = model.plan
-    // 先落卡片 frame 再更新卡面/阴影：applyTactileSurface 按 cardView.bounds 建 shadowPath，
-    // 旧顺序先建旧 bounds 的 path 再在下面重建一次（每次布局两次 UIBezierPath 分配）。
+    // 先落卡片 frame 再更新卡面：保证表面/边框按当前尺寸落定（无阴影路径分配）。
     if !model.isTopBanner {
       cardView.frame = plan.cardFrame
     }
@@ -145,13 +149,14 @@ extension TiebaFeedRowView {
     // 常量。存入缓存的键只含尺寸，原点由同一个 runs 决定 → 同模型必然同帧，无需进键。
     let cardBounds = CGRect(origin: .zero, size: plan.cardFrame.size)
     let quoteVisible = Self.isQuoteVisible(model: model)
+    let geometry = model.geometry
     let canvasFrame = Self.textCanvasFrame(
       for: model,
       quoteVisible: quoteVisible,
       in: cardBounds
     )
     textCanvas.frame = canvasFrame
-    place(avatarContainer, plan.avatarFrame)
+    place(avatarContainer, plan.avatarFrame, geometry: geometry)
     let avatarRadius = avatarContainer.bounds.width / 2
     if avatarView.layer.cornerRadius != avatarRadius {
       avatarView.layer.cornerRadius = avatarRadius
@@ -159,9 +164,9 @@ extension TiebaFeedRowView {
     }
     avatarInitialLabel.frame = avatarContainer.bounds
     avatarView.frame = avatarContainer.bounds
-    place(menuButton, plan.menuButtonFrame)
+    place(menuButton, plan.menuButtonFrame, geometry: geometry)
 
-    if let mediaFrame = Self.cardRect(plan.mediaFrame) {
+    if let mediaFrame = Self.cardRect(plan.mediaFrame, geometry: geometry) {
       singleMediaView.frame = mediaFrame
       stripScrollView.frame = mediaFrame
       stripScrollView.contentSize = CGSize(width: plan.mediaContentWidth, height: mediaFrame.height)
@@ -188,8 +193,8 @@ extension TiebaFeedRowView {
     }
     stripFrames = plan.mediaItemFrames
 
-    place(quoteCard, plan.quoteFrame)
-    place(chipView, plan.chipFrame)
+    place(quoteCard, plan.quoteFrame, geometry: geometry)
+    place(chipView, plan.chipFrame, geometry: geometry)
     // ⚠️ 吧头像/首字/吧名都是 chipView 的子视图，而 plan 里这三个矩形与 chipFrame
     // 同在**卡片坐标系**：直接 place 会把整组内容右移一个 chipFrame.minX，chipView
     // 又 clipsToBounds，于是吧名被整段裁掉（用户报的"左下角吧名吧头像显示不出来"，
@@ -223,7 +228,7 @@ extension TiebaFeedRowView {
         break
       }
       let button = plan.actionButtonFrames[index]
-      item.frame = Self.cardRect(button) ?? .zero
+      item.frame = Self.cardRect(button, geometry: geometry) ?? .zero
       let icon = plan.actionIconFrames[index]
       let label = plan.actionLabelFrames[index]
       item.layout(
@@ -236,7 +241,9 @@ extension TiebaFeedRowView {
     // 优先查 TiebaFeedBitmapStore，命中即 0ms 贴图、完全跳过 makeRuns。
     let canvasOpaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
+      : ((model.isForumStyle || TiebaListAppearance.isFlat)
+        ? TiebaFeedRowView.surfaceBackground(forumStyle: model.isForumStyle)
+        : palette.card)
     let paletteSnapshot = palette
     textCanvas.updateLazy(model: model, palette: palette, opaqueBackground: canvasOpaqueBg) {
       let rawRuns = TiebaFeedRowView.makeRuns(
@@ -273,7 +280,7 @@ extension TiebaFeedRowView {
     let plan = model.plan
     var union: CGRect?
     func include(_ frame: CGRect?, when present: Bool) {
-      guard present, let rect = Self.cardRect(frame) else { return }
+      guard present, let rect = Self.cardRect(frame, geometry: model.geometry) else { return }
       union = union.map { $0.union(rect) } ?? rect
     }
     include(plan.displayNameFrame, when: !model.displayName.isEmpty)
@@ -346,7 +353,9 @@ extension TiebaFeedRowView {
     let scale = max(traits.displayScale, 1)
     let opaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
+      : ((model.isForumStyle || TiebaListAppearance.isFlat)
+        ? TiebaFeedRowView.surfaceBackground(forumStyle: model.isForumStyle)
+        : palette.card)
     return TiebaFeedBitmapKey(
       model: ObjectIdentifier(model),
       size: frame.size,
@@ -379,7 +388,9 @@ extension TiebaFeedRowView {
     let quoteVisible = isQuoteVisible(model: model)
     let opaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
+      : ((model.isForumStyle || TiebaListAppearance.isFlat)
+        ? TiebaFeedRowView.surfaceBackground(forumStyle: model.isForumStyle)
+        : palette.card)
     let key = TiebaFeedBitmapKey(
       model: ObjectIdentifier(model),
       size: canvas.frame.size,
@@ -415,7 +426,9 @@ extension TiebaFeedRowView {
     let quoteVisible = isQuoteVisible(model: model)
     let opaqueBg: UIColor? = quoteVisible
       ? nil
-      : (TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card)
+      : ((model.isForumStyle || TiebaListAppearance.isFlat)
+        ? TiebaFeedRowView.surfaceBackground(forumStyle: model.isForumStyle)
+        : palette.card)
     let scale = max(traits.displayScale, 1)
     let provider: @Sendable () -> [TiebaFeedBitmapJob.Run] = {
       let rawRuns = makeRuns(model: model, palette: palette, quoteVisible: quoteVisible)
@@ -442,6 +455,15 @@ extension TiebaFeedRowView {
       dx: -TiebaFeedRowLayout.cardMarginH,
       dy: -TiebaFeedRowLayout.cardMarginV
     )
+  }
+
+  /// 几何感知版：吧页连续流与默认行的外边距不同（8pt 上下），必须按行模型取同一份几何。
+  nonisolated static func cardRect(
+    _ rect: CGRect?,
+    geometry: TiebaFeedRowLayout.Geometry
+  ) -> CGRect? {
+    guard let rect else { return nil }
+    return rect.offsetBy(dx: -geometry.cardMarginH, dy: -geometry.cardMarginV)
   }
 
   /// 首图已解好的位图（无媒体/未加载 → nil）。列表侧写快照时取走，供详情页占位卡
@@ -541,8 +563,12 @@ extension TiebaFeedRowView {
     return menuButton.hitFrame.contains(menuButton.convert(point, from: self))
   }
 
-  private func place(_ view: UIView, _ rect: CGRect?) {
-    view.frame = Self.cardRect(rect) ?? .zero
+  private func place(
+    _ view: UIView,
+    _ rect: CGRect?,
+    geometry: TiebaFeedRowLayout.Geometry
+  ) {
+    view.frame = Self.cardRect(rect, geometry: geometry) ?? .zero
   }
 
   private func placeBanner(_ view: UIView, _ rect: CGRect?, in bannerFrame: CGRect) {

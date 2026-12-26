@@ -36,6 +36,7 @@ extension TiebaFeedRowView {
       resetContent()
     }
     model = fetched
+    applyFlatSurface()
     configure(with: fetched)
     setNeedsLayout()
   }
@@ -121,7 +122,8 @@ extension TiebaFeedRowView {
     // frame 同源，见 TiebaRowMetrics.measure 的 exactHeight）。任一段为 nil 时画布
     // 仍回落旧行为（正确性不变，只是多一趟排版）。
     func add(_ attributed: NSAttributedString?, _ frame: CGRect?, naturalHeight: CGFloat? = nil) {
-      guard let attributed, attributed.length > 0, let rect = Self.cardRect(frame) else { return }
+      guard let attributed, attributed.length > 0,
+            let rect = Self.cardRect(frame, geometry: model.geometry) else { return }
       runs.append(.init(attributed: attributed, frame: rect, naturalHeight: naturalHeight))
     }
     // 昵称 / IP：纯文本按当前色板着色（换主题即变）。
@@ -209,8 +211,11 @@ extension TiebaFeedRowView {
   /// 不做逐视图增量改色的复杂度。
   func applyPalette() {
     applyFlatSurface()
+    let forumStyle = model?.isForumStyle == true
     cardView.backgroundColor =
-      TiebaListAppearance.isFlat ? TiebaListAppearance.pageBackground : palette.card
+      (TiebaListAppearance.isFlat || forumStyle)
+      ? Self.surfaceBackground(forumStyle: forumStyle)
+      : palette.card
     cardView.layer.borderColor = palette.borderCard.resolvedColor(with: traitCollection).cgColor
     avatarInitialLabel.backgroundColor = palette.avatarFallback
     bannerHairline.backgroundColor = palette.borderCard
@@ -494,7 +499,13 @@ extension TiebaFeedRowView {
       let tint = index == 2 && model.isLiked
         ? palette.liked
         : palette.textSecondary
-      item.configure(systemImage: icon, text: text, tint: tint, font: fonts)
+      item.configure(
+        systemImage: icon,
+        text: text,
+        tint: tint,
+        font: fonts,
+        iconSize: model.geometry.actionIconSize
+      )
       if index == 2 {
         likeIconPopLayer = item.iconLayer
         likeCountPopLayer = item.labelLayer
@@ -514,24 +525,43 @@ extension TiebaFeedRowView {
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette
   ) -> NSAttributedString {
-    guard let badgeText = model.titleBadgeText, !badgeText.isEmpty else {
+    let isPinned = model.isForumPinned
+    let badgeText = model.titleBadgeText
+    let hasGoodBadge = badgeText?.isEmpty == false
+    guard isPinned || hasGoodBadge else {
       return attributed
     }
     let fonts = model.geometry.fonts
     let lineHeights = model.geometry.lineHeights
     let composed = NSMutableAttributedString()
-    composed.append(TiebaFeedRowLayout.microBadge(
-      text: badgeText,
-      color: palette.warning,
-      font: fonts.title,
-      lineHeight: lineHeights.title
-    ))
-    composed.append(TiebaFeedRowLayout.makeAttributed(
-      text: " ",
-      font: fonts.title,
-      color: .label,
-      lineHeight: lineHeights.title
-    ))
+    if isPinned {
+      composed.append(TiebaFeedRowLayout.microBadge(
+        text: "置顶",
+        color: palette.primary,
+        font: fonts.title,
+        lineHeight: lineHeights.title
+      ))
+      composed.append(TiebaFeedRowLayout.makeAttributed(
+        text: " ",
+        font: fonts.title,
+        color: .label,
+        lineHeight: lineHeights.title
+      ))
+    }
+    if let badgeText, !badgeText.isEmpty {
+      composed.append(TiebaFeedRowLayout.microBadge(
+        text: badgeText,
+        color: palette.warning,
+        font: fonts.title,
+        lineHeight: lineHeights.title
+      ))
+      composed.append(TiebaFeedRowLayout.makeAttributed(
+        text: " ",
+        font: fonts.title,
+        color: .label,
+        lineHeight: lineHeights.title
+      ))
+    }
     composed.append(TiebaFeedRowLayout.makeAttributed(
       text: model.titleText,
       font: fonts.title,
@@ -559,6 +589,7 @@ extension TiebaFeedRowView {
       return model.bannerText.isEmpty ? "置顶" : "置顶，\(model.bannerText)"
     }
     var parts: [String] = [model.displayName]
+    if model.isForumPinned { parts.insert("置顶", at: 0) }
     if let time = model.timeText { parts.append(time) }
     if !model.titleText.isEmpty { parts.append(model.titleText) }
     if !model.abstractText.isEmpty { parts.append(model.abstractText) }

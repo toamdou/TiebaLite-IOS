@@ -269,7 +269,8 @@ enum TiebaThreadAPI {
          scope: scope,
          threadId: threadId,
          page: page
-       ) {
+       ),
+       TiebaPageCache.isScopeCurrent(scope) {
       if entry.isFresh() == false {
         scheduleRevalidate(
           scope: scope,
@@ -311,12 +312,14 @@ enum TiebaThreadAPI {
            scope: scope,
            maxStale: TiebaPageCacheKind.thread.maxStale
          ),
+         TiebaPageCache.isScopeCurrent(scope),
          let cached = try? await decodeCachedPage(
            entry: entry,
            scope: scope,
            threadId: threadId,
            page: page
-         ) {
+         ),
+         TiebaPageCache.isScopeCurrent(scope) {
         return cached
       }
       throw error
@@ -551,20 +554,7 @@ enum TiebaThreadAPI {
   /// 也不构造整页视图模型（避免后台刷新为了“验证一下”白跑一遍 protobuf 解码/映射）。
   private static func validatePageData(_ data: Data) async throws {
     try await Task.detached(priority: .utility) {
-      var reader = TiebaProtoReader(data)
-      var hasData = false
-      while let field = try reader.nextField() {
-        switch field.field {
-        case 1 where field.wire == 2:
-          try TiebaProtoChannel.throwIfError(try reader.readBytes())
-        case 2 where field.wire == 2:
-          hasData = true
-          try reader.skip(wire: field.wire)
-        default:
-          try reader.skip(wire: field.wire)
-        }
-      }
-      guard hasData else { throw TiebaForumAPIError.invalidResponse }
+      try TiebaProtoChannel.validateResponseEnvelope(data)
     }.value
   }
 

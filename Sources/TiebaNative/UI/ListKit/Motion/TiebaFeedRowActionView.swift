@@ -12,6 +12,7 @@ final class TiebaFeedRowActionView: UIControl {
   private let iconView = UIImageView()
   private let label = UILabel()
   private var lastSystemImage = ""
+  private var lastIconSize: CGFloat = 0
   private var lastText = ""
   private var lastFont: UIFont?
   private var lastTint: UIColor?
@@ -42,12 +43,19 @@ final class TiebaFeedRowActionView: UIControl {
     fatalError("init(coder:) is not supported")
   }
 
-  func configure(systemImage: String, text: String, tint: UIColor, font: UIFont) {
-    if lastSystemImage != systemImage {
+  func configure(
+    systemImage: String,
+    text: String,
+    tint: UIColor,
+    font: UIFont,
+    iconSize: CGFloat = TiebaFeedRowLayout.actionIconSize
+  ) {
+    if lastSystemImage != systemImage || abs(lastIconSize - iconSize) > 0.01 {
       lastSystemImage = systemImage
+      lastIconSize = iconSize
       iconView.image = TiebaSymbols.image(
         systemImage,
-        pointSize: TiebaFeedRowLayout.actionIconSize,
+        pointSize: iconSize,
         weight: .regular
       )
     }

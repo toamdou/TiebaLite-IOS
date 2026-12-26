@@ -19,6 +19,7 @@ extension TiebaPostRowPlan {
     var replyInset: CGFloat
     var heroInset: CGFloat
     var heroPadding: CGFloat
+    var cardMarginH: CGFloat
     var cardW: CGFloat
     var contentX: CGFloat
     var contentW: CGFloat
@@ -56,40 +57,45 @@ extension TiebaPostRowPlan {
         ? TiebaPostRowLayout.subReplyAvatarSide
         : TiebaPostRowLayout.avatarSide
     }
-    // 帖子页内部固定扁平：动态页可以用卡片，但楼层/楼中楼不再卡片化。
-    // 扁平档的边距常量下沉到 TiebaPostRowLayout：骨架屏与已知主贴占位卡要读同一份，
-    // 各写各的就会在首包落地时横移（用户实证"卡片突然变扁平"）。
-    let replyInset: CGFloat = TiebaPostRowLayout.replyInset
-    // 帖子页内部固定扁平：主贴不再做悬浮卡面，正文和媒体统一从 16pt 页边距起排。
-    let heroInset: CGFloat = 0
-    let heroPadding: CGFloat = 16
-    let cardW: CGFloat
+    // 帖子详情 / 楼中楼：iPhone 16pt 页面边距、16 圆角主卡；iPad 行宽已收窄到 700 居中列
+    // （列表 horizontalInset），卡片左右边距归 0，避免 16+16 双重边距压窄内容列。
+    let cardMarginH = TiebaThreadReadingStyle.cardMarginH(forRowWidth: width)
+    let cardPadding = TiebaPostRowLayout.cardPadding
+    let replyInset = cardMarginH + cardPadding
+    let heroInset = cardMarginH
+    let heroPadding = cardPadding
+    let cardW = max(width - cardMarginH * 2, 0)
+    let cardContentRight = heroInset + cardW - cardPadding
     let contentX: CGFloat
     let contentW: CGFloat
     switch role {
     case .hero:
-      cardW = width
-      contentX = heroPadding
-      contentW = max(cardW - heroPadding * 2, 0)
+      // 主贴内容列 = 卡内 16 内边距（取消旧的 40pt 大头像列，聚焦元信息/标题/正文）。
+      contentX = heroInset + heroPadding
+      contentW = max(cardContentRight - contentX, 0)
     case .context:
-      // 上下文与回复共用同一条内容列（头像 16pt、正文 64pt）：父楼和楼中楼列表
-      // 是同一段阅读流，左边不对齐看起来就像父楼整块右偏。
-      cardW = width
-      contentX = replyInset + avatarSide + 12
-      contentW = max(width - replyInset - contentX, 0)
+      // 父楼：头像列与内容列同回复行同源（头像 36 / 间距 12）。
+      contentX = replyInset + avatarSide + TiebaPostRowLayout.avatarGap
+      contentW = max(cardContentRight - contentX, 0)
     case .reply:
-      // 回复：头像列固定在左，作者/正文/媒体共用 body 列。
-      cardW = width
-      // 子回复紧凑档：16 + 30 + 10 = 56pt 内容列（父楼/帖子页回复是 16 + 36 + 12 = 64pt）。
-      contentX = replyInset + avatarSide + (
-        inputs.compactReply ? TiebaPostRowLayout.avatarGap : 12
-      )
-      contentW = max(width - replyInset - contentX, 0)
+      // 回复：连续背景行；头像列固定在内容卡内缘，正文/媒体共用 body 列。
+      // 楼中楼子回复（compactReply）头像 30pt、gap 8pt、整体做 8pt 小缩进；
+      // 父楼 contentX = replyInset + 48，子回复 contentX = replyInset + 8 + 30 + 8 = +46，文字近乎对齐。
+      let gap = inputs.compactReply
+        ? TiebaPostRowLayout.subReplyAvatarGap
+        : TiebaPostRowLayout.avatarGap
+      contentX = replyInset + (inputs.compactReply ? TiebaPostRowLayout.subReplyIndent : 0)
+        + avatarSide + gap
+      contentW = max(cardContentRight - contentX, 0)
     }
-    let avatarX: CGFloat = if isReply || isContext {
-      replyInset
-    } else {
-      contentX
+    let avatarX: CGFloat
+    switch role {
+    case .hero:
+      avatarX = contentX
+    case .context:
+      avatarX = replyInset
+    case .reply:
+      avatarX = replyInset + (inputs.compactReply ? TiebaPostRowLayout.subReplyIndent : 0)
     }
     // 父楼摘要默认最多 5 行（旧版 2 行把长父楼永远截死）；点「展开全文」后原地不限行。
     // hero / 回复仍不限行。
@@ -107,19 +113,17 @@ extension TiebaPostRowPlan {
       targetLineHeight: TiebaPostRowLayout.bodyLineHeight(scale: textScale, isSubPost: true)
     )
 
-    let cardTop: CGFloat
+    // 主卡上下各留 6pt ⇒ 相邻主卡/主卡与回复之间净距 12pt；回复为连续行（无上下外边距），
+    // 由自身 12pt 内白 + 发丝线形成节奏。
+    let cardTop = role == .reply ? 0 : TiebaPostRowLayout.cardMarginV
     let topPadding: CGFloat
     switch role {
     case .hero:
-      cardTop = 0
-      topPadding = 16
+      topPadding = cardPadding
     case .context:
-      cardTop = 0
       topPadding = TiebaPostRowLayout.replyTopPadding
     case .reply:
-      cardTop = 0
-      // 楼中楼页子回复收紧到 4pt（上下各 4 = 行间净距 8pt，见 subReplySpacing）：
-      // 与父楼的 12pt 上留白形成层级，子回复更像同一段对话的续行。
+      // 楼中楼页子回复紧凑档：上下各 4pt，与父楼 12pt 形成主次差。
       topPadding = inputs.compactReply
         ? TiebaPostRowLayout.subReplyTopPadding
         : TiebaPostRowLayout.replyTopPadding
@@ -135,6 +139,7 @@ extension TiebaPostRowPlan {
       replyInset: replyInset,
       heroInset: heroInset,
       heroPadding: heroPadding,
+      cardMarginH: cardMarginH,
       cardW: cardW,
       contentX: contentX,
       contentW: contentW,
@@ -145,16 +150,50 @@ extension TiebaPostRowPlan {
     )
   }
 
-  /// 阶段 2/12：标题（仅主贴卡；逐字搬运原件 init 原 230-255 行）。
+  /// 主贴元信息行（吧名 · 作者 · 时间）：位于标题之上、11–13pt 弱信息层级；
+  /// 作者点击能力由行视图的 heroMetaControl 接管（复用 .avatar 事件）。
+  mutating func layoutHeroMeta(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
+    guard state.role == .hero else { return }
+    let attributed = TiebaPostRowLayout.heroMetaAttributed(
+      forumName: inputs.forumName,
+      nameText: inputs.nameText,
+      metaText: inputs.metaText,
+      nameColor: .label,
+      metaColor: .secondaryLabel
+    )
+    guard attributed.length > 0, state.contentW > 0 else { return }
+    let maxLines = state.isAX ? 0 : 2
+    heroMetaMaxLines = maxLines
+    let measured = TiebaSimpleText.measureHeight(
+      attributed,
+      width: state.contentW,
+      maxLines: maxLines
+    )
+    let height = max(measured, TiebaPostRowLayout.heroMetaLineHeight())
+    heroMetaFrame = CGRect(
+      x: state.contentX,
+      y: state.y,
+      width: state.contentW,
+      height: height
+    )
+    state.y = heroMetaFrame?.maxY ?? state.y
+    state.gap = TiebaDesignSystem.Space.s
+  }
+
+  /// 阶段 2/12：标题（仅主贴卡；最多 3 行，贴吧 20–22pt 独立标题档）。
   mutating func layoutTitle(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let role = state.role
     let contentX = state.contentX
     let contentW = state.contentW
     var y = state.y
     // ── 标题（仅主贴卡）──
-    // 卡片顶端第一块，下方留 authorBottom(12) —— 与已知主贴占位卡同尺同距
-    //（占位卡 padding 16 / gap 12）：首包落地换卡时标题原地接管，不位移。
+    // 位于元信息行下方（与元信息保持 4pt 呼吸），标题下 16pt 直接正文。
     if inputs.isMain, let title = inputs.titleText, title.length > 0 {
+      let metaGap = state.gap
+      if metaGap > 0 {
+        y += metaGap
+        state.gap = 0
+      }
       let titleFont = TiebaPostRowLayout.titleFont
       // 标题字号独立于正文；AX 下字体 lineHeight 可能远大于默认 28pt 行盒。
       // 用同一份动态行高测量 + 绘制，避免 AX5 多行标题互相压。
@@ -167,7 +206,7 @@ extension TiebaPostRowPlan {
         text: title.string,
         font: titleFont,
         lineHeight: titleLineHeight,
-        truncating: false
+        truncating: true
       )
       let height = TiebaSimpleText.measureHeight(
         measuredTitle,
@@ -175,14 +214,22 @@ extension TiebaPostRowPlan {
         maxLines: TiebaPostRowLayout.titleLineLimit
       )
       titleFrame = CGRect(x: contentX, y: y, width: contentW, height: height)
-      y += height + (role == .hero ? 18 : TiebaPostRowLayout.authorBottom)
+      if role == .hero {
+        y += height
+        // 标题 → 正文（或首块内容）留 16pt，让主贴标题/正文成组但不过挤。
+        state.gap = TiebaDesignSystem.Space.m
+      } else {
+        y += height + TiebaPostRowLayout.authorBottom
+      }
     }
     state.y = y
   }
 
-  /// 阶段 3/12：作者行 / 徽章 / meta / 操作组 / 作者行底（逐字搬运原件 init 原 257-567 行）。
+  /// 阶段 3/12：作者行 / 徽章 / meta / 操作组 / 作者行底（回复/父楼；hero 头部已由
+  /// layoutHeroMeta + layoutTitle 接管，不再渲染大头像列）。
   mutating func layoutHeaderActions(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let role = state.role
+    guard role != .hero else { return }
     let isReply = state.isReply
     let isContext = state.isContext
     let isAX = state.isAX
@@ -223,10 +270,8 @@ extension TiebaPostRowPlan {
     let showsLike = role != .hero
     let actionsWidth = (showsMenu ? menuSide + TiebaPostRowLayout.actionGap : 0)
       + (showsLike ? likeWidth : 0)
-    // 回复行的点赞贴着屏幕右缘再收 8pt（用户：楼中楼页点赞离右边太远）。
-    // 主贴/父楼仍按内容列右缘对齐，避免正文列与操作组各算一套边距。
+    // 操作组统一贴内容列右缘（卡片内右内边距 16），不再外扩到屏幕边。
     let actionAnchorRight = contentX + contentW
-      + (role == .reply ? max(TiebaPostRowLayout.replyInset - 8, 0) : 0)
     let actionsRight = contentX + contentW
     let fullNameMaxWidth = max(actionsRight - nameX, 0)
     let inlineNameMaxWidth = max(
@@ -264,7 +309,7 @@ extension TiebaPostRowPlan {
     }
     nameFrame = CGRect(
       x: nameX,
-      y: y + 2,
+      y: y + TiebaDesignSystem.Space.xxs,
       width: max(nameFrameWidth, 0),
       height: nameHeight
     )
@@ -353,7 +398,7 @@ extension TiebaPostRowPlan {
       // 回退行也只占 name 可用的列（未堆叠 actions 时给右侧操作组留位）。
       let badgeRowRight = stackedActions ? actionsRight : inlineBadgeRight
       var badgeX = nameX
-      var badgeRowY = nameFrame.maxY + 6
+      var badgeRowY = nameFrame.maxY + TiebaDesignSystem.Space.s
       var rowHeight: CGFloat = 0
       for spec in badgeSpecs {
         let width = min(spec.width, max(badgeRowRight - nameX, 0))
@@ -389,7 +434,10 @@ extension TiebaPostRowPlan {
     let metaLineHeight = ceil(metaFont.lineHeight)
     let maxMetaLines = isAX ? 0 : 2
     metaMaxLines = maxMetaLines
-    let metaStartY = max(nameFrame.maxY + TiebaPostRowLayout.nameRowGap + 2, badgeBottom + 4)
+    let metaStartY = max(
+      nameFrame.maxY + TiebaPostRowLayout.nameRowGap,
+      badgeBottom + TiebaDesignSystem.Space.xs
+    )
     var metaX = nameX
     // meta 独占作者行**下方**一行，操作组（菜单/点赞）只压在作者行右侧，不会伸到这一行，
     // 所以这里能用整列宽度。上一版按 inlineNameMaxWidth 让位 actionsWidth：时间一旦从
@@ -401,13 +449,13 @@ extension TiebaPostRowPlan {
       // 楼层号与 meta 同行，纯文本不画底：只在文本宽度外留 4pt 间距。
       let floorFont = TiebaPostRowLayout.floorFont
       let floorW = min(
-        TiebaSimpleText.singleLineWidth(floorText, font: floorFont) + 4,
+        TiebaSimpleText.singleLineWidth(floorText, font: floorFont) + TiebaDesignSystem.Space.xs,
         max(metaWidth, 0)
       )
       floorHeight = max(ceil(floorFont.lineHeight), metaLineHeight)
       floorFrame = CGRect(x: metaX, y: metaStartY, width: floorW, height: floorHeight)
-      metaX += floorW + 4
-      metaWidth = max(metaWidth - floorW - 4, 0)
+      metaX += floorW + TiebaDesignSystem.Space.xs
+      metaWidth = max(metaWidth - floorW - TiebaDesignSystem.Space.xs, 0)
     }
     var metaHeight: CGFloat = 0
     if metaString.isEmpty == false, metaWidth > 0 {
@@ -498,7 +546,7 @@ extension TiebaPostRowPlan {
       max(avatarFrame.maxY, metaFrame.maxY),
       max(badgeBottom, actionsBottom)
     )
-    y = authorBottom + (role == .hero ? 18 : TiebaPostRowLayout.authorBottom)
+    y = authorBottom + (role == .hero ? TiebaDesignSystem.Space.ms : TiebaPostRowLayout.authorBottom)
     state.y = y
   }
 }

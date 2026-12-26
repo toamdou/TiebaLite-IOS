@@ -11,11 +11,9 @@
 //                             按「用系统接口更优的就别动了」回滚：系统指示器本来就支持 color 与
 //                             两档尺寸（.medium/.large，需要更小用 transform 缩放），
 //                             自绘版没有任何系统给不了的能力，留着就是第二套。
-//   Button(borderedProminent/bordered/glassProminent) → UIButton.Configuration
-//                            （iOS 26 起 SwiftUI 的 borderedProminent/bordered 本身
-//                             就是液态玻璃按钮，UIKit 对位是 prominentGlass()/glass()；
-//                             17 上退回经典 filled/gray。判据同 TiebaNotFoundViewController
-//                             与 TiebaFormActionCell）
+//   Button(borderedProminent/bordered/glassProminent) → 经典 UIButton.Configuration
+//                            （2026-12 视觉规范：不再叠系统玻璃材质；filled/tinted/gray
+//                             统一 6pt 圆角，与主按钮 / 表单按钮同一套形状）
 //
 // 布局（与迁移前的 VStack 结构逐条对应）：
 //   [转圈]  ← spacing 12（loading 态的 ProgressView + Text 间距）
@@ -104,8 +102,8 @@ final class TiebaStateContentView: UIView {
   /// 加载骨架（旧实现原生重建）：置变体后 loading 态（showsSpinner）
   /// 显示同形骨架；空态/错误态/登录态（showsSpinner = false）不受影响。
   var skeletonVariant: TiebaSkeletonVariant? { didSet { rebuild() } }
-  /// 骨架单元数量（默认 8，与旧实现一致）。
-  var skeletonCount: Int = 8 {
+  /// 骨架单元数量（默认与 TiebaSkeletonList 同一口径）。
+  var skeletonCount: Int = TiebaSkeletonList.defaultCount {
     didSet {
       guard skeletonCount != oldValue else { return }
       skeletonView.count = skeletonCount
@@ -144,6 +142,10 @@ final class TiebaStateContentView: UIView {
   private let skeletonView = TiebaSkeletonList()
   /// trait 登记令牌（registerForTraitChanges 的返回值需持有）。
   private var traitRegistration: UITraitChangeRegistration?
+  /// 批量装配标记：`apply(_:)` 连续写多个属性时合并为末尾一次 rebuild/rebuildButtons。
+  private var isBatchingUpdates = false
+  private var needsRebuild = false
+  private var needsButtonsRebuild = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -234,6 +236,10 @@ final class TiebaStateContentView: UIView {
   }
 
   private func rebuild() {
+    if isBatchingUpdates {
+      needsRebuild = true
+      return
+    }
     // 配置对象（SDK 的 Swift 接口按值语义导入）：改完属性再交给状态视图。
     var config = UIContentUnavailableConfiguration.empty()
     if let imageName, !imageName.isEmpty {
@@ -275,6 +281,10 @@ final class TiebaStateContentView: UIView {
   }
 
   private func rebuildButtons() {
+    if isBatchingUpdates {
+      needsButtonsRebuild = true
+      return
+    }
     for view in buttonsStack.arrangedSubviews {
       buttonsStack.removeArrangedSubview(view)
       view.removeFromSuperview()
@@ -311,6 +321,18 @@ final class TiebaStateContentView: UIView {
   // MARK: - 类型化状态装配
 
   private func apply(_ state: TiebaState) {
+    // 一次状态装配会连续改 3–5 个属性：批量提交，末尾只重建/刷新一次，
+    // 避免中间态重复解析 UIContentUnavailableConfiguration 与重建按钮栈。
+    isBatchingUpdates = true
+    defer {
+      isBatchingUpdates = false
+      let shouldRebuild = needsRebuild
+      let shouldRebuildButtons = needsButtonsRebuild
+      needsRebuild = false
+      needsButtonsRebuild = false
+      if shouldRebuild { rebuild() }
+      if shouldRebuildButtons { rebuildButtons() }
+    }
     switch state {
     case .loading:
       imageName = nil
@@ -358,22 +380,19 @@ final class TiebaStateContentView: UIView {
     TiebaStateButton(raw: ["id": "retry", "title": title, "style": "borderedProminent", "capsule": true])
   }
 
-  /// 按钮配置：SwiftUI buttonStyle 名 → UIButton.Configuration（玻璃配置 = 系统
-  /// glassButtonConfiguration/prominentGlassButtonConfiguration，iOS 26 起；17 退回
-  /// 经典 gray/filled，shape 与其余属性逐项不变）。
+  /// 按钮配置：旧 SwiftUI buttonStyle 名 → 经典 UIButton.Configuration。
+  /// 2026-12 视觉规范：玻璃材质统一收敛为实心/中性面 + 6pt 圆角；plain 保持无底。
   static func configuration(for item: TiebaStateButton) -> UIButton.Configuration {
     var config: UIButton.Configuration
     switch item.style {
     case "bordered":
-      // iOS 26 玻璃；17 退回经典 gray（不重建玻璃观感）。
-      config = if #available(iOS 26.0, *) { .glass() } else { .gray() }
+      config = .gray()
     case "glassProminent":
-      config = if #available(iOS 26.0, *) { .prominentGlass() } else { .filled() }
+      config = .filled()
     case "plain":
       config = .plain()
     default:
-      // iOS 26 玻璃主按钮；17 退回经典 filled。
-      config = if #available(iOS 26.0, *) { .prominentGlass() } else { .filled() }
+      config = .filled()
     }
     config.title = item.title
     // 辅助功能字号下长标题换行而不是被截断。
@@ -384,9 +403,10 @@ final class TiebaStateContentView: UIView {
         withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
       )
     }
-    config.imagePadding = item.icon == nil ? 0 : 6
+    config.imagePadding = item.icon == nil ? 0 : TiebaDesignSystem.Space.s
     config.buttonSize = item.large ? .large : .medium
-    config.cornerStyle = item.capsule ? .capsule : .dynamic
+    config.cornerStyle = .fixed
+    config.background.cornerRadius = TiebaDesignSystem.Radius.micro
     if let color = item.color {
       switch item.style {
       case "bordered", "plain":

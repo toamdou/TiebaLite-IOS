@@ -363,6 +363,11 @@ public final class TiebaAppBootstrap {
       group.addTask(priority: .utility) {
         TiebaForumAvatarCache.shared.warmUp()
       }
+      // 屏蔽词/拉黑用户表同样在后台预热：避免首屏首次行测量/设置页在主线程触发
+      // SQLite 扫描与逐条 JSON 解码。
+      group.addTask(priority: .utility) {
+        TiebaBlockStore.prewarm()
+      }
       // 僵尸会话清理（Keychain 读 + 可能整份删除）+ 自动签到重排，独立于通知授权。
       group.addTask(priority: .utility) {
         TiebaSession.purgeOrphanedSession()

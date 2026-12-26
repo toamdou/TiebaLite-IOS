@@ -6,79 +6,23 @@ enum TiebaExploreSurface {
   /// 动态卡片 / 热榜卡片 / 首页吧卡片统一使用的圆角与呼吸间距语义。
   /// 圆角跟随设计令牌（文档 16pt），避免各处再写死 20。
   static var cardRadius: CGFloat { TiebaDesignSystem.Radius.card }
-  static let cardGap: CGFloat = 8
-  static let pageTopInset: CGFloat = 8
-  static let pageBottomExtra: CGFloat = 20
+  /// 卡片垂直间距统一 12pt（与 TiebaListAppearance 卡片档行距同源）。
+  static var cardGap: CGFloat { TiebaListAppearance.cardMarginV }
+  static let pageTopInset: CGFloat = TiebaDesignSystem.Space.s
+  static let pageBottomExtra: CGFloat = TiebaDesignSystem.Space.l
 
-  /// 主文本用近黑而不是纯黑：在纯白底上减少刺眼的硬对比，同时保留正文可读性。
-  static let readablePrimary = UIColor { trait in
-    if trait.accessibilityContrast == .high { return .label }
-    return trait.userInterfaceStyle == .dark
-      ? UIColor(white: 0.92, alpha: 1)
-      : UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1)
-  }
-
-  /// 小字号正文/action/meta 的可读色：亮色至少 4.5:1；Increase Contrast 升到 label。
-  static let readableSecondary = UIColor { trait in
-    if trait.accessibilityContrast == .high { return .label }
-    return trait.userInterfaceStyle == .dark
-      ? UIColor(white: 0.66, alpha: 1)
-      : UIColor(red: 0.408, green: 0.408, blue: 0.435, alpha: 1)
-  }
-
-  /// 正文/图标通用第三档：亮底也需 ≥4.5:1（分组底 #F2F2F7 上约 4.7:1），
-  /// Increase Contrast 升到 label。
-  static let readableTertiary = UIColor { trait in
-    if trait.accessibilityContrast == .high { return .label }
-    return trait.userInterfaceStyle == .dark
-      ? UIColor(white: 0.60, alpha: 1)
-      : UIColor(red: 0.42, green: 0.42, blue: 0.445, alpha: 1)
-  }
-
-  /// 「精品」等小字号 warning 前缀在亮底也需 ≥4.5:1。
-  static let readableWarning = UIColor { trait in
-    if trait.userInterfaceStyle == .dark {
-      return trait.accessibilityContrast == .high
-        ? UIColor(red: 1, green: 0.82, blue: 0.48, alpha: 1)
-        : UIColor(red: 1, green: 0.70, blue: 0.28, alpha: 1)
-    }
-    return trait.accessibilityContrast == .high
-      ? UIColor(red: 0.42, green: 0.23, blue: 0.02, alpha: 1)
-      : UIColor(red: 0.64, green: 0.35, blue: 0.02, alpha: 1)
-  }
-
-  /// like 状态不是装饰色：小字号红字在亮底也要 ≥4.5:1。
-  static let readableLiked = UIColor { trait in
-    if trait.userInterfaceStyle == .dark {
-      return trait.accessibilityContrast == .high
-        ? UIColor(red: 1, green: 0.52, blue: 0.62, alpha: 1)
-        : UIColor(red: 1, green: 0.42, blue: 0.54, alpha: 1)
-    }
-    return trait.accessibilityContrast == .high
-      ? UIColor(red: 0.55, green: 0.02, blue: 0.13, alpha: 1)
-      : UIColor(red: 0.69, green: 0.05, blue: 0.19, alpha: 1)
-  }
-
-  /// 全队唯一强调色：沉稳钴蓝 #1A62D6（替代电光蓝 #0A6CFF）。
-  /// 亮底配白字约 5.6:1；暗色前景提亮到同色相浅档，小字号仍 ≥4.5:1。
-  static let brandFill = UIColor { trait in
-    if trait.accessibilityContrast == .high {
-      return UIColor(red: 0.05, green: 0.26, blue: 0.62, alpha: 1)
-    }
-    return UIColor(red: 0x1A / 255, green: 0x62 / 255, blue: 0xD6 / 255, alpha: 1)
-  }
-
-  /// 品牌前景（链接/强调文字）：暗色底需要更亮的同色相版本才能满足 4.5:1。
-  static let brandForeground = UIColor { trait in
-    if trait.userInterfaceStyle == .dark {
-      return trait.accessibilityContrast == .high
-        ? UIColor(red: 0.78, green: 0.87, blue: 1, alpha: 1)
-        : UIColor(red: 0.42, green: 0.63, blue: 1.0, alpha: 1)
-    }
-    return trait.accessibilityContrast == .high
-      ? UIColor(red: 0.05, green: 0.26, blue: 0.62, alpha: 1)
-      : UIColor(red: 0x1A / 255, green: 0x62 / 255, blue: 0xD6 / 255, alpha: 1)
-  }
+  // 可读语义色统一收口到 Home/TiebaHomeAccessibleColor.swift（唯一真源）。
+  // 这里保留原有 API 作为别名转发，Explore 各页调用方无需改动，亮/暗/增强对比
+  // 结果与 Home 完全一致。
+  static let readablePrimary = TiebaHomeAccessibleColor.primaryText
+  static let readableSecondary = TiebaHomeAccessibleColor.secondaryText
+  static let readableTertiary = TiebaHomeAccessibleColor.tertiaryIcon
+  static let readableWarning = TiebaHomeAccessibleColor.warning
+  static let readableLiked = TiebaHomeAccessibleColor.liked
+  /// 全队唯一强调色（#1A62D6）别名，真实定义在 TiebaHomeAccessibleColor.brand。
+  static let brandFill = TiebaHomeAccessibleColor.brand
+  /// 品牌前景（链接/强调文字）别名，真实定义在 TiebaHomeAccessibleColor.brandForeground。
+  static let brandForeground = TiebaHomeAccessibleColor.brandForeground
 
   /// 页面/卡片以系统背景为主；整块内容面不再叠 secondary/tonal 灰。
   /// 灰只留在 0.5px 分界、小 chip、头像/图片占位这些低面积元素上。

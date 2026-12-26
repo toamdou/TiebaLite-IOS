@@ -139,10 +139,9 @@ final class TiebaPageCache: @unchecked Sendable {
 
   private init() {
     // 首次访问本单例时做一次后台预算检查，用于覆盖“上次退出前已超预算、
-    // 这次还没发生新写入”的场景。
-    Task.detached(priority: .utility) { [weak self] in
-      await self?.pruneIfNeeded()
-    }
+    // 这次还没发生新写入”的场景。走统一的 schedulePrune：登记 scheduled 与
+    // lastPruneAt，避免与窗口期内的写入路径重复触发 prune。
+    schedulePrune()
   }
 
   static func nowMilliseconds() -> Int64 {

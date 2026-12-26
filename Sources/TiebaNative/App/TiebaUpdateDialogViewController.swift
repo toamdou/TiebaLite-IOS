@@ -2,8 +2,8 @@
 //（随关于页一起原生化）
 //
 // 形态：`.overFullScreen` + `.crossDissolve` + 半透明遮罩（rgba(0,0,0,0.35)），
-// 卡片 = iOS 26 液态玻璃（UIGlassEffect）+ 卡片圆角 token（连续曲率）+
-// 最大宽 420 / 最大高 78%——不再手绘不透明底与阴影。
+// 卡片 = 三层表面的主卡片（elevated 白/暗表面 + 16 圆角 + 1px 细边框，无玻璃/黑投影）+
+// 最大宽 420 / 最大高 78%——与设计 token 一致，内容克制可读。
 //
 // 内容与旧实现逐条同源（读数来自 TiebaUpdateService）：
 //   title：checking → 正在检查更新… / error → 检查更新失败 / 无 release → 检查更新 /
@@ -22,7 +22,7 @@ import UIKit
 final class TiebaUpdateDialogViewController: UIViewController {
   private let service = TiebaUpdateService.shared
 
-  private let card = TiebaGlassContainerView.makeEffect()
+  private let card = UIView()
   private let stack = UIStackView()
   private let titleLabel = UILabel()
   private let metaLabel = UILabel()
@@ -60,8 +60,12 @@ final class TiebaUpdateDialogViewController: UIViewController {
     view.accessibilityViewIsModal = true
     setUpCard()
     reload()
-    // Dynamic Type 换档：标签字体重排 + 按钮字体/排列（辅助功能字号下按钮改竖排）+ 内容重算。
-    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+    // Dynamic Type / 深浅 / 增强对比换档：标签字体重排 + 按钮字体/排列 + 卡片配色重算。
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) {
       (vc: TiebaUpdateDialogViewController, _: UITraitCollection) in
       vc.applyAccessibleLayout()
       vc.configure(button: vc.openReleaseButton, title: "在浏览器中打开")
@@ -100,24 +104,26 @@ final class TiebaUpdateDialogViewController: UIViewController {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     // 卡片满宽，最大 420（遮罩左右各留 24）；iPad 上已经窄于可读宽度，不会拉成长条。
-    cardWidthConstraint?.constant = max(min(420, view.bounds.width - 48), 0)
+    cardWidthConstraint?.constant = max(
+      min(TiebaLayout.modalMaxWidth, view.bounds.width - TiebaDesignSystem.Space.l * 2), 0)
   }
 
   // MARK: - 布局
 
   private func setUpCard() {
-    // 卡片材质：iOS 26 液态玻璃（不手写不透明底/阴影）；圆角归一到卡片 token。
+    // 卡片材质：三层表面的主卡片（elevated 底色 + 16 圆角 + 1px 细边框，无玻璃/阴影），
+    // 具体配色在 applyCardAppearance() 按当前主题 trait 落定。
     card.layer.cornerRadius = TiebaDesignSystem.Radius.card
     card.layer.cornerCurve = .continuous
     card.clipsToBounds = true
     card.translatesAutoresizingMaskIntoConstraints = false
 
     stack.axis = .vertical
-    stack.spacing = 10  // card gap: 10
+    stack.spacing = TiebaDesignSystem.Space.ms
     stack.alignment = .fill
     stack.translatesAutoresizingMaskIntoConstraints = false
 
-    titleLabel.font = TiebaSimpleText.uiFont(style: .headline, weight: .semibold)
+    titleLabel.font = TiebaTypography.uiFont(.mainTitle)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.numberOfLines = 0
@@ -125,13 +131,14 @@ final class TiebaUpdateDialogViewController: UIViewController {
     metaLabel.numberOfLines = 0
     metaLabel.adjustsFontForContentSizeCategory = true
 
-    notesLabel.font = TiebaSimpleText.font(size: 13, weight: .regular)
+    notesLabel.font = TiebaTypography.uiFont(.footnote)
     notesLabel.adjustsFontForContentSizeCategory = true
     notesLabel.numberOfLines = 0
     notesLabel.translatesAutoresizingMaskIntoConstraints = false
     notesScroll.translatesAutoresizingMaskIntoConstraints = false
     notesScroll.addSubview(notesLabel)
-    notesScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 2, right: 0)  // notesContent paddingBottom: 2
+    notesScroll.contentInset = UIEdgeInsets(
+      top: 0, left: 0, bottom: TiebaDesignSystem.Space.xs, right: 0)
 
     configure(button: openReleaseButton, title: "在浏览器中打开")
     configure(button: retryButton, title: "重试")
@@ -141,7 +148,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     closeButton.addTarget(self, action: #selector(closePressed), for: .touchUpInside)
 
     actionsStack.axis = .horizontal
-    actionsStack.spacing = 10  // actions gap: 10
+    actionsStack.spacing = TiebaDesignSystem.Space.ms
     actionsStack.alignment = .fill
     actionsStack.translatesAutoresizingMaskIntoConstraints = false
     actionsStack.addArrangedSubview(retryButton)
@@ -153,11 +160,10 @@ final class TiebaUpdateDialogViewController: UIViewController {
     for subview in [titleLabel, metaLabel, notesScroll, actionsRow] {
       stack.addArrangedSubview(subview)
     }
-    // 间距例外（原样式：notesScroll marginTop 2、actions marginTop 6）。
-    stack.setCustomSpacing(12, after: metaLabel)
-    stack.setCustomSpacing(16, after: notesScroll)
+    stack.setCustomSpacing(TiebaDesignSystem.Space.ms, after: metaLabel)
+    stack.setCustomSpacing(TiebaDesignSystem.Space.m, after: notesScroll)
 
-    card.contentView.addSubview(stack)
+    card.addSubview(stack)
     view.addSubview(card)
 
     notesHeightConstraint = notesScroll.heightAnchor.constraint(equalTo: notesLabel.heightAnchor)
@@ -169,10 +175,13 @@ final class TiebaUpdateDialogViewController: UIViewController {
       card.centerYAnchor.constraint(equalTo: view.centerYAnchor),
       card.heightAnchor.constraint(lessThanOrEqualTo: view.heightAnchor, multiplier: 0.78),
 
-      stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 20),  // card padding 20
-      stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -20),
-      stack.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 20),
-      stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -20),
+      stack.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
 
       notesLabel.leadingAnchor.constraint(equalTo: notesScroll.contentLayoutGuide.leadingAnchor),
       notesLabel.trailingAnchor.constraint(equalTo: notesScroll.contentLayoutGuide.trailingAnchor),
@@ -197,25 +206,37 @@ final class TiebaUpdateDialogViewController: UIViewController {
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     actionsStack.axis = ax ? .vertical : .horizontal
     actionsStack.alignment = .fill
-    actionsStack.spacing = 10
+    actionsStack.spacing = TiebaDesignSystem.Space.ms
   }
 
-  /// 按钮形态：padding 16/9 + 胶囊圆角 + 14pt semibold（旧实现的按钮 / 按钮文字样式）。
-  /// 主色底/前景色由刷新时按当前主题填（对比度安全前景见 reload）。
+  /// 按钮形态：操作字号 token（14 semibold）+ 小按钮圆角（Radius.micro=6），
+  /// 不再用胶囊圆角。主色底/前景色由刷新时按当前主题填（对比度安全前景见 reload）。
   private func configure(button: UIButton, title: String) {
-    var config = UIButton.Configuration.plain()
+    var config = UIButton.Configuration.filled()
     config.title = title
-    config.background.cornerRadius = 0
-    config.cornerStyle = .capsule  // RadiusStyle.capsule
-    config.contentInsets = NSDirectionalEdgeInsets(top: 9, leading: 16, bottom: 9, trailing: 16)
+    config.cornerStyle = .fixed
+    config.background.cornerRadius = TiebaDesignSystem.Radius.micro
+    config.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s,
+      leading: TiebaDesignSystem.Space.m,
+      bottom: TiebaDesignSystem.Space.s,
+      trailing: TiebaDesignSystem.Space.m
+    )
+    let actionFont = TiebaTypography.uiFont(.action, weight: .semibold)
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
       var outgoing = incoming
-      outgoing.font = TiebaSimpleText.font(size: 14, weight: .semibold)
+      outgoing.font = actionFont
       return outgoing
     }
     button.configuration = config
     button.setContentHuggingPriority(.required, for: .horizontal)
     button.setContentCompressionResistancePriority(.required, for: .horizontal)
+  }
+
+  /// 卡片表面按当前主题 / 形态 / 增强对比落定（elevated + 16 圆角 + 细边框，无玻璃/阴影）。
+  private func applyCardAppearance() {
+    TiebaDesignSystem.Surface.applyCard(
+      to: card, theme: TiebaChromeTheme.current, traits: traitCollection)
   }
 
   // MARK: - 内容
@@ -234,10 +255,10 @@ final class TiebaUpdateDialogViewController: UIViewController {
       currentVersion: currentVersion
     )
 
-    let metaFont = TiebaSimpleText.font(size: 13, weight: .regular)
+    let metaFont = TiebaTypography.uiFont(.footnote)
     let metaLineHeight = TiebaSimpleText.lineHeight(
       18, font: metaFont, scale: TiebaTypography.uiScale(),
-      textStyle: TiebaSimpleText.textStyle(for: 13))
+      textStyle: TiebaSimpleText.textStyle(for: TiebaDesignSystem.Typography.footnote))
     if status == .done, let release {
       let prefix = hasUpdate ? "最新 v\(release.version)" : "当前 v\(currentVersion)"
       let date = Self.formatDate(release.publishedAt)
@@ -246,7 +267,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
         date.isEmpty ? prefix : "\(prefix) · 发布于 \(date)",
         font: metaFont,
         lineHeight: metaLineHeight,
-        color: .secondaryLabel
+        color: theme.metadataLabel
       )
     } else if status == .error {
       metaLabel.isHidden = false
@@ -254,7 +275,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
         service.error ?? "网络异常，请稍后重试",
         font: metaFont,
         lineHeight: metaLineHeight,
-        color: .secondaryLabel
+        color: theme.metadataLabel
       )
     } else {
       metaLabel.isHidden = true
@@ -264,7 +285,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
     let notes = (status == .done) ? (release?.notes ?? "") : ""
     if !notes.isEmpty {
       notesScroll.isHidden = false
-      notesLabel.attributedText = Self.notesAttributed(notes)
+      notesLabel.attributedText = Self.notesAttributed(notes, color: theme.metadataLabel)
     } else {
       notesScroll.isHidden = true
       notesLabel.attributedText = nil
@@ -273,14 +294,21 @@ final class TiebaUpdateDialogViewController: UIViewController {
     openReleaseButton.isHidden = !(status == .done && release != nil)
     // 失败态给出直接重试入口，不必关闭弹窗再回关于页重点。
     retryButton.isHidden = status != .error
+    applyCardAppearance()
     // 主色跟随应用内主题（旧实现的主色 / 文字色 / 背景色三元组）。
     // 填充上的前景按相对亮度选白/近黑，浅色主色（如暗夜蓝 #64A5FF）上不再硬塞白字。
     openReleaseButton.configuration?.baseForegroundColor = theme.onTint
     openReleaseButton.configuration?.background.backgroundColor = theme.tint
+    openReleaseButton.configuration?.background.strokeColor = nil
     retryButton.configuration?.baseForegroundColor = theme.onTint
     retryButton.configuration?.background.backgroundColor = theme.tint
-    closeButton.configuration?.baseForegroundColor = .label
-    closeButton.configuration?.background.backgroundColor = theme.background
+    retryButton.configuration?.background.strokeColor = nil
+    // 关闭是次级操作：内嵌 secondary surface + 主文字色，不抢主操作品牌色。
+    closeButton.configuration?.baseForegroundColor = theme.labelColor
+    closeButton.configuration?.background.backgroundColor = theme.surface(.secondary)
+    closeButton.configuration?.background.strokeColor = theme.cardBorder
+    closeButton.configuration?.background.strokeWidth = TiebaDesignSystem.Surface.borderWidth(
+      displayScale: traitCollection.displayScale)
 
     // 错误反馈抖动（UI/Drawing/TiebaShakeAnimation.swift）：只在「屏上由非失败变成失败」时抖一次。
     // 打开时就已经失败不抖 —— 那时正在播呈现动画，抖了会打架；标题本身已写明"检查更新失败"。
@@ -339,16 +367,16 @@ final class TiebaUpdateDialogViewController: UIViewController {
   /// Release 说明（markdown）→ 属性文本：解析交给系统 AttributedString(markdown:)，
   /// 不再手写正则逐条"洗"符号；强调按 inlinePresentationIntent 映射字体，
   /// 列表项补回"· "前缀（UILabel 不渲染块级缩进）。
-  private static func notesAttributed(_ markdown: String) -> NSAttributedString {
-    let baseFont = TiebaSimpleText.font(size: 13, weight: .regular)
+  private static func notesAttributed(_ markdown: String, color: UIColor) -> NSAttributedString {
+    let baseFont = TiebaTypography.uiFont(.footnote)
     let scaledLineHeight = TiebaSimpleText.lineHeight(
       19, font: baseFont, scale: TiebaTypography.uiScale(),
-      textStyle: TiebaSimpleText.textStyle(for: 13))
+      textStyle: TiebaSimpleText.textStyle(for: TiebaDesignSystem.Typography.footnote))
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = scaledLineHeight
     paragraph.maximumLineHeight = scaledLineHeight
     let baseAttributes: [NSAttributedString.Key: Any] = [
-      .font: baseFont, .paragraphStyle: paragraph, .foregroundColor: UIColor.secondaryLabel,
+      .font: baseFont, .paragraphStyle: paragraph, .foregroundColor: color,
     ]
     guard let parsed = try? AttributedString(markdown: markdown) else {
       // 解析失败极罕见（markdown 是本地字符串）：按原文展示，不做有损清洗。
@@ -408,7 +436,7 @@ final class TiebaUpdateDialogViewController: UIViewController {
   }
 }
 
-/// 弹窗胶囊按钮：视觉高约 35pt（9pt 内边距 + 14pt 字），命中区上下外扩到 44pt。
+/// 弹窗按钮：视觉高约 35pt（8pt 内边距 + 14pt 字），命中区上下外扩到 44pt。
 private final class TiebaUpdateDialogButton: UIButton {
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
     guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }

@@ -461,18 +461,29 @@ enum TiebaVisitHistoryStore {
   // MARK: - 收藏图片快照（KV 键与旧实现同一份）
 
   private static let favoriteImagesKey = "@tiebalite:favorite_images_v1"
-  /// 进程内 L1：收藏页每次 decorate / 收藏切换都读这份快照；KV JSON 解析只做一次。
-  /// 写入同步更新 L1，KV 落盘走串行后台队列（保持快照先后顺序，不阻塞主线程）。
+  /// 收藏图片快照的进程内 L1 内存镜像。
+  /// - cache 非 nil 即权威快照（已加载 KV 并合并了所有本地变更），读零解析；
+  /// - cache 为 nil 且未加载时，`save/remove` 先记入有序 pending 列表（内存立即可用），
+  ///   后台一次性读 KV + 合并 + 编码落盘，主线程不再同步 `JSONSerialization`；
+  /// - 写入只更新内存镜像与版本号，150ms 防抖后的 JSON 编码和 KV 写入都在串行后台队列。
   private static let favoriteImagesLock = NSLock()
   private static let favoriteImagesWriteQueue = DispatchQueue(
     label: "com.tiebalite.favorite-images.write",
     qos: .utility
   )
+  private enum FavoriteImagesMutation {
+    case save(tid: String, images: [String])
+    case remove(tid: String)
+  }
   nonisolated(unsafe) private static var favoriteImagesCache: [String: [String]]?
   nonisolated(unsafe) private static var favoriteImagesGeneration: UInt64 = 0
   /// 最近一次待落盘的 KV 写：短时间内连续收藏/取消只落最后一版。
   nonisolated(unsafe) private static var favoriteImagesPendingWrite: DispatchWorkItem?
   nonisolated(unsafe) private static var favoriteImagesWriteVersion: UInt64 = 0
+  /// cache 尚未加载完时的有序本地变更（save/remove 按调用顺序合并）。
+  nonisolated(unsafe) private static var favoriteImagesPendingMutations: [FavoriteImagesMutation] = []
+  /// 后台预取/合并是否在飞，避免缓存冷启动时反复读取 KV。
+  nonisolated(unsafe) private static var favoriteImagesLoadInFlight = false
 
   private static func loadFavoriteImagesFromKV() -> [String: [String]] {
     guard let raw = TiebaKvStore.shared.get(key: favoriteImagesKey),
@@ -488,61 +499,153 @@ enum TiebaVisitHistoryStore {
     return result
   }
 
-  /// 全量快照（L1 命中零解析；返回字典副本，调用方可安全读取）。
-  static func favoriteImagesMap() -> [String: [String]] {
-    favoriteImagesLock.lock()
-    defer { favoriteImagesLock.unlock() }
-    if let cached = favoriteImagesCache { return cached }
-    let loaded = loadFavoriteImagesFromKV()
-    favoriteImagesCache = loaded
-    return loaded
-  }
-
-  /// 全量快照的后台加载版：L1 未命中时把 KV 点查 + JSON 解码挪出主线程，
-  /// 冷启动首次打开收藏页不再在主线程等库/解析整张快照。
-  static func favoriteImagesMapAsync() async -> [String: [String]] {
-    if let cached = favoriteImagesLock.withLock({ favoriteImagesCache }) { return cached }
-    let loaded = await Task.detached(priority: .utility) {
-      loadFavoriteImagesFromKV()
-    }.value
-    return favoriteImagesLock.withLock {
-      if let cached = favoriteImagesCache { return cached }
-      favoriteImagesCache = loaded
-      return loaded
-    }
-  }
-
-  /// 收藏时保存主贴图片快照（最多 6 张；总条目封顶 200）。
-  static func saveFavoriteImages(tid: String, images: [String]) {
-    let limited = Array(images.prefix(6))
-    guard !tid.isEmpty, !limited.isEmpty else { return }
-    let snapshot: [String: [String]] = {
-      favoriteImagesLock.lock()
-      defer { favoriteImagesLock.unlock() }
-      var map = favoriteImagesCache ?? loadFavoriteImagesFromKV()
+  /// 单条本地变更应用到快照（保持 6 图 / 200 条上限与旧删除/覆盖顺序语义）。
+  @discardableResult
+  private static func applyFavoriteImagesMutation(
+    _ mutation: FavoriteImagesMutation,
+    to map: inout [String: [String]]
+  ) -> Bool {
+    switch mutation {
+    case .save(let tid, let images):
+      let limited = Array(images.prefix(6))
+      guard !tid.isEmpty, !limited.isEmpty else { return false }
       map[tid] = limited
       if map.count > 200 {
         for key in map.keys.sorted().prefix(map.count - 200) {
           map.removeValue(forKey: key)
         }
       }
+      return true
+    case .remove(let tid):
+      return map.removeValue(forKey: tid) != nil
+    }
+  }
+
+  /// 冷启动 cache 未加载时的可用快照：把已发生的本地变更叠在空基底上，
+  /// 让同步调用方立刻看到自己刚写入/删除的结果（其余历史项由后台加载补齐）。
+  private static func favoriteImagesOverlayLocked() -> [String: [String]] {
+    var map: [String: [String]] = [:]
+    for mutation in favoriteImagesPendingMutations {
+      applyFavoriteImagesMutation(mutation, to: &map)
+    }
+    return map
+  }
+
+  /// 后台读取完成：合并期间新到的本地变更，更新 L1，并在确有 pending 写时触发一次落盘。
+  /// generation 不一致（清除/重置）直接丢弃，避免迟到快照复活 KV。
+  private static func finalizeFavoriteImagesLoad(
+    _ loaded: [String: [String]],
+    generation: UInt64
+  ) -> [String: [String]] {
+    let outcome: (map: [String: [String]], changed: Bool) = favoriteImagesLock.withLock {
+      favoriteImagesLoadInFlight = false
+      guard favoriteImagesGeneration == generation else {
+        return (favoriteImagesCache ?? [:], false)
+      }
+      if let cached = favoriteImagesCache { return (cached, false) }
+      var map = loaded
+      let pending = favoriteImagesPendingMutations
+      favoriteImagesPendingMutations.removeAll()
+      var changed = false
+      for mutation in pending {
+        if applyFavoriteImagesMutation(mutation, to: &map) { changed = true }
+      }
       favoriteImagesCache = map
-      return map
-    }()
-    persistFavoriteImages(snapshot)
+      return (map, changed)
+    }
+    if outcome.changed {
+      persistFavoriteImages(expectedGeneration: generation)
+    }
+    return outcome.map
+  }
+
+  /// 后台预取/合并快照（冷启动首次访问由读取/写入路径触发，结果落到 L1 内存镜像）。
+  private static func scheduleFavoriteImagesLoadIfNeeded() {
+    let generation: UInt64? = favoriteImagesLock.withLock {
+      guard favoriteImagesCache == nil, !favoriteImagesLoadInFlight else { return nil }
+      favoriteImagesLoadInFlight = true
+      return favoriteImagesGeneration
+    }
+    guard let generation else { return }
+    Task.detached(priority: .utility) {
+      await TiebaKvStore.waitForLegacyImportIfNeeded()
+      let loaded = loadFavoriteImagesFromKV()
+      _ = finalizeFavoriteImagesLoad(loaded, generation: generation)
+    }
+  }
+
+  /// 启动预热入口（后台）：与按需加载共用同一缓存/锁，不改变任何业务结果。
+  static func prewarmFavoriteImages() {
+    scheduleFavoriteImagesLoadIfNeeded()
+  }
+
+  /// 全量快照（L1 命中零解析；返回字典副本，调用方可安全读取）。
+  /// 首次冷启动 L1 尚未加载时返回当前可用快照（含本地 pending 变更）并在后台预取，
+  /// 主线程不阻塞在 KV 读取与 JSON 解码上；需要完整旧快照的调用方请用 async 版。
+  static func favoriteImagesMap() -> [String: [String]] {
+    let state: (cached: [String: [String]]?, overlay: [String: [String]]) =
+      favoriteImagesLock.withLock {
+        if let cached = favoriteImagesCache {
+          return (cached: cached, overlay: [:])
+        }
+        return (cached: nil, overlay: favoriteImagesOverlayLocked())
+      }
+    if let cached = state.cached { return cached }
+    scheduleFavoriteImagesLoadIfNeeded()
+    return state.overlay
+  }
+
+  /// 全量快照的后台加载版：L1 未命中时把 KV 点查 + JSON 解码挪出主线程，
+  /// 冷启动首次打开收藏页不再在主线程等库/解析整张快照。
+  static func favoriteImagesMapAsync() async -> [String: [String]] {
+    if let cached = favoriteImagesLock.withLock({ favoriteImagesCache }) { return cached }
+    let generation = favoriteImagesLock.withLock { favoriteImagesGeneration }
+    let loaded = await Task.detached(priority: .utility) {
+      await TiebaKvStore.waitForLegacyImportIfNeeded()
+      return loadFavoriteImagesFromKV()
+    }.value
+    return finalizeFavoriteImagesLoad(loaded, generation: generation)
+  }
+
+  /// 收藏时保存主贴图片快照（最多 6 张；总条目封顶 200）。
+  /// 先更新内存镜像（或当基底未加载时登记有序 pending），编码/落盘完全异步。
+  static func saveFavoriteImages(tid: String, images: [String]) {
+    let limited = Array(images.prefix(6))
+    guard !tid.isEmpty, !limited.isEmpty else { return }
+    let updatedGeneration: UInt64? = favoriteImagesLock.withLock {
+      if var map = favoriteImagesCache {
+        applyFavoriteImagesMutation(.save(tid: tid, images: limited), to: &map)
+        favoriteImagesCache = map
+        return favoriteImagesGeneration
+      }
+      favoriteImagesPendingMutations.append(.save(tid: tid, images: limited))
+      return nil
+    }
+    if let updatedGeneration {
+      persistFavoriteImages(expectedGeneration: updatedGeneration)
+    } else {
+      scheduleFavoriteImagesLoadIfNeeded()
+    }
   }
 
   static func removeFavoriteImages(tid: String) {
-    let snapshot: [String: [String]]? = {
-      favoriteImagesLock.lock()
-      defer { favoriteImagesLock.unlock() }
-      var map = favoriteImagesCache ?? loadFavoriteImagesFromKV()
-      let removed = map.removeValue(forKey: tid) != nil
-      favoriteImagesCache = map
-      return removed ? map : nil
-    }()
-    guard let snapshot else { return }
-    persistFavoriteImages(snapshot)
+    let result: (changed: Bool, loaded: Bool, generation: UInt64) =
+      favoriteImagesLock.withLock {
+        if var map = favoriteImagesCache {
+          let removed = map.removeValue(forKey: tid) != nil
+          favoriteImagesCache = map
+          return (changed: removed, loaded: true, generation: favoriteImagesGeneration)
+        }
+        favoriteImagesPendingMutations.append(.remove(tid: tid))
+        return (changed: false, loaded: false, generation: favoriteImagesGeneration)
+      }
+    guard result.loaded else {
+      scheduleFavoriteImagesLoadIfNeeded()
+      return
+    }
+    if result.changed {
+      persistFavoriteImages(expectedGeneration: result.generation)
+    }
   }
 
   /// 清除全部数据时调用：清掉 L1 并递增代际，避免此前排队的旧快照回写复活 KV。
@@ -550,39 +653,52 @@ enum TiebaVisitHistoryStore {
     favoriteImagesLock.withLock {
       favoriteImagesCache = [:]
       favoriteImagesGeneration &+= 1
+      favoriteImagesPendingMutations.removeAll()
       favoriteImagesPendingWrite?.cancel()
       favoriteImagesPendingWrite = nil
+      favoriteImagesLoadInFlight = false
     }
     // 等已经在执行的 KV 写收尾：调用方随后可能清 KV，迟到的旧快照不得回写复活。
-    // 未来到期的防抖项会因 generation 不符直接跳过。
+    // 未来到期的防抖项会因 generation/版本不符直接跳过。
     favoriteImagesWriteQueue.sync {}
   }
 
-  private static func persistFavoriteImages(_ map: [String: [String]]) {
-    guard let data = try? JSONSerialization.data(withJSONObject: map),
-      let text = String(data: data, encoding: .utf8)
-    else { return }
-    let (generation, version) = favoriteImagesLock.withLock {
-      favoriteImagesWriteVersion &+= 1
-      return (favoriteImagesGeneration, favoriteImagesWriteVersion)
-    }
-    let write = DispatchWorkItem { [generation, version, text] in
-      let state = favoriteImagesLock.withLock {
-        (favoriteImagesGeneration, favoriteImagesWriteVersion)
-      }
-      guard state.0 == generation, state.1 == version else { return }
-      do {
-        try TiebaKvStore.shared.set(key: favoriteImagesKey, value: text)
-      } catch {
-        log.error("favorite images snapshot write failed: \(error.localizedDescription, privacy: .private)")
-      }
-    }
+  /// 异步编码 + 防抖落盘：主线程只更新版本号并排程，JSON 序列化与 KV 写在 utility 队列。
+  /// 排程时从 L1 取最新快照（而不是调用点手里的旧字典），后台加载合并与主线程收藏并发时
+  /// 也不会把旧快照按更高版本写回；generation 不符（已清除/重置）直接放弃。
+  private static func persistFavoriteImages(expectedGeneration: UInt64) {
+    // 版本号自增、取消旧项与排程新项放在同一把锁内，避免并发保存时旧版本把新版本取消掉。
     favoriteImagesLock.withLock {
+      guard favoriteImagesGeneration == expectedGeneration else { return }
+      favoriteImagesWriteVersion &+= 1
+      let generation = favoriteImagesGeneration
+      let version = favoriteImagesWriteVersion
+      let snapshot = favoriteImagesCache ?? [:]
       favoriteImagesPendingWrite?.cancel()
+      let write = DispatchWorkItem {
+        let state = favoriteImagesLock.withLock {
+          (favoriteImagesGeneration, favoriteImagesWriteVersion)
+        }
+        guard state.0 == generation, state.1 == version else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: snapshot),
+          let text = String(data: data, encoding: .utf8)
+        else { return }
+        let afterEncode = favoriteImagesLock.withLock {
+          (favoriteImagesGeneration, favoriteImagesWriteVersion)
+        }
+        guard afterEncode.0 == generation, afterEncode.1 == version else { return }
+        do {
+          try TiebaKvStore.shared.set(key: favoriteImagesKey, value: text)
+        } catch {
+          log.error(
+            "favorite images snapshot write failed: \(error.localizedDescription, privacy: .private)"
+          )
+        }
+      }
       favoriteImagesPendingWrite = write
+      // 150ms 防抖：连续收藏/取消只把最后一版快照编码并写到 KV，且仍在串行后台队列上执行。
+      favoriteImagesWriteQueue.asyncAfter(deadline: .now() + 0.15, execute: write)
     }
-    // 150ms 防抖：连续收藏/取消只把最后一版快照写到 KV，且仍在串行后台队列上执行。
-    favoriteImagesWriteQueue.asyncAfter(deadline: .now() + 0.15, execute: write)
   }
 
 }

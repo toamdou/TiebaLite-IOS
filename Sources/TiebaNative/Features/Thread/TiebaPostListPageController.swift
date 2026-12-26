@@ -11,9 +11,9 @@ import UIKit
 
 class TiebaPostListPageController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
-  /// 顶部透明+轻模糊边缘层：列表滚到透明导航栏下方时淡入，代替原先的纯色遮罩。
-  private let topScrim = TiebaTopEdgeFrostView()
-  private let topScrimFadeHeight: CGFloat = 14
+  /// 顶部纯色 + 底部 1px 细线阅读遮罩（替代两页的模糊 Frost 叠层）：与导航栏背景
+  /// 同一页面底色连续，单层实色、无玻璃/重阴影；滚动后淡入，静态停靠。
+  private let topScrim = TiebaThreadTopEdgeScrimView()
 
   private var observedSessionUid: String?
   /// 偏好实时观察（RAII：持有即订阅、释放即注销）。设置页改字号/外观/隐藏媒体/
@@ -136,7 +136,8 @@ class TiebaPostListPageController: UIViewController {
   var pillBottomInset: CGFloat { 24 }
   /// 触底阈值（楼中楼页 0.5）。
   var reachEndThreshold: CGFloat { 0.3 }
-  /// 空态副标题（两页文案不同）。
+  /// 空态主标题/副标题（两页文案不同）。
+  var emptyTitleText: String { "暂无回复" }
   var emptySecondaryText: String { "" }
 
   /// 外观档切档后、重推**之前**：子类在这里丢掉"上一轮模型"的复用备忘。
@@ -198,7 +199,10 @@ class TiebaPostListPageController: UIViewController {
   }
 
   private func refreshPagePreferences() {
-    list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
+    // 帖子页/楼中楼首屏由骨架同帧切到完整行：行级入场会让新显出的行从 opacity 0
+    // 淡入，骨架撤掉当帧正文发白。这里固定关闭行级入场；entranceAnimation 偏好
+    // 仍服务其它列表页与后续页面。
+    list.entranceAnimationEnabled = false
     refreshPreferences()
   }
 
@@ -315,10 +319,11 @@ class TiebaPostListPageController: UIViewController {
     list.onListEvent = { [weak self] event in self?.handleListEvent(event) }
     list.onPostEvent = { [weak self] index, event in self?.handlePostEvent(index, event) }
     list.onScroll = { [weak self] scrollView in self?.handleSharedScroll(scrollView) }
-    list.entranceAnimationEnabled = TiebaPreferenceSnapshot.bool("entranceAnimation", default: true)
-    // 行间距：卡片档靠这 1pt 空隙把上下两张白卡分开；扁平档行底**自画**发际线
-    //（TiebaPostRowPlan.rowHairlineFrame），再留空隙只会露出一条 1pt 页面底色的灰缝。
-    list.separatorHeight = TiebaListAppearance.isFlat ? 0 : 1
+    // 首屏骨架撤掉当帧正文必须是 opacity 1（见 refreshPagePreferences）。
+    list.entranceAnimationEnabled = false
+    // 行间距由 PostRow 布局统一输出（主楼/回复 16pt 圆角卡片 + 12pt 间隙）：
+    // 列表不再额外叠加硬编码的 1pt 发际线缝隙，避免双间距/双分隔。
+    list.separatorHeight = 0
     list.reachEndThreshold = reachEndThreshold
     // 缺页自愈的接线归 driver（它在 init 里装 onPageDataMissing，并用同一页键重推）。
     // 这里**不要**再装一次：后装的会顶掉 driver 那份，重推就退回"手动 publish"。
@@ -340,20 +345,40 @@ class TiebaPostListPageController: UIViewController {
     )
   }
 
-  /// 页面底色 + 主题色板。卡片档下楼层的边界靠"白卡浮在灰底上"，所以页面底色
-  /// 必须是主题 background（#F2F2F7/黑）——.systemBackground 浅色下与卡片同白，
-  /// 楼层边界会糊成一片。**扁平档反过来**：行没有卡、边界靠发际线，页面底色必须
-  /// 与行同色（浅色纯白），否则行与行之间/行左右会露出一圈灰底。
+  /// 页面底色 + 主题色板。帖子页/楼中楼固定走 "分组底 + 16pt 圆角卡片行"：
+  /// 页面铺分组背景，列表容器透明让卡片浮在分组底上（行布局负责 12pt 卡片间隙）。
   func applyPalette() {
     skeletonView.isDark = TiebaChromeTheme.current.dark
-    view.backgroundColor = TiebaListAppearance.pageBackground
     var palette = TiebaSimpleRowPalette.default
     let tint = TiebaChromeTheme.current.tint
     palette.base.primary = tint
     palette.base.chip = tint.withAlphaComponent(0.12)
     palette.base.onChip = tint
     list.palette = palette
+    // 刷新在屏行/容器的旧档表面后统一清成透明，由外层分组底承托卡片。
+    list.refreshVisibleRowsSurface()
+    applyCardPageSurface()
     layoutTopScrollScrim()
+  }
+
+  /// 分组页面底 + 透明列表容器（主卡片 16pt/内嵌 10pt 的表面层级由行与容器各自绘制）。
+  func applyCardPageSurface() {
+    let pageBackground = TiebaChromeTheme.current.groupedBackground
+    view.backgroundColor = pageBackground
+    stateView.backgroundColor = pageBackground
+    list.backgroundColor = .clear
+    list.isOpaque = false
+    list.collectionView.backgroundColor = .clear
+    list.collectionView.isOpaque = false
+    // 列表容器自身也观察 listAppearance，可能晚于页面观察者回写旧档底；下一轮主队列
+    // 再收一次透明，保证帖子页/楼中楼恒为分组底 + 卡片行。
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.list.backgroundColor = .clear
+      self.list.isOpaque = false
+      self.list.collectionView.backgroundColor = .clear
+      self.list.collectionView.isOpaque = false
+    }
   }
 
   // MARK: - 顶部滚动边缘遮罩
@@ -364,12 +389,14 @@ class TiebaPostListPageController: UIViewController {
     guard isViewLoaded else { return }
     let width = view.bounds.width
     let top = max(view.safeAreaInsets.top, 0)
-    let height = min(view.bounds.height, top + topScrimFadeHeight)
+    let line = TiebaThreadReadingStyle.hairline(for: traitCollection.displayScale)
+    // 单层实色只铺导航栏安全区，底部 1px 细线收口；不向下盖内容。
+    let height = min(view.bounds.height, top + line)
     guard width > 0, height > 0 else { return }
     topScrim.configure(
       frame: CGRect(x: 0, y: 0, width: width, height: height),
       solidHeight: top,
-      fallbackColor: view.backgroundColor ?? TiebaListAppearance.pageBackground,
+      fallbackColor: view.backgroundColor ?? TiebaChromeTheme.current.groupedBackground,
       traits: traitCollection
     )
   }
@@ -503,6 +530,14 @@ class TiebaPostListPageController: UIViewController {
     inFlight.remove(key)
   }
 
+  /// 带账号代际的动作收尾：sessionDidChange 会 `inFlight.removeAll()` 并清出同 key
+  /// 给新账号；旧账号在途任务晚到时若直接 remove 会把新账号的同 key 在途锁误删，
+  /// 让同一动作并发发两次、失败回滚/成功提示交错。代际不符时只退出、不碰新锁。
+  func finishOnce(_ key: String, epoch: Int) {
+    guard sessionEpoch == epoch else { return }
+    inFlight.remove(key)
+  }
+
   var presenterViewController: UIViewController { parent ?? self }
 
   /// 查看器顶栏标题：回复文字前 30 字（与旧实现同规则）。
@@ -557,6 +592,31 @@ class TiebaPostListPageController: UIViewController {
     case unavailable(String)
   }
 
+  /// 同拍提交 列表 / 状态块 / 骨架 的显隐：先让 incoming 可见并强制布局一趟，
+  /// 再在同一个关闭隐式动画的 CATransaction 内隐藏 outgoing。这样骨架→内容（或内容→
+  /// 状态块）不会出现"旧层已撤、新层还没画"的空白帧/跳动。不叠 alpha 动画：帖子页首屏
+  /// 必须一次性原子落地，不能被拆成两阶段闪动；Reduce Motion 下也天然静态。
+  func commitPresentation(
+    listVisible: Bool,
+    stateVisible: Bool,
+    skeletonVisible: Bool
+  ) {
+    guard isViewLoaded else { return }
+    UIView.performWithoutAnimation {
+      if listVisible {
+        list.isHidden = false
+        view.layoutIfNeeded()
+        stateView.isHidden = true
+        skeletonView.isHidden = true
+      } else {
+        stateView.isHidden = !stateVisible
+        skeletonView.isHidden = !skeletonVisible
+        view.layoutIfNeeded()
+        list.isHidden = true
+      }
+    }
+  }
+
   func showState(_ state: State) {
     var showsLoadingSkeleton = false
     switch state {
@@ -567,7 +627,7 @@ class TiebaPostListPageController: UIViewController {
     case .empty:
       stateView.configuration = TiebaContentUnavailable.empty(
         image: "bubble.left",
-        text: "暂无回复",
+        text: emptyTitleText,
         secondaryText: emptySecondaryText,
         buttonTitle: "刷新",
         onButton: { [weak self] in self?.reload() }
@@ -583,9 +643,11 @@ class TiebaPostListPageController: UIViewController {
       config.secondaryText = message
       stateView.configuration = config
     }
-    stateView.isHidden = showsLoadingSkeleton
-    skeletonView.isHidden = !showsLoadingSkeleton
-    list.isHidden = true
+    commitPresentation(
+      listVisible: false,
+      stateVisible: !showsLoadingSkeleton,
+      skeletonVisible: showsLoadingSkeleton
+    )
     applyChromeVisibility()
     updateTopScrollEdgeScrim()
   }
@@ -595,12 +657,11 @@ class TiebaPostListPageController: UIViewController {
     // 页头/页脚先画出来、正文一片空白（用户报的"楼中楼只显示没有更多了、等一会
     // 才出内容"）。
     list.revealWhenReady { [weak self] in
-      self?.stateView.isHidden = true
-      self?.skeletonView.isHidden = true
-      self?.list.isHidden = false
-      self?.syncContentScrollView()
-      self?.applyChromeVisibility()
-      self?.updateTopScrollEdgeScrim()
+      guard let self else { return }
+      self.commitPresentation(listVisible: true, stateVisible: false, skeletonVisible: false)
+      self.syncContentScrollView()
+      self.applyChromeVisibility()
+      self.updateTopScrollEdgeScrim()
     }
   }
 

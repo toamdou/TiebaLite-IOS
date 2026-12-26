@@ -26,6 +26,8 @@ struct TiebaPostRowPlanInputs {
   /// 帖子标题（只有主贴行用；楼中楼父卡不显示标题）。
   var titleText: NSAttributedString?
   var nameText: String
+  /// 主贴元信息行（吧名 · 作者 · 时间）中的吧名。
+  var forumName: String = ""
   var levelText: String?
   var levelShortText: String?
   var isLz: Bool
@@ -64,6 +66,9 @@ struct TiebaPostRowPlan {
   var titleFrame: CGRect?
   /// 标题实际行盒（AX 下不能只用固定 titleLineHeight；字体行高更大）。
   var titleLineHeight: CGFloat = 0
+  /// 主贴顶部元信息行（吧名 · 作者 · 时间，13pt），位于标题之上；非 hero 为 nil。
+  var heroMetaFrame: CGRect?
+  var heroMetaMaxLines: Int = 2
   var avatarFrame: CGRect = .zero
   var nameFrame: CGRect = .zero
   /// 作者名/metadata 在 AX 下允许换行；视图按这两个上限配置 UILabel。
@@ -111,8 +116,10 @@ struct TiebaPostRowPlan {
   var contextExpandFrame: CGRect?
   /// 父楼正文是否被行数上限截断（视图据此决定是否提供展开入口）。
   var contextTextTruncated = false
-  /// 楼层发丝线（reply 行底 1px；扁平档**通栏** 0…行宽）；hero/context 为 nil。
+  /// 楼层发丝线（reply 行底 1px，/ hero 卡内工具栏上方分隔线）；context 为 nil。
   var hairlineFrame: CGRect?
+  /// 楼中楼页复杂回复的轻关系竖线（2pt，低透明度中性色；仅 compactReply 子回复）。
+  var railFrame: CGRect?
   var toolbarFrame: CGRect?
   var toolbarTextFrame: CGRect?
   var toolbarSeeLzFrame: CGRect?
@@ -140,10 +147,11 @@ struct TiebaPostRowPlan {
   /// 再调用分片里的 mutating 阶段方法（避免在「属性尚未全部初始化」的 init 前段触碰 self）。
   init() {}
 
-  /// 排版主入口：按原单片 init 的语句顺序依次调用 12 个阶段方法。
+  /// 排版主入口：按阅读顺序依次调用各阶段方法。
   init(_ inputs: TiebaPostRowPlanInputs) {
     self.init()
     var state = setupLayout(inputs)
+    layoutHeroMeta(inputs, &state)
     layoutTitle(inputs, &state)
     layoutHeaderActions(inputs, &state)
     layoutText(inputs, &state)
@@ -153,54 +161,77 @@ struct TiebaPostRowPlan {
     layoutInlineAudio(inputs, &state)
     layoutPollCard(inputs, &state)
     layoutSubPosts(inputs, &state)
-    layoutCardFrame(inputs, &state)
+    // 主贴操作+回复数进主卡（工具栏在主卡内、cardFrame 之前排）；回复/父楼不排工具栏。
     layoutToolbar(inputs, &state)
+    layoutCardFrame(inputs, &state)
   }
 
-  /// 阶段 11/12：卡底留白 + cardFrame + 回复发丝线（逐字搬运原件 init 原 885-921 行）。
+  /// 阶段 11/12：卡片/连续行几何 + 行高。
+  ///   · hero / context：唯一 16 圆角主卡（左右动态边距：iPhone 16 / iPad 行宽 700 时为 0）；
+  ///   · reply：取消完整外卡面，回到页面背景连续行；行底发丝线对齐内容列；
+  ///   · 楼中楼子回复（compactReply）另加 2pt 关系竖线与 8pt 小缩进（见 setupLayout）。
   mutating func layoutCardFrame(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let role = state.role
-    let isReply = state.isReply
-    let contentX = state.contentX
     let cardW = state.cardW
+    let cardMarginH = state.cardMarginH
     let cardTop = state.cardTop
-    let heroInset = state.heroInset
     let y = state.y
-    let cardBottomPadding: CGFloat
+    let line = inputs.hairline
     switch role {
-    case .hero: cardBottomPadding = 18
-    case .context: cardBottomPadding = TiebaPostRowLayout.replyBottomPadding
+    case .hero:
+      // 有工具栏时工具栏帧已含 44pt 命中与可视留白，卡底再留 8pt 让视觉底距约 16pt。
+      let cardBottomPadding: CGFloat = inputs.toolbar != nil
+        ? TiebaDesignSystem.Space.s
+        : TiebaPostRowLayout.cardPadding
+      let cardBottom = y + cardBottomPadding
+      cardFrame = CGRect(
+        x: cardMarginH,
+        y: cardTop,
+        width: cardW,
+        height: max(cardBottom - cardTop, 0)
+      )
+      // hairlineFrame 由 layoutToolbar 设为主卡内工具栏上方分隔线（无工具栏时 nil）。
+      railFrame = nil
+      rowHeight = cardFrame.maxY + TiebaPostRowLayout.cardMarginV
+    case .context:
+      let cardBottom = y + TiebaPostRowLayout.replyBottomPadding
+      cardFrame = CGRect(
+        x: cardMarginH,
+        y: cardTop,
+        width: cardW,
+        height: max(cardBottom - cardTop, 0)
+      )
+      hairlineFrame = nil
+      railFrame = nil
+      rowHeight = cardFrame.maxY + TiebaPostRowLayout.cardMarginV
     case .reply:
-      cardBottomPadding = inputs.compactReply
+      let bottomPadding = inputs.compactReply
         ? TiebaPostRowLayout.subReplyBottomPadding
         : TiebaPostRowLayout.replyBottomPadding
-    }
-    let cardBottom = y + cardBottomPadding
-    cardFrame = CGRect(
-      x: role == .hero ? heroInset : 0,
-      y: cardTop,
-      width: cardW,
-      height: max(cardBottom - cardTop, 0)
-    )
-
-    // 楼层发丝线（ROUND2 U2）：扁平档**通栏**（0 … 行宽）。旧版从 contentX 起画，右侧又留 16pt，
-    // 楼层边界像一条正文下划线；通栏后才是「楼层之间」的分隔。父楼（context）用色阶带
-    // 分层、不画；hero 也不画。
-    if isReply {
-      let line = inputs.hairline
-      // 楼中楼页的子回复（compactReply）保持「缩进发丝线」：从 56pt 内容列起、
-      // 右侧留 16pt，读完像同一段对话的续行边界；帖子页楼层则按 ROUND2 U2
-      // 走通栏，是真正的「楼层之间」。
-      let inset = inputs.compactReply
+      let rowBottom = max(y + bottomPadding, 0)
+      // 回复不画外卡：cardView 隐藏，内容直接落在页面背景上。
+      cardFrame = .zero
+      let contentRight = state.contentX + state.contentW
       hairlineFrame = CGRect(
-        x: inset ? contentX : cardFrame.minX,
-        y: max(cardFrame.maxY - line, cardFrame.minY),
-        width: max(
-          inset ? cardFrame.maxX - contentX - TiebaPostRowLayout.replyInset : cardFrame.width,
-          0
-        ),
+        x: state.contentX,
+        y: max(rowBottom - line, 0),
+        width: max(contentRight - state.contentX, 0),
         height: line
       )
+      if inputs.compactReply {
+        // 轻关系线：位于缩进后的头像列左侧，贯穿该子回复高度；低透明度中性色。
+        let railX = state.avatarX - TiebaDesignSystem.Space.s
+        let railTop: CGFloat = TiebaPostRowLayout.subReplyTopPadding
+        railFrame = CGRect(
+          x: railX,
+          y: railTop,
+          width: TiebaPostRowLayout.relationRailWidth,
+          height: max(rowBottom - railTop * 2, 0)
+        )
+      } else {
+        railFrame = nil
+      }
+      rowHeight = rowBottom
     }
   }
 }

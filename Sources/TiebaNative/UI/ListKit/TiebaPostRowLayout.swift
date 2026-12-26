@@ -7,16 +7,13 @@ import UIKit
 import Nuke
 
 enum TiebaPostRowLayout {
-  /// 卡面几何**由外观档给**（TiebaListAppearance）：卡片档 = 左右 10 / 上下 4 / 圆角 16，
-  /// 扁平档 = 全 0（通栏、行间只靠发际线）。
-  ///
-  /// 卡片档的 10 来自用户 2026-09-19"帖子卡片与屏幕两边的距离太大"（16 收紧到 10）。
-  /// 这个值同时是已知主贴占位卡的边距（TiebaThreadKnownPostView 引它），两边**同源**
-  /// 才不会在首包落地换卡时横向跳一次 —— 所以这里不再各写各的常量，只做转发。
-  static var cardMarginH: CGFloat { TiebaListAppearance.cardMarginH }
-  static var cardMarginV: CGFloat { TiebaListAppearance.cardMarginV }
-  static let cardPadding: CGFloat = TiebaListAppearance.cardPadding
-  static var cardRadius: CGFloat { TiebaListAppearance.cardRadius }
+  /// 帖子页/楼中楼统一卡片几何（2026-12 视觉规范）：**不再读全局外观档** ——
+  /// 即使设置里主动选了扁平，帖子详情/楼中楼仍是卡片行。页面边距 16、外卡 16 圆角、
+  /// 主卡面细边框；相邻卡之间净距 12（上下各 6）。
+  static let cardMarginH: CGFloat = TiebaDesignSystem.Space.m
+  static let cardMarginV: CGFloat = TiebaDesignSystem.Space.ms / 2
+  static let cardPadding: CGFloat = TiebaDesignSystem.Space.m
+  static let cardRadius: CGFloat = TiebaDesignSystem.Radius.card
   static let avatarSide: CGFloat = 36
   static let avatarSideMain: CGFloat = 40
   /// 楼中楼页子回复的头像边长：比父楼摘要（36pt）小一档，形成天然主次差；
@@ -28,52 +25,54 @@ enum TiebaPostRowLayout {
   static let subReplySpacing: CGFloat = 8
   static let subReplyTopPadding: CGFloat = subReplySpacing / 2
   static let subReplyBottomPadding: CGFloat = subReplySpacing / 2
-  static let avatarGap: CGFloat = 10
+  static let avatarGap: CGFloat = TiebaDesignSystem.Space.ms
+  /// 楼中楼页子回复相对父楼头像列的轻缩进（8pt），与 2pt 关系竖线一起交代层级。
+  static let subReplyIndent: CGFloat = TiebaDesignSystem.Space.s
+  static let subReplyAvatarGap: CGFloat = TiebaDesignSystem.Space.s
+  static let relationRailWidth: CGFloat = TiebaDesignSystem.Space.xxs
   /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的固定扁平排版）。
   /// 楼层行没有卡面，这三项就是它**唯一**的边距来源：骨架屏、已知主贴占位卡
   /// 都必须读这里，否则首包落地会横移/换形状。
-  static let replyInset: CGFloat = 16
+  /// 卡片内容列左缘：外层 16 边距 + 卡内 16 内边距 = 32；回复头像列从这条线起排。
+  static let replyInset: CGFloat = cardMarginH + cardPadding
   /// 楼层节奏（E 队 2026-12 收紧）：上 12 / 下 12，比旧版 14/20 每楼省 10pt；
   /// 楼层之间的归属改由 1px 发际线（contentX…宽度-16）交代，不再靠大片白空。
-  static let replyTopPadding: CGFloat = 12
-  static let replyBottomPadding: CGFloat = 12
-  static let nameRowGap: CGFloat = 3
-  static let authorBottom: CGFloat = 12
-  static let levelGap: CGFloat = 6
-  static let actionGap: CGFloat = 12
-  static let mediaGap: CGFloat = 12
+  static let replyTopPadding: CGFloat = TiebaDesignSystem.Space.ms
+  static let replyBottomPadding: CGFloat = TiebaDesignSystem.Space.ms
+  static let nameRowGap: CGFloat = TiebaDesignSystem.Space.xs
+  static let authorBottom: CGFloat = TiebaDesignSystem.Space.ms
+  static let levelGap: CGFloat = TiebaDesignSystem.Space.s
+  static let actionGap: CGFloat = TiebaDesignSystem.Space.ms
+  static let mediaGap: CGFloat = TiebaDesignSystem.Space.ms
   /// 媒体统一圆角（ROUND2 U2：与 `TiebaFeedRowLayout.mediaCornerRadius` 同口径）。
   /// 扁平档（帖子页楼层行恒扁平）= 通栏 media 档 10pt；卡片档与卡面同心
   ///（外圆角 − 卡内边距）。**不能写成 `static let`**：外观档运行期可切换，
   /// 旧值会在切档后残留，所以和 feed 行一样按 `TiebaListAppearance.isFlat` 现算。
+  /// 媒体统一圆角（图片 / GIF 封面 / 视频封面）：固定 media 档 10pt，不做同心推导。
   static let mediaCornerRadius: CGFloat = TiebaDesignSystem.Radius.media
-  static var imageRadius: CGFloat {
-    TiebaListAppearance.isFlat
-      ? mediaCornerRadius
-      : TiebaDesignSystem.concentric(TiebaDesignSystem.Radius.card, inset: cardPadding)
-  }
+  static let imageRadius: CGFloat = TiebaDesignSystem.Radius.media
   static let stripHeight: CGFloat = 160
-  static let stripSpacing: CGFloat = 6
+  static let stripSpacing: CGFloat = TiebaDesignSystem.Space.s
   static let longImageHeight: CGFloat = 300
   static let singleImageMaxHeight: CGFloat = 520
   static let maxImages = 9
   /// Issue #5 网格：最多排 6 格（2 张并排 / 四宫格 / 六宫格）。
   /// 超过 6 张只排 6 格，第 6 格右下角挂 +N 角标（几何见 TiebaPostRowPlan 的网格分支）。
   static let gridMaxCells = 6
-  static let gridSpacing: CGFloat = 6
+  static let gridSpacing: CGFloat = TiebaDesignSystem.Space.s
   static let audioHeight: CGFloat = 52
-  static let subPostTop: CGFloat = 10
+  static let subPostTop: CGFloat = TiebaDesignSystem.Space.ms
   /// 楼中楼预览框：**条与条之间**留白 8pt（旧版 2×8=16 过松，E 队 2026-12 收紧）。
   /// 注意这是单份间距，plan 里不要再乘 2。
   static let subPostDividerGap: CGFloat = 8
   /// 楼中楼预览框：框内文字左右缩进（框本身与内容列同宽 x=contentX/width=contentW，
   /// 不再向外扩 10pt 贴边），以及框的圆角（media 档 10pt）。
-  static let subPostBoxPadding: CGFloat = 10
+  static let subPostBoxPadding: CGFloat = TiebaDesignSystem.Space.ms
   static let subPostBoxRadius: CGFloat = TiebaDesignSystem.Radius.inset
   /// 主贴回复工具栏（ThreadHeader.replyToolbar：paddingVertical 12×2 + 药丸 30）。
   static let toolbarHeight: CGFloat = 54
   /// 工具栏独立圆角：比外层卡小一档，避免“卡中卡”看起来像同层组件。
-  static let toolbarRadius: CGFloat = 14
+  static let toolbarRadius: CGFloat = TiebaDesignSystem.Radius.media
   /// 1px 设备的真实发际线（8pt 屏 = 1/3，2x/3x 都由 trait 给，不读 UIScreen.main）。
   static func hairline(_ displayScale: CGFloat) -> CGFloat {
     1 / max(displayScale, 1)
@@ -87,15 +86,19 @@ enum TiebaPostRowLayout {
   // 2026 标题字号需求：主贴标题是**独立档**，只从 Snapshot.titleScale 缩放，
   // 不再读 bodyScale。默认 22pt（titleScale = 1）、行高 28pt；14…34pt 滑杆
   // 只改标题，正文/回复/楼中楼的 fontSize/lineHeight 仍只读 fontScale。
-  static var nameFont: UIFont { TiebaSimpleText.bodyFont(size: 15, weight: .semibold) }
-  static var nameFontMain: UIFont { TiebaSimpleText.bodyFont(size: 16, weight: .semibold) }
+  static var nameFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.body, weight: .semibold)
+  }
+  static var nameFontMain: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.title, weight: .semibold)
+  }
 
   /// 主贴标题字体。与已知主贴占位卡 knownTitle 共用同一函数，首包落地换卡时
   /// 标题字号/行盒原地接管；首参 scale 来自 TiebaPostPreferences.titleScaleClamped。
   static func titleFont(scale: CGFloat) -> UIFont {
     TiebaSimpleText.scaledFont(
       size: CGFloat(TiebaTypography.titleReferenceSize),
-      weight: .medium,
+      weight: .semibold,
       scale: max(scale, 0.1)
     )
   }
@@ -117,11 +120,83 @@ enum TiebaPostRowLayout {
   /// 正文摘要行盒（基准 22pt，与 TiebaPostRowPlan 的 22×textScale 同源）。
   /// 注意：这是**正文级**，标题字号滑杆不能影响它。
   static var abstractLineHeight: CGFloat { ceil(26 * TiebaTypography.bodyScale()) }
-  /// 标题**不限行**（0 = 不截断）：用户 2026-09-17 报"长标题被截断、显示不全"。
-  /// 占位卡（TiebaThreadKnownPostView）的行数必须与这里一致，换卡才不跳。
-  static let titleLineLimit = 0
-  static var metaFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .regular) }
-  static var badgeFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .bold) }
+  /// 主贴标题最多 3 行（20–22pt semibold，超出截断；VoiceOver 由行视图给完整标题）。
+  /// 与 `TiebaThreadReadingStyle.titleLineLimit` 同值；测量/绘制与占位必须同口径。
+  static let titleLineLimit = TiebaThreadReadingStyle.titleLineLimit
+  /// 主贴标题上方元信息（吧名 · 作者 · 时间）：13pt，元信息色；作者名 semibold 强调可点。
+  static var heroMetaFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+  }
+  static var heroMetaNameFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.footnote, weight: .semibold)
+  }
+  static func heroMetaLineHeight() -> CGFloat {
+    max(ceil(heroMetaFont.lineHeight), ceil(heroMetaNameFont.lineHeight))
+  }
+  /// 主贴元信息富文本（测量与展示同源；颜色不影响排版，供两处共用同一字体/行高）。
+  static func heroMetaAttributed(
+    forumName: String,
+    nameText: String,
+    metaText: String,
+    nameColor: UIColor,
+    metaColor: UIColor
+  ) -> NSAttributedString {
+    let forum = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let forumDisplay = forum.isEmpty ? "" : forum.tiebaForumDisplayName
+    let author = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let meta = metaText.trimmingCharacters(in: .whitespacesAndNewlines)
+    var parts: [(text: String, emphasized: Bool)] = []
+    if forumDisplay.isEmpty == false { parts.append((forumDisplay, false)) }
+    if author.isEmpty == false { parts.append((author, true)) }
+    if meta.isEmpty == false { parts.append((meta, false)) }
+    let paragraph = NSMutableParagraphStyle()
+    let lineHeight = heroMetaLineHeight()
+    paragraph.minimumLineHeight = lineHeight
+    paragraph.maximumLineHeight = lineHeight
+    paragraph.lineBreakMode = .byWordWrapping
+    let result = NSMutableAttributedString()
+    let regular = heroMetaFont
+    let emphasized = heroMetaNameFont
+    for (index, part) in parts.enumerated() {
+      if index > 0 {
+        result.append(NSAttributedString(
+          string: " · ",
+          attributes: [
+            .font: regular,
+            .foregroundColor: metaColor,
+            .paragraphStyle: paragraph,
+          ]
+        ))
+      }
+      result.append(NSAttributedString(
+        string: part.text,
+        attributes: [
+          .font: part.emphasized ? emphasized : regular,
+          .foregroundColor: part.emphasized ? nameColor : metaColor,
+          .paragraphStyle: paragraph,
+        ]
+      ))
+    }
+    return result
+  }
+  /// 主贴元信息（VoiceOver/无障碍摘要用）：空格分隔的完整元信息。
+  static func heroMetaPlainText(forumName: String, nameText: String, metaText: String) -> String {
+    let forum = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let forumDisplay = forum.isEmpty ? "" : forum.tiebaForumDisplayName
+    var parts: [String] = []
+    if forumDisplay.isEmpty == false { parts.append(forumDisplay) }
+    let author = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if author.isEmpty == false { parts.append(author) }
+    let meta = metaText.trimmingCharacters(in: .whitespacesAndNewlines)
+    if meta.isEmpty == false { parts.append(meta) }
+    return parts.joined(separator: " · ")
+  }
+  static var metaFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.meta, weight: .regular)
+  }
+  static var badgeFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.caption, weight: .bold)
+  }
   /// 徽标圆角（micro 档 = 6pt；C 队 Radius.micro 落地后改为引用同一 token）。
   static let badgeRadius: CGFloat = TiebaDesignSystem.Radius.micro
   /// 徽标描边令牌（ROUND2 U2）：等级/楼主/高赞共用 1 物理像素、同色 32% 描边，
@@ -132,11 +207,15 @@ enum TiebaPostRowLayout {
   static func badgeBorderColor(_ tint: UIColor) -> UIColor {
     tint.withAlphaComponent(badgeBorderAlpha)
   }
-  static var lzFont: UIFont { TiebaSimpleText.bodyFont(size: 11, weight: .semibold) }
+  static var lzFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.caption, weight: .semibold)
+  }
   /// 楼层号（「#3」）在 E4 里从灰底小方框改成纯文本：等宽数字 + 12pt + tertiaryLabel，
   /// 宽高都按文本自身算，不再预留胶囊内边距。
   static var floorFont: UIFont {
-    let base = TiebaSimpleText.bodyFont(size: 12, weight: .regular)
+    let base = TiebaSimpleText.bodyFont(
+      size: TiebaDesignSystem.Typography.meta, weight: .regular
+    )
     // 等宽数字走 featureSettings：kNumberSpacingType + kMonospacedNumbersSelector
     //（与 TiebaFont 里同一套键名，旧键名语义相反且已废弃）。
     let descriptor = base.fontDescriptor.addingAttributes([
@@ -147,9 +226,15 @@ enum TiebaPostRowLayout {
     ])
     return UIFont(descriptor: descriptor, size: base.pointSize)
   }
-  static var actionFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .medium) }
-  static var moreFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .semibold) }
-  static var pillFont: UIFont { TiebaSimpleText.bodyFont(size: 13, weight: .semibold) }
+  static var actionFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.action, weight: .medium)
+  }
+  static var moreFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.footnote, weight: .semibold)
+  }
+  static var pillFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.footnote, weight: .semibold)
+  }
   /// 排序药丸尾部那个向下箭头（点开 = 热门/正序/倒序三档菜单）。
   static var pillChevronConfig: UIImage.SymbolConfiguration {
     UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
@@ -161,26 +246,31 @@ enum TiebaPostRowLayout {
   /// 否则 AX 档位下字变大而行盒没变，多行正文互相压 / 末行被裁。
   static func bodyFont(scale: CGFloat, isSubPost: Bool) -> UIFont {
     TiebaSimpleText.scaledFont(
-      size: isSubPost ? 14 : 17,
+      size: TiebaDesignSystem.Typography.body,
       weight: .regular,
       scale: max(scale, 0.1)
     )
   }
   /// 正文 / 楼中楼目标行盒高度：与 bodyFont 同一级缩放（应用内倍率 × UIFontMetrics）。
   static func bodyLineHeight(scale: CGFloat, isSubPost: Bool) -> CGFloat {
-    let base: CGFloat = isSubPost ? 21 : 26
-    let style = TiebaSimpleText.textStyle(for: isSubPost ? 14 : 17)
+    let size: CGFloat = TiebaDesignSystem.Typography.body
+    let base: CGFloat = isSubPost ? 23 : 26
+    let style = TiebaSimpleText.textStyle(for: size)
     return ceil(
       UIFontMetrics(forTextStyle: style)
         .scaledValue(for: base * max(scale, 0.1))
     )
   }
-  /// 楼中楼名字的字体。**必须与楼中楼正文同一个 pointSize**（14pt × 应用倍率 ×
+  /// 楼中楼名字的字体。**必须与楼中楼正文同一个 pointSize**（16pt × 应用倍率 ×
   /// Dynamic Type）：名字现在并进同一条富文本，字号不一致时行盒里首行基线又会对不上。
   static func subPostNameFont(_ scale: Double) -> UIFont {
-    TiebaSimpleText.scaledFont(size: 14, weight: .semibold, scale: CGFloat(scale))
+    TiebaSimpleText.scaledFont(
+      size: TiebaDesignSystem.Typography.body, weight: .semibold, scale: CGFloat(scale)
+    )
   }
-  static var replyCountFont: UIFont { TiebaSimpleText.bodyFont(size: 15, weight: .semibold) }
+  static var replyCountFont: UIFont {
+    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.title, weight: .semibold)
+  }
 
   /// 楼中楼预览的行盒高度（14pt 字 / 21pt 行高，与 plan 的测量目标同值，随 Dynamic Type 缩放）。
   static func subPostLineHeight(_ scale: Double) -> CGFloat {
@@ -225,7 +315,7 @@ enum TiebaPostRowLayout {
   /// 投票卡与主贴正文的间距（正文块已经 flushGap 过，这里再加一拍呼吸）。
   static let pollCardGap: CGFloat = 12
   /// 卡片内边距。
-  static let pollCardPadding: CGFloat = 12
+  static let pollCardPadding: CGFloat = TiebaDesignSystem.Space.ms
   /// 卡片圆角（与楼中楼预览框同档，低面积嵌套容器）。
   static let pollCardRadius: CGFloat = TiebaDesignSystem.Radius.media
   /// 选项行高（百分比条与文字同高）与行间距：随 Dynamic Type 长高，避免 AX 下文字被裁。
@@ -233,19 +323,27 @@ enum TiebaPostRowLayout {
     max(30, ceil(pollOptionFont.lineHeight) + 10)
   }
   static let pollOptionSpacing: CGFloat = 8
-  /// 题目：15pt semibold，最多 2 行。
-  static var pollTitleFont: UIFont { TiebaSimpleText.font(size: 15, weight: .semibold) }
-  static let pollTitleLineHeight: CGFloat = 20
+  /// 题目：16pt semibold，最多 2 行。
+  static var pollTitleFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.body, weight: .semibold)
+  }
+  static let pollTitleLineHeight: CGFloat = 22
   static let pollTitleLineLimit = 2
   /// 选项文字：14pt regular；右侧票数/百分比 12pt medium（小字号信息色）。
-  static var pollOptionFont: UIFont { TiebaSimpleText.font(size: 14, weight: .regular) }
-  static var pollOptionDetailFont: UIFont { TiebaSimpleText.font(size: 12, weight: .medium) }
-  /// 底部元信息（共 N 人参与 · 截止时间 / tips）：11pt，metadata 色。
-  static var pollMetaFont: UIFont { TiebaSimpleText.font(size: 11, weight: .regular) }
-  static let pollMetaLineHeight: CGFloat = 15
+  static var pollOptionFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .regular)
+  }
+  static var pollOptionDetailFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.meta, weight: .medium)
+  }
+  /// 底部元信息（共 N 人参与 · 截止时间 / tips）：12pt，metadata 色。
+  static var pollMetaFont: UIFont {
+    TiebaSimpleText.font(size: TiebaDesignSystem.Typography.meta, weight: .regular)
+  }
+  static let pollMetaLineHeight: CGFloat = 16
   /// 选项文字左侧留白 / 右侧票数留白（进度条铺满行宽，文字叠在上面）。
-  static let pollOptionTextInset: CGFloat = 10
-  static let pollOptionDetailGap: CGFloat = 8
+  static let pollOptionTextInset: CGFloat = TiebaDesignSystem.Space.ms
+  static let pollOptionDetailGap: CGFloat = TiebaDesignSystem.Space.s
 
   /// 点踩按钮宽度：图标 18 + 间距 4 + 计数文本宽（无计数时只留图标命中区）。
   static func disagreeWidth(iconSide: CGFloat = 18, gap: CGFloat = 4, textWidth: CGFloat = 0) -> CGFloat {

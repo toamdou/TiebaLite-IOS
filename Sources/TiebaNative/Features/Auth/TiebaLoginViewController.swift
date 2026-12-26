@@ -1,6 +1,9 @@
-// 登录页（旧实现）：WKWebView 走百度通行证 → 跳回贴吧时从
-// Cookie 双存储取 BDUSS/STOKEN → /c/s/login 换账号信息 → TiebaSession.activate。
-// 遮罩/错误面/帮助/关闭与触觉逐项对齐旧实现；信任域名见 TiebaWebViewController
+// 登录页（视觉重构版）：先展示原生引导面（贴吧Lite / 登录百度账号 /
+// 同步关注、签到、收藏和个人资料 / 品牌主按钮 / 隐私说明入口）；点击主按钮后
+// 才发起 WKWebView 百度通行证授权，跳回贴吧时从 Cookie 双存储取 BDUSS/STOKEN
+// → /c/s/login 换账号信息 → TiebaSession.activate。
+// 业务链路（Cookie 双存储/等待者/60s 安全网/取消/错误文案/触觉/信任域名/
+// TiebaSession 激活与返回原页面上下文）逐项保留；信任域名见 TiebaWebViewController
 // 的同一套 + 登录额外的 tb.himg.baidu.com。
 import UIKit
 import WebKit
@@ -28,14 +31,18 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   private static let timeoutSeconds: TimeInterval = 60
 
   private enum Phase: Equatable {
+    /// 引导面：尚未发起 WebKit 授权（不启动超时）。
+    case intro
     case loading
     case extracting
     case success
     case error(String)
+    /// 用户正在通行证网页中填表（WebView 可见，60s 安全网已在进入此相位时停表）。
     case idle
   }
 
-  var screenTitle: String? { "登录百度账号" }
+  /// 栏标题只保留「登录」；主标题「登录百度账号」在页面内容区，避免同屏重复。
+  var screenTitle: String? { "登录" }
   var screenLeftBarItems: [UIBarButtonItem]? { [closeItem] }
   var screenRightBarItems: [UIBarButtonItem]? { [helpItem] }
 
@@ -57,22 +64,25 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     return item
   }()
 
-  private let webView: WKWebView
-  private let overlay = TiebaStateContentView()
-  private let noticeDivider = UIView()
-  private let noticeRow = UIStackView()
-  private let noticeLabel = UILabel()
-  /// 底部说明的可读宽度列（iPad 居中，最多 700pt）。
-  private let readableGuide = UILayoutGuide()
+  private static let loadingMessage = "正在加载登录页面..."
+  private static let extractingMessage = "正在获取用户信息..."
 
-  private var phase: Phase = .loading {
+  private let webView: WKWebView
+  private let landingView = TiebaLoginLandingView()
+  private var traitRegistration: UITraitChangeRegistration?
+  /// 当前是否显示 WebView（false = 显示引导面）；用于只在相位真正切换时做淡入淡出。
+  private var isShowingWebView = false
+  /// 可见性过渡代次：快速连续切换相位时旧动画回调不再改可见性。
+  private var visibilityGeneration: UInt64 = 0
+
+  private var phase: Phase = .intro {
     didSet {
       guard phase != oldValue else { return }
-      applyPhase()
+      applyPhase(animated: viewIfLoaded?.window != nil)
+      announcePhaseIfNeeded(phase)
     }
   }
   private var loginProcessed = false
-  private var didPerformInitialLoad = false
   private var timeoutTask: Task<Void, Never>?
   /// 提取阶段任务（等 Cookie + 激活）：页面关闭时取消，避免挂起等待泄漏。
   private var loginTask: Task<Void, Never>?
@@ -81,6 +91,9 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   /// 挂起等 cookiesDidChange 的等待者：正常唤醒与取消放行都经
   /// resumeCookieWaiters（continuation 不能悬着，否则任务与页面互相持有）。
   private var cookieWaiters: [CheckedContinuation<Void, Never>] = []
+  /// CookieStore 变更代次：每次 cookiesDidChange 递增。读取 Cookie 的 await
+  /// 期间可能已有变更到达（当时还没有等待者），用它判断是否需要重读而不是空等。
+  private var cookieGeneration: UInt64 = 0
 
   init() {
     let configuration = WKWebViewConfiguration()
@@ -107,53 +120,36 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1"
 
     webView.translatesAutoresizingMaskIntoConstraints = false
+    webView.alpha = 0
+    webView.isHidden = true
+    webView.isUserInteractionEnabled = false
+    webView.accessibilityElementsHidden = true
     view.addSubview(webView)
-    overlay.translatesAutoresizingMaskIntoConstraints = false
-    overlay.isDark = TiebaChromeTheme.current.dark
-    overlay.onButtonPress = { [weak self] id in
-      if id == "retry" { self?.handleRetry() } else if id == "close" { self?.handleClose() }
-    }
-    view.addSubview(overlay)
-    buildNotice()
-    view.addLayoutGuide(readableGuide)
-    let rowFill = noticeRow.widthAnchor.constraint(equalTo: readableGuide.widthAnchor)
-    let guideFill = readableGuide.widthAnchor.constraint(equalTo: view.widthAnchor, constant: -32)
-    guideFill.priority = UILayoutPriority(999)
+
+    landingView.translatesAutoresizingMaskIntoConstraints = false
+    landingView.onPrimary = { [weak self] in self?.handlePrimary() }
+    landingView.onSecondary = { [weak self] in self?.handleSecondary() }
+    view.addSubview(landingView)
+
     NSLayoutConstraint.activate([
+      // WebView 保持原贴边布局（滚动内边距由 WKWebView 自行避让安全区）。
       webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       webView.topAnchor.constraint(equalTo: view.topAnchor),
-      webView.bottomAnchor.constraint(equalTo: noticeDivider.topAnchor),
-      overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      overlay.topAnchor.constraint(equalTo: view.topAnchor),
-      overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      // 底部说明在 iPad 上收进 700pt 可读列并居中，避免一行字拉满全屏。
-      readableGuide.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      readableGuide.topAnchor.constraint(equalTo: view.topAnchor),
-      readableGuide.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      readableGuide.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 16),
-      readableGuide.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16),
-      readableGuide.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
-      guideFill,
-      noticeRow.leadingAnchor.constraint(equalTo: readableGuide.leadingAnchor),
-      noticeRow.trailingAnchor.constraint(equalTo: readableGuide.trailingAnchor),
-      noticeRow.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -20),
-      rowFill,
+      webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      // 引导面避让导航栏与底部安全区，内部再按 16pt / 700pt 列排版。
+      landingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      landingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      landingView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      landingView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
-    applyPhase()
-    startTimeout()
-  }
-
-  override func viewDidAppear(_ animated: Bool) {
-    super.viewDidAppear(animated)
-    guard !didPerformInitialLoad else { return }
-    didPerformInitialLoad = true
-    // 先发起加载：Cookie 同步原来是 await 在 load 之前，且逐条等 setCookie 的
-    // 完成回调 —— 任何一条 cookie 的回调不来，页面就永远不开始加载（真机现象：
-    // 一直停在"正在加载登录页面"转圈）。改为不等待、并行写入。
-    webView.load(URLRequest(url: Self.loginURL))
-    Self.syncSharedCookiesToWebKit(webView: webView)
+    traitRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self,
+    ]) { (controller: TiebaLoginViewController, _: UITraitCollection) in
+      controller.applyTheme()
+    }
+    landingView.refreshTheme()
+    applyPhase(animated: false)
   }
 
   /// 页面被关闭（收起转场结束）：提取任务与超时安全网一起停——否则等待/失败提示
@@ -165,107 +161,109 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     timeoutTask?.cancel()
   }
 
-  // MARK: - 底部安全说明
-
-  private func buildNotice() {
-    noticeDivider.backgroundColor = .separator
-    noticeDivider.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(noticeDivider)
-    let icon = UIImageView(image: UIImage(systemName: "lock.shield.fill"))
-    icon.tintColor = .secondaryLabel
-    icon.contentMode = .scaleAspectFit
-    icon.translatesAutoresizingMaskIntoConstraints = false
-    noticeLabel.text = "登录凭据仅保存在本机安全存储（Keychain）与 Cookie 存储中，仅用于请求百度接口。"
-    noticeLabel.font = TiebaSimpleText.uiFont(style: .caption1)
-    noticeLabel.adjustsFontForContentSizeCategory = true
-    noticeLabel.textColor = .secondaryLabel
-    noticeLabel.numberOfLines = 0
-    noticeRow.axis = .horizontal
-    noticeRow.alignment = .center
-    noticeRow.spacing = 8
-    noticeRow.addArrangedSubview(icon)
-    noticeRow.addArrangedSubview(noticeLabel)
-    noticeRow.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(noticeRow)
-    NSLayoutConstraint.activate([
-      noticeDivider.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      noticeDivider.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      noticeDivider.bottomAnchor.constraint(equalTo: noticeRow.topAnchor, constant: -12),
-      // 1px 分隔线：displayScale 取本 VC 的 trait（UIScreen.main 自 iOS 26 废弃）。
-      noticeDivider.heightAnchor.constraint(equalToConstant: 1 / max(traitCollection.displayScale, 1)),
-      icon.widthAnchor.constraint(equalToConstant: 14),
-      icon.heightAnchor.constraint(equalToConstant: 14),
-    ])
-  }
-
   // MARK: - 主题
 
-  /// 应用主题变化（导航壳回调）：刷新底色、状态块深浅与主色重绘。
+  /// 应用主题变化（导航壳回调）：刷新底色与引导面主色/文字色。
   func screenThemeDidChange() {
-    view.backgroundColor = TiebaChromeTheme.current.pageBackground
-    overlay.isDark = TiebaChromeTheme.current.dark
-    applyPhase()
+    applyTheme()
   }
 
-  // MARK: - 状态遮罩
+  private func applyTheme() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaChromeTheme.current.pageBackground
+    landingView.refreshTheme()
+  }
 
-  private func applyPhase() {
-    // 只有终态（成功/失败）与 .idle 停表：提取阶段要留着 60s 安全网——Cookie 永不到
-    // 时不能一直停在"正在获取用户信息"；而 .idle 是用户正在通行证页填表（输验证码、
-    // 等短信、调密码管理器），没有任何机器驱动的进展可等，超时只会把表单连同已输入
-    // 内容一起盖掉（走查 D14-1）——所以这里就停表，不靠调用点记得别开。
-    switch phase {
-    case .success, .error, .idle:
-      timeoutTask?.cancel()
-    default:
-      break
-    }
-    let tint = TiebaChromeTheme.current.tint
-    overlay.spinnerColor = tint
-    overlay.showsSpinner = false
-    overlay.imageName = nil
-    overlay.imageSize = nil
-    overlay.imageColor = nil
-    overlay.text = nil
-    overlay.secondaryText = nil
-    overlay.secondaryStyle = "subheadline"
-    overlay.buttons = []
-    overlay.backgroundColor = .clear
+  // MARK: - 相位渲染
 
+  private var landingState: TiebaLoginLandingView.State {
     switch phase {
+    case .intro, .idle:
+      return .intro
     case .loading:
-      overlay.showsSpinner = true
-      overlay.secondaryText = "正在加载登录页面..."
+      return .loading(Self.loadingMessage)
     case .extracting:
-      overlay.showsSpinner = true
-      overlay.secondaryText = "正在获取用户信息..."
+      return .extracting(Self.extractingMessage)
     case .success:
-      overlay.imageName = "checkmark.circle.fill"
-      overlay.imageColor = .systemGreen
-      overlay.imageSize = 56
-      overlay.text = "登录成功"
-      overlay.textStyle = "title3"
-      overlay.textWeight = "semibold"
+      return .success
     case .error(let message):
-      overlay.imageName = "exclamationmark.triangle"
-      overlay.text = "登录失败"
-      overlay.textStyle = "headline"
-      overlay.secondaryText = message
-      overlay.buttons = [
-        TiebaStateButton(raw: [
-          "id": "retry", "title": "重新加载", "icon": "arrow.clockwise",
-          "style": "borderedProminent", "color": TiebaFormListView.hexString(from: tint),
-          "large": true, "fullWidth": true,
-        ]),
-        TiebaStateButton(raw: ["id": "close", "title": "返回", "style": "bordered", "large": true, "fullWidth": true]),
-      ]
-      overlay.backgroundColor = TiebaChromeTheme.current.pageBackground
-    case .idle:
+      return .error(message)
+    }
+  }
+
+  private func applyPhase(animated: Bool) {
+    guard isViewLoaded else { return }
+    // 只有终态（成功/失败）、.idle（用户填表）与 .intro（尚未开始）停表：
+    // 加载/提取阶段保留 60s 安全网（Cookie 永不到或首载卡住不能一直转）；
+    // .idle 是用户正在通行证页填表（输验证码、等短信、调密码管理器），没有任何
+    // 机器驱动的进展可等，超时只会把表单连同已输入内容一起盖掉（走查 D14-1）——
+    // 所以这里就停表，不靠调用点记得别开。
+    switch phase {
+    case .intro, .success, .error, .idle:
+      timeoutTask?.cancel()
+    case .loading, .extracting:
       break
     }
-    let hidesWebView = phase == .loading || phase == .extracting || phase == .success
-    webView.alpha = hidesWebView ? 0 : 1
-    overlay.isHidden = phase == .idle
+    landingView.setState(
+      landingState,
+      animated: animated && phase != .idle)
+    setWebViewVisible(phase == .idle, animated: animated)
+  }
+
+  /// 引导面 ↔ WebView 淡入淡出（200ms；Reduce Motion 直接终态）。
+  private func setWebViewVisible(_ visible: Bool, animated: Bool) {
+    guard visible != isShowingWebView else { return }
+    isShowingWebView = visible
+    visibilityGeneration &+= 1
+    let generation = visibilityGeneration
+
+    webView.isUserInteractionEnabled = visible
+    landingView.isUserInteractionEnabled = !visible
+    webView.accessibilityElementsHidden = !visible
+    landingView.accessibilityElementsHidden = visible
+
+    let settle: () -> Void = { [weak self] in
+      guard let self, self.visibilityGeneration == generation else { return }
+      self.webView.isHidden = !visible
+      self.landingView.isHidden = visible
+      self.webView.alpha = visible ? 1 : 0
+      self.landingView.alpha = visible ? 0 : 1
+    }
+    guard animated, !TiebaReduceMotion.isEnabled, view.window != nil else {
+      settle()
+      return
+    }
+    webView.isHidden = false
+    landingView.isHidden = false
+    webView.alpha = visible ? 0 : 1
+    landingView.alpha = visible ? 1 : 0
+    TiebaAnimation.animate(
+      duration: TiebaAnimationDuration.tapFeedback,
+      options: [.beginFromCurrentState, .allowUserInteraction],
+      animations: {
+        self.webView.alpha = visible ? 1 : 0
+        self.landingView.alpha = visible ? 0 : 1
+      },
+      completion: { _ in settle() })
+  }
+
+  /// VoiceOver：加载/提取/成功/失败状态切换时播报，避免焦点落在已隐藏的按钮上失声。
+  private func announcePhaseIfNeeded(_ newPhase: Phase) {
+    guard UIAccessibility.isVoiceOverRunning else { return }
+    switch newPhase {
+    case .loading:
+      UIAccessibility.post(notification: .announcement, argument: Self.loadingMessage)
+    case .extracting:
+      UIAccessibility.post(notification: .announcement, argument: Self.extractingMessage)
+    case .error(let message):
+      UIAccessibility.post(notification: .announcement, argument: "登录失败：\(message)")
+    case .success:
+      UIAccessibility.post(notification: .announcement, argument: "登录成功")
+    case .idle:
+      UIAccessibility.post(notification: .screenChanged, argument: webView)
+    case .intro:
+      break
+    }
   }
 
   // MARK: - 超时
@@ -279,8 +277,8 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       // 这一拍已经不该再报超时（applyPhase 已停表，这里是兜底：任务可能在相位切换前
       // 就已排上队）。走查 D14-1。
       switch self.phase {
-      case .success, .error, .idle: return
-      default: break
+      case .intro, .success, .error, .idle: return
+      case .loading, .extracting: break
       }
       self.phase = .error("登录超时，请在页面中完成百度账号登录后重试")
       TiebaSceneHaptics.fire("action-fail")
@@ -306,11 +304,10 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       TiebaSceneHaptics.fire("press")
       cancelLoginTask()
       loginTask = Task { @MainActor in await processLogin() }
-    } else if phase == .loading,
-      url.contains("passport.baidu.com") || url.contains("wappass.baidu.com") {
-      // 进入用户填表相位：applyPhase 停掉 .loading 那次计时且不再开新表（走查 D14-1）。
-      phase = .idle
     }
+    // 进入用户填表相位（.idle）改由 didCommit/didFinish 触发：请求刚发起就停表会让
+    // 首载卡住时一直停在「正在加载登录页面...」没有兜底；页面真正提交/载完后再停表，
+    // 既保留走查 D14-1（填表时不被超时盖掉输入），也让加载阶段仍有 60s 安全网。
   }
 
   /// 用 WKHTTPCookieStoreObserver（cookiesDidChange）驱动"BDUSS+STOKEN 齐备"
@@ -318,7 +315,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   private func processLogin() async {
     let store = webView.configuration.websiteDataStore.httpCookieStore
     let observer = TiebaLoginCookieObserver { [weak self] in
-      self?.resumeCookieWaiters()
+      self?.cookieStoreDidChange()
     }
     cookieObserver = observer
     store.add(observer)
@@ -330,10 +327,15 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       resumeCookieWaiters()
     }
 
+    var generation = cookieGeneration
     var cookies = await Self.nativeCookies()
     while !Task.isCancelled, cookies["BDUSS"] == nil || cookies["STOKEN"] == nil {
-      // 检查与挂起同在主 actor 同步段：变更落在两者之间也会被下一次重读看到。
-      await waitForCookieChange()
+      // 读 Cookie 的 await 期间若已有变更，代次会变；此时直接重读，不能挂起等
+      // 下一次变更（这次变更已经过去，等下去只会一直空挂到超时）。
+      if cookieGeneration == generation {
+        await waitForCookieChange()
+      }
+      generation = cookieGeneration
       cookies = await Self.nativeCookies()
     }
     guard !Task.isCancelled else { return }
@@ -356,9 +358,9 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       let activated = try await TiebaSession.activate(account)
       TiebaSceneHaptics.fire("action-success")
       phase = .success
-      // 资料刷新（nameShow/头像）落地即收尾：成功覆盖层保持到真回调返回，
+      // 资料刷新（nameShow/头像）落地即收尾：轻量「登录成功」态保持到真回调返回，
       // 返回上一屏时账号资料已就绪（原"成功后 1.5s 定时器"的语义等价）。
-      // 刷新失败不阻断关闭（与旧行为一致）。
+      // 不弹整屏成功弹窗，直接返回原页面；刷新失败不阻断关闭（与旧行为一致）。
       _ = await TiebaSession.refreshProfile(uid: activated.uid)
       guard !Task.isCancelled else { return }
       handleClose()
@@ -372,6 +374,13 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
       cookieWaiters.append(continuation)
     }
+  }
+
+  /// CookieStore 变更：先记代次，再放行全部等待者（两者都在主 actor 同步完成，
+  /// 不会和 processLogin 的检查/挂起交错）。
+  private func cookieStoreDidChange() {
+    cookieGeneration &+= 1
+    resumeCookieWaiters()
   }
 
   private func resumeCookieWaiters() {
@@ -417,12 +426,51 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
 
   // MARK: - 动作
 
+  /// 引导面主按钮：首次点击发起授权，失败态点击重试；加载/提取/成功态按钮已禁用
+  /// （这里仍做相位守卫，防重复提交/竞态触发）。
+  private func handlePrimary() {
+    switch phase {
+    case .intro:
+      TiebaSceneHaptics.fire("press")
+      beginLogin()
+    case .error:
+      TiebaSceneHaptics.fire("press")
+      handleRetry()
+    case .loading, .extracting, .success, .idle:
+      break
+    }
+  }
+
+  /// 次级按钮：加载/提取中「取消」、失败「返回」，都回到原页面。
+  private func handleSecondary() {
+    switch phase {
+    case .loading, .extracting, .error:
+      handleClose()
+    case .intro, .success, .idle:
+      break
+    }
+  }
+
+  /// 开始 WebKit 授权：先发起加载，再并行同步共享 Cookie（不等待 setCookie 回调，
+  /// 避免坏 cookie 让页面永远停在加载中）；60s 安全网覆盖首载。
+  private func beginLogin() {
+    guard phase == .intro else { return }
+    loginProcessed = false
+    phase = .loading
+    startTimeout()
+    webView.load(URLRequest(url: Self.loginURL))
+    Self.syncSharedCookiesToWebKit(webView: webView)
+  }
+
   private func handleRetry() {
+    guard case .error = phase else { return }
+    // 清理可能残留的等待者/旧提取任务，再显式重载同一 URL。
+    cancelLoginTask()
     loginProcessed = false
     phase = .loading
     startTimeout()
     // 首载失败（离线进页等连接级失败）时 WKWebView 没有已提交导航，reload() 什么都不做、
-    // 也不发导航回调——页面停在加载遮罩直到超时。登录页单一用途，显式重载同一 URL。
+    // 也不发导航回调——页面停在加载状态直到超时。登录页单一用途，显式重载同一 URL。
     webView.load(URLRequest(url: Self.loginURL))
   }
 
@@ -491,6 +539,14 @@ extension TiebaLoginViewController: WKNavigationDelegate {
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
     handleNavigation(webView.url?.absoluteString ?? "")
+  }
+
+  /// 页面内容开始提交（真正能显示通行证表单）才切入 .idle：此时停表（用户填表相位，
+  /// 走查 D14-1）并显示 WebView；若提交的已是回跳贴吧地址，handleNavigation 会先切
+  /// .extracting，这里不再改动。
+  func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    handleNavigation(webView.url?.absoluteString ?? "")
+    if phase == .loading { phase = .idle }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

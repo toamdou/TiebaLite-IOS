@@ -459,12 +459,23 @@ enum TiebaChrome {
       }
     }
     guard !chromeBars.navBars.isEmpty else { return false }
+    let theme = TiebaChromeTheme.current
     for navBar in chromeBars.navBars {
       // 栏内按压判定（轻触觉）与双击回顶手势：两者在 bar 挂载钩子里
       // 已装好（见 navChromeScrollHooks.didMoveToWindow），这里幂等补齐
       // （钩子安装晚于某根栏挂载时的漏网，判重零成本）。
       installNavDoubleTapToTop(on: navBar)
       installChromePressHaptics(on: navBar)
+      // 栏 tint 持久化（返回箭头/右钮语义色），不写任何栏级 appearance：
+      // 按 trait 解析后比较，避免动态色每次新建实例导致的无意义重写。
+      let traits = navBar.traitCollection
+      if let current = navBar.tintColor,
+        current.resolvedColor(with: traits) == theme.navTint.resolvedColor(with: traits)
+      {
+        // 已是目标色（幂等）。
+      } else {
+        navBar.tintColor = theme.navTint
+      }
       // 栏外观**一个字节都不写**（见文件头"原生顶栏"节）：没有 appearance
       // 写作，也就没有 CATransaction / flush 的必要（2026-10 删除）。
       // 栏 trait 不逐栏写：由窗口级 override 一次覆盖整棵树

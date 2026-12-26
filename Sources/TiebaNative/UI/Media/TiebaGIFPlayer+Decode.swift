@@ -171,19 +171,47 @@ actor TiebaGIFDecodeGate {
     /// 上限取 4 是因为上面那组实测在 4~6 路之间已经到顶，再多只是抢内存带宽。
     private static let limit = min(4, max(2, ProcessInfo.processInfo.activeProcessorCount - 2))
 
-    private var active = 0
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private struct Waiter {
+        let id: UInt64
+        let continuation: CheckedContinuation<Bool, Never>
+    }
 
-    /// 取一个额度（满了就在链尾排队）。
-    func acquire() async {
+    private var active = 0
+    private var waiters: [Waiter] = []
+    private var nextWaiterID: UInt64 = 0
+
+    /// 取一个额度（满了就在链尾排队）。返回 false = 等待期间任务被取消/离屏清空，
+    /// 未占用额度；调用方直接退出，不再解码。
+    ///
+    /// 取消的等待者会被立刻移出 FIFO 并在 `acquire` 处恢复 false —— 快滚经过的大量
+    /// GIF 离屏后，其过期任务不会继续霸占队列，当前可见的帧优先拿到额度。
+    func acquire() async -> Bool {
+        if Task.isCancelled {
+            return false
+        }
         if self.active < Self.limit {
             self.active += 1
-            return
+            return true
         }
-        await withCheckedContinuation { continuation in
-            self.waiters.append(continuation)
+        nextWaiterID &+= 1
+        let id = nextWaiterID
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                // acquire 是 actor 隔离方法，continuation 注册与本函数同步段之间不会
+                // 插入 actor 重入；取消回调即使先触发，其 Task 也要等这里挂起后才会入 actor。
+                self.waiters.append(Waiter(id: id, continuation: continuation))
+            }
+        } onCancel: { [weak self] in
+            guard let self else { return }
+            Task { await self.cancelWaiter(id) }
         }
-        // 被唤醒时额度已经算在自己头上（见 release 的直接转让）。
+    }
+
+    /// 取消仍在排队的等待者：从队列摘除并立刻以 false 唤醒（不占额度）。
+    private func cancelWaiter(_ id: UInt64) {
+        guard let index = self.waiters.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = self.waiters.remove(at: index)
+        waiter.continuation.resume(returning: false)
     }
 
     /// 还一个额度：有等待者就**直接转让**（不减 active，避免"还了又被新来者抢走"）。
@@ -191,7 +219,7 @@ actor TiebaGIFDecodeGate {
         if self.waiters.isEmpty {
             self.active = max(0, self.active - 1)
         } else {
-            self.waiters.removeFirst().resume()
+            self.waiters.removeFirst().continuation.resume(returning: true)
         }
     }
 }
@@ -235,11 +263,20 @@ actor TiebaGIFDecoder {
     /// 解码段（同步、CPU 密集）用全局闸门圈起来，避免 N 张同屏时互相抢内存带宽。
     /// （`async` 是必须的：actor 内部的函数要 await 闸门就得显式声明 async。）
     func frame(at index: Int) async -> UIImage? {
+        // 取消检查点 ①：排队前已取消（播放器 recycle/离屏清空/换图）→ 连解析都跳过。
+        guard !Task.isCancelled else { return nil }
         guard let source = self.sourceInstance() else { return nil }
-        await TiebaGIFDecodeGate.shared.acquire()
+        // 取消检查点 ②：等待额度期间被取消 → 不占额度直接退出。
+        let acquired = await TiebaGIFDecodeGate.shared.acquire()
+        guard acquired else { return nil }
+        // 取消检查点 ③：刚拿到额度时已被取消 → 立刻归还，不解码。
+        guard !Task.isCancelled else {
+            await TiebaGIFDecodeGate.shared.release()
+            return nil
+        }
         let image = self.decodeImage(at: index, from: source)
         await TiebaGIFDecodeGate.shared.release()
-        return image
+        return Task.isCancelled ? nil : image
     }
 
     /// 同步解码（actor 隔离：CGImageSource 只在这里被碰）。

@@ -11,6 +11,9 @@ import UIKit
 final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var contentSizeRegistration: UITraitChangeRegistration?
   var screenRightBarItems: [UIBarButtonItem]? { barItems() }
+  /// 导航栏紧凑标题：随 Hero 折叠进度透明显隐（稳定实例，避免反复重建）。
+  let compactTitleView = TiebaForumCompactTitleView()
+  var screenTitleView: UIView? { compactTitleView }
 
   let forumName: String
   let routeForumId: String
@@ -38,15 +41,13 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 当前生效的板块序（首屏由 frs/page.nav_tab_info 解析；无 navTab 时回退三档）。
   var boards: [TiebaForumBoard] = TiebaForumBoards.fallback
   var boardsResolved = false
-  /// 板块胶囊栏：随吧头一起放进 tableHeaderView（不再吸顶），滑动时自然滚出。
+  /// 板块分段栏：JXPagingView 的吸顶 section header，滚到页头收拢后停在安全区下方。
   let boardsBar = TiebaForumBoardsBarView(frame: .zero)
-  /// 导航栏后方的透明+轻模糊边缘层（滚动内容从系统栏下穿过时柔和虚化）。
-  let topFrost = TiebaTopEdgeFrostView()
-  let topFrostFadeHeight: CGFloat = 14
-  /// 占位空 pin header（实际高度 0；板块栏已移入页头容器）。
-  let pinHeaderPlaceholder = UIView()
+  /// 吸顶板块栏的全宽宿主（透明列背景由宿主铺页面底，挡住滚动内容从两侧透出）。
+  let pinHeaderHost = UIView()
   var boardsBarHeightConstraint: NSLayoutConstraint?
-  var lastPagingTableHeaderHeight = 0
+  /// 吸顶栏高度变化（Dynamic Type）后待刷新 JXPagingView section header。
+  var pinHeaderHeightNeedsReload = false
   /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
   var pagingHeader: TiebaForumHeaderView?
   /// 页头居中列容器：JXPagingView 把 tableHeaderView 拉满整宽，iPad/宽屏下
@@ -133,7 +134,8 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var wasAtTop = true
   /// C3：iPad 指针高亮（圆形）。实例必须强引用（UIPointerInteraction.delegate 是 weak）。
   var fabPointer: TiebaPointerInteraction?
-  var fabHidden = false
+  /// 默认在页首隐藏：仅在滚动较深且方向为回滚时出现。
+  var fabHidden = true
   /// touchDown 与 touchDragEnter 共用同一按压入口：同一次按压只发一次触觉。
   var fabPressActive = false
   /// 滚动方向门：累积 ΔY > 14pt 才翻转（上游 ListView.swift:1023-1029），见 TiebaScrollDirectionGate。
@@ -172,7 +174,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaForumSurface.pageBackground
     applyPalette()
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
@@ -189,6 +191,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       controller.stateHeader?.invalidateIntrinsicContentSize()
       controller.stateHeader?.setNeedsLayout()
       controller.updateBoardsBarMetrics()
+      controller.refreshAuxiliaryHeadersForContentSizeChange()
       controller.view.setNeedsLayout()
       if controller.pagingBuilt {
         controller.publish(fresh: true)
@@ -219,6 +222,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       self.applyPalette()
       self.updateHeader()
       self.updateBoardsBarMetrics()
+      self.refreshAuxiliaryHeadersForContentSizeChange()
       guard self.pagingBuilt else { return }
       self.publish(fresh: true)
       self.applyBoardState(for: self.currentTab)
@@ -226,23 +230,21 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     fabFunction = TiebaPreferenceSnapshot.string("forumFabFunction") ?? "refresh"
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
-    // 吧页骨架：thread 卡片（旧实现同款：6 行、thread 变体）
-    stateView.skeletonVariant = .thread
-    stateView.skeletonCount = 6
+    stateView.backgroundColor = TiebaForumSurface.pageBackground
+    // 吧页专用整页骨架：Hero + 一级分段 + 二级板块栏 + 置顶小标题/置顶行 + 帖子流。
+    stateView.skeletonVariant = .forum
+    stateView.skeletonCount = 1
     stateView.onButtonPress = { [weak self] _ in
       self?.load(tab: self?.currentTab ?? 0, page: 1, forceNetwork: true)
     }
-    // 改前症状：加载态骨架从 view 顶边（y=0）起画，被状态栏+玻璃导航栏压住上沿；
-    // 同屏对比的首页/消息页骨架都有 top 8 内白。
-    // 改后行为：骨架顶部留 8pt（左右 0，行卡自带 marginH），与 ExploreFeed 同口径。
-    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
+    stateView.skeletonInsets = .zero
     stateHeaderHost.isHidden = true
+    stateHeaderHost.backgroundColor = TiebaForumSurface.pageBackground
     fab.tintColor = TiebaSimpleRowPalette.default.base.text
     for subview in [stateHeaderHost, stateView, fab] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
-    view.insertSubview(topFrost, belowSubview: fab)
     let headerHeight = stateHeaderHost.heightAnchor.constraint(equalToConstant: 0)
     stateHeaderHeight = headerHeight
     // 空态页头与列表里的页头同列：宿主居中且等于内容列宽（宽随布局趟改写）。
@@ -370,12 +372,12 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   override func viewWillLayoutSubviews() {
     super.viewWillLayoutSubviews()
-    // 宽屏下 FAB 贴内容列右缘：列宽封顶 700 时多出的留白由两侧平分，
+    // 宽屏下 FAB 贴内容列右缘（页面边距 16）：列宽封顶 700 时多出的留白由两侧平分，
     // 在布局求解前更新常数，分屏拖动/旋屏当帧生效。
     let width = view.bounds.width
     if width.isFinite, width > 0 {
       let sideInset = TiebaLayout.columnInset(for: width, minimum: 0)
-      let trailing = -(20 + sideInset)
+      let trailing = -(TiebaDesignSystem.Space.m + sideInset)
       if let fabTrailingConstraint, abs(fabTrailingConstraint.constant - trailing) > 0.5 {
         fabTrailingConstraint.constant = trailing
       }
@@ -389,7 +391,6 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     if safeArea != lastLayoutSafeAreaInsets {
       applyInsets()
     }
-    layoutTopFrost()
     // 行宽契约 = 列表宽 − 2×horizontalInset（吧页 horizontalInset=0，即 view 宽）。
     let containerWidth = bounds.width
     guard containerWidth.isFinite, containerWidth > 0 else { return }
@@ -411,14 +412,15 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     if pagingBuilt, needsHeaderMeasure || lastPagingHeaderHeight < 0 {
       let headerHeight = pagingHeaderHeight(forWidth: columnWidth)
       let barHeight = Int(boardsBar.preferredHeight.rounded())
-      if lastPinHeaderHeight != barHeight {
+      if pinHeaderHeightNeedsReload || lastPinHeaderHeight != barHeight {
         lastPinHeaderHeight = barHeight
         boardsBarHeightConstraint?.constant = CGFloat(barHeight)
+        pinHeaderHeightNeedsReload = false
+        // 吸顶栏因 Dynamic Type 变高/变矮：刷新 section header 高度（保留滚动锚点）。
+        pagingView.refreshPinSectionHeaderHeight()
       }
-      let totalHeight = headerHeight + barHeight
-      if lastPagingHeaderHeight != headerHeight || lastPagingTableHeaderHeight != totalHeight {
+      if lastPagingHeaderHeight != headerHeight {
         lastPagingHeaderHeight = headerHeight
-        lastPagingTableHeaderHeight = totalHeight
         pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
       }
     }
@@ -437,6 +439,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       }
     }
     headerHeightNeedsUpdate = false
+    updateCompactTitleVisibility()
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -476,13 +479,17 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
 }
 
-// MARK: - 精品分类选择 sheet（原 ClassifyPickerSheet：系统 insetGrouped 列表 + 勾选）
+// MARK: - 精品分类选择 sheet（紧凑选择面：页面底 + 当前项品牌色勾选）
 
 final class TiebaForumClassifySheetViewController: UIViewController {
   private let classifies: [TiebaForumClassify]
   private let selectedId: String?
   private let onSelect: (String?) -> Void
-  private let table = UITableView(frame: .zero, style: .insetGrouped)
+  private let scrollView = UIScrollView()
+  private let contentStack = UIStackView()
+  private let titleLabel = UILabel()
+  private var options: [(id: String?, title: String)] = []
+  private var traitRegistration: UITraitChangeRegistration?
 
   init(classifies: [TiebaForumClassify], selectedId: String?, onSelect: @escaping (String?) -> Void) {
     self.classifies = classifies
@@ -493,7 +500,7 @@ final class TiebaForumClassifySheetViewController: UIViewController {
     if let sheet = sheetPresentationController {
       sheet.detents = [.medium()]
       sheet.prefersGrabberVisible = true
-      sheet.preferredCornerRadius = 28
+      sheet.preferredCornerRadius = TiebaDesignSystem.Radius.card
     }
   }
 
@@ -502,46 +509,160 @@ final class TiebaForumClassifySheetViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    // 与吧页一致：页面底统一 pageBackground（分类 sheet 只是换了个容器，不是另一套底色）。
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    title = "选择分类"
-    table.dataSource = self
-    table.delegate = self
-    table.backgroundColor = TiebaListAppearance.pageBackground
-    table.separatorColor = .separator
-    table.register(UITableViewCell.self, forCellReuseIdentifier: "classify")
-    table.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(table)
+    // 与吧页共享同一连续页面底：分类 sheet 只是换了个容器，不另起底色。
+    view.backgroundColor = TiebaForumSurface.pageBackground
+    options = [(id: nil, title: "全部")] + classifies.map { (id: $0.id, title: $0.name) }
+
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.showsVerticalScrollIndicator = true
+    scrollView.alwaysBounceVertical = true
+    view.addSubview(scrollView)
+
+    contentStack.axis = .vertical
+    contentStack.alignment = .fill
+    contentStack.spacing = 0
+    contentStack.isLayoutMarginsRelativeArrangement = true
+    contentStack.layoutMargins = UIEdgeInsets(
+      top: TiebaDesignSystem.Space.m,
+      left: TiebaDesignSystem.Space.m,
+      bottom: TiebaDesignSystem.Space.m,
+      right: TiebaDesignSystem.Space.m
+    )
+    contentStack.insetsLayoutMarginsFromSafeArea = false
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(contentStack)
+
+    titleLabel.text = "选择分类"
+    titleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.title, weight: .semibold
+    )
+    titleLabel.textColor = .label
+    titleLabel.numberOfLines = 0
+    titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    contentStack.addArrangedSubview(titleLabel)
+    contentStack.setCustomSpacing(TiebaDesignSystem.Space.s, after: titleLabel)
+
+    let titleRule = makeHairline()
+    contentStack.addArrangedSubview(titleRule)
+    contentStack.setCustomSpacing(TiebaDesignSystem.Space.xs, after: titleRule)
+
+    for (index, option) in options.enumerated() {
+      let button = makeRowButton(index: index, option: option)
+      contentStack.addArrangedSubview(button)
+      if index < options.count - 1 {
+        let rule = makeHairline()
+        let wrapper = UIView()
+        wrapper.translatesAutoresizingMaskIntoConstraints = false
+        wrapper.addSubview(rule)
+        NSLayoutConstraint.activate([
+          rule.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor, constant: TiebaDesignSystem.Space.s),
+          rule.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor, constant: -TiebaDesignSystem.Space.s),
+          rule.topAnchor.constraint(equalTo: wrapper.topAnchor),
+          rule.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+        ])
+        contentStack.addArrangedSubview(wrapper)
+      }
+    }
+
     NSLayoutConstraint.activate([
-      table.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      table.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      table.topAnchor.constraint(equalTo: view.topAnchor),
-      table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: view.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
+      contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
+      contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
+      contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
+      contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
     ])
-  }
-}
 
-extension TiebaForumClassifySheetViewController: UITableViewDataSource, UITableViewDelegate {
-  func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-    classifies.count + 1
-  }
-
-  func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-    let cell = tableView.dequeueReusableCell(withIdentifier: "classify", for: indexPath)
-    let isAll = indexPath.row == 0
-    var content = cell.defaultContentConfiguration()
-    content.text = isAll ? "全部" : classifies[indexPath.row - 1].name
-    cell.contentConfiguration = content
-    let isSelected = isAll ? selectedId == nil : classifies[indexPath.row - 1].id == selectedId
-    cell.accessoryType = isSelected ? .checkmark : .none
-    cell.tintColor = TiebaChromeTheme.current.tint
-    return cell
+    traitRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (controller: TiebaForumClassifySheetViewController, _: UITraitCollection) in
+      controller.refreshForTraitChange()
+    }
   }
 
-  func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-    tableView.deselectRow(at: indexPath, animated: false)
+  private func makeHairline() -> UIView {
+    let line = UIView()
+    line.translatesAutoresizingMaskIntoConstraints = false
+    line.backgroundColor = TiebaForumSurface.hairlineColor
+    line.heightAnchor.constraint(equalToConstant: 1 / max(view.traitCollection.displayScale, 1))
+      .isActive = true
+    return line
+  }
+
+  private func makeRowButton(index: Int, option: (id: String?, title: String)) -> UIButton {
+    let isSelected = option.id == selectedId
+    let tint = TiebaChromeTheme.current.tint
+    let button = TiebaForumHitTargetButton(type: .system)
+    button.tag = index
+    var config = UIButton.Configuration.plain()
+    config.title = option.title
+    config.image = isSelected
+      ? UIImage(
+        systemName: "checkmark",
+        withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+      )
+      : nil
+    config.imagePlacement = .trailing
+    config.imagePadding = TiebaDesignSystem.Space.s
+    config.baseForegroundColor = isSelected ? tint : UIColor.label
+    config.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.ms,
+      leading: TiebaDesignSystem.Space.s,
+      bottom: TiebaDesignSystem.Space.ms,
+      trailing: TiebaDesignSystem.Space.s
+    )
+    config.titleLineBreakMode = .byTruncatingTail
+    config.titleAlignment = .leading
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = TiebaSimpleText.font(
+        size: TiebaDesignSystem.Typography.body,
+        weight: isSelected ? .medium : .regular
+      )
+      return out
+    }
+    button.configuration = config
+    button.contentHorizontalAlignment = .leading
+    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+    button.accessibilityTraits = isSelected ? [.button, .selected] : .button
+    button.addTarget(self, action: #selector(handleRowTap(_:)), for: .touchUpInside)
+    return button
+  }
+
+  private func refreshForTraitChange() {
+    for case let button as UIButton in contentStack.arrangedSubviews {
+      let index = button.tag
+      guard options.indices.contains(index) else { continue }
+      let option = options[index]
+      let isSelected = option.id == selectedId
+      var config = button.configuration
+      config?.baseForegroundColor = isSelected
+        ? TiebaChromeTheme.current.tint
+        : UIColor.label
+      config?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+        incoming in
+        var out = incoming
+        out.font = TiebaSimpleText.font(
+          size: TiebaDesignSystem.Typography.body,
+          weight: isSelected ? .medium : .regular
+        )
+        return out
+      }
+      button.configuration = config
+    }
+    view.backgroundColor = TiebaForumSurface.pageBackground
+  }
+
+  @objc private func handleRowTap(_ sender: UIButton) {
+    let index = sender.tag
+    guard options.indices.contains(index) else { return }
     TiebaSceneHaptics.fire("toggle")
-    onSelect(indexPath.row == 0 ? nil : classifies[indexPath.row - 1].id)
+    onSelect(options[index].id)
     dismiss(animated: true)
   }
 }

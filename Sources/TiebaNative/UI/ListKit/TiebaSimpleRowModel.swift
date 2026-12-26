@@ -174,6 +174,16 @@ public final class TiebaSimpleRowView: UIView {
 
   private var model: TiebaSimpleRowModel?
 
+  /// 连续简单行底部分割线（默认 false = 存量列表绘制完全不变）。
+  /// 搜索页的贴吧/用户结果由宿主开启，与帖子 forumStyle 行共享同一细线口径。
+  public var showsBottomHairline = false {
+    didSet {
+      guard showsBottomHairline != oldValue else { return }
+      bottomHairline.isHidden = !showsBottomHairline
+      setNeedsLayout()
+    }
+  }
+
   /// 文本着色结果缓存：同一 (attributed 对象身份, label.textColor) 不重新拷贝
   /// NSMutableAttributedString、不重复写 label.attributedText。resetContent 清空。
   private struct LabelTextCacheKey {
@@ -305,6 +315,7 @@ public final class TiebaSimpleRowView: UIView {
   private let countChipLabel = UILabel()
   private let iconBoxView = UIView()
   private let iconView = UIImageView()
+  private let bottomHairline = UIView()
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -374,6 +385,11 @@ public final class TiebaSimpleRowView: UIView {
     addSubview(iconBoxView)
     iconView.contentMode = .scaleAspectFit
     iconBoxView.addSubview(iconView)
+
+    bottomHairline.isHidden = true
+    bottomHairline.isUserInteractionEnabled = false
+    bottomHairline.backgroundColor = TiebaForumSurface.hairlineColor
+    addSubview(bottomHairline)
   }
 
   required init?(coder: NSCoder) {
@@ -396,6 +412,12 @@ public final class TiebaSimpleRowView: UIView {
     for view in [badgeView, chevronView, unreadDotView, typeIconView, sectionDotView,
                  countChipView, iconBoxView] {
       view.isHidden = true
+    }
+    if showsBottomHairline {
+      bottomHairline.backgroundColor = TiebaForumSurface.hairlineColor
+      bottomHairline.isHidden = false
+    } else {
+      bottomHairline.isHidden = true
     }
     chevronView.image = nil
     typeIconView.image = nil
@@ -584,8 +606,26 @@ public final class TiebaSimpleRowView: UIView {
 
   public override func layoutSubviews() {
     super.layoutSubviews()
-    guard let model else { return }
+    guard let model else {
+      bottomHairline.isHidden = true
+      return
+    }
     cardView.frame = model.cardFrame
+    if showsBottomHairline {
+      let thickness = 1 / max(traitCollection.displayScale, 1)
+      let inset = model.marginH
+      bottomHairline.frame = CGRect(
+        x: inset,
+        y: bounds.height - thickness,
+        width: max(bounds.width - inset * 2, 0),
+        height: thickness
+      )
+      bottomHairline.backgroundColor = TiebaForumSurface.hairlineColor
+      bottomHairline.isHidden = false
+      bringSubviewToFront(bottomHairline)
+    } else {
+      bottomHairline.isHidden = true
+    }
     // 作者点击命中区每轮重算（其余变体无行内子交互 → 空）。
     authorHitFrames = []
     switch model.variant {

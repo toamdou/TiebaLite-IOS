@@ -6,12 +6,21 @@ import UIKit
 
 // MARK: - 视频块（poster → 点击后内嵌 AVPlayerViewController，系统控制条）
 
-final class TiebaInlineVideoView: UIView {
+final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
   private let posterView = UIImageView()
+  /// 封面播放钮：统一 56pt 中性实色面 + 24pt 白 glyph（单一 Token，视觉中心）。
+  private let playButtonBackground = UIView()
   private let playIcon = UIImageView()
   /// 首帧未就绪时的缓冲反馈（上游 MediaPlayer 的 buffering 指示）。
   /// 只覆盖"海报还盖着播放器"这一段：首帧出来后由 AVKit 自己的控制条负责卡顿反馈。
+  /// 轻量深色小片垫底，亮色海报上仍可读（不整页遮罩）。
+  private let loadingChip = UIView()
   private let waitSpinner = UIActivityIndicatorView(style: .medium)
+  /// 终态加载失败：视频中央轻量提示片 + 重试（不整屏遮罩，封面/上下内容仍在）。
+  private let failureChip = UIView()
+  private let failureLabel = UILabel()
+  private let retryButton = UIButton(type: .system)
+  private let progressView = TiebaInlineVideoProgressView()
   private let badgeView = UIView()
   private let badgeLabel = UILabel()
 
@@ -22,6 +31,8 @@ final class TiebaInlineVideoView: UIView {
   private nonisolated(unsafe) var endObserver: NSObjectProtocol?
   /// 首帧就绪观察（AVPlayerItem.status）：海报盖到首帧可显示为止。
   private var statusObservation: NSKeyValueObservation?
+  /// 播放进度观察（细进度条）：teardown 时先摘观察者再释放 player。
+  private var progressObserver: Any?
   private var autoplay = false
   private(set) var isPlaying = false
   private var userStarted = false
@@ -40,24 +51,105 @@ final class TiebaInlineVideoView: UIView {
     posterView.contentMode = .scaleAspectFill
     posterView.clipsToBounds = true
     addSubview(posterView)
-    playIcon.image = UIImage(
-      systemName: "play.circle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 44, weight: .regular)
+
+    playButtonBackground.backgroundColor = TiebaMediaVisual.controlSurface
+    playButtonBackground.layer.cornerRadius = TiebaMediaVisual.mediaSurfaceRadius
+    playButtonBackground.layer.cornerCurve = .continuous
+    playButtonBackground.clipsToBounds = true
+    playButtonBackground.isUserInteractionEnabled = false
+    addSubview(playButtonBackground)
+    playIcon.image = TiebaMediaVisual.symbolImage(
+      TiebaMediaVisual.playbackSymbol(playing: false),
+      pointSize: TiebaMediaVisual.videoPlayGlyphPointSize,
+      weight: .semibold
     )
-    playIcon.tintColor = UIColor.white.withAlphaComponent(0.9)
-    addSubview(playIcon)
-    waitSpinner.color = .white
+    playIcon.tintColor = TiebaMediaVisual.glyph
+    playIcon.contentMode = .scaleAspectFit
+    playIcon.isUserInteractionEnabled = false
+    playIcon.isAccessibilityElement = false
+    playButtonBackground.addSubview(playIcon)
+
+    loadingChip.backgroundColor = TiebaMediaVisual.stateChipSurface
+    loadingChip.layer.cornerRadius = TiebaMediaVisual.mediaSurfaceRadius
+    loadingChip.layer.cornerCurve = .continuous
+    loadingChip.clipsToBounds = true
+    loadingChip.isUserInteractionEnabled = false
+    loadingChip.isHidden = true
+    addSubview(loadingChip)
+    waitSpinner.color = TiebaMediaVisual.glyph
     waitSpinner.hidesWhenStopped = true
-    addSubview(waitSpinner)
-    badgeView.backgroundColor = UIColor.black.withAlphaComponent(0.5)
-    badgeView.layer.cornerRadius = 8
+    loadingChip.addSubview(waitSpinner)
+
+    badgeView.backgroundColor = TiebaMediaVisual.stateChipSurface
+    badgeView.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     badgeView.layer.cornerCurve = .continuous
     addSubview(badgeView)
     badgeLabel.text = "视频"
-    badgeLabel.font = TiebaSimpleText.font(size: 10, weight: .medium)
-    badgeLabel.textColor = .white
+    badgeLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption, weight: .semibold
+    )
+    badgeLabel.textColor = TiebaMediaVisual.glyph
     badgeView.addSubview(badgeLabel)
-    addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
+
+    // 失败态：轻量深色提示片 + 重试（44pt 命中）；失败片不抢整块画面。
+    failureLabel.text = "视频加载失败"
+    failureLabel.textColor = TiebaMediaVisual.glyph
+    failureLabel.font = TiebaMediaVisual.cappedUIFont(
+      size: TiebaDesignSystem.Typography.footnote,
+      weight: .medium,
+      textStyle: .footnote,
+      maximumPointSize: 18
+    )
+    failureLabel.adjustsFontForContentSizeCategory = true
+    failureLabel.numberOfLines = 0
+    failureLabel.lineBreakMode = .byWordWrapping
+    failureLabel.isAccessibilityElement = true
+    failureLabel.accessibilityTraits = .staticText
+    var retryConfig = UIButton.Configuration.filled()
+    retryConfig.title = "重试"
+    retryConfig.baseForegroundColor = TiebaMediaVisual.glyph
+    retryConfig.baseBackgroundColor = TiebaMediaVisual.controlSurface
+    retryConfig.cornerStyle = .fixed
+    retryConfig.background.cornerRadius = TiebaMediaVisual.controlRadius
+    retryConfig.titleLineBreakMode = .byWordWrapping
+    retryConfig.contentInsets = NSDirectionalEdgeInsets(
+      top: TiebaDesignSystem.Space.s,
+      leading: TiebaDesignSystem.Space.ms,
+      bottom: TiebaDesignSystem.Space.s,
+      trailing: TiebaDesignSystem.Space.ms
+    )
+    let retryFont = TiebaMediaVisual.cappedUIFont(
+      size: TiebaDesignSystem.Typography.action,
+      weight: .semibold,
+      textStyle: .footnote,
+      maximumPointSize: 18
+    )
+    retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+      incoming in
+      var outgoing = incoming
+      outgoing.font = retryFont
+      return outgoing
+    }
+    retryButton.configuration = retryConfig
+    retryButton.accessibilityLabel = "重试播放视频"
+    retryButton.accessibilityHint = "重新加载并播放视频"
+    retryButton.addTarget(self, action: #selector(handleRetry), for: .touchUpInside)
+    failureChip.backgroundColor = TiebaMediaVisual.overlaySurfaceStrong
+    failureChip.layer.cornerRadius = TiebaMediaVisual.mediaSurfaceRadius
+    failureChip.layer.cornerCurve = .continuous
+    failureChip.clipsToBounds = true
+    failureChip.isHidden = true
+    failureChip.isAccessibilityElement = false
+    addSubview(failureChip)
+    failureChip.addSubview(failureLabel)
+    failureChip.addSubview(retryButton)
+
+    addSubview(progressView)
+    progressView.isHidden = true
+
+    let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+    tap.delegate = self
+    addGestureRecognizer(tap)
     isAccessibilityElement = true
     accessibilityTraits = .button
     accessibilityLabel = "视频"
@@ -102,6 +194,15 @@ final class TiebaInlineVideoView: UIView {
     guard !isPlaying else { return false }
     handleTap()
     return true
+  }
+
+  /// 失败片的重试按钮自己处理触摸，父级「点视频重试」手势不再重复响应（避免双触觉/双触发）。
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldReceive touch: UITouch
+  ) -> Bool {
+    guard let touched = touch.view else { return true }
+    return touched !== retryButton && !touched.isDescendant(of: retryButton)
   }
 
   func configure(video: TiebaThreadVideo, preferences: TiebaPostPreferences) {
@@ -156,8 +257,8 @@ final class TiebaInlineVideoView: UIView {
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
-    // 与信息流媒体格同一个圆角常量（style.txt 第 1 条：圆角统一到一套数字）。
-    layer.cornerRadius = TiebaFeedRowLayout.cardMediaCornerRadius
+    // 媒体内容统一 10pt 圆角（Radius.media，与信息流媒体格同值）。
+    layer.cornerRadius = TiebaMediaVisual.mediaSurfaceRadius
     backgroundColor = palette.placeholder
   }
 
@@ -220,14 +321,31 @@ final class TiebaInlineVideoView: UIView {
   override func layoutSubviews() {
     super.layoutSubviews()
     posterView.frame = bounds
-    let side: CGFloat = 44
-    playIcon.frame = CGRect(
-      x: (bounds.width - side) / 2,
-      y: (bounds.height - side) / 2,
-      width: side,
-      height: side
+    let playSide = TiebaMediaVisual.videoPlayButtonSide
+    playButtonBackground.frame = CGRect(
+      x: (bounds.width - playSide) / 2,
+      y: (bounds.height - playSide) / 2,
+      width: playSide,
+      height: playSide
     )
-    waitSpinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    playIcon.frame = playButtonBackground.bounds
+    // 首帧前缓冲指示 / 失败提示：固定居中于视频中央（与播放钮同视觉中心）。
+    let loadingSide = TiebaMediaVisual.minimumHitTarget
+    loadingChip.frame = CGRect(
+      x: (bounds.width - loadingSide) / 2,
+      y: (bounds.height - loadingSide) / 2,
+      width: loadingSide,
+      height: loadingSide
+    )
+    waitSpinner.frame = loadingChip.bounds
+    layoutFailureChip()
+    // 底部细进度条：2pt 贴底、随圆角裁切，不抢画面。
+    progressView.frame = CGRect(
+      x: 0,
+      y: max(bounds.height - TiebaDesignSystem.Space.xxs, 0),
+      width: bounds.width,
+      height: TiebaDesignSystem.Space.xxs
+    )
     // 角标随 Dynamic Type 的字号行高撑开：固定 42×18 在 AX 档会把「视频」上下裁掉。
     let badgeTextSize = badgeLabel.sizeThatFits(
       CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -263,6 +381,54 @@ final class TiebaInlineVideoView: UIView {
     startPlayback()
   }
 
+  @objc private func handleRetry() {
+    TiebaSceneHaptics.fire("press")
+    userStarted = true
+    startPlayback()
+  }
+
+  /// 失败片按内容自撑、居中；AX 大字号时换行增长，不截断文案，按钮保持 ≥44pt 命中。
+  private func layoutFailureChip() {
+    let maxWidth = max(bounds.width - TiebaDesignSystem.Space.m * 2, 44)
+    let retryFit = retryButton.sizeThatFits(
+      CGSize(width: maxWidth, height: CGFloat.greatestFiniteMagnitude)
+    )
+    let retryW = min(max(ceil(retryFit.width), TiebaMediaVisual.minimumHitTarget), maxWidth)
+    let retryH = max(ceil(retryFit.height), TiebaMediaVisual.minimumHitTarget)
+    let leading: CGFloat = TiebaDesignSystem.Space.ms
+    let trailing: CGFloat = TiebaDesignSystem.Space.s
+    let spacing: CGFloat = TiebaDesignSystem.Space.s
+    let labelMaxW = max(maxWidth - leading - trailing - spacing - retryW, 0)
+    let labelFit = failureLabel.sizeThatFits(
+      CGSize(width: max(labelMaxW, 1), height: CGFloat.greatestFiniteMagnitude)
+    )
+    let labelW = labelMaxW > 0 ? min(ceil(labelFit.width), labelMaxW) : 0
+    let labelH = labelW > 0 ? ceil(labelFit.height) : 0
+    let labelGap = labelW > 0 ? spacing : 0
+    let chipW = min(maxWidth, leading + labelW + labelGap + retryW + trailing)
+    let contentH = max(labelH, retryH)
+    let chipH = contentH + TiebaDesignSystem.Space.s * 2
+    let chipFrame = CGRect(
+      x: (bounds.width - chipW) / 2,
+      y: (bounds.height - chipH) / 2,
+      width: chipW,
+      height: chipH
+    )
+    failureChip.frame = chipFrame.integral
+    failureLabel.frame = CGRect(
+      x: leading,
+      y: (chipH - labelH) / 2,
+      width: labelW,
+      height: labelH
+    )
+    retryButton.frame = CGRect(
+      x: chipW - trailing - retryW,
+      y: (chipH - retryH) / 2,
+      width: retryW,
+      height: retryH
+    )
+  }
+
   private func startPlayback() {
     guard !isPlaying, let video else { return }
     guard let url = TiebaImageURL.normalized(video.src) else { return }
@@ -272,12 +438,17 @@ final class TiebaInlineVideoView: UIView {
     // 等 item readyToPlay 再淡出 —— 否则从点击到首帧之间是一块黑。
     posterView.alpha = 1
     posterView.isHidden = false
-    playIcon.isHidden = true
+    setPlayButtonVisible(false)
     badgeView.isHidden = true
+    failureChip.isHidden = true
+    loadingChip.isHidden = true
+    progressView.reset()
+    progressView.isHidden = false
     // 缓冲反馈照上游的阈值走（ChunkMediaPlayerV2:709-722：缓冲超过 0.3s 才亮指示）：
     // 首帧快时不该闪一个转圈；到点仍未出画才显示（届时海报还盖着播放器）。
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
       guard let self, self.isPlaying, !self.posterView.isHidden else { return }
+      self.loadingChip.isHidden = false
       self.waitSpinner.startAnimating()
     }
     let item = AVPlayerItem(url: url)
@@ -305,16 +476,45 @@ final class TiebaInlineVideoView: UIView {
       addSubview(controller.view)
       // 海报压到播放器之上：未出画时挡住播放器视图（AVKit 控制条在首帧后才需要可见）。
       bringSubviewToFront(posterView)
-      bringSubviewToFront(waitSpinner)
+      bringSubviewToFront(loadingChip)
+      bringSubviewToFront(failureChip)
+      bringSubviewToFront(progressView)
       controller.didMove(toParent: host)
       playerController = controller
     }
     observeFirstFrame(item)
+    observeProgress(player)
     activateMedia()
     if !player.isMuted {
       TiebaAudioSession.activate()
     }
     player.play()
+  }
+
+  /// 周期采样当前时间 → 底部 2pt 细进度条（真实播放进度，不挡控件）。
+  private func observeProgress(_ player: AVPlayer) {
+    if let progressObserver {
+      self.player?.removeTimeObserver(progressObserver)
+      self.progressObserver = nil
+    }
+    let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+    progressObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
+      [weak self] time in
+      Task { @MainActor in
+        self?.updateProgress(time: time)
+      }
+    }
+  }
+
+  private func updateProgress(time: CMTime) {
+    guard isPlaying, let item = player?.currentItem else { return }
+    let total = item.duration.isNumeric ? item.duration.seconds : 0
+    guard total > 0, total.isFinite else {
+      progressView.setProgress(0)
+      return
+    }
+    let seconds = time.seconds.isFinite ? time.seconds : 0
+    progressView.setProgress(min(max(seconds / total, 0), 1))
   }
 
   // MARK: 首帧 / 封面
@@ -338,6 +538,7 @@ final class TiebaInlineVideoView: UIView {
   private func revealFirstFrame() {
     guard isPlaying, !posterView.isHidden else { return }
     waitSpinner.stopAnimating()
+    loadingChip.isHidden = true
     let finish = { [weak self] in
       guard let self, self.isPlaying else { return }
       self.posterView.isHidden = true
@@ -360,14 +561,32 @@ final class TiebaInlineVideoView: UIView {
     }
   }
 
-  /// 载入失败：回到封面 + 播放键（就地可操作：再点一次即重试），不弹通知。
+  /// 载入失败：保留封面，在视频中央给出轻量失败提示 + 重试（不整屏遮罩、不弹通知）。
   private func handleLoadFailed() {
     guard isPlaying else { return }
     isPlaying = false
     teardownPlayer()
-    showCover()
     deactivateMedia()
     TiebaAudioSession.deactivateIfIdle()
+    showFailure()
+  }
+
+  private func showFailure() {
+    waitSpinner.stopAnimating()
+    loadingChip.isHidden = true
+    posterView.isHidden = false
+    posterView.alpha = 1
+    setPlayButtonVisible(false)
+    badgeView.isHidden = true
+    progressView.reset()
+    progressView.isHidden = true
+    failureChip.isHidden = false
+    setNeedsLayout()
+    bringSubviewToFront(failureChip)
+    // 失败时把焦点交给重试按钮/说明（父视图不再是单个 button 元素，子按钮可达）。
+    isAccessibilityElement = false
+    accessibilityElementsHidden = false
+    UIAccessibility.post(notification: .layoutChanged, argument: failureLabel)
   }
 
   /// 行重配后不再显示视频时调用（隐藏不等于暂停）。
@@ -389,11 +608,20 @@ final class TiebaInlineVideoView: UIView {
   /// 离屏/暂停/播完/失败统一回到封面态（海报 + 播放键 + 角标），避免销毁播放器后留下空白。
   private func showCover() {
     waitSpinner.stopAnimating()
+    loadingChip.isHidden = true
+    failureChip.isHidden = true
+    progressView.reset()
+    progressView.isHidden = true
     posterView.isHidden = false
     posterView.alpha = 1
-    playIcon.isHidden = false
+    setPlayButtonVisible(true)
     badgeView.isHidden = false
     isAccessibilityElement = true
+  }
+
+  private func setPlayButtonVisible(_ visible: Bool) {
+    playButtonBackground.isHidden = !visible
+    playIcon.isHidden = !visible
   }
 
   @objc private func handleAppDidEnterBackground() {
@@ -467,6 +695,13 @@ final class TiebaInlineVideoView: UIView {
 
   private func teardownPlayer() {
     waitSpinner.stopAnimating()
+    loadingChip.isHidden = true
+    if let progressObserver {
+      player?.removeTimeObserver(progressObserver)
+      self.progressObserver = nil
+    }
+    progressView.reset()
+    progressView.isHidden = true
     statusObservation?.invalidate()
     statusObservation = nil
     if let endObserver {
@@ -479,5 +714,49 @@ final class TiebaInlineVideoView: UIView {
     playerController?.removeFromParent()
     playerController = nil
     player = nil
+  }
+}
+
+
+// MARK: - 视频细进度条（2pt 中性白，无渐变/阴影）
+
+private final class TiebaInlineVideoProgressView: UIView {
+  private let fillView = UIView()
+  private var progress: CGFloat = 0
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    isAccessibilityElement = false
+    backgroundColor = TiebaMediaVisual.progressTrack
+    clipsToBounds = true
+    fillView.backgroundColor = TiebaMediaVisual.progressFill
+    fillView.isUserInteractionEnabled = false
+    addSubview(fillView)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func setProgress(_ value: Double) {
+    let clamped = CGFloat(min(max(value.isFinite ? value : 0, 0), 1))
+    guard abs(clamped - progress) > 0.0005 else { return }
+    progress = clamped
+    layoutFill()
+  }
+
+  func reset() {
+    progress = 0
+    layoutFill()
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    layoutFill()
+  }
+
+  private func layoutFill() {
+    let width = max(min(progress, 1), 0) * bounds.width
+    fillView.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
   }
 }

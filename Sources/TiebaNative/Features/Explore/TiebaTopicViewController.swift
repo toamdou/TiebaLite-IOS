@@ -1,15 +1,34 @@
-// 话题详情（旧实现）：数据 TiebaTopicAPI，列表 = TiebaKindListContentView
-// 的 feed 行（与信息流卡片同一份 TiebaRowMetrics/TiebaFeedRowView），页头走 headerSpec
-// （相关吧胶囊），点赞/分享/屏蔽作者/长文展开全在原生。
+// 话题详情：数据 TiebaTopicAPI，列表 = TiebaKindListContentView 的 feed 行
+// （与动态页同一份 feed 行语言），滚动头 = TiebaTopicPageHeaderView
+// （中性主卡 + 唯一真实档位「全部」下划线分段 + 相关吧），加载态 = 同形骨架主卡 +
+// feed 行骨架；更多菜单只放真实动作（刷新 / 复制话题名称）；点赞/分享/屏蔽作者/
+// 长文展开/分页/预热全在原生。进入帖子经 TiebaReadingContextStore 记录话题上下文。
 import UIKit
 
 final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   var screenTitle: String? { topicName }
 
+  private enum StateHeaderKind {
+    case skeleton
+    case content
+  }
+
   private let topicId: String
   private let topicName: String
 
   private let list = TiebaKindListContentView()
+  /// 话题主卡 + 页内下划线分段（列表滚动头；数据只映射真实字段，不编造档位）。
+  private let listHeader = TiebaTopicPageHeaderView()
+  /// 导航栏「更多」：只放真实动作（刷新 / 复制话题名称）。
+  private lazy var moreItem: UIBarButtonItem = {
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "ellipsis"),
+      menu: makeMoreMenu()
+    )
+    item.accessibilityLabel = "更多"
+    return item
+  }()
+  var screenRightBarItems: [UIBarButtonItem]? { [moreItem] }
   /// 整页发布驱动（页键 = topic-<id>-<seq>）：测量在后台，旧实现后到不覆盖新页。
   private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "topic-\(topicId)")
   private let stateView = TiebaStateContentView()
@@ -18,6 +37,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   /// 空结果时列表 section 无行、不挂 boundary item，页头改由这份独立宿主承载。
   private let stateHeaderHost = UIView()
   private var stateHeader: (any TiebaKindListHeaderView)?
+  private var stateHeaderKind: StateHeaderKind?
   private var stateHeaderHeight: NSLayoutConstraint?
   /// 空态页头宽 = 内容列宽（与列表页头同列同宽，量多少画多少）。
   private var stateHeaderWidth: NSLayoutConstraint?
@@ -69,9 +89,12 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.isHidden = true
+    // 统一动效口径：不播逐行首屏入场；状态到内容交接走整页 180ms 淡入+轻微位移。
+    list.entranceAnimationEnabled = false
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
-    // 与吧页/ExploreFeed 同口径：骨架顶部留 8pt，不再贴着导航栏画。
+    // 加载态：状态块内用与动态页同源的 feed 行骨架；页头骨架由 stateHeaderHost 承载，
+    // 两段拼成「主卡 + 分段 + 列表」的完整同形骨架，加载到内容交接不跳结构。
     stateView.skeletonVariant = .thread
     stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 0, bottom: 24, right: 0)
     stateView.isHidden = true
@@ -111,16 +134,13 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       stateView.topAnchor.constraint(equalTo: stateOverlay.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: stateOverlay.bottomAnchor),
     ])
-    // Dynamic Type：页头（名称/简介/相关吧）与行高都按字号测量，trait 变了一律重推。
+    // Dynamic Type：页头（名称/简介/相关吧/分段）与行高都按字号测量，trait 变了一律重推。
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaTopicViewController, _: UITraitCollection) in
       controller.applyPalette()
       TiebaTypography.invalidateForSystemContentSizeCategoryChange()
-      if let detail = controller.detail {
-        controller.list.headerSpec = controller.headerSpec(for: detail)
-      }
-      controller.stateHeader?.invalidateIntrinsicContentSize()
+      controller.list.refreshHeaderForContentSizeChange()
       controller.stateHeader?.setNeedsLayout()
       controller.view.setNeedsLayout()
       guard !controller.threads.isEmpty else { return }
@@ -138,9 +158,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     ]) { [weak self] in
       guard let self else { return }
       self.applyPalette()
-      if let detail = self.detail {
-        self.list.headerSpec = self.headerSpec(for: detail)
-      }
+      self.list.refreshHeaderForContentSizeChange()
+      self.stateHeader?.setNeedsLayout()
+      self.view.setNeedsLayout()
       guard !self.threads.isEmpty, self.rowSignature() != self.lastRowSignature else { return }
       self.lastRowSignature = self.rowSignature()
       self.publishFeed(fresh: true)
@@ -192,13 +212,17 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private func applyPalette() {
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
+    stateView.backgroundColor = TiebaListAppearance.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
-    // D2-5：统一走 Discover 色板（中性灰阶 + 唯一强调色，对比 ≥4.5:1）；
-    // 原先只改 base.primary 会让话题页与同一壳内的动态页色阶不一致（原 bug：漏调 palette()）。
+    // 与动态页同一份中性内容色板（中性灰阶 + 唯一强调色，对比 ≥4.5:1）。
     var palette = TiebaSimpleRowPalette.default
     palette.base = TiebaExploreSurface.palette()
+    // 与 ExploreFeed 同口径：行模型自身带 16pt 边距，列表不再额外内缩；
+    // iPad 列居中留白由 horizontalInset getter 自动补足（内容列 ≤700）。
+    if list.horizontalInset != 0 { list.horizontalInset = 0 }
     list.palette = palette
+    listHeader.applyPalette(palette)
     stateHeader?.applyPalette(palette)
   }
 
@@ -308,7 +332,10 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         self.page = 2
         self.isLoadingMore = false
         self.loadMoreAwaitingLand = false
-        self.list.headerSpec = self.headerSpec(for: result)
+        self.listHeader.applyModel(self.headerModel())
+        if self.list.customHeaderView != nil {
+          self.list.refreshHeaderForContentSizeChange()
+        }
         self.publishFeed(fresh: true)
         self.lastRowSignature = self.rowSignature()
         self.footerRetryNeedsRefresh = false
@@ -412,58 +439,149 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  private func headerSpec(for detail: TiebaTopicDetail) -> [String: Any] {
-    guard detail.hasInfo else {
-      return ["kind": "topicCentered", "title": "#\(topicName)#"]
+  /// 主卡模型：字段只取路由 topicName 与接口返回的真实 hasInfo/discussNum/desc/forums；
+  /// 接口无排序维度、参与人数、帖子总数，不伪造任何数值或分段。
+  private func headerModel() -> TiebaTopicHeaderModel {
+    var model = TiebaTopicHeaderModel()
+    model.topicName = topicName
+    if let detail, detail.hasInfo {
+      model.desc = detail.desc
+      model.discussNum = detail.discussNum
+      model.forums = detail.forums.map { TiebaTopicHeaderModel.Forum(name: $0.name) }
     }
-    var spec: [String: Any] = ["kind": "topic", "title": "#\(topicName)#"]
-    if let discuss = detail.discussNum { spec["discuss"] = discuss }
-    if let desc = detail.desc { spec["desc"] = desc }
-    if !detail.forums.isEmpty {
-      spec["forums"] = detail.forums.map { ["name": $0.name, "avatar": $0.avatar] }
-    }
-    return spec
+    return model
+  }
+
+  /// 列表滚动头只在有正文可画时挂上；状态覆盖层期间不重复挂载，避免双页头。
+  private func attachListHeaderIfNeeded() {
+    guard (list.customHeaderView as AnyObject?) !== listHeader else { return }
+    listHeader.applyModel(headerModel())
+    listHeader.applyPalette(list.palette)
+    list.customHeaderView = listHeader
   }
 
   // MARK: - 状态
 
-  /// 只有"已拿到话题信息但没有帖子"的空态才画页头（与旧实现 ListHeaderComponent +
-  /// EmptyState 同形；列表 0 行时不挂 boundary item）。
+  /// 加载/空态/错误态都保留话题上下文：加载用同形骨架主卡，空/错用真实主卡（字段够多少画多少）；
+  /// 错误/空态提供真实「刷新」按钮；覆盖层仍可穿透下拉刷新。
   private func showState(_ state: TiebaState) {
+    view.layer.removeAllAnimations()
+    list.layer.removeAllAnimations()
+    stateView.layer.removeAllAnimations()
+    stateHeaderHost.layer.removeAllAnimations()
     stateView.state = state
     stateView.isHidden = false
+    stateView.alpha = 1
     // D2-5：不清空列表的可见性（覆盖层可穿透），保留话题页下拉刷新。
     list.isHidden = false
-    if case .empty = state, detail?.hasInfo == true {
-      installStateHeader()
-      stateHeaderHost.isHidden = false
+    list.alpha = 1
+    list.transform = .identity
+    // 覆盖层期间列表不挂滚动头，避免与 stateHeaderHost 重复绘制页头。
+    list.customHeaderView = nil
+    stateOverlay.isUserInteractionEnabled = true
+    stateOverlay.alpha = 1
+    if case .loading = state {
+      installStateHeader(kind: .skeleton)
+      // 骨架头无交互控件：触摸穿透给底层列表，让下拉刷新可从整页任意位置起手。
+      stateHeaderHost.isUserInteractionEnabled = false
     } else {
-      clearStateHeader()
+      installStateHeader(kind: .content)
+      stateHeaderHost.isUserInteractionEnabled = true
     }
+    stateHeaderHost.isHidden = false
+    stateHeaderHost.alpha = 1
+    view.setNeedsLayout()
   }
 
   private func showEmpty() {
-    showState(.empty(image: "text.bubble", text: "暂无讨论", secondary: "这个话题下还没有内容"))
+    showState(
+      .empty(
+        image: "text.bubble",
+        text: "暂无讨论",
+        secondary: "这个话题下还没有内容",
+        retryTitle: "刷新"
+      )
+    )
   }
 
   private func showError(_ message: String) {
-    showState(.error(message: message, image: "exclamationmark.triangle"))
+    showState(
+      .error(
+        message: message,
+        image: "exclamationmark.triangle",
+        retryTitle: "刷新"
+      )
+    )
   }
 
   private func showList() {
     // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
+    // 旧代际挂起的 reveal 不能在重载/报错后把新状态盖掉。
+    let generation = loadGeneration
     list.revealWhenReady { [weak self] in
-      self?.stateView.isHidden = true
-      self?.list.isHidden = false
-      self?.clearStateHeader()
+      guard let self, generation == self.loadGeneration else { return }
+      let fromState = self.stateView.isHidden == false || self.stateHeaderHost.isHidden == false
+      self.view.layer.removeAllAnimations()
+      self.list.layer.removeAllAnimations()
+      self.stateView.layer.removeAllAnimations()
+      self.stateHeaderHost.layer.removeAllAnimations()
+      self.list.isHidden = false
+      let shouldAnimate = fromState
+        && !TiebaReduceMotion.isEnabled
+        && self.view.window != nil
+      guard shouldAnimate else {
+        self.attachListHeaderIfNeeded()
+        self.finishShowingList()
+        return
+      }
+      self.stateOverlay.isUserInteractionEnabled = false
+      self.list.alpha = 0
+      self.list.transform = CGAffineTransform(translationX: 0, y: 6)
+      self.attachListHeaderIfNeeded()
+      // 状态层（骨架/错误/空态）与真实列表 180ms 淡入+轻微位移交接，稳定不跳结构。
+      TiebaAnimation.animate(
+        curve: .easeOut,
+        duration: TiebaAnimationDuration.stateChange,
+        options: [.beginFromCurrentState, .allowUserInteraction],
+        animations: {
+          self.list.alpha = 1
+          self.list.transform = .identity
+          self.stateView.alpha = 0
+          self.stateHeaderHost.alpha = 0
+        },
+        completion: { [weak self] _ in
+          guard let self, generation == self.loadGeneration else { return }
+          self.finishShowingList()
+        }
+      )
     }
   }
 
-  private func installStateHeader() {
-    guard let detail else { return }
-    if stateHeader == nil, let header = TiebaKindListHeaderFactory.make(spec: headerSpec(for: detail)) {
-      header.onAction = { [weak self] action, _ in
-        self?.handleHeaderAction(action)
+  private func finishShowingList() {
+    stateOverlay.isUserInteractionEnabled = true
+    stateOverlay.alpha = 1
+    stateView.isHidden = true
+    stateView.alpha = 1
+    clearStateHeader()
+    stateHeaderHost.alpha = 1
+    list.alpha = 1
+    list.transform = .identity
+  }
+
+  private func installStateHeader(kind: StateHeaderKind) {
+    if stateHeaderKind != kind || stateHeader == nil {
+      stateHeader?.removeFromSuperview()
+      let header: any TiebaKindListHeaderView
+      switch kind {
+      case .skeleton:
+        header = TiebaTopicHeaderSkeletonView()
+      case .content:
+        let content = TiebaTopicPageHeaderView()
+        content.applyModel(headerModel())
+        content.onAction = { [weak self] action, _ in
+          self?.handleHeaderAction(action)
+        }
+        header = content
       }
       header.translatesAutoresizingMaskIntoConstraints = false
       stateHeaderHost.addSubview(header)
@@ -474,16 +592,29 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         header.bottomAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       ])
       stateHeader = header
-      view.setNeedsLayout()
+      stateHeaderKind = kind
+    }
+    stateHeaderHost.isUserInteractionEnabled = kind == .content
+    if let content = stateHeader as? TiebaTopicPageHeaderView {
+      content.applyModel(headerModel())
     }
     stateHeader?.applyPalette(list.palette)
+    stateHeader?.setNeedsLayout()
+    stateHeaderHost.isHidden = false
+    stateHeaderHost.alpha = 1
+    view.setNeedsLayout()
   }
 
   private func clearStateHeader() {
     stateHeaderHost.isHidden = true
-    guard stateHeader != nil else { return }
+    stateHeaderHost.alpha = 1
+    guard stateHeader != nil else {
+      stateHeaderKind = nil
+      return
+    }
     stateHeader?.removeFromSuperview()
     stateHeader = nil
+    stateHeaderKind = nil
     stateHeaderHeight?.constant = 0
   }
 
@@ -576,6 +707,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     case "quote":
       if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
+        TiebaReadingContextStore.record(.topic(name: topicName), forThreadId: quoteId)
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
         openThread(index)
@@ -606,7 +738,31 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     let id = threads[index].id
     guard !id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
+    // 只读上下文桥：让 Thread 页可展示「来自话题 · 话题名」（不改路由/协议）。
+    TiebaReadingContextStore.record(.topic(name: topicName), forThreadId: id)
     TiebaNavigator.shared.navigate(.thread(id: id))
+  }
+
+  // MARK: - 导航更多菜单
+
+  private func makeMoreMenu() -> UIMenu {
+    let refresh = UIAction(
+      title: "刷新",
+      image: UIImage(systemName: "arrow.clockwise")
+    ) { [weak self] _ in
+      TiebaSceneHaptics.fire("press")
+      self?.reload()
+    }
+    let copyName = UIAction(
+      title: "复制话题名称",
+      image: UIImage(systemName: "doc.on.doc")
+    ) { [weak self] _ in
+      guard let self else { return }
+      TiebaClipboard.setString(self.topicName)
+      TiebaSceneHaptics.fire("action-success")
+      TiebaStatusPill.shared.show(message: "话题名称已复制", style: .success)
+    }
+    return UIMenu(children: [refresh, copyName])
   }
 
   private func shareThread(_ index: Int) {
@@ -636,8 +792,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
 
-    let threadId = item.threadId
-    let firstPostId = item.firstPostId
+    let target = item.resolvedThreadTarget()
+    let threadId = target.threadId.isEmpty ? id : target.threadId
+    let knownFirstPostId = item.firstPostId
     let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
       if let previous { await previous.value }
@@ -645,24 +802,41 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       defer {
         if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
       }
+      guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+        threadId: threadId,
+        known: knownFirstPostId
+      ) else {
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
+        TiebaSceneHaptics.fire("action-fail")
+        self.likeMirror[id] = latest
+        if let current = self.threads.firstIndex(where: { $0.id == id }) {
+          self.applyLike(current, latest)
+        }
+        TiebaStatusPill.shared.show(
+          message: "点赞失败，请稍后重试",
+          style: .error
+        )
+        return
+      }
+      guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
       do {
         try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId.isEmpty ? id : threadId,
-          postId: firstPostId.isEmpty ? id : firstPostId,
+          threadId: threadId,
+          postId: likePostId,
           agree: next
         )
-        guard self.likeGeneration[id] == generation else { return }
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(
           message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(
             message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
-        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         if let current = self.threads.firstIndex(where: { $0.id == id }) {
@@ -704,6 +878,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     TiebaSceneHaptics.fire("action-success")
     threads.removeAll { $0.authorId == uid }
     if threads.isEmpty {
+      list.footerState = .none
+      publishFeed(fresh: true)
       showEmpty()
     } else {
       publishFeed(fresh: true)

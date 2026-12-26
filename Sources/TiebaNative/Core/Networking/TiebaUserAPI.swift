@@ -61,15 +61,40 @@ enum TiebaUserAPI {
   /// 过期就当作没有缓存、让页面走网络拿新的。
   private static let accountCacheTTL: TimeInterval = 24 * 60 * 60
 
+  /// 档案缓存解析结果 memo：KV 里 raw 字符串未变时避免每次主线程调用
+  /// `cachedAccount()`（我的页等）都重复 JSONSerialization 解析；写入 profileCacheKey
+  /// 会改变 raw，从而自动失效，无需维护跨模块失效通知。
+  private struct CachedAccountEntry {
+    let raw: String
+    let profile: TiebaAccountProfile?
+    let timestampMs: Double
+  }
+  private static let cachedAccountEntry = TiebaMutex<CachedAccountEntry?>(nil)
+
   /// 冷启动档案缓存：解析失败/缺 uid/过期 → nil（页面回落空态或走网络，不猜）。
   static func cachedAccount() -> TiebaAccountProfile? {
-    guard let raw = TiebaKvStore.shared.get(key: accountCacheKey),
-      let data = raw.data(using: .utf8),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    guard let raw = TiebaKvStore.shared.get(key: accountCacheKey) else { return nil }
+    let entry = cachedAccountEntry.withLock { box -> CachedAccountEntry in
+      if let box, box.raw == raw { return box }
+      let decoded = decodeAccountEntry(raw)
+      box = decoded
+      return decoded
+    }
+    guard let profile = entry.profile,
+      entry.timestampMs.isFinite, entry.timestampMs > 0
     else { return nil }
+    if Date().timeIntervalSince1970 * 1000 - entry.timestampMs > accountCacheTTL * 1000 { return nil }
+    return profile
+  }
+
+  private static func decodeAccountEntry(_ raw: String) -> CachedAccountEntry {
+    guard let data = raw.data(using: .utf8),
+      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    else { return CachedAccountEntry(raw: raw, profile: nil, timestampMs: 0) }
     let ts = TiebaJSON.doubleValue(object["ts"]) ?? 0
-    guard ts.isFinite, ts > 0 else { return nil }
-    if Date().timeIntervalSince1970 * 1000 - ts > accountCacheTTL * 1000 { return nil }
+    guard ts.isFinite, ts > 0 else {
+      return CachedAccountEntry(raw: raw, profile: nil, timestampMs: ts)
+    }
     var account = TiebaAccountProfile()
     account.uid = TiebaJSON.stringValue(object["uid"]) ?? ""
     account.name = TiebaJSON.stringValue(object["name"]) ?? ""
@@ -80,7 +105,11 @@ enum TiebaUserAPI {
     account.fansNum = max(TiebaJSON.intValue(object["fansNum"]) ?? 0, 0)
     account.concernNum = max(TiebaJSON.intValue(object["concernNum"]) ?? 0, 0)
     account.postNum = max(TiebaJSON.intValue(object["postNum"]) ?? 0, 0)
-    return account.uid.isEmpty ? nil : account
+    return CachedAccountEntry(
+      raw: raw,
+      profile: account.uid.isEmpty ? nil : account,
+      timestampMs: ts
+    )
   }
 
   /// 当前账号：快照 uid + 档案缓存（缓存 uid 不一致时按快照兜底，切号窗口不串号）。

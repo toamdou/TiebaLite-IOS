@@ -158,7 +158,7 @@ extension TiebaSearchViewController {
         self.list.collapseRowThen(atIndex: index) {
           self.threadHits.removeAll { $0.id == hit.id }
           if self.threadHits.isEmpty {
-            self.showState(.empty(image: "doc.text.magnifyingglass", text: self.emptyText, retryTitle: "重试"))
+            self.showState(self.emptyResultState())
           } else {
             self.publish(fresh: true)
           }
@@ -201,6 +201,9 @@ extension TiebaSearchViewController {
     likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
+    let target = hit.item.resolvedThreadTarget()
+    let threadId = target.threadId.isEmpty ? id : target.threadId
+    let knownFirstPostId = hit.item.firstPostId
     let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
       // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
@@ -209,17 +212,35 @@ extension TiebaSearchViewController {
       defer {
         if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
       }
+      guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+        threadId: threadId,
+        known: knownFirstPostId
+      ) else {
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
+        self.likeMirror[id] = latest
+        if let current = self.threadHits.firstIndex(where: { $0.id == id }) {
+          self.applyLike(current, latest)
+        }
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(
+          message: "点赞失败，请稍后重试", style: .error, in: self.view
+        )
+        return
+      }
+      guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
       do {
-        try await TiebaThreadActionAPI.setAgree(threadId: id, postId: id, agree: next)
-        guard self.likeGeneration[id] == generation else { return }
+        try await TiebaThreadActionAPI.setAgree(
+          threadId: threadId, postId: likePostId, agree: next
+        )
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success, in: self.view)
       } catch {
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           return
         }
-        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         if let current = self.threadHits.firstIndex(where: { $0.id == id }) {
@@ -260,17 +281,27 @@ extension TiebaSearchViewController {
     TiebaSceneHaptics.fire("action-success")
     threadHits.removeAll { $0.id == hit.id }
     if threadHits.isEmpty {
-      showState(.empty(image: "doc.text.magnifyingglass", text: emptyText, retryTitle: "重试"))
+      showState(emptyResultState())
     } else {
       publish(fresh: true)
     }
   }
 }
 
-// MARK: - UISearchBarDelegate
+// MARK: - 搜索输入框事件（自建顶部容器）
 
-extension TiebaSearchViewController: UISearchBarDelegate {
-  func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+extension TiebaSearchViewController: UITextFieldDelegate {
+  @objc func handleSearchBoxTap() {
+    if !searchField.isFirstResponder {
+      searchField.becomeFirstResponder()
+    }
+  }
+
+  @objc func handleSearchFieldEditingChanged() {
+    handleSearchTextChange(searchField.text ?? "")
+  }
+
+  func handleSearchTextChange(_ searchText: String) {
     // 清空输入 = 回到历史态：撤掉旧关键词结果/排序入口，避免空搜索框下仍显示旧结果。
     let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
     if trimmed.isEmpty, hasSearched || !keyword.isEmpty {
@@ -278,49 +309,25 @@ extension TiebaSearchViewController: UISearchBarDelegate {
       cancelUIDMatch()
       resetForClearedQuery()
     }
-    // 编辑态决定历史/建议区可见性（聚焦显示建议，收起键盘回结果）。
+    // 编辑态决定历史/建议覆盖层可见性（聚焦显示建议，收起键盘回结果）。
     updateChrome()
     scheduleSuggestions(for: searchText)
     refreshSuggestionDisplay()
+    updateClearButton()
   }
 
-  func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
+  func textFieldDidBeginEditing(_ textField: UITextField) {
     updateChrome()
     refreshSuggestionDisplay()
-    scheduleScopeBarOverlapUpdate()
   }
 
-  func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
+  func textFieldDidEndEditing(_ textField: UITextField) {
     updateChrome()
-    scheduleScopeBarOverlapUpdate()
   }
 
-  func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
-    searchBar.resignFirstResponder()
-    commit(searchBar.text ?? "")
-  }
-
-  /// 「贴 / 吧 / 人」= 系统 scope bar 的选中项（替代旧实现自绘分段行）。
-  func searchBar(_ searchBar: UISearchBar, selectedScopeButtonIndexDidChange selectedScope: Int) {
-    handleScopeChange(selectedScope)
-  }
-
-  func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
-    // 系统搜索控制器的取消既清文本又收起搜索态（scope bar 一并消失）；
-    // 空文本点取消 = 返回上一屏（旧实现交互保留）。
-    if (searchBar.text ?? "").isEmpty {
-      TiebaNavigator.shared.goBack()
-      return
-    }
-    searchBar.text = ""
-    cancelActiveSearch()
-    cancelUIDMatch()
-    resetForClearedQuery()
-    suggestTask?.cancel()
-    suggestTask = nil
-    remoteSuggestions = []
-    refreshHistory()
-    updateChrome()
-    scheduleScopeBarOverlapUpdate()
+  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    textField.resignFirstResponder()
+    commit(textField.text ?? "")
+    return false
   }
 }

@@ -11,6 +11,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var screenRightBarItems: [UIBarButtonItem]? { forumBarItems() }
 
   let threadId: String
+  /// 进帖阅读来源（话题/热榜 → 帖子）：仅 init 时从桥一次性消费，页面本地保留格式化后的短标签；
+  /// 深链或其它入口无记录时为空串（顶栏不渲染）。不参与路由/协议/模型，也不在滚动或刷新时重算。
+  let readingSourceLabel: String
   /// 进帖定位锚点（回复 pid）。带锚点取页失败时会清空重试一次（见 reload），
   /// 所以是 var。
   var postId: String?
@@ -51,6 +54,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 重造整页（触底加载 400 楼全部重测，后台数百 ms 与滚动抢 CPU）。
   var lastPublishedModels: [TiebaPostRowModel] = []
   var lastPublishedFingerprints: [String: String] = [:]
+  /// 上一轮发布的行身份缓存（键 = post id）：内容摘要与字体/外观世代未变时复用。
+  var lastPublishedIdentityCache: [String: TiebaPostIdentityCacheEntry] = [:]
   /// 上一轮发布的行 id（与 lastPublishedModels 同序）：纯追加判据直接比它，免去每次 map 整页 id。
   var lastPublishedPostIds: [String] = []
   var lastPublishedWidth: CGFloat = 0
@@ -63,17 +68,21 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// applyChromeVisibility 与 viewDidAppear 各推一次。
   private var hasAppeared = false
 
-  override var skeletonVariant: TiebaSkeletonVariant { .post }
+  /// 主贴页骨架：首格 16pt 主卡（元信息/标题/正文/媒体/操作区）+ 连续回复行，
+  /// 与 TiebaPostRowPlan 的 hero / reply 最终几何同形；顶部内白 0（首行自带 6pt 卡外距）。
+  override var skeletonVariant: TiebaSkeletonVariant { .threadReading }
   override var skeletonCount: Int { 5 }
-  override var skeletonInsetTop: CGFloat { 12 }
-  /// 旧实现 Toast 的 pill 停在 bottom = insets.bottom + 96。
-  override var pillBottomInset: CGFloat { 96 }
+  override var skeletonInsetTop: CGFloat { 0 }
+  /// 底部阅读工具栏 + 间隙之上的 toast 停靠位（与底栏预留同源）。
+  override var pillBottomInset: CGFloat { TiebaThreadReadingStyle.pillBottomInset }
   override var emptySecondaryText: String { "还没有人回复这个帖子" }
 
   /// 类型化入口：参数由 TiebaNativeRouteTable 从 TiebaRoute.thread 解好，
   /// 页面不再自己从字符串读回。
   init(threadId: String, postId: String?, seeLz: Bool, fromFavorites: Bool) {
     self.threadId = threadId
+    // 阅读来源上下文只消费一次（取出即删）：保留格式化标签在页面本地，避免滚动/首包/翻页重算或重复取。
+    self.readingSourceLabel = TiebaReadingContextStore.consume(threadId: threadId)?.sourceLabel ?? ""
     // 快照只在首帧消费一次（一次性交付）：未命中/深链进来都返回 nil。
     self.knownSnapshot = TiebaThreadSnapshots.consume(id: threadId)
     self.postId = postId
@@ -133,16 +142,25 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     }
     floatingBar.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(floatingBar)
-    // 手机维持屏宽 72%（iPhone 375 → 270）；iPad 上 72% 会到 737pt（四个 184pt
-    // 空槽），故 72% 降为高位、再由浮动条上限收窄（360 ≈ 四个图标按钮的舒适宽）。
-    let barWidth = floatingBar.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.72)
-    barWidth.priority = .defaultHigh
+    // 阅读工具栏与内容列同宽：iPhone 为屏宽减左右各 16pt；iPad 收窄到 700 居中列，
+    // 不再是 84% 独立悬浮胶囊。999 首选「屏宽 − 32」，iPad 宽屏由硬上限 ≤700 截到 700。
+    let barWidth = floatingBar.widthAnchor.constraint(
+      equalTo: view.widthAnchor,
+      constant: -TiebaThreadReadingStyle.pageMargin * 2
+    )
+    barWidth.priority = UILayoutPriority(999)
+    let barMaxWidth = floatingBar.widthAnchor.constraint(
+      lessThanOrEqualToConstant: TiebaLayout.maxContentWidth
+    )
     NSLayoutConstraint.activate([
       floatingBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      floatingBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -2),
+      floatingBar.bottomAnchor.constraint(
+        equalTo: view.safeAreaLayoutGuide.bottomAnchor,
+        constant: -TiebaThreadFloatingBar.bottomMargin
+      ),
       barWidth,
-      floatingBar.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
-      floatingBar.heightAnchor.constraint(equalToConstant: 54),
+      barMaxWidth,
+      floatingBar.heightAnchor.constraint(equalToConstant: TiebaThreadFloatingBar.height),
     ])
     floatingBar.onAction = { [weak self] action in self?.handleBarAction(action) }
     moreSignalToken = TiebaThreadMoreSignal.shared.observe { [weak self] threadId, action in
@@ -189,6 +207,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     rowPosts = []
     rowIdentities = []
     rowIndexById = [:]
+    lastPublishedFingerprints = [:]
+    lastPublishedIdentityCache = [:]
     currentPage = 1
     totalPages = 0
     hasMore = false
@@ -199,18 +219,23 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func applyPalette() {
     super.applyPalette()
-    // 画布与列表行同色（扁平档纯白 / 卡片档分组底 / 主题自定义底），
-    // 顶部遮罩、下拉露白与行间空隙都吃这一层，不能停在默认浅灰。
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    list.backgroundColor = .clear
+    // 分组页面底 + 透明列表：顶部遮罩、下拉露白与卡片间隙都吃这一层。
     layoutTopScrollScrim()
   }
 
+  /// 翻页/切排序回顶时 didScroll 被程序化滚动掐掉：这里同步复位底栏浮条与顶栏
+  /// 吧名→标题的阅读上下文（Reduce Motion 下直接终态）。
+  override func scrollListToTop(animated: Bool) {
+    super.scrollListToTop(animated: animated)
+    updateForumReadingContext(resetToTop: true)
+  }
+
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
-  /// 底部让位浮动胶囊（旧实现 paddingBottom = insets.bottom + 80/12 同值）。
+  /// 底部预留与底部阅读工具栏实际高度（52 + 底部间隙 8 + 呼吸 12）同源，隐藏时只留页面间距。
   override func applyInsets() {
     applyBaseInsets()
-    list.contentInsetBottom = view.safeAreaInsets.bottom + (showShortcut ? 78 : 12)
+    list.contentInsetBottom = view.safeAreaInsets.bottom
+      + (showShortcut ? TiebaThreadFloatingBar.contentInset : TiebaThreadFloatingBar.contentClearance)
   }
 
   /// 状态视图/列表切换后同步浮动胶囊（隐藏时也要跟着藏，避免压在状态块上）。
@@ -353,7 +378,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   ///（复用判据只比内容指纹与宽度，看不见几何）。清掉备忘 ⇒ 下一趟整页按新几何重测。
   override func discardReuseMemoForAppearance() {
     lastPublishedModels = []
-    lastPublishedFingerprints = [:]
+    // 内容指纹只跟帖子内容有关，与外观/字号/主题/宽度无关：保留缓存，重推时只重建
+    // 身份与行模型，不重算整页内容摘要；内容替换/单行 patch 各自负责失效。
     lastPublishedPostIds = []
     lastPublishedWidth = 0
     lastPublishedToolbar = ""

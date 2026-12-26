@@ -72,14 +72,18 @@ extension TiebaBackgroundSync {
     )
 
     if !list.isEmpty {
-      let body: String
-      if alreadySigned > 0 {
-        body = "成功签到 \(success) 个吧，已签到 \(alreadySigned) 个，失败 \(fail) 个，获得 \(exp) 经验"
-      } else {
-        body = "成功签到 \(success) 个吧，失败 \(fail) 个，获得 \(exp) 经验"
-      }
+      // 文案与手动签到（灵动岛 / Toast / 通知 / 结果卡）同源：
+      // msign 的 1101「已签到」与手动 signBatch 一样计入成功；成功/失败/经验
+      // 的标题与正文统一由 TiebaSignOutcome.copy 投影，不再手写旧句式。
+      let outcome = TiebaSignOutcome.completed(
+        success: success + alreadySigned,
+        fail: fail,
+        exp: exp,
+        growthDone: false
+      )
+      let copy = outcome.copy
       sendNotification(
-        "一键签到完成", body, identifier: "sign_complete",
+        copy.notificationTitle, copy.notificationBody, identifier: "sign_complete",
         silent: TiebaPreferenceSnapshot.bool("signSilent", default: false)
       )
     }

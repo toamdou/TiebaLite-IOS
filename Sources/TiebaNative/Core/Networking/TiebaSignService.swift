@@ -56,6 +56,9 @@ final class TiebaSignService {
   private(set) var progressExp = 0
   /// 最新一次失败原因（设置页错误区块用；开始新一次签到即清空）。
   private(set) var lastError: String?
+  /// 最近一次签到结束的展示投影（页面结果卡/Toast/通知/灵动岛共用同一来源）。
+  /// 仅展示状态：不参与任何请求/分批/取消/调度判断。
+  private(set) var lastOutcome: TiebaSignOutcome?
   /// 进度观察者（onStateChange/onFinished 是单消费者，设置页另走这一路）。
   private var progressObservers: [UUID: () -> Void] = [:]
   private var cancelRequested = false
@@ -118,6 +121,7 @@ final class TiebaSignService {
     isSigning = true
     cancelRequested = false
     lastError = nil
+    lastOutcome = nil
     progressItems = []
     progressDone = 0
     progressSuccess = 0
@@ -135,6 +139,7 @@ final class TiebaSignService {
       var success = 0
       var fail = 0
       var exp = 0
+      var totalTargets = 0
       var signedIds: [String] = []
       do {
         // 关注列表 5 分钟内仍新鲜时直接复用快照，不再强制全量 forumGuide 重拉；
@@ -150,16 +155,18 @@ final class TiebaSignService {
           // 成长签到（F-C）：吧签与成长任务互相独立，即使全部吧都已签也补一次；
           // 失败静默 —— 普通签到结果不受影响（allowlist 拒发/风控都在这里吞掉）。
           let growthDone = await performGrowthSign()
-          finishDisplay(activityId: activityId, success: 0, fail: 0, exp: 0)
+          let outcome = TiebaSignOutcome.noTargets(growthDone: growthDone)
+          finishDisplay(activityId: activityId, outcome: outcome, total: 0)
           isSigning = false
           onStateChange?()
+          notifyProgress()
           TiebaSceneHaptics.fire("action-success")
           TiebaAppHooks.showSignToast(
-            growthDone ? "今天所有关注的吧都已签到过了 · 成长签到成功" : "今天所有关注的吧都已签到过了",
-            on: presenter
+            outcome.copy.toastText, success: outcome.copy.isPositive, on: presenter
           )
           return
         }
+        totalTargets = targets.count
         updateActivity(activityId, done: 0, total: targets.count, name: "", success: 0, fail: 0, exp: 0)
         progressItems = targets.map { ProgressItem(forumId: $0.forumId, forumName: $0.forumName) }
         notifyProgress()
@@ -247,10 +254,16 @@ final class TiebaSignService {
         TiebaFollowedForums.markSigned(signedIds, uid: signingUid)
         // 成长签到（F-C）：普通签到成功后再补 sign_growth；失败静默、不回滚已签结果。
         let growthDone = success > 0 ? await performGrowthSign() : false
-        finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
+        let done = success + fail
+        let wasCancelled = cancelRequested && done < totalTargets
+        let outcome: TiebaSignOutcome = wasCancelled
+          ? .cancelled(success: success, fail: fail, exp: exp, done: done, total: totalTargets)
+          : .completed(success: success, fail: fail, exp: exp, growthDone: growthDone)
+        finishDisplay(activityId: activityId, outcome: outcome, total: totalTargets)
         activityId = nil
         isSigning = false
         onStateChange?()
+        notifyProgress()
         if fail == 0, success > 0 {
           TiebaSceneHaptics.fire("action-success")
         } else if success > 0 {
@@ -258,13 +271,10 @@ final class TiebaSignService {
         } else {
           TiebaSceneHaptics.fire("action-fail")
         }
-        if success > 0 || fail > 0 {
-          let growthSuffix = growthDone ? " · 成长签到成功" : ""
+        if success > 0 || fail > 0 || wasCancelled {
+          let copy = outcome.copy
           TiebaAppHooks.showSignToast(
-            (fail > 0
-              ? "成功 \(success) 个吧，失败 \(fail) 个，+\(exp) 经验"
-              : "成功签到 \(success) 个吧，+\(exp) 经验") + growthSuffix,
-            on: presenter
+            copy.toastText, success: copy.isPositive, on: presenter
           )
         }
         // 勾号回填 + 由调用方（页面）失效缓存重拉服务端 is_sign。
@@ -272,12 +282,18 @@ final class TiebaSignService {
       } catch {
         let message = TiebaErrorCopy.message(for: error)
         lastError = message
-        finishDisplay(activityId: activityId, success: success, fail: fail, exp: exp)
+        let outcome = TiebaSignOutcome.failed(
+          message: message, success: success, fail: fail, exp: exp
+        )
+        finishDisplay(activityId: activityId, outcome: outcome, total: totalTargets)
         activityId = nil
         isSigning = false
         onStateChange?()
+        notifyProgress()
         TiebaSceneHaptics.fire("action-fail")
-        TiebaAppHooks.showSignToast("签到失败：\(message)", success: false, on: presenter)
+        TiebaAppHooks.showSignToast(
+          outcome.copy.toastText, success: false, on: presenter
+        )
       }
     }
   }
@@ -334,19 +350,18 @@ final class TiebaSignService {
   // MARK: - 展示位
 
   private func startActivity(total: Int) -> String? {
-    try? TiebaLiveActivityManager.shared.start(
-      payload: TiebaLiveActivityPayload(raw: activityState(
-        done: 0, total: total, name: "", success: 0, fail: 0, exp: 0, signing: true
-      ))
+    let state = TiebaLiveActivityStateBuilder.signing(
+      done: 0, total: total, currentForum: "", success: 0, fail: 0, exp: 0
+    )
+    return try? TiebaLiveActivityManager.shared.start(
+      payload: TiebaLiveActivityPayload(state: state)
     )
   }
 
   private func updateActivity(_ id: String?, done: Int, total: Int, name: String, success: Int, fail: Int, exp: Int) {
     guard let id else { return }
-    let state = TiebaLiveActivityKitAttributes.ContentState(
-      raw: activityState(
-        done: done, total: total, name: name, success: success, fail: fail, exp: exp, signing: true
-      )
+    let state = TiebaLiveActivityStateBuilder.signing(
+      done: done, total: total, currentForum: name, success: success, fail: fail, exp: exp
     )
     if liveActivityUpdateTask != nil {
       liveActivityPendingUpdate = (id, state)
@@ -370,20 +385,16 @@ final class TiebaSignService {
   }
 
   /// 收尾：先把灵动岛改成完成态并**弹一条通知**（用户要的"签到完成提醒"），
-  /// 再按系统默认策略结束（结束后仍短暂留在锁屏/灵动岛，用户点得到）。
-  /// 通知文案与页内 pill 同源（成功数/失败数/经验），不另造一套措辞。
-  private func finishDisplay(activityId: String?, success: Int, fail: Int, exp: Int) {
+  /// 保持几秒后自然撤除（dismissalPolicy.after），用户看得到且不会长期挂在岛上。
+  /// 通知/Toast/灵动岛/页面结果共用 `outcome.copy` 一套文案与数字。
+  private func finishDisplay(activityId: String?, outcome: TiebaSignOutcome, total: Int) {
+    lastOutcome = outcome
     guard let activityId else { return }
-    let done = success + fail
-    let state = activityState(
-      done: done, total: max(done, 1), name: "", success: success, fail: fail, exp: exp, signing: false
-    )
-    var body = done == 0 ? "今天所有关注的吧都已签到过了" : "成功 \(success) 个吧"
-    if fail > 0 { body += "，失败 \(fail) 个" }
-    if exp > 0 { body += "，+\(exp) 经验" }
+    let copy = outcome.copy
+    let state = TiebaLiveActivityStateBuilder.terminal(outcome, total: total)
     let alert = TiebaLiveActivityAlert(
-      title: done == 0 ? "无需签到" : "签到完成",
-      body: body
+      title: copy.notificationTitle,
+      body: copy.notificationBody
     )
     // 弹出提示分两条通道，按前后台二选一（都走会重复弹）：
     //   - 前台：ActivityKit 的 alertConfiguration **只在 App 不在前台时展示**，
@@ -413,47 +424,19 @@ final class TiebaSignService {
     let previousUpdate = liveActivityUpdateTask
     liveActivityUpdateTask = nil
     liveActivityPendingUpdate = nil
+    let dismissalPolicy: TiebaLiveActivityDismissalPolicy = .after(
+      Date().addingTimeInterval(TiebaSignOutcome.completionDisplaySeconds)
+    )
     Task { @MainActor in
       // 等在飞的进度更新结束再 end，避免旧 update 在 end 之后回写 Activity。
       await previousUpdate?.value
       await TiebaLiveActivityManager.shared.end(
         activityId: activityId,
-        state: TiebaLiveActivityKitAttributes.ContentState(raw: state),
-        dismissalPolicy: .default,
+        state: state,
+        dismissalPolicy: dismissalPolicy,
         alert: inForeground ? nil : alert
       )
     }
-  }
-
-  /// 签到快照的状态机（相位只有 signing / 完成）。
-  private func activityState(
-    done: Int, total: Int, name: String, success: Int, fail: Int, exp: Int, signing: Bool
-  ) -> [String: Any] {
-    let ratio = total > 0 ? min(max(Double(done) / Double(total), 0), 1) : 1
-    var meta = ["已完成 \(done)/\(total)", "成功 \(success)", "失败 \(fail)"]
-    if exp > 0 { meta.append("获得 \(exp) 经验") }
-    let status = signing ? "\(done)/\(total)" : "完成"
-    var state: [String: Any] = [
-      "title": signing ? "一键签到" : "签到完成",
-      "subtitle": signing
-        ? (name.isEmpty ? "正在准备签到" : "正在签到 \(name)")
-        : "成功 \(success) 个\(fail > 0 ? "，失败 \(fail) 个" : "")",
-      "body": meta.joined(separator: " · "),
-      "currentForum": name,
-      "status": status,
-      "pill": status,
-      "progress": ratio,
-      "imageName": signing ? "checkmark.circle.fill" : "checkmark.seal.fill",
-      "tintColorHex": "#3B82F6",
-      "accent": signing ? "#60A5FA" : "#30D158",
-      "leading": signing ? "签到" : "签到",
-      "trailing": signing ? "\(done)/\(total)" : "\(done)/\(total)",
-    ]
-    if signing {
-      state["date"] = Date().addingTimeInterval(60).timeIntervalSince1970 * 1000
-      state["extra"] = ["currentForum": name, "success": "\(success)", "fail": "\(fail)", "exp": "\(exp)"]
-    }
-    return state
   }
 
   // MARK: - 工具
@@ -471,8 +454,8 @@ final class TiebaSignService {
   }
 }
 
-// MARK: - 结果 toast（玻璃 pill）
+// MARK: - 结果展示
 
-/// 签到结果 toast：尺寸沿用旧查看器 pill（圆角 18 / 图标 18 / 2.2s 自动消失），
-/// 材质走系统玻璃（部署底线 iOS 26，UIGlassEffect 恒可用），不再手写深色底。
-/// ⚠️ TiebaPhotoBrowser 里还有同名用途的旧 pill（那个文件不在本批改动范围）。
+/// 结果展示统一由 `TiebaSignOutcome` / `TiebaSignCopy` 投影：
+/// 页内 Toast、前台本地通知、灵动岛/锁屏通知与设置页结果卡共用同一套文案。
+/// Toast 视图本体在 UI/Overlay/TiebaSignToast.swift（中性表面 + 6pt 圆角）。
