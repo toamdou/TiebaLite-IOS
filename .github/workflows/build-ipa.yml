@@ -8,8 +8,8 @@ name: Build iOS Unsigned IPA
 #
 # 为什么 ad-hoc 等于"无签名"口径：rules_apple 对设备构建强制要求每个 bundle 都有
 # provisioning_profile 工件（ios_rules.bzl 无条件挂 partial），但把签名身份设为
-# ad-hoc（--ios_signing_cert_name=-）时它明确不拿该描述文件去签名
-# （codesigning_support.bzl:528）。所以 Build 步现场生成一个
+# ad-hoc（--@rules_apple//apple/build_settings:signing_certificate_name=-）时它明确不拿该描述文件去签名
+# （codesigning_support.bzl:523-536）。所以 Build 步现场生成一个
 # 结构合法的占位件，产物是 ad-hoc 签名、无团队标识 —— 侧载工具会重签，不影响安装。
 
 on:
@@ -47,11 +47,12 @@ permissions:
 jobs:
   build:
     name: Build
-    # macOS 26 自带 Xcode 26.x。如需固定版本可加：
+    # `xcode-27` runner：macOS 27 arm64，默认 Xcode 27.1（镜像同时提供 27.2/27.3）。
+    # Nuke 14 / Swift 6.4 需要 Xcode 27+。如需固定版本可加：
     #   - uses: maxim-lobanov/setup-xcode@v1
     #     with:
-    #       xcode-version: '26.2.0'
-    runs-on: macos-26
+    #       xcode-version: '27.1'
+    runs-on: xcode-27
     timeout-minutes: 120
     # 并发键放在 job 级：同一 ref 的构建串行，不会互相取消。
     concurrency:
@@ -61,7 +62,7 @@ jobs:
       CONFIGURATION: ${{ inputs.configuration || 'Release' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Show toolchain
         run: |
@@ -70,7 +71,7 @@ jobs:
 
       # Bazel 磁盘/仓库缓存：命中后整包十几秒（冷编约 100 s）。
       - name: Cache Bazel
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.bazel_cache/disk
@@ -114,12 +115,12 @@ jobs:
       - name: Build (bazel, ad-hoc signed device IPA)
         run: |
           brew install bazelisk
-          bazel --version
+          bazel version
           # ── 占位描述文件（原先的 Tools/make-unsigned-profile.sh，2026-10-07 内联到这里）──
           # rules_apple 对设备构建强制要求每个 bundle 都有 provisioning_profile 工件
           # （ios_rules.bzl 无条件挂 partial），且会解析它的 plist 取 entitlements；
-          # 身份设成 ad-hoc（--ios_signing_cert_name=-）时 rules_apple 不拿它签名
-          # （codesigning_support.bzl:528），所以只需要一个结构合法、键齐全的容器。
+          # 身份设成 ad-hoc（--@rules_apple//apple/build_settings:signing_certificate_name=-）时 rules_apple 不拿它签名
+          # （codesigning_support.bzl:523-536），所以只需要一个结构合法、键齐全的容器。
           # 自签一张一次性证书只为产出 CMS 结构；不涉及任何 Apple 凭据，产物也不进仓库。
           mkdir -p Signing
           keep=0
@@ -183,7 +184,7 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" build/Payload/*.app/Info.plist
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ipa
           path: build/${{ env.IPA_NAME }}
@@ -199,13 +200,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download IPAs
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
       - name: Publish to GitHub Releases
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}
           name: ${{ (github.event_name == 'workflow_dispatch' && inputs.release_title != '') && inputs.release_title || (github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name) }}

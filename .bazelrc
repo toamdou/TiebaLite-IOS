@@ -49,10 +49,11 @@ build:sign --define=apple.device_signing=1    # 叠加在 device 上：需 Signi
 
 # CI 出包：真机架构 + ad-hoc 身份。设备构建必须有 profile 工件（rules_apple 的打包 partial
 # 要求），但身份是 ad-hoc 时 rules_apple 明确不拿它去签名
-# （codesigning_support.bzl:528：描述文件的限制会让 ad-hoc 产物验签必失败），
+# （codesigning_support.bzl:523-536：描述文件的限制会让 ad-hoc 产物验签必失败），
 # 所以 Signing/ 里放一个占位文件即可（CI 的 Build 步现场生成），产物是 ad-hoc
 # 签名 = 无签名口径。
 build:ci --ios_multi_cpus=arm64
-build:ci --ios_signing_cert_name=-
+# Bazel 10 移除了内置 --ios_signing_cert_name；rules_apple 5 改用同名 build setting。
+build:ci --@rules_apple//apple/build_settings:signing_certificate_name=-
 build:ci --define=apple.device_signing=1
 build:ci --apple_generate_dsym
