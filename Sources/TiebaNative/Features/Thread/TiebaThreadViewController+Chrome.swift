@@ -11,7 +11,7 @@ import UIKit
 /// TiebaBarAvatarButton 的圆角按 init 尺寸（30/2）一次算好，栏内 customView 在
 /// iOS 26 会被拉伸（宽 > 高）→ 圆角 15 < 宽/2 即药丸。外壳自己可被拉伸，但把按钮
 /// 恒钉在 30×30 正方里，头像永远是正圆。
-final class TiebaThreadForumAvatarItem: UIView {
+final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
   private static let avatarSide: CGFloat = 30
   private static let spacing: CGFloat = 6
   /// 胶囊内左右内边距：文字/头像不贴着胶囊边缘（需求：别完全贴着）。
@@ -20,6 +20,10 @@ final class TiebaThreadForumAvatarItem: UIView {
   private static let maxNameWidth: CGFloat = 92
 
   let button = TiebaBarAvatarButton(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
+  /// 整块胶囊（吧名文字 / 内边距空白 / 头像）共用同一个点击动作。
+  var onTap: (() -> Void)? {
+    didSet { button.onTap = onTap }
+  }
   private let nameLabel = UILabel()
   private var contentWidth = TiebaThreadForumAvatarItem.avatarSide
   private var rawName = ""
@@ -34,8 +38,11 @@ final class TiebaThreadForumAvatarItem: UIView {
     nameLabel.textAlignment = .left
     nameLabel.isUserInteractionEnabled = false
     nameLabel.isAccessibilityElement = false
-    // 整块 customView 都由按钮 + 文字组成，文字也跟随按钮点击（点在哪都进吧）。
+    // 整块 customView 都由按钮 + 文字组成，文字/空白也进吧（点在哪都进吧）。
     addSubview(nameLabel)
+    let tap = UITapGestureRecognizer(target: self, action: #selector(handleCapsuleTap))
+    tap.delegate = self
+    addGestureRecognizer(tap)
     // 导航栏 customView 不随 Dynamic Type 自动重排：字号/最大宽度变了要重算
     // intrinsicContentSize，否则放大字号后吧名仍按旧宽度截断。
     contentSizeRegistration = registerForTraitChanges([
@@ -87,6 +94,19 @@ final class TiebaThreadForumAvatarItem: UIView {
   }
 
   override var intrinsicContentSize: CGSize { CGSize(width: contentWidth, height: Self.avatarSide) }
+
+  @objc private func handleCapsuleTap() {
+    onTap?()
+  }
+
+  /// 头像按钮自己处理 .touchUpInside 与按压高光；其余区域交给整块胶囊手势，避免同一次点击触发两次。
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldReceive touch: UITouch
+  ) -> Bool {
+    guard let touched = touch.view else { return true }
+    return touched !== button && !touched.isDescendant(of: button)
+  }
 
   /// 导航栏里的 customView 高 30pt：扩到 44pt 命中区，避免吧名/头像点不中。
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {

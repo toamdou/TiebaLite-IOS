@@ -38,8 +38,15 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   /// 当前生效的板块序（首屏由 frs/page.nav_tab_info 解析；无 navTab 时回退三档）。
   var boards: [TiebaForumBoard] = TiebaForumBoards.fallback
   var boardsResolved = false
-  /// 吸顶板块胶囊栏（JXPagingView 的 pin section header）。
+  /// 板块胶囊栏：随吧头一起放进 tableHeaderView（不再吸顶），滑动时自然滚出。
   let boardsBar = TiebaForumBoardsBarView(frame: .zero)
+  /// 导航栏后方的透明+轻模糊边缘层（滚动内容从系统栏下穿过时柔和虚化）。
+  let topFrost = TiebaTopEdgeFrostView()
+  let topFrostFadeHeight: CGFloat = 14
+  /// 占位空 pin header（实际高度 0；板块栏已移入页头容器）。
+  let pinHeaderPlaceholder = UIView()
+  var boardsBarHeightConstraint: NSLayoutConstraint?
+  var lastPagingTableHeaderHeight = 0
   /// 吧头（JXPagingView 的 tableHeaderView）：动态模式下只留吧名片，三行交给吸顶栏。
   var pagingHeader: TiebaForumHeaderView?
   /// 页头居中列容器：JXPagingView 把 tableHeaderView 拉满整宽，iPad/宽屏下
@@ -235,6 +242,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    view.insertSubview(topFrost, belowSubview: fab)
     let headerHeight = stateHeaderHost.heightAnchor.constraint(equalToConstant: 0)
     stateHeaderHeight = headerHeight
     // 空态页头与列表里的页头同列：宿主居中且等于内容列宽（宽随布局趟改写）。
@@ -381,6 +389,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     if safeArea != lastLayoutSafeAreaInsets {
       applyInsets()
     }
+    layoutTopFrost()
     // 行宽契约 = 列表宽 − 2×horizontalInset（吧页 horizontalInset=0，即 view 宽）。
     let containerWidth = bounds.width
     guard containerWidth.isFinite, containerWidth > 0 else { return }
@@ -400,9 +409,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     let needsHeaderMeasure = headerHeightNeedsUpdate || widthChanged || sizeChanged
     guard needsHeaderMeasure || stateHeader != nil else { return }
     if pagingBuilt, needsHeaderMeasure || lastPagingHeaderHeight < 0 {
-      let height = pagingHeaderHeight(forWidth: columnWidth)
-      if lastPagingHeaderHeight != height {
-        lastPagingHeaderHeight = height
+      let headerHeight = pagingHeaderHeight(forWidth: columnWidth)
+      let barHeight = Int(boardsBar.preferredHeight.rounded())
+      if lastPinHeaderHeight != barHeight {
+        lastPinHeaderHeight = barHeight
+        boardsBarHeightConstraint?.constant = CGFloat(barHeight)
+      }
+      let totalHeight = headerHeight + barHeight
+      if lastPagingHeaderHeight != headerHeight || lastPagingTableHeaderHeight != totalHeight {
+        lastPagingHeaderHeight = headerHeight
+        lastPagingTableHeaderHeight = totalHeight
         pagingView.resizeTableHeaderViewHeight(animatable: false, duration: 0)
       }
     }

@@ -9,71 +9,10 @@
 // 两个识别器互不排斥 → 一次双击触发两次回顶（且踩中上面那个缺陷）。已整层删除。
 import UIKit
 
-/// 帖子页/楼中楼页顶部滚动边缘遮罩：内容滚到系统导航栏下方时，用与页面同色的
-/// 渐变层盖住返回钮/吧名胶囊背后的正文，避免文字从透明栏底穿过；静止在顶部时
-/// 完全透明，保持原有的无栏底观感。颜色随 applyPalette 更新，透明度随偏移淡入。
-private final class TiebaTopScrollEdgeScrim: UIView {
-  private let gradient = CAGradientLayer()
-  private var appliedKey = ""
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    isUserInteractionEnabled = false
-    alpha = 0
-    gradient.startPoint = CGPoint(x: 0.5, y: 0)
-    gradient.endPoint = CGPoint(x: 0.5, y: 1)
-    layer.addSublayer(gradient)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func apply(color: UIColor, solidHeight: CGFloat, traits: UITraitCollection) {
-    guard bounds.width > 0, bounds.height > 0 else { return }
-    let solid = min(max(solidHeight, 0), bounds.height)
-    let resolved = color.resolvedColor(with: traits)
-    // 动态色转 CGColor 后不随 trait 自动变：键必须用**解析后的 RGBA**，
-    // 不能用 UIColor.hashValue（动态 provider / 同 trait 换主题底时不稳定）。
-    var r: CGFloat = 0
-    var g: CGFloat = 0
-    var b: CGFloat = 0
-    var a: CGFloat = 0
-    if !resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
-      var white: CGFloat = 0
-      if resolved.getWhite(&white, alpha: &a) {
-        r = white
-        g = white
-        b = white
-      }
-    }
-    let key = [
-      "\(Int((r * 255).rounded()))",
-      "\(Int((g * 255).rounded()))",
-      "\(Int((b * 255).rounded()))",
-      "\(Int((a * 255).rounded()))",
-      "\(traits.userInterfaceStyle.rawValue)",
-      "\(Int(solid.rounded()))",
-      "\(Int(bounds.width.rounded()))",
-      "\(Int(bounds.height.rounded()))",
-    ].joined(separator: "|")
-    guard key != appliedKey else { return }
-    appliedKey = key
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    gradient.frame = bounds
-    gradient.colors = [
-      resolved.cgColor,
-      resolved.cgColor,
-      resolved.withAlphaComponent(0).cgColor,
-    ]
-    gradient.locations = [0, NSNumber(value: solid / max(bounds.height, 1)), 1]
-    CATransaction.commit()
-  }
-}
-
 class TiebaPostListPageController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
-  private let topScrim = TiebaTopScrollEdgeScrim()
+  /// 顶部透明+轻模糊边缘层：列表滚到透明导航栏下方时淡入，代替原先的纯色遮罩。
+  private let topScrim = TiebaTopEdgeFrostView()
   private let topScrimFadeHeight: CGFloat = 14
 
   private var observedSessionUid: String?
@@ -347,6 +286,7 @@ class TiebaPostListPageController: UIViewController {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    topScrim.alpha = 0
     view.insertSubview(topScrim, belowSubview: pill)
     NSLayoutConstraint.activate([
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -422,12 +362,14 @@ class TiebaPostListPageController: UIViewController {
   /// 子类改完 view.backgroundColor 后再调一次本方法）。
   func layoutTopScrollScrim() {
     guard isViewLoaded else { return }
+    let width = view.bounds.width
     let top = max(view.safeAreaInsets.top, 0)
     let height = min(view.bounds.height, top + topScrimFadeHeight)
-    topScrim.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: height)
-    topScrim.apply(
-      color: view.backgroundColor ?? TiebaListAppearance.pageBackground,
+    guard width > 0, height > 0 else { return }
+    topScrim.configure(
+      frame: CGRect(x: 0, y: 0, width: width, height: height),
       solidHeight: top,
+      fallbackColor: view.backgroundColor ?? TiebaListAppearance.pageBackground,
       traits: traitCollection
     )
   }

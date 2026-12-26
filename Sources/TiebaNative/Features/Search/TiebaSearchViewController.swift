@@ -63,8 +63,10 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   var likeGeneration: [String: Int] = [:]
   var likeTasks: [String: Task<Void, Never>] = [:]
   var keyword = ""
-  /// 深链带进来的初始关键词（只消费一次，见 viewDidAppear）。
+  /// 深链/路由带进来的初始关键词：viewDidLoad 装配完即消费一次（首帧直接是加载/结果态）。
   private var initialKeyword: String
+  /// 搜索入口首次出现时自动聚焦搜索框（键盘弹出、下方展示历史），返回本页不重复聚焦。
+  private var didAutoFocusSearchBar = false
   var inlineLoadingIndicator = UIActivityIndicatorView(style: .medium)
   /// 顶部轻量加载条是否正在展示（展示时给列表多留一条 28pt 呼吸带，避免转圈压住首行）。
   var inlineLoadingVisible = false
@@ -220,6 +222,12 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       self?.applyPreferenceChangesIfNeeded()
     }
     refreshHistory()
+    // 带初始关键词：首帧就进入搜索态（骨架/结果），不能先把历史区露出一帧再提交。
+    if !initialKeyword.isEmpty {
+      let keyword = initialKeyword
+      initialKeyword = ""
+      commit(keyword)
+    }
     updateChrome()
   }
 
@@ -266,11 +274,13 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     // 排序按钮只在贴 tab 出结果后出现：数据/主题变化后向宿主同步一次顶栏。
     syncBarItems()
     scheduleScopeBarOverlapUpdate()
-    // 深链带关键词（tiebalite://search?q=…）：出现后直接出结果，不再抢焦点。
-    if !initialKeyword.isEmpty, !hasSearched {
-      let keyword = initialKeyword
-      initialKeyword = ""
-      commit(keyword)
+    // 搜索入口（无初始关键词）：首次出现即聚焦搜索框，键盘弹出、下方直接展示搜索历史。
+    if !hasSearched, !didAutoFocusSearchBar {
+      didAutoFocusSearchBar = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.view.window != nil, !self.hasSearched else { return }
+        self.searchBar.becomeFirstResponder()
+      }
     }
   }
 

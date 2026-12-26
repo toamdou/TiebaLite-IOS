@@ -52,6 +52,8 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     return controller
   }()
   var didConfigureAvatarControl = false
+  /// 搜索栏点击防抖：返回本页/下一拍重置，避免一次点击触发两次 push。
+  var isOpeningSearch = false
 
   // 顶栏头像 / 签到 / 排序保留，但根屏不显示大标题「关注」，搜索栏紧随导航栏。
   var screenTitle: String? { "" }

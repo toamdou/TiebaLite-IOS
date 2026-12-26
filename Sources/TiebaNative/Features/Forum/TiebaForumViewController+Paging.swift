@@ -176,14 +176,13 @@ extension TiebaForumViewController {
     pagingBuilt = true
     pagingView.translatesAutoresizingMaskIntoConstraints = false
     view.insertSubview(pagingView, belowSubview: fab)
-    // 分页器从安全区下沿开始（系统导航栏之下）：JXPagingView 内部把
-    // contentInsetAdjustmentBehavior 钉成 .never，且会在未吸顶时把 contentInset
-    // 重置为 .zero——手工写 contentInset.top 会被它清掉，页头就顶进状态栏。
-    // 让视图本身从 safeArea.top 开始，页头/吸顶栏天然落在导航栏下方。
+    // 内容全屏出血：pagingView 铺到屏幕顶，初始页头由主表 contentInset.top（安全区顶）
+    // 放到导航栏下方；滚动时内容从透明导航栏背后穿过，由 topFrost 柔和虚化。
+    view.insertSubview(topFrost, belowSubview: fab)
     NSLayoutConstraint.activate([
       pagingView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       pagingView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      pagingView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      pagingView.topAnchor.constraint(equalTo: view.topAnchor),
       pagingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
@@ -207,21 +206,41 @@ extension TiebaForumViewController {
     headerContainer.backgroundColor = .clear
     header.translatesAutoresizingMaskIntoConstraints = false
     headerContainer.addSubview(header)
+    // 板块栏随页头一起滚出：不再作为 pin section header 常驻顶部。
+    boardsBar.translatesAutoresizingMaskIntoConstraints = false
+    headerContainer.addSubview(boardsBar)
     let headerWidth = max(forumColumnWidth(for: resolvedHeaderContainerWidth()), 1)
     let headerWidthConstraint = header.widthAnchor.constraint(equalToConstant: headerWidth)
+    let barHeight = max(boardsBar.preferredHeight, 1)
+    let barHeightConstraint = boardsBar.heightAnchor.constraint(equalToConstant: barHeight)
+    boardsBarHeightConstraint = barHeightConstraint
     NSLayoutConstraint.activate([
       header.centerXAnchor.constraint(equalTo: headerContainer.centerXAnchor),
       header.topAnchor.constraint(equalTo: headerContainer.topAnchor),
-      header.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
       headerWidthConstraint,
+      boardsBar.topAnchor.constraint(equalTo: header.bottomAnchor),
+      boardsBar.leadingAnchor.constraint(equalTo: headerContainer.leadingAnchor),
+      boardsBar.trailingAnchor.constraint(equalTo: headerContainer.trailingAnchor),
+      barHeightConstraint,
+      boardsBar.bottomAnchor.constraint(equalTo: headerContainer.bottomAnchor),
     ])
     pagingHeader = header
     pagingHeaderContainer = headerContainer
     pagingHeaderWidthConstraint = headerWidthConstraint
-    lastPagingHeaderHeight = pagingHeaderHeight(forWidth: headerWidth)
+    lastPinHeaderHeight = Int(barHeight.rounded())
+    let measuredHeaderHeight = pagingHeaderHeight(forWidth: headerWidth)
+    lastPagingHeaderHeight = measuredHeaderHeight
+    lastPagingTableHeaderHeight = measuredHeaderHeight + lastPinHeaderHeight
     pagingView.defaultSelectedIndex = currentTab
     pagingView.reloadData()
     applyInsets()
+    // reloadData 期间 UIKit 可能触发嵌套布局并回调 applyInsets，随后 JXPagingView 用旧
+    // 偏移（0）恢复 contentOffset，把初始页头顶到导航栏背后；安装完成后再钉一次顶部。
+    let initialTable = pagingView.mainTableView
+    initialTable.setContentOffset(
+      CGPoint(x: initialTable.contentOffset.x, y: -initialTable.adjustedContentInset.top),
+      animated: false
+    )
     applyPalette()
     stateView.isHidden = true
     removeStateHeader()
@@ -361,12 +380,12 @@ extension TiebaForumViewController {
     return -main.adjustedContentInset.top
   }
 
-  /// mainTableView 可达最大偏移（夹住异常 contentSize/尚未布局的情况）。
+  /// mainTableView 可达最大偏移（页头收拢点：页头底部停在安全区下方，夹住尚未布局的情况）。
   func mainTableMaxOffsetY() -> CGFloat {
     let main = pagingView.mainTableView
     let minY = -main.adjustedContentInset.top
-    let contentMax = main.contentSize.height - main.bounds.height + main.adjustedContentInset.bottom
-    return max(minY, contentMax.isFinite ? contentMax : minY)
+    let collapse = pagingView.mainTableViewMaxContentOffsetY()
+    return max(minY, collapse.isFinite ? collapse : minY)
   }
 
   func setMainTableOffsetY(_ y: CGFloat) {
@@ -446,24 +465,17 @@ extension TiebaForumViewController {
     return pagingView.mainTableView
   }
 
-  /// 板块吸顶栏高度随 Dynamic Type 自适应；变化时刷新主表 header 高度并保偏移。
+  /// 板块栏高度随 Dynamic Type 自适应；变化时更新页头内高度约束并让主表重测页头高度。
   func updateBoardsBarMetrics() {
     boardsBar.refreshForContentSizeChange()
     guard pagingBuilt else { return }
     let height = Int(boardsBar.preferredHeight.rounded())
-    guard height != lastPinHeaderHeight else { return }
-    lastPinHeaderHeight = height
-    reloadPagingHeaderMetrics()
-  }
-
-  func reloadPagingHeaderMetrics() {
-    guard pagingBuilt else { return }
-    let table = pagingView.mainTableView
-    let offset = table.contentOffset
-    table.reloadData()
-    if table.contentOffset != offset {
-      table.contentOffset = offset
+    if height != lastPinHeaderHeight {
+      lastPinHeaderHeight = height
+      boardsBarHeightConstraint?.constant = CGFloat(height)
     }
+    headerHeightNeedsUpdate = true
+    view.setNeedsLayout()
   }
 }
 
@@ -471,7 +483,8 @@ extension TiebaForumViewController {
 
 extension TiebaForumViewController: JXPagingViewDelegate {
   func tableHeaderViewHeight(in pagingView: JXPagingView) -> Int {
-    pagingHeaderHeight(forWidth: forumColumnWidth(for: resolvedHeaderContainerWidth()))
+    let width = forumColumnWidth(for: resolvedHeaderContainerWidth())
+    return pagingHeaderHeight(forWidth: width) + Int(boardsBar.preferredHeight.rounded())
   }
 
   func tableHeaderView(in pagingView: JXPagingView) -> UIView {
@@ -479,11 +492,11 @@ extension TiebaForumViewController: JXPagingViewDelegate {
   }
 
   func heightForPinSectionHeader(in pagingView: JXPagingView) -> Int {
-    Int(boardsBar.preferredHeight.rounded())
+    0
   }
 
   func viewForPinSectionHeader(in pagingView: JXPagingView) -> UIView {
-    boardsBar
+    pinHeaderPlaceholder
   }
 
   func numberOfLists(in pagingView: JXPagingView) -> Int {

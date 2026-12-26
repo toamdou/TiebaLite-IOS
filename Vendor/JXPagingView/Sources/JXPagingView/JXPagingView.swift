@@ -86,6 +86,10 @@ open class JXPagingView: UIView {
     public private(set) var validListDict = [Int:JXPagingViewListViewDelegate]()
     /// 顶部固定sectionHeader的垂直偏移量。数值越大越往下沉。
     public var pinSectionHeaderVerticalOffset: Int = 0
+    /// 页头折叠判定相对内容顶边的提前量（主表内容内缩/安全区顶部）。
+    /// 主表通过 contentInset.top 从导航栏下方起排且内容可滚到导航栏背后时，
+    /// 用它在「子列表首行落到安全区下方」处停住页头，而不是让首行顶到屏幕最顶被导航栏盖住。
+    public var mainTableHeaderCollapseInsetTop: CGFloat = 0
     public var isListHorizontalScrollEnabled = true {
         didSet {
             listContainerView.scrollView.isScrollEnabled = isListHorizontalScrollEnabled
@@ -204,8 +208,9 @@ open class JXPagingView: UIView {
         let oldOffset = mainTableView.contentOffset
         let newHeight = CGFloat(delegate.tableHeaderViewHeight(in: self))
 
-        let oldMax = max(0, oldHeight - CGFloat(pinSectionHeaderVerticalOffset))
-        let newMax = max(0, newHeight - CGFloat(pinSectionHeaderVerticalOffset))
+        let collapse = CGFloat(pinSectionHeaderVerticalOffset) + mainTableHeaderCollapseInsetTop
+        let oldMax = max(0, oldHeight - collapse)
+        let newMax = max(0, newHeight - collapse)
         let apply = { (forceLayout: Bool) in
             var bounds = self.tableHeaderContainerView.bounds
             bounds.size.height = newHeight
@@ -320,9 +325,13 @@ open class JXPagingView: UIView {
         return !(scrollView.contentInset.top != 0 && scrollView.contentInset.top != CGFloat(pinSectionHeaderVerticalOffset))
     }
 
-    func mainTableViewMaxContentOffsetY() -> CGFloat {
+    /// 主表页头折叠时的最大偏移（= 页头总高 − 固定栏偏移 − 顶部安全区内缩）。
+    public func mainTableViewMaxContentOffsetY() -> CGFloat {
         guard let delegate = delegate else { return 0 }
-        return CGFloat(delegate.tableHeaderViewHeight(in: self)) - CGFloat(pinSectionHeaderVerticalOffset)
+        let value = CGFloat(delegate.tableHeaderViewHeight(in: self))
+            - CGFloat(pinSectionHeaderVerticalOffset)
+            - mainTableHeaderCollapseInsetTop
+        return max(0, value)
     }
 
     func setMainTableViewToMaxContentOffsetY() {

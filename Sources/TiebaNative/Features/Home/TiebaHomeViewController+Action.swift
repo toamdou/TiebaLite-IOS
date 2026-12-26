@@ -180,9 +180,21 @@ extension TiebaHomeViewController {
 // MARK: - 原生搜索提交（C3）
 
 extension TiebaHomeViewController: UISearchBarDelegate {
+  /// 关注页搜索入口：点搜索框直接进入搜索页（搜索页首帧展示搜索历史并聚焦键盘），
+  /// 不再先在关注页展开一套无历史的激活态、提交时又收起再压页（多次跳转/闪动）。
+  func searchBarShouldBeginEditing(_ searchBar: UISearchBar) -> Bool {
+    guard !isOpeningSearch else { return false }
+    isOpeningSearch = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.isOpeningSearch = false
+      TiebaNavigator.shared.navigate(.search())
+    }
+    return false
+  }
+
   func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
     let keyword = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-    // 先收起搜索态再压页：否则回到本页时键盘 / 取消按钮还挂在栏上。
     searchController.isActive = false
     TiebaNavigator.shared.navigate(keyword.isEmpty ? .search() : .search(keyword: keyword))
   }

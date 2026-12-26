@@ -473,12 +473,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   private func buildSystemRows(loggedIn: Bool, tint: UIColor) -> [TiebaFormRow] {
-    var rows: [TiebaFormRow] = [
-      TiebaFormRow(
-        id: "theme", kind: .link, title: "外观与主题", subtitle: "深浅色、主题色与导航栏",
-        icon: "paintbrush", iconTint: tint
-      ),
-    ]
+    var rows: [TiebaFormRow] = []
     if loggedIn {
       rows.append(
         TiebaFormRow(
@@ -568,7 +563,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       "threads": .user(uid: uid, tab: "threads"),
       "editProfile": .editProfile,
       "blockSettings": .blockSettings,
-      "theme": .settingsTheme,
       "account": .account,
       "settings": .settings,
       "about": .settingsAbout,

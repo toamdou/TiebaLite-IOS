@@ -2,9 +2,8 @@
 // 120Hz 全手势横向分页容器（UIScrollView isPagingEnabled）。
 //
 // 视觉与体验升级：
-// 1. 彻底遵循 iOS 26 UIKit 规范（零手写 UIBlurEffect + CAGradientLayer 渐变遮罩）：
-//    顶部滚动边缘交由系统 UIScrollEdgeEffect 原生渲染，内容全屏出血从交互式液态玻璃胶囊下方滚过，
-//    同时彻底消除每帧全宽实时高斯模糊 + 遮罩的 GPU 离屏合成开销。
+// 1. 顶栏背景为透明 + 轻微模糊的常驻边缘层（TiebaTopEdgeFrostView）：
+//    内容全屏出血从悬浮胶囊下方滚过，滚动内容只被柔和磨砂虚化，不再被纯色遮罩盖住。
 // 2. 支持任意位置左右横滑切换「推荐 ↔ 关注 ↔ 热榜 ↔ 广场」，顶部分段胶囊与手指 1:1
 //    实时联动并带液滴拉伸微动效；点击分段以 iOS 26 Fluid 弹簧丝滑滑页。
 // 3. 懒挂载子页 + 常驻保活：冷启动只挂载首屏「推荐」，横向拖动靠近或点击时才挂载
@@ -15,9 +14,9 @@ import UIKit
 final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   private let segmented = TiebaExploreSegmentedControl(titles: ["推荐", "关注", "热榜", "广场"])
   private let pagerScrollView = UIScrollView()
-  /// 悬浮分段背后的顶部渐隐遮罩：内容滚到胶囊背后时柔和溶入页面底色，
+  /// 悬浮分段背后的顶部轻模糊边缘层：内容滚到胶囊背后时柔和虚化，
   /// 不挡手势（isUserInteractionEnabled = false），也不破坏胶囊悬浮观感。
-  private let topScrim = TiebaExploreTopScrim()
+  private let topScrim = TiebaTopEdgeFrostView()
   private let topScrimFadeHeight: CGFloat = 18
   private var pageSlots: [UIView] = []
 
@@ -195,17 +194,17 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
     view.bringSubviewToFront(segmented)
   }
 
-  /// 顶部遮罩：不透明覆盖状态栏/导航栏 + 胶囊带（到子页首行静止位），
-  /// 下沿再留一段渐隐，滚动内容淡出在胶囊背后而不是从边缘透出。
+  /// 顶部边缘层：覆盖状态栏/导航栏 + 胶囊带（到子页首行静止位），
+  /// 下沿再留一段渐隐；底层为轻模糊材质，滚动内容从下方穿过时只被柔和虚化。
   private func applyTopScrim() {
     let width = view.bounds.width
     let solidBottom = min(view.bounds.height, view.safeAreaInsets.top + headerHeight)
     let totalHeight = min(view.bounds.height, solidBottom + topScrimFadeHeight)
     guard width > 0, totalHeight > 0 else { return }
-    topScrim.frame = CGRect(x: 0, y: 0, width: width, height: totalHeight)
-    topScrim.apply(
-      color: TiebaListAppearance.pageBackground,
+    topScrim.configure(
+      frame: CGRect(x: 0, y: 0, width: width, height: totalHeight),
       solidHeight: solidBottom,
+      fallbackColor: TiebaListAppearance.pageBackground,
       traits: traitCollection
     )
   }
@@ -488,66 +487,5 @@ extension TiebaExploreViewController: UIScrollViewDelegate {
     TiebaSceneHaptics.fire("segment")
     resetVerticalScrollTracker(for: settled)
     notifyPageBecameVisible(at: settled, previous: lastNotifiedPageIndex)
-  }
-}
-
-/// 发现页顶部渐隐遮罩：纯单层 CAGradientLayer（无实时模糊），顶部到胶囊带底部
-/// 与页面底色同色不透明，下沿渐隐到透明；随主题/浅深/纯黑 AMOLED/尺寸变化重烘。
-private final class TiebaExploreTopScrim: UIView {
-  private let gradient = CAGradientLayer()
-  private var appliedKey = ""
-
-  override init(frame: CGRect) {
-    super.init(frame: frame)
-    isUserInteractionEnabled = false
-    isOpaque = false
-    backgroundColor = .clear
-    gradient.startPoint = CGPoint(x: 0.5, y: 0)
-    gradient.endPoint = CGPoint(x: 0.5, y: 1)
-    layer.addSublayer(gradient)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func apply(color: UIColor, solidHeight: CGFloat, traits: UITraitCollection) {
-    let height = bounds.height
-    guard bounds.width > 0, height > 0 else { return }
-    let resolved = color.resolvedColor(with: traits)
-    var r: CGFloat = 0
-    var g: CGFloat = 0
-    var b: CGFloat = 0
-    var a: CGFloat = 0
-    if !resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
-      var white: CGFloat = 0
-      if resolved.getWhite(&white, alpha: &a) {
-        r = white
-        g = white
-        b = white
-      }
-    }
-    let solid = min(max(solidHeight, 0), height)
-    let key = [
-      "\(Int((r * 255).rounded()))",
-      "\(Int((g * 255).rounded()))",
-      "\(Int((b * 255).rounded()))",
-      "\(Int((a * 255).rounded()))",
-      "\(traits.userInterfaceStyle.rawValue)",
-      "\(Int(solid.rounded()))",
-      "\(Int(bounds.width.rounded()))",
-      "\(Int(height.rounded()))",
-    ].joined(separator: "|")
-    guard key != appliedKey else { return }
-    appliedKey = key
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    gradient.frame = bounds
-    gradient.colors = [
-      resolved.cgColor,
-      resolved.cgColor,
-      resolved.withAlphaComponent(0).cgColor,
-    ]
-    gradient.locations = [0, NSNumber(value: solid / height), 1]
-    CATransaction.commit()
   }
 }

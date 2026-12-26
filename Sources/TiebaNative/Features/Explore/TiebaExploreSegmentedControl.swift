@@ -46,8 +46,8 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   }
 
   private let buttons: [UIButton]
-  /// iOS 27 白底立体轨道容器：不透明瓷白/深灰底 + 柔和投影，消除滚动时每帧 120Hz Metal 背景重采样。
-  private let glassBackdrop = UIView()
+  /// 透明 + 轻微模糊的轨道：系统 ultraThin 材质 + 极细描边；降低透明度时退回实色底。
+  private let glassBackdrop = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
   /// 选中态抬升胶囊：浅色模式纯白微浮雕 + 接触阴影，深色模式高对比提亮，120Hz 弹簧跟手滑移。
   private let indicator = UIView()
   private let panGesture = UIPanGestureRecognizer()
@@ -80,6 +80,12 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
     setupButtons()
     setupPanGesture()
     updateButtonStates(visualIndex: 0)
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleReduceTransparencyChange),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+      object: nil
+    )
     traitRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
       UITraitAccessibilityContrast.self,
@@ -95,6 +101,14 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  isolated deinit {
+    NotificationCenter.default.removeObserver(self)
+  }
+
+  @objc private func handleReduceTransparencyChange() {
+    updateBorderAppearance()
+  }
 
   override var intrinsicContentSize: CGSize {
     let widest = buttons.reduce(CGFloat(Metrics.minimumSegmentWidth)) { partial, button in
@@ -183,11 +197,18 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
   private func updateBorderAppearance() {
     let isDark = traitCollection.userInterfaceStyle == .dark
     let scale = max(traitCollection.displayScale, 1)
-    // iOS 27 瓷白微玻璃轨道：浅色 92% 透光瓷白微灰 / 深色 90% 抬升炭黑，统一全应用微玻璃质感。
-    let trackAlpha: CGFloat = UIAccessibility.isReduceTransparencyEnabled ? 1.0 : (isDark ? 0.90 : 0.92)
-    glassBackdrop.backgroundColor = isDark
-      ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: trackAlpha)
-      : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: trackAlpha)
+    let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+    if reduceTransparency {
+      if glassBackdrop.effect != nil { glassBackdrop.effect = nil }
+      glassBackdrop.backgroundColor = isDark
+        ? UIColor(red: 0.115, green: 0.118, blue: 0.135, alpha: 1)
+        : UIColor(red: 0.962, green: 0.966, blue: 0.975, alpha: 1)
+    } else {
+      if glassBackdrop.effect == nil {
+        glassBackdrop.effect = UIBlurEffect(style: .systemUltraThinMaterial)
+      }
+      glassBackdrop.backgroundColor = .clear
+    }
     glassBackdrop.layer.borderWidth = 1 / scale
     glassBackdrop.layer.borderColor = (
       isDark
@@ -322,6 +343,7 @@ final class TiebaExploreSegmentedControl: UIControl, UIGestureRecognizerDelegate
 
   private func setupGlass() {
     glassBackdrop.isUserInteractionEnabled = false
+    glassBackdrop.contentView.isUserInteractionEnabled = false
     glassBackdrop.layer.cornerRadius = Metrics.visualHeight / 2
     glassBackdrop.layer.cornerCurve = .continuous
     glassBackdrop.clipsToBounds = true

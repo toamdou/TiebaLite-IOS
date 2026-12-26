@@ -221,24 +221,55 @@ extension TiebaForumViewController {
 
   func applyInsets() {
     lastLayoutSafeAreaInsets = view.safeAreaInsets
-    guard pagingBuilt else { return }
-    // 吧页通栏：pagingView 顶边贴 safeArea 下沿（见 installPaging），内部不再手写
-    // contentInset.top / pinSectionHeaderVerticalOffset —— JXPagingView 会把未吸顶时的
-    // contentInset 清零，手写值只会把页头顶进状态栏/导航栏。
-    pagingView.mainTableView.contentInset.top = 0
+    guard pagingBuilt else {
+      layoutTopFrost()
+      return
+    }
+    // 吧页通栏：pagingView 铺满全屏（含状态栏/导航栏背后），由主表 contentInset.top
+    // 把初始页头放到安全区下方；滚上去后页头/正文从导航栏背后穿过，由 topFrost 柔和虚化。
+    // JXPagingView 在 pinSectionHeaderVerticalOffset == 0 时不会清 mainTableView.contentInset。
+    let safeTop = max(view.safeAreaInsets.top, 0)
+    let main = pagingView.mainTableView
     pagingView.pinSectionHeaderVerticalOffset = 0
+    pagingView.mainTableHeaderCollapseInsetTop = safeTop
+    let oldTop = main.contentInset.top
+    if abs(oldTop - safeTop) > 0.5 {
+      let wasAtTop = main.contentOffset.y <= -oldTop + 0.5
+      main.contentInset.top = safeTop
+      if wasAtTop {
+        main.setContentOffset(CGPoint(x: main.contentOffset.x, y: -safeTop), animated: false)
+      }
+    }
     // 右下 FAB（50pt，距安全区底 12pt）会压住末行操作栏：给列表底部留出
     // 让位高度；FAB 设为隐藏时恢复紧凑内白。
     let fabClearance = fabBottomClearance
     let bottomInset = view.safeAreaInsets.bottom + fabClearance
     let indicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
     for board in boardLists.values {
+      // 子列表首行直接接在页头/板块栏下方；页头收起后其顶边停在安全区下方（见
+      // mainTableHeaderCollapseInsetTop），不再额外加 contentInsetTop（否则页头展开时会出现安全区高的空隙）。
       board.content.contentInsetTop = 0
       board.content.contentInsetBottom = bottomInset
       if board.content.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
         board.content.collectionView.verticalScrollIndicatorInsets = indicatorInsets
       }
     }
+    layoutTopFrost()
+  }
+
+  /// 导航栏背后的透明+轻模糊边缘层：固定贴屏幕顶，随安全区/主题/尺寸重排。
+  func layoutTopFrost() {
+    guard isViewLoaded else { return }
+    let width = view.bounds.width
+    let top = max(view.safeAreaInsets.top, 0)
+    let height = min(view.bounds.height, top + topFrostFadeHeight)
+    guard width > 0, height > 0 else { return }
+    topFrost.configure(
+      frame: CGRect(x: 0, y: 0, width: width, height: height),
+      solidHeight: top,
+      fallbackColor: view.backgroundColor ?? TiebaListAppearance.pageBackground,
+      traits: traitCollection
+    )
   }
 
   /// 主色跟导航壳的主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
@@ -282,6 +313,7 @@ extension TiebaForumViewController {
       pagingView.mainTableView.backgroundColor = TiebaListAppearance.pageBackground
       pagingView.backgroundColor = TiebaListAppearance.pageBackground
     }
+    layoutTopFrost()
     stateHeader?.applyPalette(headerPalette)
   }
 
