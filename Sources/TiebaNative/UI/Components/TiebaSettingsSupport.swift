@@ -110,26 +110,6 @@ enum TiebaSettingsForm {
     _ = TiebaAppHooks.navigate(route)
   }
 
-  static func makeForm() -> TiebaFormListView {
-    let form = TiebaFormListView(frame: .zero)
-    form.translatesAutoresizingMaskIntoConstraints = false
-    return form
-  }
-
-  static func pin(_ form: TiebaFormListView, in view: UIView) {
-    NSLayoutConstraint.activate([
-      form.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      form.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      form.topAnchor.constraint(equalTo: view.topAnchor),
-      form.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-  }
-
-  static func reload(_ form: TiebaFormListView, isDark: Bool) {
-    form.tintHex = tintHex(dark: isDark)
-    form.isDark = isDark
-  }
-
   /// 主题/工具栏偏好变更后重刷原生壳（导航栏、底栏、状态栏、窗口底色）。
   /// ⚠️ 旧实现的内存副本不随之更新（过渡期，见批次报告）。
   static func applyTheme(dark: Bool, accentHex: String) {

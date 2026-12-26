@@ -199,7 +199,7 @@ enum TiebaLinkOpener {
   /// dismissButtonStyle done / presentationStyle automatic / barCollapsing /
   /// 非 readerMode。
   static func openInApp(_ urlString: String) {
-    let controlsColor = TiebaFormListView.hexString(from: TiebaChromeTheme.current.tint)
+    let controlsColor = TiebaFormColor.hexString(from: TiebaChromeTheme.current.tint)
     Task { @MainActor in
       do {
         _ = try await TiebaInAppBrowser.open(

@@ -1347,7 +1347,7 @@ final class TiebaSettingsColorRow: UIView, TiebaSettingsThemed {
   @objc private func colorChanged() {
     guard let color = colorWell.selectedColor else { return }
     TiebaSceneHaptics.fire("toggle")
-    let hex = TiebaFormListView.hexString(from: color).uppercased()
+    let hex = TiebaFormColor.hexString(from: color).uppercased()
     onColorChange?(hex)
   }
 

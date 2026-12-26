@@ -282,7 +282,6 @@ public final class TiebaAppBootstrap {
       // 三处无界私有缓存在告警时也要松手：拉黑词表、SF Symbol 颜色图、骨架屏
       // 占位位图，都是纯可重建数据（此前只有各自的零散入口能清）。
       TiebaBlockStore.clearMemoryCache()
-      TiebaFormCellCaches.clearCaches()
       // 度量缓存（行模型）与搜索页结果缓存同样按 LRU 收紧：只裁未在显页/最久未用行，
       // 在屏页与最近行保留，被裁的由缺页自愈重推恢复。
       TiebaRowMetrics.shared.clearMemoryCache()
