@@ -182,14 +182,10 @@ extension TiebaKindListContentView {
 
   // MARK: 事件
 
-  /// 列表→详情已知数据快照（旧卡片实现的 setThreadSnapshot）：帖子页首帧就能画出已加载过
-  /// 的标题/作者/摘要/首图，不必等首包。顺手把列表里已解好的首图位图带上——占位卡按卡片宽
-  /// 取图（与列表文本列宽不同，Nuke 缓存键也不同），不带就要先显示一片灰再跳图。
+  /// 列表→详情已知吧信息快照（旧卡片实现的 setThreadSnapshot）：帖子页首帧就能画出
+  /// 右上角吧名/吧头像（当前进帖正文仍展示骨架屏，见 TiebaThreadViewController）。
   private func writeThreadSnapshot(row: TiebaFeedRowModel, at indexPath: IndexPath) {
-    var snapshot = TiebaThreadSnapshot(row: row)
-    snapshot.thumbnailImage =
-      (collectionView.cellForItem(at: indexPath) as? TiebaKindListFeedCell)?.loadedThumbnailImage
-    TiebaThreadSnapshots.set(snapshot)
+    TiebaThreadSnapshots.set(TiebaThreadSnapshot(row: row))
   }
 
   func handleTap(at indexPath: IndexPath, point: CGPoint) {

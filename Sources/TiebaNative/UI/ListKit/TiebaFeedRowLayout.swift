@@ -207,7 +207,6 @@ nonisolated enum TiebaFeedRowLayout {
   static let stripHeightMin: CGFloat = 160
   static let stripHeightMax: CGFloat = 300
   static let stripGap: CGFloat = 4
-  static let longImageRatio: CGFloat = 2.4
   static let maxImagesPerRow = 9
 
   /// Dynamic Type 字体组（UIFontMetrics 跟随系统内容尺寸档；fontScale 为

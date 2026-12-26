@@ -325,11 +325,6 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  func syncListTopInset() {
-    // 列表已约束在摘要行下方，顶部不再需要叠加内白。
-    if list.contentInsetTop != 0 { list.contentInsetTop = 0 }
-  }
-
   // MARK: - 下一页预取
 
   struct PrefetchedPage {

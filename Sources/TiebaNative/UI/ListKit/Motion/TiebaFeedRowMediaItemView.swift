@@ -18,8 +18,6 @@ final class TiebaFeedRowMediaItemView: UIView {
   private let placeholderShimmer = TiebaShimmerMaskView(baseAlpha: 0.82, duration: 1.6)
   private var placeholderGeneration = 0
 
-  /// 当前已解好的位图（列表→详情快照把它带给占位卡，避免进帖先显示灰底）。
-  var loadedImage: UIImage? { imageView.image }
   private let longBadge = TiebaFeedRowBadgeView(text: "长图", systemImage: "arrow.down")
   private let gifBadge = TiebaFeedRowBadgeView(text: "GIF", systemImage: nil, backgroundless: true)
 
@@ -349,26 +347,6 @@ final class TiebaFeedRowMediaItemView: UIView {
     }
     let generation = beginPlaceholderLoading()
     tiebaPostLoadDisplayImage(
-      url,
-      targetSize: targetSize,
-      cornerRadius: 0,
-      scale: scale,
-      into: imageView
-    ) { [weak self] loaded in
-      self?.finishPlaceholderLoading(generation: generation, loaded: loaded)
-    }
-  }
-
-  /// 单图 fit 显示档：fit 缩放；圆角同样交给叶子 layer（参数传 0）。
-  func loadFitDisplay(url: URL?, targetSize: CGSize, cornerRadius: CGFloat, scale: CGFloat) {
-    imageView.layer.cornerRadius = cornerRadius
-    guard let url, targetSize.width > 1, targetSize.height > 1 else {
-      setPlaceholderLoading(false)
-      imageView.image = nil
-      return
-    }
-    let generation = beginPlaceholderLoading()
-    tiebaLoadFitDisplayImage(
       url,
       targetSize: targetSize,
       cornerRadius: 0,

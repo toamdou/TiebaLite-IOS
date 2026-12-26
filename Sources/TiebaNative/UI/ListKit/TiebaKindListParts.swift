@@ -171,9 +171,6 @@ final class TiebaKindListFeedCell: UICollectionViewCell {
     rowView.palette = palette
   }
 
-  /// 首图已解好的位图（列表→详情快照用，见 TiebaFeedRowView.loadedThumbnailImage）。
-  var loadedThumbnailImage: UIImage? { rowView.loadedThumbnailImage }
-
   func playEntrance(index: Int) {
     rowView.playEntranceAnimation(index: index)
   }

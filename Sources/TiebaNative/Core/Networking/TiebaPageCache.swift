@@ -76,7 +76,7 @@ final class TiebaPageCache: @unchecked Sendable {
   private static let targetBytesAfterPrune = 28 * 1024 * 1024
   private static let pruneInterval: TimeInterval = 60
 
-  private let seededScopes = TiebaMutex<Set<String>>([])
+
   private let revalidatingScopes = TiebaMutex<Set<String>>([])
   private let pruneState = TiebaMutex<(scheduled: Bool, lastPruneAt: TimeInterval)>((false, 0))
 
@@ -197,17 +197,6 @@ final class TiebaPageCache: @unchecked Sendable {
     return false
   }
 
-  /// 本进程内同一 scope 只允许一次“缓存优先”首读。之后同一页面的刷新/重进
-  /// 直接走网络，避免下拉刷新被缓存挡住；新进程冷启动再按 seed 规则命中。
-  func takeInitialSeed(scope: TiebaPageCacheScope) -> Bool {
-    seededScopes.withLock { scopes in
-      if scopes.count > 2048 {
-        scopes.removeAll(keepingCapacity: true)
-      }
-      return scopes.insert(scope.storageKey).inserted
-    }
-  }
-
   /// 后台 revalidate 单飞：同一 scope 同一时刻只起一条刷新任务。
   func beginRevalidation(scope: TiebaPageCacheScope) -> Bool {
     revalidatingScopes.withLock { scopes in
@@ -274,12 +263,6 @@ final class TiebaPageCache: @unchecked Sendable {
     // L1 同步写内存（纯内存，无 I/O）；L2 排进串行队列异步落盘，主线程不等。
     storeMemory(scope: scope, entry: Self.makeEntry(payload: payload, ttl: ttl))
     enqueueStore(scope: scope, payload: payload, ttl: ttl)
-  }
-
-  /// 只写 L1 内存：预热/网络成功路径用它保证用户点进来立刻内存命中。
-  func storeMemoryOnly(scope: TiebaPageCacheScope, payload: Data, ttl: TimeInterval) {
-    guard payload.isEmpty == false, payload.count <= Self.maxBytes else { return }
-    storeMemory(scope: scope, entry: Self.makeEntry(payload: payload, ttl: ttl))
   }
 
   private static func makeEntry(payload: Data, ttl: TimeInterval) -> TiebaPageCacheEntry {

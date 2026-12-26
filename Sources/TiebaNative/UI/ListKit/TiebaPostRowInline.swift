@@ -170,42 +170,6 @@ func tiebaPostLoadDisplayImage(
   }
 }
 
-/// 单图 fit 显示档（aspectFit 视图专用）：fit 缩放，圆角由视图层裁切。
-@MainActor
-func tiebaLoadFitDisplayImage(
-  _ url: URL?,
-  targetSize: CGSize,
-  cornerRadius: CGFloat,
-  scale: CGFloat,
-  into imageView: UIImageView,
-  transition: Bool = false,
-  completion: (@MainActor @Sendable (Bool) -> Void)? = nil
-) {
-  guard let url, targetSize.width > 1, targetSize.height > 1 else {
-    imageView.image = nil
-    completion?(false)
-    return
-  }
-  loadImage(
-    with: TiebaNuke.secureURL(url),
-    options: TiebaNuke.options(
-      processor: TiebaNuke.fitDisplayProcessor(
-        targetSize: targetSize,
-        cornerRadius: cornerRadius,
-        scale: scale
-      ),
-      transition: transition
-    ),
-    into: imageView
-  ) { result in
-    if case .success = result {
-      completion?(true)
-    } else {
-      completion?(false)
-    }
-  }
-}
-
 /// 在途 GIF 请求按**视图身份**登记（P2-5）：不登记就没法取消 —— 复用/换行后请求照跑，
 /// 一个 GIF 的下载 + 多帧解码全白做，迟到回调还会去动已经换行的视图。
 /// 只登记 Nuke 的 ImageTask（不持有视图，key 是 ObjectIdentifier）；token 用来判断

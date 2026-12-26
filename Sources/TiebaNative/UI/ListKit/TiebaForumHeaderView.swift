@@ -48,10 +48,6 @@ enum TiebaForumHeaderMetrics {
   static let compactAvatarSize: CGFloat = 28
   /// 页面左右边距（全仓唯一对齐线 16pt）。
   static let horizontalInset: CGFloat = TiebaDesignSystem.Space.m
-  /// 外层左右边距（语义别名，保持既有调用兼容）。
-  static let cardInset: CGFloat = TiebaDesignSystem.Space.m
-  /// 主卡圆角（连续面不再画独立卡片，保留常量供旧引用）。
-  static let cardCornerRadius: CGFloat = TiebaDesignSystem.Radius.card
   /// 关注/签到按钮视觉高（32；命中区由 TiebaForumHeaderActionButton 外扩到 44）。
   static let actionButtonHeight: CGFloat = 32
   /// 主卡内边距（语义别名）。

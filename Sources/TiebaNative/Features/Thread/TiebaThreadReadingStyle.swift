@@ -14,7 +14,6 @@ enum TiebaThreadReadingStyle {
   static let cardRadius: CGFloat = TiebaDesignSystem.Radius.card
   static let mediaRadius: CGFloat = TiebaDesignSystem.Radius.media
   static let controlRadius: CGFloat = TiebaDesignSystem.Radius.media
-  static let tagRadius: CGFloat = TiebaDesignSystem.Radius.micro
 
   /// 发丝线透明度：常规 0.10，增强对比 0.14（均在 0.08–0.14 规范内）。
   static let hairlineAlpha: CGFloat = 0.10
@@ -24,8 +23,6 @@ enum TiebaThreadReadingStyle {
   static let titleLineLimit = 3
   /// 楼中楼页子回复相对父楼内容列的轻缩进（8pt），与头像列共同构成关系层级。
   static let subReplyIndent: CGFloat = TiebaDesignSystem.Space.s
-  /// 关系竖线宽度（2pt，圆角 1）。
-  static let railWidth: CGFloat = 2
 
   /// 父楼滚出后吸顶的紧凑上下文条高度（44–56 区间）。
   static let contextBarHeight: CGFloat = 52

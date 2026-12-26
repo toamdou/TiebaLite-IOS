@@ -501,10 +501,6 @@ final class TiebaForumSubpageContextBar: UIView {
     avatarView.configure(url: avatarURL, initial: initial)
   }
 
-  func updateAvatar(url: String, initial: String) {
-    avatarView.configure(url: url, initial: initial)
-  }
-
   /// 可选扩展行（如吧内搜索输入框）：排在吧上下文行下方、随栏自增高，
   /// 仍保持固定不滚动且无障碍子控件可聚焦。
   func setAccessory(_ view: UIView?) {

@@ -74,11 +74,8 @@ private enum TiebaSkeletonMetrics {
   static let gapSmall: CGFloat = TiebaDesignSystem.Space.s
   static let gapTiny: CGFloat = TiebaDesignSystem.Space.xs
   // post 楼层卡（PostCard 同形：padding 16 / 头像 36 / 头部到正文 12）
-  static let postPadding: CGFloat = TiebaDesignSystem.Space.m
-  static let postAvatar: CGFloat = TiebaPostRowLayout.avatarSide
   static let postHeaderBottom: CGFloat = TiebaDesignSystem.Space.ms
   static let postBodyGap: CGFloat = TiebaDesignSystem.Space.s
-  static let postActionTop: CGFloat = TiebaDesignSystem.Space.ms
   /// 扫光时长与相邻格错峰（统一语义常量，避免各页各写一套时长）。
   static let shimmerDuration: CFTimeInterval = 1.6
   static let shimmerStagger: CFTimeInterval = 0.12

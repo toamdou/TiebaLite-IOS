@@ -117,7 +117,6 @@ enum TiebaSettingsStyle {
 
   static func sectionTitleFont() -> UIFont { font(16, .semibold) }
   static func rowTitleFont() -> UIFont { font(16, .regular) }
-  static func rowTitleEmphasisFont() -> UIFont { font(16, .medium) }
   static func detailFont() -> UIFont { font(13, .regular) }
   static func footerFont() -> UIFont { font(12, .regular) }
   static func statusFont() -> UIFont { tabular(font(13, .regular)) }
@@ -135,10 +134,6 @@ enum TiebaSettingsStyle {
 
   static func sliderValueText(_ value: Double) -> String {
     String(format: "%.1f", value)
-  }
-
-  static func formattedNumber(_ value: Double) -> String {
-    value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(value)
   }
 }
 
@@ -371,18 +366,6 @@ class TiebaSettingsPageController: UIViewController, TiebaNativeScreen {
     label.isAccessibilityElement = true
     label.accessibilityTraits = .header
     return label
-  }
-
-  func makeSettingsTextSection(
-    title: String?, text: String, footer: String? = nil
-  ) -> UIView {
-    let label = UILabel()
-    label.numberOfLines = 0
-    label.font = TiebaSettingsStyle.detailFont()
-    label.textColor = TiebaSettingsStyle.metadata
-    label.text = text
-    let card = TiebaSettingsCardView(content: label, padding: TiebaDesignSystem.Space.m)
-    return makeSettingsSection(title: title, footer: footer, card: card)
   }
 
   // MARK: - 偏好读写（写失败统一反馈；控制状态由调用侧按返回值回弹）

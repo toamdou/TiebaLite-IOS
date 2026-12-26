@@ -132,21 +132,6 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     return true
   }
 
-  /// 行级几何失效公共入口（perf P0-5 收尾：宿主"只更新个别行"时不必整页重建几何）。
-  ///
-  /// - Parameter rebuildHeights: true = 先按当前宽度重新实测这些行的高度再重建几何；
-  ///   false = 行高逐位未变、只让点名行重排/重配（弱失效）。
-  ///
-  /// 与其它几何失效同一条事务队：同一 runloop 内合并，滚动中顺延到停稳后执行。
-  public func invalidateRowGeometry(at indexPaths: [IndexPath], rebuildHeights: Bool = true) {
-    guard !indexPaths.isEmpty else { return }
-    if rebuildHeights {
-      geometryInvalidations.invalidateAndRebuild(itemsAt: indexPaths)
-    } else {
-      geometryInvalidations.invalidate(itemsAt: indexPaths)
-    }
-  }
-
   /// 真正执行几何失效（整表；强失效是弱失效的超集）。
   private func performGeometryInvalidation(rebuild: Bool) {
     reachEndGateDirty = true

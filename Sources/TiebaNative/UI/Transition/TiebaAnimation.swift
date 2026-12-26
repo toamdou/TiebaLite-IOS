@@ -85,8 +85,6 @@ enum TiebaAnimationDuration {
     static let tapFeedback: TimeInterval = 0.2
     /// 浮层出现（toast / 面板进场，120Hz 下更干脆利落）。
     static let overlayAppear: TimeInterval = 0.22
-    /// 浮层消失（迅速让出视线，不拖泥带水）。
-    static let overlayDismiss: TimeInterval = 0.22
     /// 整块滑入（跨屏位移的面板）。
     static let largeSlide: TimeInterval = 0.28
     /// 有质量的弹入（配合弹簧曲线的整块动作）。

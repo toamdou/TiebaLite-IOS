@@ -396,18 +396,13 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     /// 处理器 ⇒ 同一缓存键；尺寸/圆角不同就是另一次解码，不能只按 URL 去重。
     /// URL 不加工（显示档 = 服务端原样字段；CDN 的 sign 绑定变换段，改写会被
     /// 打回占位图，见 TiebaNuke「GIF 三档」注）。
-    /// - Parameter fit: true = 单图 **fit 档**（`TiebaNuke.fitDisplayProcessor`，与展示侧
-    ///   `loadFitDisplay` 同参 ⇒ 同处理器 ⇒ 同缓存键）；false = 图片带/头像的 **fill 档**。
-    ///   两档是不同处理器、不同缓存键，必须各按展示侧的口径预取 —— 混用等于预取整趟白做，
-    ///   而且 fill 位图会以展示永不查询的键挤占内存缓存。
-    func appendDisplay(_ url: URL?, size: CGSize, radius: CGFloat, fit: Bool = false) {
+    func appendDisplay(_ url: URL?, size: CGSize, radius: CGFloat) {
       guard let url, size.width > 1, size.height > 1 else { return }
       let secure = TiebaNuke.secureURL(url)
-      let key = "\(secure.absoluteString)#\(fit ? "fit" : "display")#\(Int(size.width))x\(Int(size.height))#\(radius)"
+      let key = "\(secure.absoluteString)#display#\(Int(size.width))x\(Int(size.height))#\(radius)"
       guard seen.insert(key).inserted else { return }
-      let processor: any ImageProcessing = fit
-        ? TiebaNuke.fitDisplayProcessor(targetSize: size, cornerRadius: radius, scale: scale)
-        : TiebaNuke.displayProcessor(targetSize: size, cornerRadius: radius, scale: scale)
+      let processor: any ImageProcessing = TiebaNuke.displayProcessor(
+        targetSize: size, cornerRadius: radius, scale: scale)
       requests.append(ImageRequest(url: secure, processors: [processor]))
     }
     for path in indexPaths {
@@ -447,8 +442,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
               appendDisplay(
                 url,
                 size: CGSize(width: columnWidth, height: height),
-                radius: TiebaFeedRowLayout.cardMediaCornerRadius,
-                fit: false
+                radius: TiebaFeedRowLayout.cardMediaCornerRadius
               )
             } else {
               append(

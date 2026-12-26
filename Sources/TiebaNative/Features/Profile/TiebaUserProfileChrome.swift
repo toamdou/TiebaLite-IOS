@@ -19,7 +19,6 @@ final class TiebaUserProfileStickyChromeView: UIView {
   private let hairline = TiebaProfileHairlineView()
 
   private var tabs: [(title: String, value: String)] = []
-  private var displayedName = ""
 
   var barHeight: CGFloat { compactHeight + segment.barHeight }
 
@@ -117,7 +116,6 @@ final class TiebaUserProfileStickyChromeView: UIView {
     tabs: [(title: String, value: String)],
     selectedValue: String?
   ) {
-    displayedName = name
     let displayName = name.isEmpty ? "用户" : name
     nameLabel.text = displayName
     avatarView.configure(

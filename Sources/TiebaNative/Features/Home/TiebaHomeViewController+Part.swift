@@ -695,13 +695,6 @@ final class TiebaHomeRecentCell: UICollectionViewCell {
     }
   }
 
-  private func rebuildPillsIfNeeded(force: Bool) {
-    guard force, !pillsStack.arrangedSubviews.isEmpty else { return }
-    // 字号变化后按当前胶囊重测高度，标签字形自动跟随；胶囊高度由内部约束决定。
-    pillsStack.setNeedsLayout()
-    setNeedsLayout()
-  }
-
   private func rebuildPills(_ forums: [TiebaHomeViewController.RecentForum]) {
     pillsStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
     for forum in forums {

@@ -371,8 +371,6 @@ final class TiebaThemeModeCard: UIControl, TiebaSettingsThemed {
   private let bottomRow = UIStackView()
   private let rootStack = UIStackView()
   private var chosen = false
-  private var currentLightStyle = TiebaThemeMiniStyle(isDark: false, themeName: "default", customPrimary: nil)
-  private var currentDarkStyle = TiebaThemeMiniStyle(isDark: true, themeName: "default", customPrimary: nil)
 
   var onTap: (() -> Void)?
 
@@ -473,8 +471,6 @@ final class TiebaThemeModeCard: UIControl, TiebaSettingsThemed {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func configurePreview(light: TiebaThemeMiniStyle, dark: TiebaThemeMiniStyle) {
-    currentLightStyle = light
-    currentDarkStyle = dark
     switch mode {
     case .light:
       singlePreview.apply(light)

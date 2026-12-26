@@ -93,8 +93,6 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
       + (showsEmpty ? emptyTotalHeight(forWidth: width) : 0)
   }
 
-  var currentHeight: CGFloat { totalHeight(forWidth: bounds.width) }
-
   func configure(model: TiebaPostRowModel?, totalCount: Int, showsEmpty: Bool) {
     // 普通翻页落地父楼模型/条数/空态都没变：不重设子视图、不触发额外布局。
     if configuredHasModel == (model != nil),
@@ -126,13 +124,6 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     parentRow.apply(model: model)
     sectionLabel.text = totalCount > 0 ? "全部 \(totalCount) 条回复" : "全部回复"
     emptyView.isHidden = !showsEmpty
-    setNeedsLayout()
-  }
-
-  func setShowsEmpty(_ value: Bool) {
-    guard showsEmpty != value else { return }
-    showsEmpty = value
-    emptyView.isHidden = !value
     setNeedsLayout()
   }
 

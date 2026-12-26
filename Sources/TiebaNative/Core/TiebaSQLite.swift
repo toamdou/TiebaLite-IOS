@@ -489,23 +489,6 @@ final class TiebaSQLite: Sendable {
 
   // MARK: - 对外查询 API
 
-  func exec(database: String, sql: String) throws {
-    try connections.withLock { table in
-      // 取连接：命中直接用；未命中建一条并登记（登记必须发生在 Mutex 闭包内）。
-      // 这里不用「把表 inout 传给助手」的写法：inout sending 参数在闭包返回时
-      // 仍可达，会触发 region-isolation 报错（-typecheck 看不出来）。
-      let connection: TiebaSQLiteConnection
-      if let cached = table[database] {
-        connection = cached
-      } else {
-        let created = try openLocked(database)
-        table[database] = created
-        connection = created
-      }
-      try execLocked(connection.handle, sql: sql)
-    }
-  }
-
   func run(database: String, sql: String, params: [[String: Any]]) throws -> (lastInsertRowId: Int64, changes: Int) {
     let values = params.map { SQLiteBindValue.from($0["v"]) }
     return try connections.withLock { table in
@@ -558,101 +541,6 @@ final class TiebaSQLite: Sendable {
     }
     // Any 装箱放在锁外：锁内只出现 Sendable 值，出锁后再翻成 [[String: Any]]
     return rows.map { row in row.mapValues(\.anyValue) }
-  }
-
-  func queryFirst(database: String, sql: String, params: [[String: Any]]) throws -> [String: Any]? {
-    let values = params.map { SQLiteBindValue.from($0["v"]) }
-    let row: [String: SQLiteColumnValue]? = try connections.withLock { table in
-      // 取连接（登记须在 Mutex 闭包内；不用 inout sending 的写法，理由见 exec）。
-      let connection: TiebaSQLiteConnection
-      if let cached = table[database] {
-        connection = cached
-      } else {
-        let created = try openLocked(database)
-        table[database] = created
-        connection = created
-      }
-      let prepared = try prepareLocked(connection.handle, sql: sql)
-      defer { prepared.recycle() }
-      let statement = prepared.statement
-      bindLocked(statement, values: values)
-      let step = sqlite3_step(statement)
-      if step == SQLITE_ROW {
-        return Self.rowDictionary(statement)
-      }
-      if step == SQLITE_DONE {
-        return nil
-      }
-      throw TiebaSQLiteError.statementFailed(Self.errorMessage(connection.handle))
-    }
-    return row.map { $0.mapValues(\.anyValue) }
-  }
-
-  // MARK: - 事务（由事务包装器驱动）
-
-  func begin(database: String) throws {
-    try connections.withLock { table in
-      // 取连接（登记须在 Mutex 闭包内；不用 inout sending 的写法，理由见 exec）。
-      let connection: TiebaSQLiteConnection
-      if let cached = table[database] {
-        connection = cached
-      } else {
-        let created = try openLocked(database)
-        table[database] = created
-        connection = created
-      }
-      if connection.transactionDepth == 0 {
-        try executeTransactionControlLocked(connection.handle, sql: "BEGIN IMMEDIATE;")
-      } else {
-        // 嵌套：SQLite 没有嵌套事务，深度计数让内层退化成"参与外层事务"
-        //（旧实现的 withTransactionAsync 也是这个语义）。
-        try executeTransactionControlLocked(connection.handle, sql: "SAVEPOINT tieba_nested;")
-      }
-      connection.transactionDepth += 1
-    }
-  }
-
-  func commit(database: String) throws {
-    try connections.withLock { table in
-      guard let connection = table[database], connection.transactionDepth > 0 else { return }
-      let nextDepth = connection.transactionDepth - 1
-      if nextDepth == 0 {
-        try executeTransactionControlLocked(connection.handle, sql: "COMMIT;")
-      } else {
-        try executeTransactionControlLocked(connection.handle, sql: "RELEASE tieba_nested;")
-      }
-      // 只有 COMMIT/RELEASE 成功后才收敛深度：失败时事务仍可能打开，保留深度让
-      // 调用方走 rollback（与 rollback 自己失败时摘连接同一口径），避免后续 begin 撞
-      // "cannot start a transaction within a transaction"。
-      connection.transactionDepth = nextDepth
-    }
-  }
-
-  func rollback(database: String) throws {
-    try connections.withLock { table in
-      guard let connection = table[database], connection.transactionDepth > 0 else { return }
-      connection.transactionDepth = 0
-      do {
-        try executeTransactionControlLocked(connection.handle, sql: "ROLLBACK;")
-      } catch {
-        // ROLLBACK 自己失败 ⇒ 这个事务状态已不可信。若把连接留在表里，下一次
-        // `BEGIN IMMEDIATE` 会永久报 "cannot start a transaction within a transaction"，
-        // 而那个报错与真因无关（调用方看到的是"事务里还能再开事务"）。
-        // 摘掉连接并关闭：sqlite3_close_v2 会替我们回滚未完成事务，下次访问重开一个
-        // 干净连接。原始 ROLLBACK 错误照抛，不吞。
-        table.removeValue(forKey: database)
-        Self.closeHandleLocked(connection.handle)
-        throw error
-      }
-    }
-  }
-
-  /// 关闭连接（遗留库迁移读完就关，回收句柄）。
-  func close(database: String) {
-    connections.withLock { table in
-      guard let connection = table.removeValue(forKey: database) else { return }
-      Self.closeHandleLocked(connection.handle)
-    }
   }
 
   /// 删除库文件（含 -wal/-shm）。legacy 迁移把旧库并进统一库后调用。

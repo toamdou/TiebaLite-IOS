@@ -368,53 +368,8 @@ extension TiebaFeedRowView {
     )
   }
 
-  nonisolated static func makeTextBitmapJob(
-    model: TiebaFeedRowModel,
-    palette: TiebaFeedRowPalette,
-    traits: UITraitCollection,
-    epoch: UInt64
-  ) -> TiebaFeedBitmapJob? {
-    let rawRuns = makeRuns(
-      model: model,
-      palette: palette,
-      quoteVisible: isQuoteVisible(model: model)
-    )
-    let canvas = makeTextCanvasInput(
-      runs: rawRuns,
-      in: CGRect(origin: .zero, size: model.plan.cardFrame.size)
-    )
-    guard canvas.frame.width > 1, canvas.frame.height > 1, !canvas.runs.isEmpty else {
-      return nil
-    }
-    let scale = max(traits.displayScale, 1)
-    let quoteVisible = isQuoteVisible(model: model)
-    let opaqueBg: UIColor? = quoteVisible
-      ? nil
-      : ((model.isForumStyle || TiebaListAppearance.isFlat)
-        ? TiebaFeedRowView.surfaceBackground(forumStyle: model.isForumStyle)
-        : palette.card)
-    let key = TiebaFeedBitmapKey(
-      model: ObjectIdentifier(model),
-      size: canvas.frame.size,
-      scale: scale,
-      styleRaw: traits.userInterfaceStyle.rawValue,
-      paletteFingerprint: palette.bitmapFingerprint(in: traits),
-      backgroundFingerprint: TiebaFeedBitmapKey.opaqueBackgroundFingerprint(of: opaqueBg, in: traits)
-    )
-    return TiebaFeedBitmapJob(
-      key: key,
-      runs: canvas.runs,
-      size: canvas.frame.size,
-      scale: scale,
-      opaque: opaqueBg != nil,
-      backgroundColor: opaqueBg,
-      epoch: epoch
-    )
-  }
-
   /// 预取侧惰性版：主线程只算零属性串的缓存键 / Job 骨架，富文本 runs 的构造留给
   /// 后台烘焙线程（`TiebaFeedGraphics.render` 在 trait 注入上下文内执行 runsProvider）。
-  /// 与 `makeTextBitmapJob` 同键同 runs，命中 / 像素逐字段一致。
   nonisolated static func makeDeferredTextBitmapJob(
     model: TiebaFeedRowModel,
     palette: TiebaFeedRowPalette,
@@ -466,13 +421,6 @@ extension TiebaFeedRowView {
   ) -> CGRect? {
     guard let rect else { return nil }
     return rect.offsetBy(dx: -geometry.cardMarginH, dy: -geometry.cardMarginV)
-  }
-
-  /// 首图已解好的位图（无媒体/未加载 → nil）。列表侧写快照时取走，供详情页占位卡
-  /// 立刻顶上，避免"缩略图明明已显示、进帖却先是一片灰"。
-  var loadedThumbnailImage: UIImage? {
-    if !singleMediaView.isHidden, let image = singleMediaView.loadedImage { return image }
-    return stripItems.first { !$0.isHidden }?.loadedImage
   }
 
   // MARK: - 媒体命中查询（列表侧点击分发用；本视图仍不装任何手势）

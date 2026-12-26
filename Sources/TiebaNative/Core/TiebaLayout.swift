@@ -99,15 +99,6 @@ public nonisolated enum TiebaLayout {
     max(safeAreaBottom, 0) + max(accessoryHeight, 0) + max(spacing, 0)
   }
 
-  /// 未自动折进安全区的额外底部留白（`contentInsetAdjustmentBehavior = .automatic` 时
-  /// 的 `contentInset.bottom` 增量）：只加悬浮操作栏 + 呼吸留白，不与系统安全区重复叠加。
-  public static func extraBottomInset(
-    accessoryHeight: CGFloat = 0,
-    spacing: CGFloat = TiebaDesignSystem.Space.l
-  ) -> CGFloat {
-    max(accessoryHeight, 0) + max(spacing, 0)
-  }
-
   /// 视图级底部留白（safeAreaInsets.bottom + 额外操作栏 + 呼吸留白）。
   @MainActor
   public static func bottomContentInset(
@@ -135,25 +126,6 @@ public nonisolated enum TiebaLayout {
       accessoryHeight: accessoryHeight,
       spacing: spacing
     )
-  }
-
-  /// 把计算好的底部留白落到滚动视图（contentInset 与滚动条内白同步，幂等写入）。
-  /// 调用方按需在 `viewSafeAreaInsetsDidChange` / `viewDidLayoutSubviews` 重算。
-  @MainActor
-  @discardableResult
-  public static func applyBottomContentInset(
-    to scrollView: UIScrollView,
-    accessoryHeight: CGFloat = 0,
-    spacing: CGFloat = TiebaDesignSystem.Space.l
-  ) -> CGFloat {
-    let inset = scrollBottomInset(for: scrollView, accessoryHeight: accessoryHeight, spacing: spacing)
-    if abs(scrollView.contentInset.bottom - inset) > 0.5 {
-      scrollView.contentInset.bottom = inset
-    }
-    if abs(scrollView.verticalScrollIndicatorInsets.bottom - inset) > 0.5 {
-      scrollView.verticalScrollIndicatorInsets.bottom = inset
-    }
-    return inset
   }
 
   /// Tab Bar 实际重叠 + 安全区 + 可选悬浮操作栏 + 呼吸留白的底部总留白。

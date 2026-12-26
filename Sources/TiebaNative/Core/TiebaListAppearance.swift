@@ -111,25 +111,9 @@ nonisolated enum TiebaListAppearance {
 
   /// 内嵌区域表面（引用 / 楼中楼 / 卡片内小块）：secondary surface，圆角 10，无阴影。
   static var insetSurface: UIColor { TiebaChromeTheme.current.surface(.secondary) }
-  /// 内嵌区域圆角（固定 10）。
-  static let nestedRadius: CGFloat = TiebaDesignSystem.Radius.media
-
-  /// 卡片细边框色（1px；亮暗/增强对比自适应）。卡片档优先用细边框分层，不堆阴影。
-  static var cardBorderColor: UIColor { TiebaChromeTheme.current.cardBorder }
-
-  /// 卡片细边框宽度（1 物理像素）。
-  static func cardBorderWidth(displayScale: CGFloat) -> CGFloat {
-    TiebaDesignSystem.Surface.borderWidth(displayScale: displayScale)
-  }
 
   /// 行间发际线：只有扁平档画（卡片档靠 12pt 垂直间距 + 卡片表面分层）。
   static var drawsRowHairline: Bool { isFlat }
-
-  /// 行卡面底色：扁平档不画独立卡面 ⇒ 用页面底色；卡片档 = 主题 elevated 表面
-  /// （入参 `card` 为调用方既有色板值，保留签名兼容）。
-  static func rowSurface(card: UIColor) -> UIColor {
-    isFlat ? pageBackground : card
-  }
 
   /// 通用卡面圆角：扁平档一律 0，卡片档 = 全局卡片圆角（`Radius.card`，16）。
   /// 传入的 `card` 只在调用方明确要覆盖默认卡片半径时使用；卡内元素用

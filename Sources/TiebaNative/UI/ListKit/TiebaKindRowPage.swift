@@ -429,35 +429,6 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
     pages.value(forKey: pageKey)?.page.count ?? 0
   }
 
-  /// 页存活行数 = 各度量族完成度的最小值（任一族被淘汰/换了宽度 → 小于行数）；
-  /// 调用方据此重推当前页（liveRowCount < rowCount = 度量不在，别画等量兜底行）。
-  public func liveRowCount(pageKey: String, containerWidth: CGFloat) -> Int {
-    guard let page = pages.value(forKey: pageKey)?.page else { return 0 }
-    let width = TiebaKindRowPages.quantize(containerWidth)
-    var counts: [Int] = []
-    // [精简] 改成数"索引在、内容也在"的行（presentRowCount）：行级缓存的淘汰粒度是行，
-    // 页索引还在但内容被行预算挤掉时，旧的"整页行数"会把缺行报成完好（等于骗过自愈）。
-    if !page.simpleIndices.isEmpty {
-      counts.append(
-        TiebaSimpleRowMetrics.shared.presentRowCount(pageKey: pageKey, containerWidth: width)
-      )
-    }
-    if !page.feedIndices.isEmpty {
-      counts.append(
-        TiebaRowMetrics.shared.presentRowCount(pageKey: pageKey, containerWidth: width)
-      )
-    }
-    if !page.postIndices.isEmpty {
-      let first = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: 0)
-      if let first, first.containerWidth == width {
-        counts.append(TiebaPostRowMetrics.shared.rowCount(pageKey: pageKey))
-      } else {
-        counts.append(0)
-      }
-    }
-    return counts.min() ?? page.count
-  }
-
   /// 页记录对象（**调用方可持有**）：列表把当前页记录挂在实例上，共享存储的整页 LRU
   /// 便挤不掉"正在显示的那一页"的种类/顺序/行数 —— [精简] 与在显页 pin 互为冗余的
   /// 第二道保险，零成本（页记录很小：每行 kinds + 族内下标）。

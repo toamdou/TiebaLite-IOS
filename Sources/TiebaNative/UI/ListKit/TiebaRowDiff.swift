@@ -211,23 +211,11 @@ public nonisolated enum TiebaRowDiff {
     mixer.mix(String(describing: type(of: value)))
   }
 
-  // MARK: - 行条目（带指纹的身份）
+  // MARK: - 行身份
 
-  /// 参与发布的每一行：行字典 + 预计算指纹 + 同指纹出现序号 + 它在本列表里的位置。
-  ///
-  /// 指纹只在 `entries(for:)` 里算一次（O(行数)），发布路径全程复用，不重复求哈希。
-  public struct Entry {
-    /// 行字典（与推给列表的是同一份）。
-    public let row: [String: Any]
-    /// 内容指纹，见 `fingerprint(of:)`。
-    public let fingerprint: UInt64
-    /// **同一列表内**指纹相同的行按出现顺序编号（0, 1, 2 …），只为让身份唯一：
-    /// 完全相同的行是真实存在的（重复广告行 / 占位行 / 空行），diffable 的 identity
-    /// 不能重复。它是"第几个同内容行"，不是下标 —— 整页平移或前插时同一行的序号不变。
-    public let duplicateOrdinal: Int
-    /// 本行在**它所属那次发布**里的位置。**不参与身份**（身份只看指纹 + 序号）。
-    public let index: Int
-
+  /// 行身份命名空间。发布路径只用 `Entry.Identity`（内容指纹 + 同指纹序号），
+  /// 旧的 `entries(for:)` 行字典条目通道与 `isPrefix(left:right:)` 已无调用。
+  public enum Entry {
     /// 身份：内容指纹 + 同指纹序号（与位置无关）。
     // [采用] 显式 Sendable：它成为 TiebaKindItem 的身份字段后要跨 diffable 传递；
     // public struct 没有隐式 Sendable 一致性（成员全是 UInt64/Int，本就可安全跨域）。
@@ -235,37 +223,5 @@ public nonisolated enum TiebaRowDiff {
       public let fingerprint: UInt64
       public let ordinal: Int
     }
-
-    public var identity: Identity { Identity(fingerprint: fingerprint, ordinal: duplicateOrdinal) }
-  }
-
-  /// 给一页行字典算指纹（一次 O(行数)，含同指纹序号）。
-  public static func entries(for rows: [[String: Any]]) -> [Entry] {
-    var ordinals: [UInt64: Int] = [:]
-    ordinals.reserveCapacity(rows.count)
-    var result: [Entry] = []
-    result.reserveCapacity(rows.count)
-    for (index, row) in rows.enumerated() {
-      let fingerprint = fingerprint(of: row)
-      let ordinal = ordinals[fingerprint, default: 0]
-      ordinals[fingerprint] = ordinal + 1
-      result.append(Entry(row: row, fingerprint: fingerprint, duplicateOrdinal: ordinal, index: index))
-    }
-    return result
-  }
-
-  // MARK: - 行前缀判定
-
-  /// 旧页是否逐行原样出现在新页开头（新页 = 旧页 + 尾部）= 驱动判"纯追加"的快速路径。
-  ///
-  /// 只比 `(指纹, 同指纹序号)`：一次 UInt64 比较，不做任何字典递归，第一处不同立即退
-  /// （换数据 / 换排序在第 0 行就退）。属性是"前缀关系"而不是"整页相等"：新页可以在
-  /// 旧页尾部追加，但旧页的每一行都必须逐行原样留在新页开头。
-  public static func isPrefix(left: [Entry], right: [Entry]) -> Bool {
-    guard left.count <= right.count else { return false }
-    for index in left.indices where left[index].identity != right[index].identity {
-      return false
-    }
-    return true
   }
 }

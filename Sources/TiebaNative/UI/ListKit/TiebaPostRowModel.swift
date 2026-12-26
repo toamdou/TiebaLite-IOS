@@ -212,12 +212,6 @@ final class TiebaPostRowModel: @unchecked Sendable {
     )
   }
 
-  /// 表情图到达后重建楼中楼预览（subPostTexts 是建模型时固化的占位图版本）；
-  /// 尺寸不变、行高不变。
-  func rebuiltSubTexts() -> [NSAttributedString?] {
-    post.subPosts.indices.map { rebuiltSubText(at: $0) }
-  }
-
   // MARK: - 表情升级后 layout 回存（避免复用/重配时主线程二次 CoreText）
 
   private func layoutMatches(

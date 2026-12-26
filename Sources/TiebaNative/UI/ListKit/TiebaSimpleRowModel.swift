@@ -87,22 +87,6 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     publish(pageKey: pageKey, width: width, index: keys)
   }
 
-  /// 页内**位置**行数（索引在就算，不代表内容还在）。
-  public func rowCount(pageKey: String, containerWidth: CGFloat) -> Int {
-    let width = TiebaSimpleRowMetrics.quantize(containerWidth)
-    return pages.value(forKey: PageKey(pageKey: pageKey, width: width))?.count ?? 0
-  }
-
-  /// 本页在本宽度下**真正可渲染**的行数（索引在、内容也在）。
-  /// [精简] 行级缓存的淘汰粒度是行，「整页行数」给不出这个信息（liveRowCount 用它）。
-  public func presentRowCount(pageKey: String, containerWidth: CGFloat) -> Int {
-    let width = TiebaSimpleRowMetrics.quantize(containerWidth)
-    guard let index = pages.value(forKey: PageKey(pageKey: pageKey, width: width)) else { return 0 }
-    var present = 0
-    for key in index where rows.contains(key) { present += 1 }
-    return present
-  }
-
   public func rowHeight(pageKey: String, containerWidth: CGFloat, index: Int) -> CGFloat? {
     row(pageKey: pageKey, containerWidth: containerWidth, index: index)?.measuredHeight
   }

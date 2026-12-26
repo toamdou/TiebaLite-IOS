@@ -284,15 +284,6 @@ extension TiebaMotionSpec {
     static let liquidPressLiftOn = SpringParameters(mass: 1.0, stiffness: 620.0, damping: 42.0)
     static let liquidPressLiftOff = SpringParameters(mass: 1.0, stiffness: 520.0, damping: 36.0)
 
-    /// 某一档的物理表示（文档 / 测试 / CA 场景的统一入口）。
-    static func springParameters(for tier: SpringTier) -> SpringParameters {
-        switch tier {
-        case .snappy: return snappySpring
-        case .fluid: return fluidSpring
-        case .playful: return playfulSpring
-        }
-    }
-
     // MARK: 统一入口（内建 Reduce Motion 兜底）
 
     /// `.snappy` 一行封装（混合位移与透明度的场景；RM 下整段收敛成 0.15s 淡入淡出）。

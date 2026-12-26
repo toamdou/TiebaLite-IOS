@@ -61,18 +61,14 @@ enum TiebaPostRowLayout {
   static let gridMaxCells = 6
   static let gridSpacing: CGFloat = TiebaDesignSystem.Space.s
   static let audioHeight: CGFloat = 52
-  static let subPostTop: CGFloat = TiebaDesignSystem.Space.ms
   /// 楼中楼预览框：**条与条之间**留白 8pt（旧版 2×8=16 过松，E 队 2026-12 收紧）。
   /// 注意这是单份间距，plan 里不要再乘 2。
   static let subPostDividerGap: CGFloat = 8
   /// 楼中楼预览框：框内文字左右缩进（框本身与内容列同宽 x=contentX/width=contentW，
   /// 不再向外扩 10pt 贴边），以及框的圆角（media 档 10pt）。
   static let subPostBoxPadding: CGFloat = TiebaDesignSystem.Space.ms
-  static let subPostBoxRadius: CGFloat = TiebaDesignSystem.Radius.inset
   /// 主贴回复工具栏（ThreadHeader.replyToolbar：paddingVertical 12×2 + 药丸 30）。
   static let toolbarHeight: CGFloat = 54
-  /// 工具栏独立圆角：比外层卡小一档，避免“卡中卡”看起来像同层组件。
-  static let toolbarRadius: CGFloat = TiebaDesignSystem.Radius.media
   /// 1px 设备的真实发际线（8pt 屏 = 1/3，2x/3x 都由 trait 给，不读 UIScreen.main）。
   static func hairline(_ displayScale: CGFloat) -> CGFloat {
     1 / max(displayScale, 1)
@@ -117,9 +113,6 @@ enum TiebaPostRowLayout {
         .scaledValue(for: titleLineHeightBase * max(scale, 0.1)))
   }
   static var titleLineHeight: CGFloat { titleLineHeight(scale: TiebaTypography.titleScale()) }
-  /// 正文摘要行盒（基准 22pt，与 TiebaPostRowPlan 的 22×textScale 同源）。
-  /// 注意：这是**正文级**，标题字号滑杆不能影响它。
-  static var abstractLineHeight: CGFloat { ceil(26 * TiebaTypography.bodyScale()) }
   /// 主贴标题最多 3 行（20–22pt semibold，超出截断；VoiceOver 由行视图给完整标题）。
   /// 与 `TiebaThreadReadingStyle.titleLineLimit` 同值；测量/绘制与占位必须同口径。
   static let titleLineLimit = TiebaThreadReadingStyle.titleLineLimit
@@ -237,14 +230,6 @@ enum TiebaPostRowLayout {
   }
   /// 徽标圆角（micro 档 = 6pt；C 队 Radius.micro 落地后改为引用同一 token）。
   static let badgeRadius: CGFloat = TiebaDesignSystem.Radius.micro
-  /// 徽标描边令牌（ROUND2 U2）：等级/楼主/高赞共用 1 物理像素、同色 32% 描边，
-  /// 与 badgeRadius 一起构成唯一一套「圆角 + 描边」口径。只在填充色外面**加一条线**，
-  /// 不再叠第二层外框（去掉「方框套方框」）。
-  static let badgeBorderAlpha: CGFloat = 0.32
-  static func badgeBorderWidth(_ displayScale: CGFloat) -> CGFloat { hairline(displayScale) }
-  static func badgeBorderColor(_ tint: UIColor) -> UIColor {
-    tint.withAlphaComponent(badgeBorderAlpha)
-  }
   static var lzFont: UIFont {
     TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.caption, weight: .semibold)
   }
@@ -354,8 +339,6 @@ enum TiebaPostRowLayout {
   static let pollCardGap: CGFloat = 12
   /// 卡片内边距。
   static let pollCardPadding: CGFloat = TiebaDesignSystem.Space.ms
-  /// 卡片圆角（与楼中楼预览框同档，低面积嵌套容器）。
-  static let pollCardRadius: CGFloat = TiebaDesignSystem.Radius.media
   /// 选项行高（百分比条与文字同高）与行间距：随 Dynamic Type 长高，避免 AX 下文字被裁。
   static var pollOptionHeight: CGFloat {
     max(30, ceil(pollOptionFont.lineHeight) + 10)
@@ -382,11 +365,6 @@ enum TiebaPostRowLayout {
   /// 选项文字左侧留白 / 右侧票数留白（进度条铺满行宽，文字叠在上面）。
   static let pollOptionTextInset: CGFloat = TiebaDesignSystem.Space.ms
   static let pollOptionDetailGap: CGFloat = TiebaDesignSystem.Space.s
-
-  /// 点踩按钮宽度：图标 18 + 间距 4 + 计数文本宽（无计数时只留图标命中区）。
-  static func disagreeWidth(iconSide: CGFloat = 18, gap: CGFloat = 4, textWidth: CGFloat = 0) -> CGFloat {
-    max(iconSide + (textWidth > 0 ? gap + textWidth + 4 : 0), 44)
-  }
 
   /// 投票卡底部元信息：「1234 人参与 · 截止 3月2日 12:00」(或「已结束」) + tips。
   static func pollMetaText(_ poll: TiebaThreadPoll) -> String {

@@ -296,9 +296,6 @@ extension TiebaHomeViewController {
     )
   }
 
-  /// 连续列表始终单列；设置项中的单/双列偏好仍被读取保存，不再影响本页网格结构。
-  var usesSingleColumnLayout: Bool { true }
-
   /// 加载骨架：用独立骨架（上下文区 + 最近访问栏 + 关注吧行）替换通用行。
   var isShowingSkeleton: Bool {
     guard let state = activeState, case .loading = state else { return false }

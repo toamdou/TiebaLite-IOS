@@ -6,8 +6,6 @@ enum TiebaExploreSurface {
   /// 动态卡片 / 热榜卡片 / 首页吧卡片统一使用的圆角与呼吸间距语义。
   /// 圆角跟随设计令牌（文档 16pt），避免各处再写死 20。
   static var cardRadius: CGFloat { TiebaDesignSystem.Radius.card }
-  /// 卡片垂直间距统一 12pt（与 TiebaListAppearance 卡片档行距同源）。
-  static var cardGap: CGFloat { TiebaListAppearance.cardMarginV }
   static let pageTopInset: CGFloat = TiebaDesignSystem.Space.s
   static let pageBottomExtra: CGFloat = TiebaDesignSystem.Space.l
 

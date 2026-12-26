@@ -21,7 +21,6 @@ struct TiebaProfileDetail: Sendable {
   var concernNum = 0
   var totalAgreeNum = 0
   var postNum = 0
-  var likedForumNum = 0
   var ipLocation = ""
   var tbAge = ""
   var tiebaUid = ""
@@ -217,7 +216,6 @@ enum TiebaProfileAPI {
       detail.concernNum = max(Int(user.concernNum), 0)
       detail.totalAgreeNum = max(Int(user.totalAgreeNum), 0)
       detail.postNum = max(Int(user.postNum), 0)
-      detail.likedForumNum = max(Int(user.myLikeNum), 0)
       detail.ipLocation = user.ipAddress
       detail.tbAge = user.tbAge
       detail.tiebaUid = user.tiebaUid.isEmpty ? detail.uid : user.tiebaUid

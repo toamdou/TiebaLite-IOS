@@ -72,11 +72,6 @@ public struct TiebaChromeTheme: Sendable {
 
   // MARK: - 对比度安全的前景色
 
-  /// 是否对任一深浅档指定了自定义页面底色。
-  public var hasCustomBackground: Bool {
-    lightPageBackgroundOverride != nil || darkPageBackgroundOverride != nil
-  }
-
   // MARK: - 语义表面（三层，亮/暗/增强对比同一套逻辑）
 
   /// 第 1 层：页面背景（系统分组背景；自定义主题底色优先）。
@@ -145,10 +140,6 @@ public struct TiebaChromeTheme: Sendable {
 
   /// 正文主文字。
   public var labelColor: UIColor { .label }
-  /// 次级文字。
-  public var secondaryLabelColor: UIColor { .secondaryLabel }
-  /// 三级文字（低对比，慎用于小字）。
-  public var tertiaryLabelColor: UIColor { .tertiaryLabel }
 
   /// 元信息 / 次级图标：默认约 55–60% label，增强对比提到 88%（小字仍 ≥ 4.5:1）。
   public var metadataLabel: UIColor {
@@ -209,10 +200,6 @@ public struct TiebaChromeTheme: Sendable {
 
   /// 发际线 / 分隔线。
   public var separatorColor: UIColor { .separator }
-
-  /// 品牌色别名；仅用于主操作 / 选中 / 点赞 / 关键强调。
-  public var brandColor: UIColor { tint }
-  public var onBrandColor: UIColor { onTint }
 
   /// 与 `onTint` 配套：tint 作为填充色时，其上的文字/图标应使用的对比色。
   /// 由 tint 的相对亮度决定：深色 tint → 白字，浅色 tint → 近黑字。

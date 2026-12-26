@@ -65,8 +65,6 @@ public nonisolated enum TiebaDesignSystem {
     public static let sheet: CGFloat = card
     /// 嵌套区域 / 分段容器。
     public static let nested: CGFloat = media
-    /// 媒体（图片 / 视频封面 / GIF 封面）。
-    public static let mediaContent: CGFloat = media
   }
 
   // MARK: - 字号
@@ -96,14 +94,8 @@ public nonisolated enum TiebaDesignSystem {
     // 语义别名：与上面的档位同值，页面按含义取用。
     /// 徽标。
     public static let badge: CGFloat = caption
-    /// 元信息。
-    public static let metaInfo: CGFloat = meta
-    /// 辅助文本（13）。
-    public static let auxiliary: CGFloat = footnote
     /// 操作按钮 / 次级操作（14）。
     public static let control: CGFloat = action
-    /// 正文（16）。
-    public static let bodyText: CGFloat = body
     /// 列表标题（17）。
     public static let listTitle: CGFloat = title
     /// 吧名 / 主标题（20）。
@@ -204,9 +196,7 @@ public nonisolated enum TiebaDesignSystem {
     /// 32pt：宽屏大区块间距。
     public static let xl: CGFloat = 32
 
-    // 语义别名（覆盖全部六档）。
-    /// 图标与文字紧凑（4）。
-    public static let iconInline = xs
+    // 语义别名。
     /// 同组信息内（8）。
     public static let group = s
     /// 卡内区块 / 列表项之间（12）。
@@ -217,8 +207,6 @@ public nonisolated enum TiebaDesignSystem {
     public static let cardPadding = m
     /// 页面级区块之间（24）。
     public static let section = l
-    /// 宽屏 / 大区块（32）。
-    public static let wideSection = xl
   }
 
   // MARK: - 表面层级 / 颜色 helper
@@ -260,7 +248,6 @@ public nonisolated enum TiebaDesignSystem {
     /// 极轻阴影参数：默认关闭（主卡片优先用细边框分层，避免黑投影叠玻璃）。
     public static let shadowOpacity: Float = 0
     public static let shadowRadius: CGFloat = 0
-    public static let shadowOffsetY: CGFloat = 0
 
     /// 主卡片统一装配：elevated 底色 + 连续 16 圆角 + 一层 1px 细边框，无阴影/玻璃。
     @MainActor
@@ -300,19 +287,6 @@ public nonisolated enum TiebaDesignSystem {
   }
 
   // MARK: - 几何
-
-  /// 同心圆角：内圆角 = 外圆角 − 内边距。
-  ///
-  /// 这是"高级感"最容易被忽略的几何来源：16pt 的卡配 16pt 内边距时，
-  /// 内层元素应该用 0（贴边即同心）；配 4pt 内边距时用 12，而不是随手一个 8pt。
-  /// 半径不连续，眼睛就读出"拼的"。
-  /// 注意：媒体/嵌套区按新规范固定 `Radius.media`（10），不要对媒体再套同心推导。
-  /// （HIG · Toolbars：自定义控件必须与栏的圆角同心。iOS 26 起系统直接给了 API：
-  ///  SwiftUI 是 `ConcentricRectangle`，UIKit 是 `UICornerConfiguration` —— 需要
-  ///  跟随屏幕/父容器物理圆角时优先用系统 API，这个函数只用于纯数值推导。）
-  public static func concentric(_ outer: CGFloat, inset: CGFloat) -> CGFloat {
-    max(outer - inset, 0)
-  }
 
   // MARK: - 自检
 

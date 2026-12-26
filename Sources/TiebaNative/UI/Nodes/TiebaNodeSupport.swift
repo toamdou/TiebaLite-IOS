@@ -216,27 +216,4 @@ public enum TiebaNodesGraphics {
         let scale = view.traitCollection.displayScale
         return scale > 0.0 ? scale : 1.0
     }
-
-    /// 与上游 CALayer.snapshotContentTree() 同义（只做「渲染成一张位图再包成 CALayer」，
-    /// 上游的 unhide/keepPortals 等分支本目录用不到）。用于「旧文字层飞出去」这类
-    /// 需要保留一份静态副本的动画。
-    public static func snapshotLayer(of view: UIView, scale: CGFloat? = nil) -> CALayer? {
-        if view.bounds.width.isZero || view.bounds.height.isZero {
-            return nil
-        }
-        let format = UIGraphicsImageRendererFormat()
-        format.opaque = false
-        format.scale = scale ?? view.traitCollection.displayScale
-        let image = UIGraphicsImageRenderer(bounds: view.bounds, format: format).image { context in
-            view.layer.render(in: context.cgContext)
-        }
-        guard let cgImage = image.cgImage else {
-            return nil
-        }
-        let layer = CALayer()
-        layer.contents = cgImage
-        layer.contentsScale = image.scale
-        layer.frame = view.frame
-        return layer
-    }
 }

@@ -149,7 +149,6 @@ final class TiebaHotListCell: UICollectionViewCell {
   private var separatorHeight: NSLayoutConstraint?
   private var currentRank = 1
   private var currentForumName = ""
-  private var currentForumId = ""
   private var currentThreadId = ""
   private var accessibilityLayout = false
 
@@ -269,7 +268,6 @@ final class TiebaHotListCell: UICollectionViewCell {
     currentRank = rank
     currentThreadId = item.id
     currentForumName = item.forumName
-    currentForumId = item.forumId
     let rankText = TiebaHotMetrics.rankText(rank)
     let heatText = TiebaHotMetrics.heatText(thread: thread)
     rankLabel.text = rankText

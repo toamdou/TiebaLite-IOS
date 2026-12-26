@@ -135,22 +135,10 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     pages.publish(keys, forKey: PageKey(pageKey: pageKey, width: width))
   }
 
-  /// 页内行数（按显式宽度取页；未测量/未知 → 0）：**位置行数**（索引在就算），
-  /// 不代表内容还在 —— 要「真能画的行数」用 presentRowCount。
+  /// 页内行数（按显式宽度取页；未测量/未知 → 0）：**位置行数**（索引在就算）。
   public func feedRowCount(pageKey: String, containerWidth: CGFloat) -> Int {
     let width = TiebaLayout.quantize(containerWidth)
     return pages.value(forKey: PageKey(pageKey: pageKey, width: width))?.count ?? 0
-  }
-
-  /// 本页在本宽度下**真正可渲染**的行数（位置索引在、内容也在）。
-  /// [精简] 行级缓存的淘汰粒度是行，「整页行数」给不出这个信息（TiebaKindRowPages
-  /// 的 liveRowCount 用它判「度量是否还在」）。
-  public func presentRowCount(pageKey: String, containerWidth: CGFloat) -> Int {
-    let width = TiebaLayout.quantize(containerWidth)
-    guard let index = pages.value(forKey: PageKey(pageKey: pageKey, width: width)) else { return 0 }
-    var present = 0
-    for key in index where rows.contains(key) { present += 1 }
-    return present
   }
 
   /// 页内行数（该页最新一次 prepare 的宽度条目）。

@@ -29,7 +29,7 @@ final class TiebaPostRowMetrics: @unchecked Sendable {
 
   private init() {}
 
-  /// 整页发布（调用方在后台队列执行；返回后 row/rowCount 立即可查）。
+  /// 整页发布（调用方在后台队列执行；返回后 row 立即可查）。
   func prepare(pageKey: String, models: [TiebaPostRowModel]) {
     guard !pageKey.isEmpty else { return }
     pages.publish(Page(models: models), forKey: pageKey)
@@ -66,10 +66,6 @@ final class TiebaPostRowMetrics: @unchecked Sendable {
       guard page.models.indices.contains(index) else { return }
       page.models[index] = model
     }
-  }
-
-  func rowCount(pageKey: String) -> Int {
-    pages.value(forKey: pageKey)?.models.count ?? 0
   }
 
   /// 内存告警：淘汰未在显页的旧页，在显页（pinned）全部保留，其余最多留最近 1 页。

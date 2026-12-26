@@ -850,34 +850,6 @@ public enum TiebaNuke {
     }
   }
 
-  /// 单图 fit 显示档处理器（aspectFit 视图专用）：fit 缩放到视图**像素**尺寸。
-  /// 产物 = 视图内的可见图矩形（长边贴边、短边留白），视图侧
-  /// contentMode = .scaleAspectFit 居中显示即逐像素等价。
-  ///
-  /// [B6] 与 displayProcessor 同口径：圆角从处理器链移除，交给视图层裁切；
-  /// `cornerRadius` 参数为源码兼容保留、不再参与处理。
-  public static func fitDisplayProcessor(
-    targetSize: CGSize,
-    cornerRadius: CGFloat,
-    scale: CGFloat
-  ) -> any ImageProcessing {
-    let pixel = CGSize(
-      width: max((targetSize.width * scale).rounded(), 1),
-      height: max((targetSize.height * scale).rounded(), 1)
-    )
-    return cachedProcessor(kind: 1, size: pixel) {
-      TiebaMetadataPreservingProcessor(
-        base: ImageProcessors.Resize(
-          size: pixel,
-          unit: .pixels,
-          contentMode: .aspectFit,
-          crop: false,
-          upscale: true
-        )
-      )
-    }
-  }
-
   /// 视图加载的 options 组装：全 App 只有这一处知道「哪条管线 + 哪个降采样处理器
   /// + 要不要淡入」。调用点直接交给 NukeExtensions.loadImage(with:options:into:)。
   /// maxPixel ≤ 0 = 不下采样（大图档）。
@@ -1091,10 +1063,6 @@ public enum TiebaNuke {
     }
     guard let data = pipeline.cache.cachedData(for: request) else { return nil }
     return data.starts(with: [0x47, 0x49, 0x46, 0x38])
-  }
-
-  static func cachedGIFData(for url: URL) -> Bool {
-    cachedGIFState(for: url) == true
   }
 
   /// 探测失败（nil：超时/断网/头不可信）的内存退避：短 TTL 内不再发 HEAD，
