@@ -6,8 +6,8 @@
 //   TiebaMessageExtraAPI.markPrivateMessagesRead(groupId:peerUid:msgId:)
 // 并在传输层缺失时抛 unsupportedTransport（当前恒为 false 可用）。
 //
-// 本页职责：只读展示消息，不提供输入框与发送；通道不可用时给出明确的边界态
-// （而不是黑屏/崩溃），并保留重试。等 root 补齐 WS 传输层后本页无需改动即可用。
+// 本页职责：只读展示消息（左右气泡），不提供输入框与发送；通道不可用时给出明确的
+// 边界态（而不是黑屏/崩溃），并保留重试。等 root 补齐 WS 传输层后本页无需改动即可用。
 import UIKit
 
 final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScreen {
@@ -15,8 +15,9 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   private let peerUid: Int64
   private let peerTitle: String
 
-  private let table = UITableView(frame: .zero, style: .insetGrouped)
+  private let table = UITableView(frame: .zero, style: .plain)
   private let stateView = TiebaStateContentView()
+  private let skeletonView = TiebaMessageSkeletonView(variant: .conversation)
   private let footerLabel = UILabel()
 
   private var groups: [TiebaMessageExtraAPI.PrivateMessageGroup] = []
@@ -24,6 +25,8 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   private var isLoading = false
   private var loadTask: Task<Void, Never>?
   private var styleRegistration: UITraitChangeRegistration?
+  private var typographyObservation: TiebaPreferenceObservation?
+  private var lastTableWidth: CGFloat = 0
 
   init(groupIds: [Int64] = [], peerUid: Int64 = 0, peerTitle: String = "私信") {
     self.groupIds = groupIds
@@ -40,8 +43,7 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   }
 
   private var displayTitle: String {
-    let name = peerTitle.isEmpty ? "私信" : peerTitle
-    return "\(name) · 只读"
+    peerTitle.isEmpty ? "私信" : peerTitle
   }
 
   var screenTitle: String? { displayTitle }
@@ -61,18 +63,28 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaMessageStyle.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     // sheet 里外层是普通 UINavigationController，不会走宿主 chrome：就地配标题与关闭。
     navigationItem.title = displayTitle
     navigationItem.rightBarButtonItem = closeBarItem
+
     table.delegate = self
     table.dataSource = self
     table.rowHeight = UITableView.automaticDimension
-    table.estimatedRowHeight = 64
-    table.backgroundColor = TiebaListAppearance.pageBackground
-    table.register(UITableViewCell.self, forCellReuseIdentifier: "msg")
+    table.estimatedRowHeight = 80
+    table.backgroundColor = .clear
+    table.separatorStyle = .none
+    table.contentInsetAdjustmentBehavior = .never
+    table.register(
+      TiebaPrivateMessageCell.self,
+      forCellReuseIdentifier: TiebaPrivateMessageCell.reuseIdentifier
+    )
     table.tableFooterView = makeFooter()
+    if #available(iOS 26, *) {
+      table.sectionHeaderTopPadding = 0
+    }
+
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.onButtonPress = { [weak self] id in
@@ -82,41 +94,47 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
         self?.load()
       }
     }
+    skeletonView.isHidden = true
+
     styleRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (controller: TiebaPrivateMessageViewController, _) in
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
       controller.refreshTypography()
     }
-    for subview in [table, stateView] as [UIView] {
+    typographyObservation = TiebaPreferenceChange.observe(
+      keys: TiebaMessageSurface.typographyKeys
+    ) { [weak self] in
+      self?.refreshTypography()
+    }
+
+    for subview in [table, stateView, skeletonView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
-    // iPad 可读宽度：私信表最多 700pt 居中（窄屏/分屏铺满安全区，宽屏两侧留白与页面同底色）。
     let safe = view.safeAreaLayoutGuide
-    let widthFill = table.widthAnchor.constraint(equalTo: safe.widthAnchor)
-    widthFill.priority = UILayoutPriority(999)
-    let widthCapped = table.widthAnchor.constraint(equalToConstant: TiebaLayout.maxContentWidth)
-    widthCapped.priority = UILayoutPriority(998)
     NSLayoutConstraint.activate([
-      table.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-      table.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
-      widthFill,
-      widthCapped,
+      // 表格全宽（安全区左右），内容列由 cell 内部按 16pt 边距 / iPad 700pt 居中。
+      table.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+      table.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
       table.topAnchor.constraint(equalTo: view.topAnchor),
       table.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: safe.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+      // 会话骨架：钉在安全区顶部（内部顶部留白 Space.s = 内容顶 +8），与表格 contentInset.top 同线。
+      skeletonView.leadingAnchor.constraint(equalTo: safe.leadingAnchor),
+      skeletonView.trailingAnchor.constraint(equalTo: safe.trailingAnchor),
+      skeletonView.topAnchor.constraint(equalTo: safe.topAnchor),
+      skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    if #available(iOS 26, *) {
-      table.sectionHeaderTopPadding = 0
-    }
+    TiebaMessageSurface.pinStateColumn(stateView, in: view)
+    applyInsets()
     load()
   }
 
   /// 私信通道不可用的边界态（不是错误：能力尚未接入）。
   /// 传输层缺失不可通过重试恢复，因此不给会原地空转的「刷新」按钮。
   private func showUnavailable() {
+    let wasHidden = stateView.isHidden
     stateView.applyListState(
       .empty(
         image: "lock.slash",
@@ -125,8 +143,82 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
         refresh: false
       )
     )
-    stateView.isHidden = false
-    table.isHidden = true
+    TiebaMessageSurface.handOff(
+      incoming: stateView, hiding: [table, skeletonView], in: view
+    )
+    TiebaMessageSurface.presentStateEntrance(
+      stateView, animated: wasHidden && view.window != nil
+    )
+  }
+
+  private func showLoginRequired() {
+    let wasHidden = stateView.isHidden
+    stateView.state = .login(text: "请先登录", secondary: "登录后可查看私信")
+    TiebaMessageSurface.handOff(
+      incoming: stateView, hiding: [table, skeletonView], in: view
+    )
+    TiebaMessageSurface.presentStateEntrance(
+      stateView, animated: wasHidden && view.window != nil
+    )
+    // 登录态变化会影响壳体感知（右栏/标题等）：通知宿主同步一次原生屏壳。
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
+  private func showStateView(_ apply: () -> Void) {
+    let wasHidden = stateView.isHidden
+    apply()
+    TiebaMessageSurface.handOff(
+      incoming: stateView, hiding: [table, skeletonView], in: view
+    )
+    TiebaMessageSurface.presentStateEntrance(
+      stateView, animated: wasHidden && view.window != nil
+    )
+  }
+
+  private func showSkeleton() {
+    skeletonView.refreshColors()
+    let wasHidden = skeletonView.isHidden
+    TiebaMessageSurface.handOff(
+      incoming: skeletonView, hiding: [table, stateView], in: view
+    )
+    TiebaMessageSurface.presentStateEntrance(
+      skeletonView, animated: wasHidden && view.window != nil
+    )
+  }
+
+  private func showConversation() {
+    table.reloadData()
+    let wasHidden = table.isHidden
+    TiebaMessageSurface.handOff(
+      incoming: table, hiding: [stateView, skeletonView], in: view
+    )
+    TiebaMessageSurface.presentStateEntrance(
+      table, animated: wasHidden && view.window != nil
+    )
+    scrollToLatest()
+    markLatestRead()
+  }
+
+  private func applyInsets() {
+    guard isViewLoaded else { return }
+    let insets = UIEdgeInsets(
+      top: view.safeAreaInsets.top + TiebaDesignSystem.Space.s,
+      left: 0,
+      bottom: view.safeAreaInsets.bottom + TiebaDesignSystem.Space.m,
+      right: 0
+    )
+    let wasAtTop = table.contentOffset.y <= -table.adjustedContentInset.top + 0.5
+    var changed = false
+    if table.contentInset != insets {
+      table.contentInset = insets
+      changed = true
+    }
+    if table.verticalScrollIndicatorInsets != insets {
+      table.verticalScrollIndicatorInsets = insets
+    }
+    if changed, wasAtTop {
+      table.setContentOffset(CGPoint(x: 0, y: -table.adjustedContentInset.top), animated: false)
+    }
   }
 
   private func applyFooterFont() {
@@ -136,34 +228,62 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     )
   }
 
-  /// Dynamic Type 档位变化：表格行与页脚都按新档位重算字体/行高。
+  /// Dynamic Type / 应用内字号变化：表格行与页脚都按新档位重算字体/行高；
+  /// 原本停在最新一条底部时保持贴底，避免重载后看到中间某条。
   private func refreshTypography() {
+    guard isViewLoaded else { return }
     applyFooterFont()
+    let scrollView = table
+    let minY = -scrollView.adjustedContentInset.top
+    let maxY = max(
+      minY,
+      scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+    )
+    let wasAtBottom = scrollView.contentOffset.y >= maxY - 2
+    let offsetBefore = scrollView.contentOffset.y
     table.reloadData()
     view.setNeedsLayout()
+    guard !messages.isEmpty, !table.isHidden else { return }
+    view.layoutIfNeeded()
+    if wasAtBottom {
+      scrollToLatest()
+    } else {
+      let newMin = -scrollView.adjustedContentInset.top
+      let newMax = max(
+        newMin,
+        scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+      )
+      let target = min(max(offsetBefore, newMin), newMax)
+      if abs(scrollView.contentOffset.y - target) > 0.5 {
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
+      }
+    }
   }
 
   private func makeFooter() -> UIView {
     applyFooterFont()
-    footerLabel.textColor = tiebaTertiaryLabel
+    footerLabel.textColor = TiebaMessageStyle.textTertiary
     footerLabel.textAlignment = .center
     footerLabel.numberOfLines = 0
     footerLabel.text = "只读模式 · 不提供发送"
     let container = UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 56))
+    container.backgroundColor = .clear
     container.addSubview(footerLabel)
     return container
   }
 
-  override func viewDidLayoutSubviews() {
-    super.viewDidLayoutSubviews()
+  private func layoutFooterIfNeeded() {
     guard let footer = table.tableFooterView else { return }
     let width = max(table.bounds.width, 1)
-    let labelWidth = max(width - 32, 0)
+    let columnWidth = TiebaLayout.contentColumnWidth(for: width)
+    let labelX = (width - columnWidth) / 2
     let textHeight = ceil(
-      footerLabel.sizeThatFits(CGSize(width: labelWidth, height: .greatestFiniteMagnitude)).height
+      footerLabel.sizeThatFits(
+        CGSize(width: max(columnWidth, 1), height: .greatestFiniteMagnitude)
+      ).height
     )
     let height = max(56, textHeight + 20)
-    let labelFrame = CGRect(x: 16, y: 10, width: labelWidth, height: textHeight)
+    let labelFrame = CGRect(x: labelX, y: 10, width: max(columnWidth, 1), height: textHeight)
     // UITableView 会把 footer 宽度铺到表宽，但不会布局我们手动添加的 label：
     // 首帧如果只比较 footer.frame，label 会停在 .zero 导致页脚文字不显示。
     guard abs(footer.frame.width - width) > 0.5
@@ -177,11 +297,38 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     }
     footer.frame = CGRect(x: 0, y: 0, width: width, height: height)
     footerLabel.frame = labelFrame
+    // 同实例重复赋值在 UITableView 上不一定重算 footer 高度：先摘再挂。
+    table.tableFooterView = nil
     table.tableFooterView = footer
   }
 
-  private var tiebaTertiaryLabel: UIColor {
-    TiebaAccessibleColors.metadata
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyInsets()
+    layoutFooterIfNeeded()
+    let width = table.bounds.width
+    guard width > 0 else { return }
+    let widthChanged = lastTableWidth > 0 && abs(width - lastTableWidth) > 0.5
+    lastTableWidth = width
+    guard widthChanged, !messages.isEmpty, !table.isHidden else { return }
+    // 旋转 / 分屏 / sheet 档位变化：内容列内缩随表宽变化，重载重算气泡换行高度并保滚动位。
+    let offsetBefore = table.contentOffset.y
+    table.reloadData()
+    table.layoutIfNeeded()
+    let minY = -table.adjustedContentInset.top
+    let maxY = max(
+      minY,
+      table.contentSize.height - table.bounds.height + table.adjustedContentInset.bottom
+    )
+    let target = min(max(offsetBefore, minY), maxY)
+    if abs(table.contentOffset.y - target) > 0.5 {
+      table.setContentOffset(CGPoint(x: table.contentOffset.x, y: target), animated: false)
+    }
+  }
+
+  override func viewSafeAreaInsetsDidChange() {
+    super.viewSafeAreaInsetsDidChange()
+    applyInsets()
   }
 
   @objc private func closeTapped() {
@@ -189,12 +336,28 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   }
 
   func screenThemeDidChange() {
-    let background = TiebaListAppearance.pageBackground
-    view.backgroundColor = background
-    view.tintColor = TiebaChromeTheme.current.tint
-    table.backgroundColor = background
-    footerLabel.textColor = tiebaTertiaryLabel
-    stateView.isDark = TiebaChromeTheme.current.dark
+    let theme = TiebaChromeTheme.current
+    view.backgroundColor = TiebaMessageStyle.pageBackground
+    view.tintColor = theme.tint
+    navigationController?.navigationBar.tintColor = theme.navTint
+    stateView.isDark = theme.dark
+    skeletonView.refreshColors()
+    footerLabel.textColor = TiebaMessageStyle.textTertiary
+    let scrollView = table
+    let offsetBefore = scrollView.contentOffset.y
+    table.reloadData()
+    view.setNeedsLayout()
+    guard !messages.isEmpty, !table.isHidden else { return }
+    view.layoutIfNeeded()
+    let minY = -scrollView.adjustedContentInset.top
+    let maxY = max(
+      minY,
+      scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+    )
+    let target = min(max(offsetBefore, minY), maxY)
+    if abs(scrollView.contentOffset.y - target) > 0.5 {
+      scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
+    }
   }
 
   @discardableResult
@@ -216,16 +379,12 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       return
     }
     guard TiebaUserAPI.isLoggedIn else {
-      stateView.state = .login(text: "请先登录", secondary: "登录后可查看私信")
-      stateView.isHidden = false
-      table.isHidden = true
+      showLoginRequired()
       return
     }
     isLoading = true
     if messages.isEmpty {
-      stateView.applyListState(.loading)
-      stateView.isHidden = false
-      table.isHidden = true
+      showSkeleton()
     }
     let requestedGroupIds = groupIds
     loadTask?.cancel()
@@ -247,33 +406,32 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
           return $0.msgId < $1.msgId
         }
         if self.messages.isEmpty {
-          self.stateView.applyListState(
-            .empty(
-              image: "bubble.left.and.bubble.right",
-              title: "暂无消息",
-              subtitle: "该会话还没有可展示的私信",
-              refresh: true
+          self.showStateView {
+            self.stateView.applyListState(
+              .empty(
+                image: "bubble.left.and.bubble.right",
+                title: "暂无消息",
+                subtitle: "该会话还没有可展示的私信",
+                refresh: true
+              )
             )
-          )
-          self.stateView.isHidden = false
-          self.table.isHidden = true
+          }
         } else {
-          self.stateView.isHidden = true
-          self.table.isHidden = false
-          self.table.reloadData()
-          self.scrollToLatest()
-          self.markLatestRead()
+          // 先 reloadData 再原子交接：强制布局时表格已有真实行，不会先露空白。
+          self.showConversation()
         }
       } catch {
         guard !Task.isCancelled, let self else { return }
         if self.messages.isEmpty {
-          self.stateView.applyListState(.error(TiebaErrorCopy.message(for: error)))
-          self.stateView.isHidden = false
-          self.table.isHidden = true
+          self.showStateView {
+            self.stateView.applyListState(.error(TiebaErrorCopy.message(for: error)))
+          }
         } else {
           // 已有消息保留展示，刷新失败给非阻断反馈（不把内容清成错误态）。
-          self.stateView.isHidden = true
-          self.table.isHidden = false
+          TiebaMessageSurface.handOff(
+            incoming: self.table, hiding: [self.stateView, self.skeletonView], in: self.view
+          )
+          TiebaMessageSurface.presentStateEntrance(self.table, animated: false)
           TiebaStatusPill.shared.show(
             message: "加载失败：\(TiebaErrorCopy.message(for: error))",
             style: .error
@@ -317,36 +475,24 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
     _ tableView: UITableView,
     cellForRowAt indexPath: IndexPath
   ) -> UITableViewCell {
-    let cell = tableView.dequeueReusableCell(withIdentifier: "msg", for: indexPath)
+    let cell = tableView.dequeueReusableCell(
+      withIdentifier: TiebaPrivateMessageCell.reuseIdentifier, for: indexPath
+    )
+    guard let messageCell = cell as? TiebaPrivateMessageCell else { return cell }
     let message = messages[indexPath.row]
     let senderName = message.userName.isEmpty ? "贴吧用户" : message.userName
     let contentText = message.content.isEmpty ? "[非文本消息]" : message.content
     let time = TiebaTimeText.label(ms: message.createTime.timeIntervalSince1970 * 1000)
-    var content = cell.defaultContentConfiguration()
-    content.text = contentText
-    content.textProperties.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body,
-      weight: .regular
+    let currentUid = Int64(TiebaMessageCaches.currentUID()) ?? 0
+    // 自己的消息靠右（userId == 当前登录 UID）；其余（对方 / 未知）一律靠左。
+    let isOwn = currentUid != 0 && message.userId == currentUid
+    messageCell.configure(
+      sender: senderName,
+      time: time,
+      content: contentText,
+      isOwn: isOwn
     )
-    content.textProperties.numberOfLines = 0
-    content.textProperties.lineBreakMode = .byWordWrapping
-    content.secondaryText = time.isEmpty ? senderName : "\(senderName) · \(time)"
-    content.secondaryTextProperties.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.caption,
-      weight: .regular
-    )
-    content.secondaryTextProperties.color = TiebaAccessibleColors.metadata
-    // 大字号下发送者与时间也允许换行，避免单行截断。
-    content.secondaryTextProperties.numberOfLines = 0
-    content.secondaryTextProperties.lineBreakMode = .byWordWrapping
-    cell.contentConfiguration = content
-    cell.selectionStyle = .none
-    cell.isAccessibilityElement = true
-    cell.accessibilityLabel = [senderName, time, contentText]
-      .filter { !$0.isEmpty }
-      .joined(separator: "，")
-    cell.accessibilityTraits = .staticText
-    return cell
+    return messageCell
   }
 
   func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
@@ -381,12 +527,167 @@ extension TiebaPrivateMessageViewController {
     // 独立 sheet 导航栈不走宿主 chrome：栏按钮与容器底色对齐当前主题。
     let theme = TiebaChromeTheme.current
     nav.navigationBar.tintColor = theme.navTint
-    nav.view.backgroundColor = theme.background
+    nav.view.backgroundColor = TiebaMessageStyle.pageBackground
     nav.modalPresentationStyle = .pageSheet
     if let sheet = nav.sheetPresentationController {
       sheet.detents = [.medium(), .large()]
       sheet.prefersGrabberVisible = true
     }
     presenter.present(nav, animated: true)
+  }
+}
+
+// MARK: - 私信只读气泡行
+
+/// 私信只读气泡：对方靠左（主表面 / incomingBubbleSurface）、自己靠右（低饱和品牌主表面），
+/// 16pt 圆角、正文 16pt、气泡内边距 12/8、最大宽 = 内容列 78%；时间 12pt 等宽数字在气泡下方同侧。
+/// 用于两行或大字号的自动高度，不提供输入/发送。
+final class TiebaPrivateMessageCell: UITableViewCell {
+  static let reuseIdentifier = "msg"
+
+  private let columnView = UIView()
+  private let bubbleView = UIView()
+  private let contentLabel = UILabel()
+  private let metaLabel = UILabel()
+  private var columnLeading: NSLayoutConstraint?
+  private var columnTrailing: NSLayoutConstraint?
+  private var bubbleLeading: NSLayoutConstraint?
+  private var bubbleTrailing: NSLayoutConstraint?
+  private var metaLeading: NSLayoutConstraint?
+  private var metaTrailing: NSLayoutConstraint?
+  private var appliedColumnInset: CGFloat = -1
+
+  override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+    super.init(style: style, reuseIdentifier: reuseIdentifier)
+    backgroundColor = .clear
+    contentView.backgroundColor = .clear
+    selectionStyle = .none
+    isAccessibilityElement = true
+    accessibilityTraits = .staticText
+
+    var background = UIBackgroundConfiguration.clear()
+    background.backgroundColor = .clear
+    background.cornerRadius = 0
+    backgroundConfiguration = background
+
+    columnView.translatesAutoresizingMaskIntoConstraints = false
+    columnView.backgroundColor = .clear
+    contentView.addSubview(columnView)
+
+    bubbleView.translatesAutoresizingMaskIntoConstraints = false
+    bubbleView.layer.cornerRadius = TiebaMessageStyle.cardRadius
+    bubbleView.layer.cornerCurve = .continuous
+    bubbleView.clipsToBounds = true
+    columnView.addSubview(bubbleView)
+
+    contentLabel.translatesAutoresizingMaskIntoConstraints = false
+    contentLabel.numberOfLines = 0
+    contentLabel.lineBreakMode = .byWordWrapping
+    contentLabel.isAccessibilityElement = false
+    contentLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    bubbleView.addSubview(contentLabel)
+
+    metaLabel.translatesAutoresizingMaskIntoConstraints = false
+    metaLabel.numberOfLines = 0
+    metaLabel.lineBreakMode = .byWordWrapping
+    metaLabel.isAccessibilityElement = false
+    metaLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+    columnView.addSubview(metaLabel)
+
+    let leading = columnView.leadingAnchor.constraint(
+      equalTo: contentView.leadingAnchor, constant: TiebaDesignSystem.Space.m)
+    let trailing = columnView.trailingAnchor.constraint(
+      equalTo: contentView.trailingAnchor, constant: -TiebaDesignSystem.Space.m)
+    columnLeading = leading
+    columnTrailing = trailing
+
+    let bubbleLead = bubbleView.leadingAnchor.constraint(equalTo: columnView.leadingAnchor)
+    let bubbleTrail = bubbleView.trailingAnchor.constraint(equalTo: columnView.trailingAnchor)
+    bubbleLeading = bubbleLead
+    bubbleTrailing = bubbleTrail
+
+    let metaLead = metaLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor)
+    let metaTrail = metaLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor)
+    metaLeading = metaLead
+    metaTrailing = metaTrail
+
+    NSLayoutConstraint.activate([
+      leading,
+      trailing,
+      columnView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.xs),
+      columnView.bottomAnchor.constraint(
+        equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
+
+      bubbleView.topAnchor.constraint(equalTo: columnView.topAnchor),
+      bubbleView.widthAnchor.constraint(lessThanOrEqualTo: columnView.widthAnchor, multiplier: 0.78),
+      bubbleView.leadingAnchor.constraint(greaterThanOrEqualTo: columnView.leadingAnchor),
+      bubbleView.trailingAnchor.constraint(lessThanOrEqualTo: columnView.trailingAnchor),
+
+      contentLabel.leadingAnchor.constraint(
+        equalTo: bubbleView.leadingAnchor, constant: TiebaDesignSystem.Space.ms),
+      contentLabel.trailingAnchor.constraint(
+        equalTo: bubbleView.trailingAnchor, constant: -TiebaDesignSystem.Space.ms),
+      contentLabel.topAnchor.constraint(
+        equalTo: bubbleView.topAnchor, constant: TiebaDesignSystem.Space.s),
+      contentLabel.bottomAnchor.constraint(
+        equalTo: bubbleView.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+
+      metaLabel.topAnchor.constraint(
+        equalTo: bubbleView.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
+      metaLabel.bottomAnchor.constraint(equalTo: columnView.bottomAnchor),
+      metaLabel.leadingAnchor.constraint(greaterThanOrEqualTo: columnView.leadingAnchor),
+      metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: columnView.trailingAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    guard bounds.width > 0 else { return }
+    let inset = TiebaLayout.horizontalContentInset(for: bounds.width)
+    if abs(inset - appliedColumnInset) > 0.5 {
+      appliedColumnInset = inset
+      columnLeading?.constant = inset
+      columnTrailing?.constant = -inset
+      contentView.layoutIfNeeded()
+    }
+  }
+
+  func configure(
+    sender: String,
+    time: String,
+    content: String,
+    isOwn: Bool
+  ) {
+    contentLabel.text = content
+    contentLabel.font = TiebaMessageStyle.bubbleFont
+    contentLabel.textColor = TiebaMessageStyle.textPrimary
+
+    metaLabel.text = time.isEmpty ? sender : time
+    metaLabel.font = TiebaMessageStyle.metaFont
+    metaLabel.textColor = TiebaMessageStyle.textTertiary
+    metaLabel.textAlignment = isOwn ? .right : .left
+
+    bubbleView.backgroundColor = isOwn
+      ? TiebaMessageStyle.outgoingBubbleSurface
+      : TiebaMessageStyle.incomingBubbleSurface
+
+    bubbleLeading?.isActive = !isOwn
+    bubbleTrailing?.isActive = isOwn
+    metaLeading?.isActive = !isOwn
+    metaTrailing?.isActive = isOwn
+
+    accessibilityLabel = [sender, time, content]
+      .filter { !$0.isEmpty }
+      .joined(separator: "，")
+  }
+
+  override func prepareForReuse() {
+    super.prepareForReuse()
+    contentLabel.text = nil
+    metaLabel.text = nil
+    accessibilityLabel = nil
   }
 }

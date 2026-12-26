@@ -1,16 +1,17 @@
-// F-G · 消息中心「收到的赞」页（旧实现同页原生化）
+// F-G · 消息中心「收到的赞」页
 //
 // 数据 = TiebaMessageExtraAPI.agrees（JSON /c/u/feed/agreeme，游标分页：把上一页最后
-// 一条的 agree_id 作为下一页的 id 参数）。行 = TiebaSimpleRows 的 message 变体（与
-// 回复/提到两页同字号与色板，只换图标与副标题口径），列表 = TiebaKindListContentView。
+// 一条的 agree_id 作为下一页的 id 参数）。UI = 自建消息列表（TiebaMessageListView）
+// + 收到的赞连续行（TiebaMessageAgreeCell）+ 消息专用骨架（TiebaMessageSkeletonView）。
 //
 // 复用口径：分页代际守卫 / 待补拉合并 / 骨架首屏 / footer 分页 / 空态失败不破坏消息
 // 根屏，全部沿用 TiebaMessageListViewController 的成熟实现。
 import UIKit
 
 final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
-  private let list = TiebaKindListContentView()
+  private let list = TiebaMessageListView()
   private let stateView = TiebaStateContentView()
+  private let skeletonView = TiebaMessageSkeletonView(variant: .agree)
 
   private var items: [TiebaMessageExtraAPI.AgreeItem] = []
   /// 当前 items 归属的登录 UID：切号重建页面时旧页面的滚动位必须写回旧账号缓存键。
@@ -22,7 +23,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private var page = 1
   private var isLoading = false
   private var isLoadingMore = false
-  /// 翻页数据到位后等列表真正 land 再收 footer（见 MessageList 同名字段）。
+  /// 翻页数据到位后等列表真正 land 再收 footer。
   private var loadMoreAwaitingLand = false
   private var isUserRefresh = false
   private var reloadRequested = false
@@ -32,9 +33,14 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private var loadMoreTask: Task<Void, Never>?
   /// 缓存首屏的待恢复滚动位（见 TiebaMessageListViewController 同名字段）。
   private var pendingOffsetRestore: CGFloat?
-  private lazy var driver = TiebaRowPageDriver(list: list, keyPrefix: "agrees")
+  private var pendingOffsetRestoreBaseline: CGFloat?
+  private var pendingOffsetRestoreRetry: DispatchWorkItem?
 
-  private var palette: TiebaSimpleRowPalette = .default
+  /// 首屏/空/错状态记录：字号偏好变化时按当前状态重下配置，保证状态块字体同步刷新。
+  private var currentState: State?
+  private var contentSizeRegistration: UITraitChangeRegistration?
+  private var typographyObservation: TiebaPreferenceObservation?
+  private var observedTypographyGeneration: UInt64 = .max
 
   isolated deinit {
     loadTask?.cancel()
@@ -44,16 +50,28 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .clear
-    applyPalette()
     list.isHidden = true
-    list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    list.rowCount = { [weak self] in self?.visibleItems.count ?? 0 }
+    list.cellForRow = { [weak self] tableView, indexPath in
+      self?.makeCell(tableView, indexPath) ?? UITableViewCell()
+    }
+    list.onRowSelected = { [weak self] index in self?.handleRowSelected(index: index) }
+    list.onRefresh = { [weak self] in
+      guard let self else { return }
+      self.isUserRefresh = true
+      self.reload()
+    }
+    list.onLoadMore = { [weak self] in self?.loadMore() }
+    list.onFooterRetry = { [weak self] in self?.loadMore() }
+    list.onScroll = { [weak self] _ in self?.restorePendingOffsetIfNeeded() }
+
     stateView.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.skeletonVariant = .row
-    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
-    list.horizontalInset = 16
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
-    for subview in [list, stateView] as [UIView] {
+
+    skeletonView.isHidden = true
+
+    for subview in [list, stateView, skeletonView] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -62,13 +80,34 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       list.topAnchor.constraint(equalTo: view.topAnchor),
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+      skeletonView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      skeletonView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      skeletonView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      skeletonView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
     ])
+    TiebaMessageSurface.pinStateColumn(stateView, in: view)
+    observedTypographyGeneration = TiebaTypography.generation
+    contentSizeRegistration = registerForTraitChanges([
+      UITraitPreferredContentSizeCategory.self,
+    ]) { (controller: TiebaAgreesViewController, _: UITraitCollection) in
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+      controller.handleTypographyDidChange()
+    }
+    typographyObservation = TiebaPreferenceChange.observe(
+      keys: TiebaMessageSurface.typographyKeys
+    ) { [weak self] in
+      self?.handleTypographyDidChange()
+    }
+    applyInsets()
     seedFromCacheIfNeeded()
     load()
+  }
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    handleTypographyDidChange()
   }
 
   private func makeCacheKey(uid: String) -> String {
@@ -82,7 +121,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     super.viewWillDisappear(animated)
     if !items.isEmpty {
       TiebaMessageCaches.agrees.updateOffset(
-        list.collectionView.contentOffset.y,
+        list.tableView.contentOffset.y,
         for: makeCacheKey(uid: itemsUID.isEmpty ? TiebaMessageCaches.currentUID() : itemsUID)
       )
     }
@@ -99,7 +138,6 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
-    driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -108,34 +146,72 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func applyInsets() {
-    // 与消息列表同口径：全屏出血容器从屏幕顶开始，顶部让位 = 安全区 + 6。
-    list.contentInsetTop = view.safeAreaInsets.top + 6
-    list.contentInsetBottom = view.safeAreaInsets.bottom + 16
-    // 列表用 contentInsetAdjustmentBehavior = .never：滚动条内白需与内容内白同步，
-    // 否则滚动条压在导航栏 / Home Indicator 区域。
-    let indicatorInsets = UIEdgeInsets(
-      top: list.contentInsetTop, left: 0, bottom: list.contentInsetBottom, right: 0
-    )
-    if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
-      list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
+    // 根屏容器从页内分段栏下缘开始：顶部只留 Space.s；底部 = 安全区 + Space.m。
+    list.contentInsetTop = TiebaDesignSystem.Space.s
+    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.m
+  }
+
+  /// 字号世代变化：失效字体后重推当前行（重新配置新字体），保滚动位；
+  /// 若当前是空/错状态则重下状态配置，加载中则只刷新骨架配色。
+  private func handleTypographyDidChange() {
+    guard isViewLoaded else { return }
+    let generation = TiebaTypography.generation
+    guard generation != observedTypographyGeneration else { return }
+    observedTypographyGeneration = generation
+    stateView.isDark = TiebaChromeTheme.current.dark
+    skeletonView.refreshColors()
+    guard !visibleItems.isEmpty else {
+      if let currentState {
+        switch currentState {
+        case .empty, .error:
+          configureState(currentState)
+        case .loading:
+          break
+        }
+      }
+      return
     }
-    stateView.skeletonInsets = UIEdgeInsets(top: 8, left: 16, bottom: 24, right: 16)
+    let offsetBefore = list.tableView.contentOffset.y
+    list.refreshChrome()
+    publish(fresh: false)
+    restoreScrollOffsetIfNeeded(offsetBefore)
+  }
+
+  private func restoreScrollOffsetIfNeeded(_ offsetY: CGFloat) {
+    guard offsetY > 0 else { return }
+    let scrollView = list.tableView
+    scrollView.layoutIfNeeded()
+    let minY = -scrollView.adjustedContentInset.top
+    let maxY = max(
+      minY,
+      scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+    )
+    let targetY = min(max(offsetY, minY), maxY)
+    guard abs(scrollView.contentOffset.y - targetY) > 0.5 else { return }
+    list.withoutScrollCallbacks {
+      scrollView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+    }
   }
 
   func screenThemeDidChange() {
-    applyPalette()
-    // 同消息列表：扁平档容器底色需按最新主题重刷（纯黑/自定义底色切换）。
-    list.refreshVisibleRowsSurface()
+    guard isViewLoaded else { return }
     stateView.isDark = TiebaChromeTheme.current.dark
-    guard !visibleItems.isEmpty else { return }
-    publish(fresh: driver.pageKey.isEmpty) { [weak self] in
-      self?.showList()
+    skeletonView.refreshColors()
+    list.refreshChrome()
+    guard !visibleItems.isEmpty else {
+      if let currentState {
+        switch currentState {
+        case .empty, .error:
+          configureState(currentState)
+        case .loading:
+          break
+        }
+      }
+      return
     }
-  }
-
-  private func applyPalette() {
-    palette = TiebaChromePalette.listPalette()
-    list.palette = palette
+    let offsetBefore = list.tableView.contentOffset.y
+    publish(fresh: false)
+    restoreScrollOffsetIfNeeded(offsetBefore)
   }
 
   // MARK: - 外部驱动（TiebaMessagePage）
@@ -143,7 +219,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   private weak var cachedTrackedScrollView: UIScrollView?
   func resolvedTrackedScrollView() -> UIScrollView? {
     if let cached = cachedTrackedScrollView, cached.window != nil { return cached }
-    let resolved = list.primaryScrollView()
+    let resolved: UIScrollView = list.tableView
     cachedTrackedScrollView = resolved
     return resolved
   }
@@ -162,9 +238,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     guard !items.isEmpty else { return }
     if !isLoading, Date().timeIntervalSince(lastLoadedAt) > 300 {
       reload()
-      return
     }
-    republishIfEvicted()
   }
 
   /// 首次进入：有缓存先铺上（SWR），随后网络回源刷新；不显示骨架、不丢滚动位。
@@ -182,6 +256,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     applyFilter()
     guard !visibleItems.isEmpty else { return }
     pendingOffsetRestore = entry.offsetY
+    pendingOffsetRestoreBaseline = list.tableView.contentOffset.y
     list.footerState = hasMore ? .more : .none
     publish(fresh: true) { [weak self] in
       self?.showList()
@@ -190,12 +265,36 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   private func restorePendingOffsetIfNeeded() {
     guard let offset = pendingOffsetRestore else { return }
+    guard offset > 0 else {
+      pendingOffsetRestore = nil
+      pendingOffsetRestoreBaseline = nil
+      return
+    }
+    if list.isTouchInteractionActive {
+      schedulePendingOffsetRestoreRetryIfNeeded()
+      return
+    }
+    let baseline = pendingOffsetRestoreBaseline
     pendingOffsetRestore = nil
-    guard offset > 0, !list.isTouchInteractionActive else { return }
+    pendingOffsetRestoreBaseline = nil
+    pendingOffsetRestoreRetry?.cancel()
+    pendingOffsetRestoreRetry = nil
+    if let baseline, abs(list.tableView.contentOffset.y - baseline) > 1 { return }
     list.layoutIfNeeded()
     list.withoutScrollCallbacks {
-      list.collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+      list.tableView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
     }
+  }
+
+  private func schedulePendingOffsetRestoreRetryIfNeeded() {
+    guard pendingOffsetRestoreRetry == nil else { return }
+    let work = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingOffsetRestoreRetry = nil
+      self.restorePendingOffsetIfNeeded()
+    }
+    pendingOffsetRestoreRetry = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
   }
 
   private func storeCache(for key: String) {
@@ -206,7 +305,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         nextPage: page,
         cursor: nextAgreeId,
         lastLoadedAt: lastLoadedAt,
-        offsetY: list.collectionView.contentOffset.y
+        offsetY: list.tableView.contentOffset.y
       ),
       for: key
     )
@@ -242,7 +341,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let requestUID = TiebaMessageCaches.currentUID()
     let requestKey = makeCacheKey(uid: requestUID)
     let userRefresh = isUserRefresh
-    let offsetBefore = list.collectionView.contentOffset.y
+    let offsetBefore = list.tableView.contentOffset.y
     loadTask = Task { @MainActor [weak self] in
       defer {
         if let self {
@@ -276,12 +375,12 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         self.lastLoadedAt = Date()
         self.isLoadingMore = false
         self.applyFilter()
-        self.publish(fresh: !hadRows || self.driver.pageKey.isEmpty) { [weak self] in
+        self.publish(fresh: !hadRows) { [weak self] in
           guard let self, hadRows, offsetBefore > 0,
-            abs(self.list.collectionView.contentOffset.y - offsetBefore) < 1
+            abs(self.list.tableView.contentOffset.y - offsetBefore) < 1
           else { return }
           self.list.withoutScrollCallbacks {
-            self.list.collectionView.setContentOffset(
+            self.list.tableView.setContentOffset(
               CGPoint(x: 0, y: offsetBefore), animated: false
             )
           }
@@ -302,11 +401,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
           self.list.footerState = self.hasMore ? .more : .none
-          self.publish(fresh: self.driver.pageKey.isEmpty)
+          self.publish(fresh: false)
           self.showList()
           TiebaStatusPill.shared.show(
-          message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
-        )
+            message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
+          )
         }
       }
     }
@@ -393,166 +492,59 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   // MARK: - 发布
 
+  /// 同步提交当前 visibleItems 并布局一趟，再收尾翻页标记与待恢复滚动位（见消息列表同方法）。
   private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
-    driver.publishTypedRows(
-      fresh: fresh,
-      onLanded: { [weak self] in
-        guard let self else { return }
-        onLanded?()
-        if self.loadMoreAwaitingLand {
-          self.loadMoreAwaitingLand = false
-          self.isLoadingMore = false
-          self.list.footerState = self.hasMore ? .more : .none
-        }
-        self.restorePendingOffsetIfNeeded()
-      },
-      makeRows: { [weak self] () -> [TiebaTypedKindRow] in
-        guard let self else { return [] }
-        let colors = TiebaMessageAPI.rowColors(tab: .agree, palette: self.palette)
-        return self.visibleItems.map {
-          .simple(Self.typedRow(for: $0, colors: colors))
-        }
-      }
-    )
-  }
-
-  private func republishIfEvicted() {
-    guard !driver.pageKey.isEmpty, !visibleItems.isEmpty, list.bounds.width > 0 else { return }
-    let live = TiebaKindRowPages.shared.liveRowCount(
-      pageKey: driver.pageKey,
-      containerWidth: TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
-    )
-    guard live < visibleItems.count else { return }
-    publish(fresh: false)
-  }
-
-  /// 行字典：message 变体（与 TiebaMessageAPI.row 同键同字号，只换图标/副标题）。
-  static func typedRow(
-    for item: TiebaMessageExtraAPI.AgreeItem,
-    palette: TiebaSimpleRowPalette
-  ) -> TiebaTypedSimpleRow {
-    typedRow(
-      for: item,
-      colors: TiebaMessageAPI.rowColors(tab: .agree, palette: palette)
-    )
-  }
-
-  static func typedRow(
-    for item: TiebaMessageExtraAPI.AgreeItem,
-    colors: TiebaTypedSimpleRowColors
-  ) -> TiebaTypedSimpleRow {
-    let hasPostText = !item.postText.isEmpty
-    let subtitle: String
-    if hasPostText, !item.threadTitle.isEmpty, !item.forumName.isEmpty {
-      subtitle = "【\(item.objectType.title)】\(item.forumName)吧 · \(item.threadTitle)"
-    } else if hasPostText, !item.threadTitle.isEmpty {
-      subtitle = "【\(item.objectType.title)】\(item.threadTitle)"
-    } else if !item.forumName.isEmpty {
-      subtitle = "【\(item.objectType.title)】\(item.forumName)吧"
-    } else {
-      subtitle = "【\(item.objectType.title)】"
+    _ = fresh
+    list.reloadData()
+    list.layoutIfNeeded()
+    onLanded?()
+    if loadMoreAwaitingLand {
+      loadMoreAwaitingLand = false
+      isLoadingMore = false
+      list.footerState = hasMore ? .more : .none
     }
-    let content = hasPostText ? item.postText : item.threadTitle
-    let displayContent = content.isEmpty ? "…" : content
-    let time = TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000)
-    let timeSuffix = time.isEmpty ? "" : "，\(time)"
-    return TiebaTypedSimpleRow(
-      variant: .message,
-      a11y: "\(item.displayName) 赞了\(item.objectType.title)，\(displayContent)\(timeSuffix)",
-      name: item.displayName,
-      content: displayContent,
-      threadTitle: subtitle,
-      time: time,
-      avatar: item.avatarURL?.absoluteString ?? "",
-      avatarInitial: item.displayName.isEmpty ? "吧" : String(item.displayName.prefix(1)),
-      icon: "hand.thumbsup.fill",
-      isUnread: false,
-      iconSize: 13,
-      contentLines: 2,
-      nameSize: 15,
-      nameWeight: 600,
-      nameLineHeight: 20,
-      contentSize: 15,
-      contentWeight: 400,
-      contentLineHeight: 20,
-      threadTitleSize: 12,
-      threadTitleWeight: 400,
-      threadTitleLineHeight: 16,
-      timeSize: 11,
-      timeWeight: 400,
-      timeLineHeight: 13,
-      colors: colors
+    restorePendingOffsetIfNeeded()
+  }
+
+  // MARK: - 行构建与点击
+
+  private func makeCell(_ tableView: UITableView, _ indexPath: IndexPath) -> UITableViewCell {
+    guard visibleItems.indices.contains(indexPath.row) else { return UITableViewCell() }
+    let item = visibleItems[indexPath.row]
+    let cell = tableView.dequeueReusableCell(
+      withIdentifier: TiebaMessageAgreeCell.reuseIdentifier,
+      for: indexPath
     )
+    guard let agreeCell = cell as? TiebaMessageAgreeCell else { return cell }
+    agreeCell.configure(
+      item: item,
+      isFirst: indexPath.row == 0,
+      isLast: indexPath.row == visibleItems.count - 1,
+      columnInset: list.columnInset
+    )
+    agreeCell.onAvatarTap = { [weak self] in self?.handleAvatarTap(item) }
+    agreeCell.onThreadTap = { [weak self] in self?.handleThreadTap(item) }
+    return agreeCell
   }
 
-  // MARK: - 状态
-
-  private enum State {
-    case loading
-    case empty
-    case error(String)
-  }
-
-  private func showState(_ state: State) {
-    driver.discardPendingPublish()
-    switch state {
-    case .loading:
-      stateView.applyListState(.loading)
-    case .empty:
-      // 与「消息」页骨架一致：空态不占满整页，仍在本页滚动容器里。
-      stateView.applyListState(
-        .empty(
-          image: "hand.thumbsup",
-          title: "暂无收到的赞",
-          subtitle: "你收到的赞会显示在这里",
-          refresh: true
-        )
-      )
-    case .error(let message):
-      stateView.applyListState(.error(message))
-    }
-    stateView.isHidden = false
-    list.isHidden = true
-  }
-
-  private func showList() {
-    list.revealWhenReady { [weak self] in
-      self?.stateView.isHidden = true
-      self?.list.isHidden = false
-    }
-  }
-
-  // MARK: - 事件
-
-  private func handleEvent(_ event: TiebaKindListEvent) {
-    switch event {
-    case .rowTap(let index, let region, _):
-      handleRowTap(index: index, region: region)
-    case .reachEnd, .footerTap:
-      loadMore()
-    case .refreshRequested:
-      isUserRefresh = true
-      reload()
-    default:
-      break
-    }
-  }
-
-  private func handleRowTap(index: Int, region: String) {
+  private func handleRowSelected(index: Int) {
     guard visibleItems.indices.contains(index) else { return }
-    let item = visibleItems[index]
-    if region == "avatar" {
-      guard !item.userUid.isEmpty else { return }
-      TiebaSceneHaptics.fire("press")
-      // F-F：有吧上下文的点用户头像 → 先弹吧内资料卡（等级/经验/头衔），
-      // 资料卡失败时按钮降级为直接进主页；没有吧上下文则维持原样跳主页。
-      if item.forumId > 0, !item.forumName.isEmpty {
-        presentUserCard(for: item)
-      } else {
-        TiebaNavigator.shared.navigate(.user(uid: item.userUid))
-      }
-      return
+    handleThreadTap(visibleItems[index])
+  }
+
+  private func handleAvatarTap(_ item: TiebaMessageExtraAPI.AgreeItem) {
+    guard !item.userUid.isEmpty else { return }
+    TiebaSceneHaptics.fire("press")
+    // F-F：有吧上下文的点用户头像 → 先弹吧内资料卡（等级/经验/头衔），
+    // 资料卡失败时按钮降级为直接进主页；没有吧上下文则维持原样跳主页。
+    if item.forumId > 0, !item.forumName.isEmpty {
+      presentUserCard(for: item)
+    } else {
+      TiebaNavigator.shared.navigate(.user(uid: item.userUid))
     }
+  }
+
+  private func handleThreadTap(_ item: TiebaMessageExtraAPI.AgreeItem) {
     guard item.threadId > 0 else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(
@@ -572,5 +564,67 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       portrait: item.portrait
     )
     present(card, animated: true)
+  }
+
+  // MARK: - 状态
+
+  private enum State {
+    case loading
+    case empty
+    case error(String)
+  }
+
+  private func configureState(_ state: State) {
+    switch state {
+    case .loading:
+      break
+    case .empty:
+      // 与「消息」页骨架一致：空态不占满整页，仍在本页滚动容器里。
+      stateView.applyListState(
+        .empty(
+          image: "hand.thumbsup",
+          title: "暂无收到的赞",
+          subtitle: "你收到的赞会显示在这里",
+          refresh: true
+        )
+      )
+    case .error(let message):
+      stateView.applyListState(.error(message))
+    }
+  }
+
+  private func showState(_ state: State) {
+    currentState = state
+    switch state {
+    case .loading:
+      skeletonView.refreshColors()
+      let wasHidden = skeletonView.isHidden
+      TiebaMessageSurface.handOff(
+        incoming: skeletonView, hiding: [list, stateView], in: view
+      )
+      TiebaMessageSurface.presentStateEntrance(
+        skeletonView, animated: wasHidden && view.window != nil
+      )
+    case .empty, .error:
+      configureState(state)
+      let wasHidden = stateView.isHidden
+      TiebaMessageSurface.handOff(
+        incoming: stateView, hiding: [list, skeletonView], in: view
+      )
+      TiebaMessageSurface.presentStateEntrance(
+        stateView, animated: wasHidden && view.window != nil
+      )
+    }
+  }
+
+  private func showList() {
+    currentState = nil
+    let wasHidden = list.isHidden
+    TiebaMessageSurface.handOff(
+      incoming: list, hiding: [stateView, skeletonView], in: view
+    )
+    TiebaMessageSurface.presentStateEntrance(
+      list, animated: wasHidden && view.window != nil
+    )
   }
 }

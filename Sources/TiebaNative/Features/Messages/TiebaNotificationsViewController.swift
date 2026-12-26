@@ -1,4 +1,4 @@
-// 「消息」tab 根屏（旧实现）：顶部分段（回复/提到/赞）
+// 「消息」tab 根屏：顶部原生标题「消息」+ 页内轻量分段（回复/提到/收到的赞）
 // + 三页常驻列表（各自保留滚动位置，横滑跟手切换）+ 聚焦刷新未读计数。
 // 未登录/鉴权中走状态视图；深链 tiebalite://notifications/N 选段。
 import UIKit
@@ -6,9 +6,8 @@ import UIKit
 final class TiebaNotificationsViewController: UIViewController, TiebaTabReselectable,
   TiebaTabRouteParamReceiving, TiebaNativeScreen
 {
-  /// 顶栏分段：直接用系统 UISegmentedControl（Liquid Glass 原生材质，iOS 17+ 全版本
-  /// 同一实现）。原先 iOS 26 / 旧系统分叉已收敛掉，调用面只剩 selectSegment 一个助手。
-  lazy var segmented: UISegmentedControl = makeSegmentControl()
+  /// 页内轻量分段：三项标题 + 真实未读徽章 + 2pt 平滑下划线（无系统 segmented / 玻璃胶囊）。
+  lazy var tabBar: TiebaMessageTabBar = makeTabBar()
   let container = UIView()
   let stateView = TiebaStateContentView()
   /// F-G：三个页实例常驻（UIPageViewController 装卸的是视图，VC 与滚动位置都在）。
@@ -31,6 +30,8 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   var activeIndex = 0
   /// viewDidLoad 之前到达的深链目标段（宿主先切 tab 再投初始分段）。
   var pendingIndex: Int?
+  /// 最近一次未读计数（TiebaNotificationCounts，reply/at/agree）：驱动页内分段栏徽章。
+  var latestCounts = TiebaNotificationCounts()
   /// 在途闸门：viewWillAppear 与 tabReselected 都会触发聚焦刷新，两个 counts() 同时在途时
   /// 先发后到的旧响应会把较新的 markSeen 基线**覆盖回去**（消息 API 自己注释过这个后果），
   /// 表现为已读增量又被提醒一次、角标回跳（R15-3）。存储属性必须留在类体（extension 不能存）。
@@ -56,17 +57,15 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
   }
 
   /// 结构转场占用位：同时只允许一个「会换页」的转场在跑。
-  /// 移植自上游 MinimizedContainer.swift:603-657（canStartMutatingTransition /
-  /// requestOrQueueMaximize / drainPendingAction / completeTransition 四处同款）。
+  /// 移植自上游 MinimizedContainer.swift:603-657。
   var structureTransitionInFlight = false
   /// 挂起槽位只有一个：后到的意图覆盖先到的，中间那些就是被丢弃的「陈旧意图」。
   var pendingShowIndex: Int?
   /// 分段标题：F-G 第三段由「赞我的」换成「收到的赞」（TiebaAgreesViewController）。
   static let segmentTitles = ["回复我的", "提到我的", "收到的赞"]
 
-  // TiebaNativeScreen：根屏不显示大标题「消息」，分段留在导航栏 titleView 中间一行。
-  var screenTitle: String? { "" }
-  var screenTitleView: UIView? { segmented }
+  // TiebaNativeScreen：顶部显示原生标题「消息」，页内分段栏位于导航栏下方。
+  var screenTitle: String? { "消息" }
   /// 右栏：私信入口（F-G 只读查看；缺 WS 传输层时页内给边界态，不提供发送）。
   /// 缓存同一实例：宿主按对象身份比较右栏项，每次现造会让 UIKit 每次出现都重建按钮。
   private lazy var privateMessageBarItem: UIBarButtonItem = {
@@ -88,7 +87,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaMessageSurface.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.isHidden = true
@@ -104,25 +103,38 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     pager.view.translatesAutoresizingMaskIntoConstraints = false
     addChild(pager)
     container.addSubview(pager.view)
-    // 分段放宿主 navigationItem.titleView；容器全屏出血，顶部让位统一为安全区 + 6。
-    for subview in [container, stateView] as [UIView] {
+    // 页内分段在安全区顶部；容器从分段栏下缘开始铺到底（三页内容各自留底部安全区）。
+    for subview in [container, stateView, tabBar] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    let safe = view.safeAreaLayoutGuide
+    let tabFill = tabBar.widthAnchor.constraint(
+      equalTo: safe.widthAnchor, constant: -TiebaLayout.pageMargin * 2)
+    tabFill.priority = UILayoutPriority(999)
+    let tabCap = tabBar.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth)
     NSLayoutConstraint.activate([
+      tabBar.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      tabBar.topAnchor.constraint(equalTo: safe.topAnchor),
+      tabBar.leadingAnchor.constraint(
+        greaterThanOrEqualTo: safe.leadingAnchor, constant: TiebaLayout.pageMargin),
+      tabBar.trailingAnchor.constraint(
+        lessThanOrEqualTo: safe.trailingAnchor, constant: -TiebaLayout.pageMargin),
+      tabFill,
+      tabCap,
       container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      container.topAnchor.constraint(equalTo: view.topAnchor),
+      container.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pager.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
       pager.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
       pager.view.topAnchor.constraint(equalTo: container.topAnchor),
       pager.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+      stateView.topAnchor.constraint(equalTo: safe.topAnchor),
+      stateView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
     ])
+    TiebaMessageSurface.pinStateColumn(stateView, in: view)
+    tabBar.updateCounts(latestCounts)
     pager.didMove(toParent: self)
     pager.setViewControllers([pages[0]] as [UIViewController], direction: .forward, animated: false)
     current = pages[0]
@@ -177,17 +189,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
-    // UIPageViewController 的内部横向滚动视图与列表同尺寸且是 DFS 先访问者，会
-    // 抢走宿主 primaryScrollView 的唯一名额（底栏滚动收纳 / 状态栏点按回顶）。
-    // 宿主在其 viewDidLayoutSubviews 里先写一轮，这里异步后写即最终态：把关联与
-    // scrollsToTop 名额交还给当前列表。
-    //
-    // 主滚动视图解析缓存：trackedScrollView / primaryScrollView 都是无早退的全树
-    // DFS，此前每次布局趟最多 3 趟（转场/分段切换期逐帧 = 一次转场约百趟，pager
-    // 子树横滑时还覆盖最多三个列表）。缓存放 current 实例上：列表换人（分段切换）
-    // 时重解析，其余布局趟零遍历。
     guard let current else { return }
-    // 先解析一次把结果缓存到 current 上（下一行的 async 块还要用）；这里只关心"有没有"。
     guard current.resolvedTrackedScrollView() != nil else { return }
     // 连续布局趟（转场/字号切换）只保留一次主队列关联，下一轮统一取最新 current。
     guard !scrollAssignmentScheduled else { return }
@@ -196,8 +198,6 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       guard let self else { return }
       self.scrollAssignmentScheduled = false
       guard let scroll = self.current?.resolvedTrackedScrollView() else { return }
-      // scrollsToTop 唯一名额由导航壳统一收敛（TiebaNavBarChrome.normalizeScrollsToTop），
-      // 这里只把当前列表交给系统跟踪，不再直接改写 scrollsToTop 与壳打架。
       self.setContentScrollView(scroll, for: .top)
       self.setContentScrollView(scroll, for: .bottom)
     }
@@ -234,11 +234,12 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     return resolved
   }
 
-  /// 主题切换：根背景 + 空态深浅色跟着主题走（系统分段控件材质由系统自动适配）。
+  /// 主题切换：根背景走页面中性底 + 分段栏动态色重取 + 子页重刷。
   func screenThemeDidChange() {
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaMessageSurface.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
+    tabBar.applyTheme()
     for page in pages {
       page.screenThemeDidChange()
     }
@@ -259,7 +260,6 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     }
     requestShow(index)
   }
-
 }
 
 // MARK: - 分页器

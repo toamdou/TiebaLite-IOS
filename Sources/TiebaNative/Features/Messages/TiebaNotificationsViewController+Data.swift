@@ -1,5 +1,5 @@
-// TiebaNotificationsViewController 的 数据（登录态/计数） 分片（由 TiebaNotificationsViewController.swift 逐字拆出，行为与原实现完全一致）。
-// 拆分纪律：只搬方法；跨文件访问的 private 成员已放宽为 internal。
+// TiebaNotificationsViewController 的 数据（登录态/计数） 分片。
+// 保留：登录态原子交接、切号重建页面与代际、未读计数聚焦刷新/合并/补拉。
 import UIKit
 
 extension TiebaNotificationsViewController {
@@ -16,34 +16,33 @@ extension TiebaNotificationsViewController {
     } else {
       loadedAccountUID = accountUID
     }
-    stateView.isHidden = loggedIn
-    // 分段已进 titleView：未登录时隐藏它（栏中间留空），登录后自动回来。
-    segmented.isHidden = !loggedIn
-    container.isHidden = !loggedIn
-    guard loggedIn else {
-      var buttons: [TiebaStateButton] = []
-      stateView.showsSpinner = false
-      stateView.imageName = "bell.slash"
-      stateView.text = "请先登录"
-      stateView.secondaryText = "登录后查看消息通知"
-      buttons.append(
-        TiebaStateButton(raw: [
-          "id": "login",
-          "title": "登录百度账号",
-          "style": "glassProminent",
-          "icon": "person.crop.circle.badge.checkmark",
-          "capsule": true,
-        ])
-      )
-      stateView.buttons = buttons
-      // 登出后右栏私信入口也要撤掉：登录/登出两侧都需要重落地导航壳。
-      (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
-      return
+    if loggedIn {
+      if current == nil {
+        pager.setViewControllers(
+          [pages[activeIndex]] as [UIViewController], direction: .forward, animated: false)
+        current = pages[activeIndex]
+      }
+    } else {
+      // 与私信页未登录口径统一（图标/主按钮文案由 TiebaState.login 统一装配）。
+      stateView.state = .login(text: "请先登录", secondary: "登录后查看消息通知")
+      // 登出清掉未读计数与分段栏徽章，避免旧账号数字残留。
+      latestCounts = TiebaNotificationCounts()
+      if isViewLoaded { tabBar.updateCounts(latestCounts) }
     }
-    if current == nil {
-      pager.setViewControllers(
-        [pages[activeIndex]] as [UIViewController], direction: .forward, animated: false)
-      current = pages[activeIndex]
+    // 登录态进出同拍原子交接：incoming 先可见并布局一趟，再在同一关闭隐式动画的事务里
+    // 隐 outgoing，避免容器/空态硬切造成空白帧。未登录隐藏页内分段栏，登录后回来。
+    UIView.performWithoutAnimation {
+      if loggedIn {
+        tabBar.isHidden = false
+        container.isHidden = false
+        view.layoutIfNeeded()
+        stateView.isHidden = true
+      } else {
+        stateView.isHidden = false
+        view.layoutIfNeeded()
+        tabBar.isHidden = true
+        container.isHidden = true
+      }
     }
     // 登录态会影响右栏（私信入口）→ 让宿主重新落地一次原生屏幕壳。
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
@@ -59,6 +58,8 @@ extension TiebaNotificationsViewController {
     countsGeneration &+= 1
     countsInFlight = false
     countsPending = false
+    latestCounts = TiebaNotificationCounts()
+    if isViewLoaded { tabBar.updateCounts(latestCounts) }
     structureTransitionInFlight = false
     pendingShowIndex = nil
     let fresh = TiebaNotificationsViewController.makeMessagePages()
@@ -80,7 +81,6 @@ extension TiebaNotificationsViewController {
   func reloadCurrent() {
     current?.refreshFromReselect()
   }
-
 
   /// 聚焦刷新未读计数（失败不重置基线——原 loadNotificationCounts 语义）。
   /// 在途期间的新触发合并成一次补拉，避免连续聚焦/切段时旧响应覆盖新基线。
@@ -109,6 +109,10 @@ extension TiebaNotificationsViewController {
       guard !Task.isCancelled, let self, self.countsGeneration == generation,
         TiebaMessageCaches.currentUID() == requestUID
       else { return }
+      self.latestCounts = counts
+      if self.isViewLoaded {
+        self.tabBar.updateCounts(counts)
+      }
       TiebaMessageAPI.markSeen(counts: counts)
     }
   }
