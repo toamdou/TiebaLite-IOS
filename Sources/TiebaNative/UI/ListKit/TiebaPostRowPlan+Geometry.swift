@@ -159,7 +159,8 @@ extension TiebaPostRowPlan {
       nameText: inputs.nameText,
       metaText: inputs.metaText,
       nameColor: .label,
-      metaColor: .secondaryLabel
+      metaColor: .secondaryLabel,
+      maxWidth: state.contentW
     )
     guard attributed.length > 0, state.contentW > 0 else { return }
     let maxLines = state.isAX ? 0 : 2
@@ -206,7 +207,7 @@ extension TiebaPostRowPlan {
         text: title.string,
         font: titleFont,
         lineHeight: titleLineHeight,
-        truncating: true
+        truncating: false
       )
       let height = TiebaSimpleText.measureHeight(
         measuredTitle,

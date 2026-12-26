@@ -204,7 +204,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private let parentHeaderView = TiebaSubpostsParentHeaderView()
   /// 父楼滚出后吸顶的紧凑上下文条（52pt，单层实色 + 1px 细线，可点回父楼）。
   private let contextBar = TiebaSubpostsContextBar(frame: .zero)
-  /// 底部阅读工具栏：回复此楼（主操作）/ 点赞 / 更多；业务缺失动作给诚实提示。
+  /// 底部阅读工具栏：点赞 / 更多（只读客户端不提供回复入口）。
   private let bottomBar = TiebaSubpostsBottomBar(frame: .zero)
   private var showShortcut = true
   private var contextBarShown = false
@@ -299,8 +299,6 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     bottomBar.isUserInteractionEnabled = false
     bottomBar.onAction = { [weak self] action in
       switch action {
-      case .reply:
-        self?.handleReplyUnavailable()
       case .agree:
         self?.handleBottomBarAgree()
       }
@@ -453,13 +451,6 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     TiebaSceneHaptics.fire("press")
     // 点吸顶条回到父楼（列表顶部），与「长按/回顶」同一滚动路径。
     scrollListToTop(animated: true)
-  }
-
-  /// 回复此楼：当前版本只有读接口（TiebaThreadAPI.floor / TiebaThreadActionAPI 无回复写入口），
-  /// 不请求、不伪造成功，给出明确不可用提示。
-  private func handleReplyUnavailable() {
-    TiebaSceneHaptics.fire("press")
-    TiebaStatusPill.shared.show(message: "当前版本暂不支持回复", style: .info)
   }
 
   private func handleBottomBarAgree() {

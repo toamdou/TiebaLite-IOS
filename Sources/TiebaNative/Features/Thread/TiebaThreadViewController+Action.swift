@@ -10,11 +10,6 @@ extension TiebaThreadViewController {
 
   func handleBarAction(_ action: TiebaThreadFloatingBar.Action) {
     switch action {
-    case .reply:
-      // 当前版本只读（TiebaThreadActionAPI 无回复写接口）：不发起请求、不伪造成功，
-      // 给出诚实信息提示。
-      TiebaSceneHaptics.fire("press")
-      TiebaStatusPill.shared.show(message: "当前版本暂不支持回复", style: .info)
     case .copyLink:
       TiebaSceneHaptics.fire("press")
       copyLink(postId: nil)

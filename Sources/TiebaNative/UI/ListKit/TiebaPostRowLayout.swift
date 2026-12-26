@@ -139,7 +139,8 @@ enum TiebaPostRowLayout {
     nameText: String,
     metaText: String,
     nameColor: UIColor,
-    metaColor: UIColor
+    metaColor: UIColor,
+    maxWidth: CGFloat? = nil
   ) -> NSAttributedString {
     let forum = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
     let forumDisplay = forum.isEmpty ? "" : forum.tiebaForumDisplayName
@@ -154,30 +155,67 @@ enum TiebaPostRowLayout {
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight
     paragraph.lineBreakMode = .byWordWrapping
-    let result = NSMutableAttributedString()
     let regular = heroMetaFont
     let emphasized = heroMetaNameFont
-    for (index, part) in parts.enumerated() {
-      if index > 0 {
+
+    func joined(_ range: Range<Int>) -> NSAttributedString {
+      let result = NSMutableAttributedString()
+      for index in range {
+        let part = parts[index]
+        if index > range.lowerBound {
+          result.append(NSAttributedString(
+            string: " · ",
+            attributes: [
+              .font: regular,
+              .foregroundColor: metaColor,
+              .paragraphStyle: paragraph,
+            ]
+          ))
+        }
         result.append(NSAttributedString(
-          string: " · ",
+          string: part.text,
+          attributes: [
+            .font: part.emphasized ? emphasized : regular,
+            .foregroundColor: part.emphasized ? nameColor : metaColor,
+            .paragraphStyle: paragraph,
+          ]
+        ))
+      }
+      return result
+    }
+
+    // 单行放得下就保持一行；放不下时在元信息组之间选一个最均衡的换行点，
+    // 避免系统按字符折行把「新疆」拆成孤零零的「疆」落在第二行。
+    let single = joined(0..<parts.count)
+    if let maxWidth, maxWidth > 0, parts.count >= 2,
+       single.size().width > maxWidth - 0.5 {
+      var best: (first: NSAttributedString, second: NSAttributedString, maxW: CGFloat)?
+      for split in 1..<parts.count {
+        let first = joined(0..<split)
+        let second = joined(split..<parts.count)
+        let w1 = first.size().width
+        let w2 = second.size().width
+        guard w1 <= maxWidth, w2 <= maxWidth else { continue }
+        let worst = max(w1, w2)
+        if best == nil || worst < best!.maxW {
+          best = (first, second, worst)
+        }
+      }
+      if let best {
+        let result = NSMutableAttributedString(attributedString: best.first)
+        result.append(NSAttributedString(
+          string: "\n",
           attributes: [
             .font: regular,
             .foregroundColor: metaColor,
             .paragraphStyle: paragraph,
           ]
         ))
+        result.append(best.second)
+        return result
       }
-      result.append(NSAttributedString(
-        string: part.text,
-        attributes: [
-          .font: part.emphasized ? emphasized : regular,
-          .foregroundColor: part.emphasized ? nameColor : metaColor,
-          .paragraphStyle: paragraph,
-        ]
-      ))
     }
-    return result
+    return single
   }
   /// 主贴元信息（VoiceOver/无障碍摘要用）：空格分隔的完整元信息。
   static func heroMetaPlainText(forumName: String, nameText: String, metaText: String) -> String {

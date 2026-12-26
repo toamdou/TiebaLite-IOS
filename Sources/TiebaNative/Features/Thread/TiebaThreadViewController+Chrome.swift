@@ -3,7 +3,7 @@
 // 顶部：保留 TiebaThreadForumAvatarItem（吧头像 + 吧名，点击进吧）；滚动后标题渐进出现
 // （单行截断，吧名缩为小号次级信息，轻量 alpha/transform，Reduce Motion 直接终态）。
 // 底部：内容列宽实色工具栏（16 圆角 + 1px 中性细线，无玻璃/重阴影），
-// 「回复（主操作） 点赞 收藏 更多」，52pt 高 / 44pt 命中；回复业务缺失时点击给诚实提示。
+// 「点赞 收藏 更多」，52pt 高 / 44pt 命中；只读客户端不提供回复入口。
 
 import UIKit
 
@@ -35,6 +35,9 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
   /// 与吧名/标题共用同一 42pt 高度，不新增卡片也不抬高导航栏；长文案单行截断、AX 读完整。
   private let readingSourceLabel = UILabel()
   private var contentWidth = TiebaThreadForumAvatarItem.avatarSide
+  /// 当前宽度对应的呈现态（false = 吧名态 / true = 标题态）：只在跨 0.5 时重算
+  /// 胶囊宽度，避免滚动中每帧改导航栏布局，也避免吧名态为标题预留一大段空白。
+  private var widthUsesTitleState = false
   private var rawName = ""
   private var rawTitle = ""
   private var rawSource = ""
@@ -173,6 +176,12 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
     }
     guard abs(target - readingProgress) > 0.0001 else { return }
     readingProgress = target
+    let usesTitle = !rawTitle.isEmpty && target >= 0.5
+    if usesTitle != widthUsesTitleState {
+      widthUsesTitleState = usesTitle
+      reloadMetrics()
+      return
+    }
     applyReadingAppearance()
   }
 
@@ -186,36 +195,30 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
     readingTitleForCache = rawTitle
     readingForumLabel.text = forumText
     readingSourceLabel.text = sourceText
-    let hasText = !forumText.isEmpty || !rawTitle.isEmpty || !sourceText.isEmpty
+    // 宽度只按当前真正可见的那组文字量：吧名态（标题透明度 0）不能为标题预留
+    // 宽胶囊，否则「吧名 + 头像」中间空出一大截。
+    let usesTitle = !rawTitle.isEmpty && readingProgress >= 0.5
+    widthUsesTitleState = usesTitle
+    let hasText = usesTitle
+      ? (!rawTitle.isEmpty || !forumText.isEmpty)
+      : (!forumText.isEmpty || !sourceText.isEmpty)
     if !hasText {
       contentWidth = Self.avatarSide
     } else {
-      let nameWidth = min(
-        ceil((forumText as NSString).size(withAttributes: [.font: nameLabel.font as Any]).width),
-        Self.maxNameWidth
-      )
-      let subtitleWidth = min(
-        ceil((forumText as NSString).size(withAttributes: [.font: readingForumLabel.font as Any]).width),
-        Self.maxTitleWidth
-      )
-      let titleWidth = rawTitle.isEmpty
-        ? 0
-        : min(
-          ceil((rawTitle as NSString).size(withAttributes: [.font: readingTitleLabel.font as Any]).width),
-          Self.maxTitleWidth
-        )
-      let sourceWidth = sourceText.isEmpty
-        ? 0
-        : min(
-          ceil((sourceText as NSString).size(withAttributes: [.font: readingSourceLabel.font as Any]).width),
-          Self.maxTitleWidth
-        )
-      var textWidth = nameWidth
-      if !rawTitle.isEmpty {
-        textWidth = max(textWidth, titleWidth, subtitleWidth)
+      let measure: (String, UIFont, CGFloat) -> CGFloat = { text, font, cap in
+        guard !text.isEmpty else { return 0 }
+        let raw = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        return min(raw, cap)
       }
-      if !sourceText.isEmpty {
-        textWidth = max(textWidth, sourceWidth)
+      let textWidth: CGFloat
+      if usesTitle {
+        let titleWidth = measure(rawTitle, readingTitleLabel.font, Self.maxTitleWidth)
+        let subtitleWidth = measure(forumText, readingForumLabel.font, Self.maxTitleWidth)
+        textWidth = max(titleWidth, subtitleWidth)
+      } else {
+        let nameWidth = measure(forumText, nameLabel.font, Self.maxNameWidth)
+        let sourceWidth = measure(sourceText, readingSourceLabel.font, Self.maxTitleWidth)
+        textWidth = max(nameWidth, sourceWidth)
       }
       contentWidth =
         Self.horizontalPadding * 2 + Self.avatarSide + Self.spacing + textWidth
@@ -276,9 +279,10 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
     super.layoutSubviews()
     let side = Self.avatarSide
     let pad = Self.horizontalPadding
-    let hasName = nameLabel.text?.isEmpty == false
-    let hasTitle = rawTitle.isEmpty == false
-    let hasSource = readingSourceLabel.text?.isEmpty == false
+    let usesTitle = !rawTitle.isEmpty && readingProgress >= 0.5
+    let hasName = !usesTitle && nameLabel.text?.isEmpty == false
+    let hasTitle = usesTitle
+    let hasSource = !usesTitle && readingSourceLabel.text?.isEmpty == false
     let hasText = hasName || hasTitle || hasSource
     let left = hasText ? pad : 0
     let right = hasText ? pad : 0
@@ -321,11 +325,10 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
   }
 }
 
-// MARK: - 底部阅读工具栏（回复主操作 / 点赞 / 收藏 / 更多）
+// MARK: - 底部阅读工具栏（点赞 / 收藏 / 更多）
 
 final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
   enum Action {
-    case reply
     case copyLink
     case agree
     case collect
@@ -344,7 +347,6 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
   /// 列表底部为操作栏预留的总高度（不含 safeAreaInsets.bottom）。
   static var contentInset: CGFloat { TiebaThreadReadingStyle.bottomBarContentInset }
 
-  private let replyButton = TiebaReadingBarButton(frame: .zero)
   private let agreeButton = TiebaReadingBarButton(frame: .zero)
   private let collectButton = TiebaReadingBarButton(frame: .zero)
   private let moreButton = TiebaReadingBarButton(frame: .zero)
@@ -370,11 +372,10 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
     buttonStack.axis = .horizontal
     buttonStack.distribution = .fillEqually
     buttonStack.alignment = .fill
-    for button in [replyButton, agreeButton, collectButton, moreButton] {
+    for button in [agreeButton, collectButton, moreButton] {
       buttonStack.addArrangedSubview(button)
     }
     addSubview(buttonStack)
-    replyButton.addTarget(self, action: #selector(handleReply), for: .touchUpInside)
     agreeButton.addTarget(self, action: #selector(handleAgree), for: .touchUpInside)
     collectButton.addTarget(self, action: #selector(handleCollect), for: .touchUpInside)
     moreButton.addTarget(self, action: #selector(handleMore), for: .touchUpInside)
@@ -432,18 +433,6 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
     let isCollected = observedIsCollected ?? false
     let palette = palette
     applySurface(palette: palette, traits: traitCollection)
-    replyButton.configure(
-      icon: "bubble.left",
-      title: "回复",
-      count: nil,
-      emphasis: .primary,
-      iconTint: palette.primary,
-      titleTint: palette.primary,
-      fill: palette.primary.withAlphaComponent(0.14),
-      palette: palette
-    )
-    replyButton.accessibilityLabel = "回复"
-    replyButton.accessibilityHint = "当前版本暂不支持回复"
     agreeButton.configure(
       icon: hasAgree ? "heart.fill" : "heart",
       title: hasAgree ? "已赞" : "点赞",
@@ -574,7 +563,6 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
     layer.add(animation, forKey: key)
   }
 
-  @objc private func handleReply() { onAction?(.reply) }
   @objc private func handleAgree() { onAction?(.agree) }
   @objc private func handleCollect() { onAction?(.collect) }
   @objc private func handleMore() { onAction?(.more) }

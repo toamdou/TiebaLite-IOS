@@ -115,12 +115,11 @@ final class TiebaSubpostsContextBar: UIControl {
   }
 }
 
-// MARK: - 楼中楼底部内容工具栏（回复此楼 / 点赞 / 更多）
+// MARK: - 楼中楼底部内容工具栏（点赞 / 更多）
 
 @MainActor
 final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
   enum Action {
-    case reply
     case agree
   }
 
@@ -134,7 +133,6 @@ final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
   static let contentClearance: CGFloat = TiebaThreadReadingStyle.bottomBarClearance
   static var contentInset: CGFloat { TiebaThreadReadingStyle.bottomBarContentInset }
 
-  private let replyButton = TiebaReadingBarButton(frame: .zero)
   private let likeButton = TiebaReadingBarButton(frame: .zero)
   private let moreButton = TiebaReadingBarButton(frame: .zero)
   private let buttonStack = UIStackView()
@@ -152,10 +150,9 @@ final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
     buttonStack.distribution = .fillEqually
     buttonStack.alignment = .fill
     addSubview(buttonStack)
-    for button in [replyButton, likeButton, moreButton] {
+    for button in [likeButton, moreButton] {
       buttonStack.addArrangedSubview(button)
     }
-    replyButton.addTarget(self, action: #selector(handleReply), for: .touchUpInside)
     likeButton.addTarget(self, action: #selector(handleAgree), for: .touchUpInside)
     moreButton.showsMenuAsPrimaryAction = true
     moreButton.accessibilityLabel = "更多操作"
@@ -217,18 +214,6 @@ final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
     applySurface(palette: palette)
     let hasAgree = observedHasAgree ?? false
     let zanNum = observedZanNum ?? 0
-    replyButton.configure(
-      icon: "bubble.left",
-      title: "回复此楼",
-      count: nil,
-      emphasis: .primary,
-      iconTint: palette.primary,
-      titleTint: palette.primary,
-      fill: palette.primary.withAlphaComponent(0.14),
-      palette: palette
-    )
-    replyButton.accessibilityLabel = "回复此楼"
-    replyButton.accessibilityHint = "当前版本暂不支持回复"
     likeButton.configure(
       icon: hasAgree ? "heart.fill" : "heart",
       title: hasAgree ? "已赞" : "点赞",
@@ -288,6 +273,5 @@ final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
     moreButton.menu = UIMenu(children: actions)
   }
 
-  @objc private func handleReply() { onAction?(.reply) }
   @objc private func handleAgree() { onAction?(.agree) }
 }

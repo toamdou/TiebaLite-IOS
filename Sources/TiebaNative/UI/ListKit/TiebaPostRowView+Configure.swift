@@ -94,7 +94,8 @@ extension TiebaPostRowView {
         nameText: model.nameText,
         metaText: model.metaText,
         nameColor: model.palette.text,
-        metaColor: TiebaAccessibleColors.metadata
+        metaColor: TiebaAccessibleColors.metadata,
+        maxWidth: plan.heroMetaFrame?.width
       )
       heroMetaControl.accessibilityLabel = TiebaPostRowLayout.heroMetaPlainText(
         forumName: model.forumName,
@@ -368,7 +369,8 @@ extension TiebaPostRowView {
         nameText: model.nameText,
         metaText: model.metaText,
         nameColor: palette.text,
-        metaColor: TiebaAccessibleColors.metadata
+        metaColor: TiebaAccessibleColors.metadata,
+        maxWidth: model.plan.heroMetaFrame?.width
       )
     }
     floorLabel.textColor = .tertiaryLabel
