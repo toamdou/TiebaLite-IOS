@@ -56,6 +56,7 @@ swift_library(
         "//Vendor/JXPhotoBrowser",
         "//Vendor/Nuke",
         "//Vendor/Nuke:NukeExtensions",
+        "//Vendor/Nuke:NukeUI",
         "//Vendor/SwiftProtobuf",
         # 上游 移植的 Vendor 依赖已**全部移除**（2026-10-05）。
         # 依据：docs/uikit-migration/{17,18,19,20} 四份独立审计 + 逐对比。
