@@ -102,7 +102,7 @@ extension TiebaSearchViewController {
       try? await Task.sleep(nanoseconds: 250_000_000)
       guard !Task.isCancelled else { return }
       let list = (try? await TiebaSearchAPI.suggest(word: trimmed)) ?? []
-      guard let self, !Task.isCancelled else { return }
+      guard let self, !Task.isCancelled, self.searchField.markedTextRange == nil else { return }
       let current = (self.searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
       guard current == trimmed else { return }
       self.remoteSuggestions = list

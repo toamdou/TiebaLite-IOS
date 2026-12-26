@@ -29,8 +29,12 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
   private var playerController: AVPlayerViewController?
   // nonisolated(unsafe)：deinit 是 nonisolated，Swift 6 禁止它读非 Sendable 状态；该值只在主线程读写。
   private nonisolated(unsafe) var endObserver: NSObjectProtocol?
-  /// 首帧就绪观察（AVPlayerItem.status）：海报盖到首帧可显示为止。
+  /// 首帧就绪观察：AVPlayerItem.status 只负责失败，首帧显示以 AVPlayerViewController.isReadyForDisplay 为准。
   private var statusObservation: NSKeyValueObservation?
+  private var readyObservation: NSKeyValueObservation?
+  /// 首帧延迟提示（>300ms 才亮转圈）与当前播放代次：旧任务/旧 KVO 回调不得落到新视频上。
+  private var loadingHintWork: DispatchWorkItem?
+  private var playbackGeneration: UInt64 = 0
   /// 播放进度观察（细进度条）：teardown 时先摘观察者再释放 player。
   private var progressObserver: Any?
   private var autoplay = false
@@ -434,8 +438,10 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     guard let url = TiebaImageURL.normalized(video.src) else { return }
     isPlaying = true
     isAccessibilityElement = false
+    playbackGeneration &+= 1
+    let generation = playbackGeneration
     // 首帧策略（上游 MediaPlayer：缩略图一直盖到首帧就绪）：海报先**不**藏，改压到播放器视图之上，
-    // 等 item readyToPlay 再淡出 —— 否则从点击到首帧之间是一块黑。
+    // 等 AVPlayerViewController.isReadyForDisplay 为真再淡出 —— 否则从点击到首帧之间是一块黑。
     posterView.alpha = 1
     posterView.isHidden = false
     setPlayButtonVisible(false)
@@ -446,11 +452,17 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     progressView.isHidden = false
     // 缓冲反馈照上游的阈值走（ChunkMediaPlayerV2:709-722：缓冲超过 0.3s 才亮指示）：
     // 首帧快时不该闪一个转圈；到点仍未出画才显示（届时海报还盖着播放器）。
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-      guard let self, self.isPlaying, !self.posterView.isHidden else { return }
+    loadingHintWork?.cancel()
+    let hint = DispatchWorkItem { [weak self] in
+      guard let self, self.isPlaying, self.playbackGeneration == generation,
+        self.posterView.isHidden == false,
+        self.playerController?.isReadyForDisplay != true
+      else { return }
       self.loadingChip.isHidden = false
       self.waitSpinner.startAnimating()
     }
+    loadingHintWork = hint
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: hint)
     let item = AVPlayerItem(url: url)
     item.preferredForwardBufferDuration = 5
     let player = AVPlayer(playerItem: item)
@@ -482,7 +494,8 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
       controller.didMove(toParent: host)
       playerController = controller
     }
-    observeFirstFrame(item)
+    observeFailure(item, generation: generation)
+    observeFirstFrameDisplay(controller, generation: generation)
     observeProgress(player)
     activateMedia()
     if !player.isMuted {
@@ -519,28 +532,40 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
 
   // MARK: 首帧 / 封面
 
-  /// 观察 AVPlayerItem.status：readyToPlay → 淡出海报露出首帧；failed → 退回封面态（可再点一次重试）。
-  /// KVO 回调不在主线程语义里，统一 Task 回主 actor（同本文件既有的 endObserver 写法）。
-  private func observeFirstFrame(_ item: AVPlayerItem) {
+  /// 观察 AVPlayerItem.status：只处理失败（退回封面态、可再点一次重试）。
+  /// 首帧是否可见由 `AVPlayerViewController.isReadyForDisplay` 单独观察，避免
+  /// readyToPlay 后首个视频帧尚未出画就撤封面造成短暂黑屏/闪烁。
+  private func observeFailure(_ item: AVPlayerItem, generation: UInt64) {
     statusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
       let status = item.status
       Task { @MainActor in
-        guard let self else { return }
-        switch status {
-        case .readyToPlay: self.revealFirstFrame()
-        case .failed: self.handleLoadFailed()
-        default: break
-        }
+        guard let self, self.playbackGeneration == generation else { return }
+        if status == .failed { self.handleLoadFailed() }
       }
     }
   }
 
-  private func revealFirstFrame() {
-    guard isPlaying, !posterView.isHidden else { return }
+  /// 首帧真正可显示时才淡出海报；KVO 回调统一回主 actor 并校验播放代次。
+  private func observeFirstFrameDisplay(_ controller: AVPlayerViewController, generation: UInt64) {
+    readyObservation = controller.observe(\.isReadyForDisplay, options: [.new]) { [weak self] observed, _ in
+      Task { @MainActor in
+        guard let self, self.playbackGeneration == generation,
+          self.playerController === observed,
+          observed.isReadyForDisplay
+        else { return }
+        self.revealFirstFrame(generation: generation)
+      }
+    }
+  }
+
+  private func revealFirstFrame(generation: UInt64) {
+    guard isPlaying, playbackGeneration == generation, !posterView.isHidden else { return }
+    loadingHintWork?.cancel()
+    loadingHintWork = nil
     waitSpinner.stopAnimating()
     loadingChip.isHidden = true
     let finish = { [weak self] in
-      guard let self, self.isPlaying else { return }
+      guard let self, self.isPlaying, self.playbackGeneration == generation else { return }
       self.posterView.isHidden = true
       self.posterView.alpha = 1
     }
@@ -694,6 +719,9 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func teardownPlayer() {
+    playbackGeneration &+= 1
+    loadingHintWork?.cancel()
+    loadingHintWork = nil
     waitSpinner.stopAnimating()
     loadingChip.isHidden = true
     if let progressObserver {
@@ -704,6 +732,8 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     progressView.isHidden = true
     statusObservation?.invalidate()
     statusObservation = nil
+    readyObservation?.invalidate()
+    readyObservation = nil
     if let endObserver {
       NotificationCenter.default.removeObserver(endObserver)
       self.endObserver = nil

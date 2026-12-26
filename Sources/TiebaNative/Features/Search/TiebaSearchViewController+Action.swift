@@ -298,6 +298,12 @@ extension TiebaSearchViewController: UITextFieldDelegate {
   }
 
   @objc func handleSearchFieldEditingChanged() {
+    // 中文/日文等输入法组合期间（markedTextRange != nil）不触发联想请求，避免把尚未确认的
+    // 拼音片段当成搜索词发给服务端；组合结束后的 editingChanged 会带最终文本再次进入。
+    if searchField.markedTextRange != nil {
+      updateClearButton()
+      return
+    }
     handleSearchTextChange(searchField.text ?? "")
   }
 
