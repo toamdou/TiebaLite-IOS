@@ -23,7 +23,7 @@ extension AsyncSequence where Element == UInt8 {
     ///   - messageType: The type of message to read.
     ///   - extensions: An ``ExtensionMap`` used to look up and decode any extensions in
     ///    messages encoded by this sequence, or in messages nested within these messages.
-    ///   - partial: If `false` (the default),  after decoding a message, ``Message/isInitialized-6abgi`
+    ///   - partial: If `false` (the default),  after decoding a message, ``Message/isInitialized-6abgi``
     ///     will be checked to ensure all fields are present.
     ///   - options: The ``BinaryDecodingOptions`` to use.
     /// - Returns: An asynchronous sequence of messages read from the `AsyncSequence` of bytes.
@@ -165,33 +165,42 @@ public struct AsyncMessageSequence<
         /// Asynchronously advances to the next message and returns it, or ends the
         /// sequence if there is no next message.
         ///
+        /// Once this method throws an error, the iterator is finished and all
+        /// subsequent calls return `nil`.
+        ///
         /// - Returns: The next message, if it exists, or `nil` to signal the end of
         ///   the sequence.
         @inlinable
         public mutating func next() async throws -> M? {
-            guard let messageSize = try await nextVarInt() else {
-                iterator = nil
-                return nil
-            }
-            guard messageSize <= UInt64(0x7fff_ffff) else {
-                iterator = nil
-                throw SwiftProtobufError.BinaryDecoding.tooLarge()
-            }
-            if messageSize == 0 {
+            do {
+                guard let messageSize = try await nextVarInt() else {
+                    iterator = nil
+                    return nil
+                }
+                guard messageSize <= UInt64(0x7fff_ffff) else {
+                    throw SwiftProtobufError.BinaryDecoding.tooLarge()
+                }
+                if messageSize == 0 {
+                    return try M(
+                        serializedBytes: [],
+                        extensions: extensions,
+                        partial: partial,
+                        options: options
+                    )
+                }
+                let buffer = try await readBytes(Int(messageSize))
                 return try M(
-                    serializedBytes: [],
+                    serializedBytes: buffer,
                     extensions: extensions,
                     partial: partial,
                     options: options
                 )
+            } catch {
+                // Per `AsyncIteratorProtocol`, an iterator that throws must return
+                // `nil` from all subsequent calls, so drop the underlying iterator.
+                iterator = nil
+                throw error
             }
-            let buffer = try await readBytes(Int(messageSize))
-            return try M(
-                serializedBytes: buffer,
-                extensions: extensions,
-                partial: partial,
-                options: options
-            )
         }
     }
 

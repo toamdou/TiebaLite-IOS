@@ -17,8 +17,8 @@ extension Google_Protobuf_Struct: ExpressibleByDictionaryLiteral {
     public typealias Key = String
     public typealias Value = Google_Protobuf_Value
 
-    /// Creates a new `Google_Protobuf_Struct` from a dictionary of string keys to
-    /// values of type `Google_Protobuf_Value`.
+    /// Creates a new ``Google_Protobuf_Struct`` from a dictionary of string keys to
+    /// values of type ``Google_Protobuf_Value``.
     public init(dictionaryLiteral: (String, Google_Protobuf_Value)...) {
         self.init()
         for (k, v) in dictionaryLiteral {
@@ -32,9 +32,16 @@ extension Google_Protobuf_Struct: _CustomJSONCodable {
         var jsonEncoder = JSONEncoder()
         jsonEncoder.startObject()
         var mapVisitor = JSONMapEncodingVisitor(encoder: jsonEncoder, options: options)
-        for (k, v) in fields {
-            try mapVisitor.visitSingularStringField(value: k, fieldNumber: 1)
-            try mapVisitor.visitSingularMessageField(value: v, fieldNumber: 2)
+        if options.useDeterministicOrdering {
+            for (k, v) in fields.sorted(by: { $0.0 < $1.0 }) {
+                try mapVisitor.visitSingularStringField(value: k, fieldNumber: 1)
+                try mapVisitor.visitSingularMessageField(value: v, fieldNumber: 2)
+            }
+        } else {
+            for (k, v) in fields {
+                try mapVisitor.visitSingularStringField(value: k, fieldNumber: 1)
+                try mapVisitor.visitSingularMessageField(value: v, fieldNumber: 2)
+            }
         }
         mapVisitor.encoder.endObject()
         return mapVisitor.encoder.stringResult
@@ -45,8 +52,12 @@ extension Google_Protobuf_Struct: _CustomJSONCodable {
         if decoder.scanner.skipOptionalObjectEnd() {
             return
         }
+        var keysSeen = Set<String>()
         while true {
             let key = try decoder.scanner.nextQuotedString()
+            if !keysSeen.insert(key).inserted {
+                throw JSONDecodingError.malformedMap
+            }
             try decoder.scanner.skipRequiredColon()
             var value = Google_Protobuf_Value()
             try value.decodeJSON(from: &decoder)
@@ -60,18 +71,18 @@ extension Google_Protobuf_Struct: _CustomJSONCodable {
 }
 
 extension Google_Protobuf_Struct {
-    /// Creates a new `Google_Protobuf_Struct` from a dictionary of string keys to
-    /// values of type `Google_Protobuf_Value`.
+    /// Creates a new ``Google_Protobuf_Struct`` from a dictionary of string keys to
+    /// values of type ``Google_Protobuf_Value``.
     ///
     /// - Parameter fields: The dictionary from field names to
-    ///   `Google_Protobuf_Value` messages that should be used to create the
+    ///   ``Google_Protobuf_Value`` messages that should be used to create the
     ///   `Struct`.
     public init(fields: [String: Google_Protobuf_Value]) {
         self.init()
         self.fields = fields
     }
 
-    /// Accesses the `Google_Protobuf_Value` with the given key for reading and
+    /// Accesses the ``Google_Protobuf_Value`` with the given key for reading and
     /// writing.
     ///
     /// This key-based subscript returns the `Value` for the given key if the key

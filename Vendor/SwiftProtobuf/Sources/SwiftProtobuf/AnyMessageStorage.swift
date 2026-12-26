@@ -27,7 +27,10 @@ private func serializeAnyJSON(
     var visitor = try JSONEncodingVisitor(type: type(of: message), options: options)
     visitor.startObject(message: message)
     visitor.encodeField(name: "@type", stringValue: typeURL)
-    if let m = message as? (any _CustomJSONCodable) {
+    if let value = message as? Google_Protobuf_Value, value.kind == nil {
+        // A `google.protobuf.Value` with nothing set has no JSON form, so like
+        // C++, leave out "value" instead of failing.
+    } else if let m = message as? (any _CustomJSONCodable) {
         let value = try m.encodedJSONString(options: options)
         visitor.encodeField(name: "value", jsonText: value)
     } else {
@@ -45,6 +48,52 @@ private func emitVerboseTextForm(visitor: inout TextFormatEncodingVisitor, messa
         url = typeURL
     }
     visitor.visitAnyVerbose(value: message, typeURL: url)
+}
+
+private func hasNonEmptyTypeURLPrefixAndName(_ typeURL: String) -> Bool {
+    let utf8 = typeURL.utf8
+    guard let lastSlash = utf8.lastIndex(of: UInt8(ascii: "/")),
+        utf8[utf8.startIndex] != UInt8(ascii: "/"),
+        utf8.index(after: lastSlash) < utf8.endIndex
+    else {
+        return false
+    }
+    return true
+}
+
+// The verbose text form writes the type URL unquoted between "[" and "]", so it
+// can only be used for a URL that has a non-empty prefix before "/", a non-empty
+// type name after "/", and is read back unchanged by
+// TextFormatScanner.parseComplexFieldName(). Anything else (e.g. "]", "{" or
+// whitespace) could end the name early or produce unparseable output.
+private func canUseVerboseTextForm(typeURL: String) -> Bool {
+    func isHexDigit(_ c: UInt8?) -> Bool {
+        guard let c = c else { return false }
+        return (c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9"))
+            || (c >= UInt8(ascii: "a") && c <= UInt8(ascii: "f"))
+            || (c >= UInt8(ascii: "A") && c <= UInt8(ascii: "F"))
+    }
+    guard hasNonEmptyTypeURLPrefixAndName(typeURL) else {
+        return false
+    }
+    var bytes = typeURL.utf8.makeIterator()
+    while let c = bytes.next() {
+        switch c {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"),
+            UInt8(ascii: "A")...UInt8(ascii: "Z"),
+            UInt8(ascii: "0")...UInt8(ascii: "9"):
+            continue
+        case UInt8(ascii: "%"):
+            guard isHexDigit(bytes.next()), isHexDigit(bytes.next()) else {
+                return false
+            }
+        default:
+            guard "_.-~!$&()*=+,;/".utf8.contains(c) else {
+                return false
+            }
+        }
+    }
+    return true
 }
 
 private func asJSONObject(body: [UInt8]) -> Data {
@@ -70,7 +119,7 @@ private func unpack(
         return try messageType.init(jsonUTF8Bytes: contentJSONAsObject, extensions: extensions, options: options)
     }
 
-    var value = String()
+    var value: String?
     try contentJSON.withUnsafeBytes { (body: UnsafeRawBufferPointer) in
         if body.count > 0 {
             // contentJSON will be the valid JSON for inside an object (everything but
@@ -80,24 +129,34 @@ private func unpack(
                 let key = try scanner.nextQuotedString()
                 try scanner.skipRequiredColon()
                 if key == "value" {
+                    // A WKT should only ever have one "value".
+                    guard value == nil else {
+                        throw AnyUnpackError.malformedWellKnownTypeJSON
+                    }
                     value = try scanner.skip()
-                    break
-                }
-                if !options.ignoreUnknownFields {
+                } else if options.ignoreUnknownFields {
+                    let _ = try scanner.skip()
+                } else {
                     // The only thing within a WKT should be "value".
                     throw AnyUnpackError.malformedWellKnownTypeJSON
                 }
-                let _ = try scanner.skip()
-                try scanner.skipRequiredComma()
-            }
-            if !options.ignoreUnknownFields && !scanner.complete {
-                // If that wasn't the end, then there was another key, and WKTs should
-                // only have the one when not skipping unknowns.
-                throw AnyUnpackError.malformedWellKnownTypeJSON
+                if !scanner.complete {
+                    try scanner.skipRequiredComma()
+                }
             }
         }
     }
-    return try messageType.init(jsonString: value, extensions: extensions, options: options)
+    guard options.messageDepthLimit > 1 else {
+        throw JSONDecodingError.messageDepthLimit
+    }
+    guard let value else {
+        // An omitted "value" means the WKT has its default value (this matches
+        // what the other protobuf implementations do).
+        return messageType.init()
+    }
+    var nestedOptions = options
+    nestedOptions.messageDepthLimit -= 1
+    return try messageType.init(jsonString: value, extensions: extensions, options: nestedOptions)
 }
 
 internal class AnyMessageStorage {
@@ -137,6 +196,61 @@ internal class AnyMessageStorage {
         }
     }
 
+    /// Visits the fields of this Any with the contained message encoded in place
+    /// of the `value` bytes, and returns true. Returns false, having visited
+    /// nothing, when the value is already held as bytes; the caller then uses the
+    /// generated `traverse(visitor:)`.
+    ///
+    /// Building `_value` for a `.message` or `.contentJSON` state serializes the
+    /// contained message, and the binary encoders read it during both the size
+    /// and the write pass (and the generated `traverse` reads it twice). If that
+    /// message holds another such Any, every level multiplies the work, so the
+    /// contained message is encoded in place instead.
+    ///
+    /// This mirrors the generated `Google_Protobuf_Any.traverse(visitor:)`,
+    /// including skipping an empty `value`, so the two binary encoders only have
+    /// to supply `visitValue`: writing field 2 from the contained message and the
+    /// size already computed for it here.
+    internal func traverseForBinaryEncoding<V: Visitor>(
+        visitor: inout V,
+        unknownFields: UnknownStorage,
+        visitValue: (inout V, any Message, Int) throws -> Void
+    ) throws -> Bool {
+        let valueMessage: any Message
+        switch state {
+        case .binary:
+            return false
+        case .message(let message):
+            valueMessage = message
+        case .contentJSON(let contentJSON, let options):
+            // The generated traverse() gets this check from preTraverse(), but the
+            // binary encoders no longer reach it for this state, so the decode that
+            // is allowed to fail happens here instead.
+            guard let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL) else {
+                throw BinaryEncodingError.anyTranscodeFailure
+            }
+            do {
+                valueMessage = try unpack(
+                    contentJSON: contentJSON,
+                    extensions: SimpleExtensionMap(),
+                    options: options,
+                    as: messageType
+                )
+            } catch {
+                throw BinaryEncodingError.anyTranscodeFailure
+            }
+        }
+        if !_typeURL.isEmpty {
+            try visitor.visitSingularStringField(value: _typeURL, fieldNumber: 1)
+        }
+        let valueSize = try BinaryEncodingSizeVisitor.serializedSize(of: valueMessage)
+        if valueSize > 0 {
+            try visitValue(&visitor, valueMessage, valueSize)
+        }
+        try unknownFields.traverse(visitor: &visitor)
+        return true
+    }
+
     enum InternalState {
         // a serialized binary
         // Note: Unlike contentJSON below, binary does not bother to capture the
@@ -150,7 +264,19 @@ internal class AnyMessageStorage {
         // parsed JSON with the @type removed and the decoding options.
         case contentJSON([UInt8], JSONDecodingOptions)
     }
-    var state: InternalState = .binary(Data())
+    var state: InternalState = .binary(Data()) {
+        didSet {
+            _binaryRemainingDepth = nil
+        }
+    }
+    var _binaryRemainingDepth: Int?
+
+    internal func recordDecodedBinaryDepthBudget(_ budget: Int) {
+        guard self !== AnyMessageStorage.defaultInstance else { return }
+        if case .binary = state {
+            _binaryRemainingDepth = budget
+        }
+    }
 
     // This property is used as the initial default value for new instances of the type.
     // The type itself is protecting the reference to its storage via CoW semantics.
@@ -163,6 +289,7 @@ internal class AnyMessageStorage {
     init(copying source: AnyMessageStorage) {
         _typeURL = source._typeURL
         state = source.state
+        _binaryRemainingDepth = source._binaryRemainingDepth
     }
 
     func isA<M: Message>(_ type: M.Type) -> Bool {
@@ -186,7 +313,14 @@ internal class AnyMessageStorage {
 
         switch state {
         case .binary(let data):
-            target = try M(serializedBytes: data, extensions: extensions, partial: true, options: options)
+            var unpackOptions = options
+            if let remainingDepth = _binaryRemainingDepth, remainingDepth < unpackOptions.messageDepthLimit {
+                unpackOptions.messageDepthLimit = remainingDepth
+            }
+            guard unpackOptions.messageDepthLimit > 0 else {
+                throw BinaryDecodingError.messageDepthLimit
+            }
+            target = try M(serializedBytes: data, extensions: extensions, partial: true, options: unpackOptions)
 
         case .message(let msg):
             if let message = msg as? M {
@@ -246,37 +380,60 @@ internal class AnyMessageStorage {
             }
         }
     }
+
+    #if FieldMaskUtilities
+    internal func serializedContentJSONBytes(
+        contentJSON: [UInt8],
+        options: JSONDecodingOptions
+    ) throws -> Data {
+        guard let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL) else {
+            throw BinaryEncodingError.anyTranscodeFailure
+        }
+        do {
+            let m = try unpack(
+                contentJSON: contentJSON,
+                extensions: SimpleExtensionMap(),
+                options: options,
+                as: messageType
+            )
+            return try m.serializedBytes(partial: true)
+        } catch {
+            throw BinaryEncodingError.anyTranscodeFailure
+        }
+    }
+    #endif
 }
 
 /// Custom handling for Text format.
 extension AnyMessageStorage {
     func decodeTextFormat(typeURL url: String, decoder: inout TextFormatDecoder) throws {
-        // Decoding the verbose form requires knowing the type.
-        _typeURL = url
-        guard let messageType = Google_Protobuf_Any.messageType(forTypeURL: url) else {
-            // The type wasn't registered, can't parse it.
+        // Decoding the verbose form requires a non-empty prefix and type name
+        // around "/" as well as a registered message type.
+        guard hasNonEmptyTypeURLPrefixAndName(url),
+            let messageType = Google_Protobuf_Any.messageType(forTypeURL: url)
+        else {
             throw TextFormatDecodingError.malformedText
         }
+        _ = decoder.scanner.skipOptionalColon()
         let terminator = try decoder.scanner.skipObjectStart()
         var subDecoder = try TextFormatDecoder(
             messageType: messageType,
             scanner: decoder.scanner,
             terminator: terminator
         )
+        let decodedMessage: any Message
         if messageType == Google_Protobuf_Any.self {
             var any = Google_Protobuf_Any()
             try any.decodeTextFormat(decoder: &subDecoder)
-            state = .message(any)
+            decodedMessage = any
         } else {
             var m = messageType.init()
             try m.decodeMessage(decoder: &subDecoder)
-            state = .message(m)
+            decodedMessage = m
         }
         decoder.scanner = subDecoder.scanner
-        if try decoder.nextFieldNumber() != nil {
-            // Verbose any can never have additional keys.
-            throw TextFormatDecodingError.malformedText
-        }
+        _typeURL = url
+        state = .message(decodedMessage)
     }
 
     // Specialized traverse for writing out a Text form of the Any.
@@ -285,11 +442,26 @@ extension AnyMessageStorage {
     internal func textTraverse(visitor: inout TextFormatEncodingVisitor) {
         switch state {
         case .binary(let valueData):
-            if let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL) {
-                // If we can decode it, we can write the readable verbose form:
+            let effectiveBudget =
+                _binaryRemainingDepth.map { min(visitor.recursionBudget, $0) } ?? visitor.recursionBudget
+            if effectiveBudget > 0,
+                canUseVerboseTextForm(typeURL: _typeURL),
+                let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL)
+            {
+                // If we can decode it within the remaining recursion budget, we can
+                // write the readable verbose form:
                 do {
-                    let m = try messageType.init(serializedBytes: valueData, partial: true)
+                    var binaryOptions = BinaryDecodingOptions()
+                    binaryOptions.messageDepthLimit = effectiveBudget
+                    let m = try messageType.init(
+                        serializedBytes: valueData,
+                        partial: true,
+                        options: binaryOptions
+                    )
+                    let savedBudget = visitor.recursionBudget
+                    visitor.recursionBudget = effectiveBudget
                     emitVerboseTextForm(visitor: &visitor, message: m, typeURL: _typeURL)
+                    visitor.recursionBudget = savedBudget
                     return
                 } catch {
                     // Fall through to just print the type and raw binary data.
@@ -303,22 +475,50 @@ extension AnyMessageStorage {
             }
 
         case .message(let msg):
-            emitVerboseTextForm(visitor: &visitor, message: msg, typeURL: _typeURL)
+            if visitor.recursionBudget > 0 && (_typeURL.isEmpty || canUseVerboseTextForm(typeURL: _typeURL)) {
+                emitVerboseTextForm(visitor: &visitor, message: msg, typeURL: _typeURL)
+            } else {
+                let url =
+                    _typeURL.isEmpty ? buildTypeURL(forMessage: msg, typePrefix: defaultAnyTypeURLPrefix) : _typeURL
+                if !url.isEmpty {
+                    try! visitor.visitSingularStringField(value: url, fieldNumber: 1)
+                }
+                let valueData = _value
+                if !valueData.isEmpty {
+                    try! visitor.visitSingularBytesField(value: valueData, fieldNumber: 2)
+                }
+            }
 
         case .contentJSON(let contentJSON, let options):
-            // If we can decode it, we can write the readable verbose form:
-            if let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL) {
-                do {
-                    let m = try unpack(
-                        contentJSON: contentJSON,
-                        extensions: SimpleExtensionMap(),
-                        options: options,
-                        as: messageType
-                    )
-                    emitVerboseTextForm(visitor: &visitor, message: m, typeURL: _typeURL)
-                    return
-                } catch {
-                    // Fall through to just print the raw JSON data
+            // If we can decode it within the remaining recursion budget, we can
+            // write the readable verbose form:
+            if canUseVerboseTextForm(typeURL: _typeURL),
+                let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL)
+            {
+                let isCustomCodable = messageType is any _CustomJSONCodable.Type
+                let effectiveBudget = min(
+                    visitor.recursionBudget,
+                    isCustomCodable ? options.messageDepthLimit - 1 : options.messageDepthLimit
+                )
+                if effectiveBudget > 0 {
+                    do {
+                        var unpackOptions = options
+                        unpackOptions.messageDepthLimit =
+                            isCustomCodable ? effectiveBudget + 1 : effectiveBudget
+                        let m = try unpack(
+                            contentJSON: contentJSON,
+                            extensions: SimpleExtensionMap(),
+                            options: unpackOptions,
+                            as: messageType
+                        )
+                        let savedBudget = visitor.recursionBudget
+                        visitor.recursionBudget = effectiveBudget
+                        emitVerboseTextForm(visitor: &visitor, message: m, typeURL: _typeURL)
+                        visitor.recursionBudget = savedBudget
+                        return
+                    } catch {
+                        // Fall through to just print the raw JSON data
+                    }
                 }
             }
             if !_typeURL.isEmpty {
@@ -429,6 +629,9 @@ extension AnyMessageStorage {
     // The last case requires locating the type, deserializing
     // into an object, then reserializing back to JSON.
     func encodedJSONString(options: JSONEncodingOptions) throws -> String {
+        guard options.recursionBudget > 0 else {
+            throw JSONEncodingError.anyTranscodeFailure
+        }
         switch state {
         case .binary(let valueData):
             // Follow the C++ protostream_objectsource.cc's
@@ -442,7 +645,13 @@ extension AnyMessageStorage {
                 }
                 throw SwiftProtobufError.JSONEncoding.invalidAnyTypeURL(type_url: _typeURL)
             }
-            if valueData.isEmpty {
+            let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL)
+            // Empty data is a default-valued message. A regular message has no fields
+            // to write, and an unregistered type can't be decoded, so just write the
+            // type URL. A well-known type with a custom JSON representation still has
+            // to write its default (e.g. `"value":0`), so it goes through the normal
+            // transcode below, matching what an Any holding the message would write.
+            if valueData.isEmpty && !(messageType is any _CustomJSONCodable.Type) {
                 var jsonEncoder = JSONEncoder()
                 jsonEncoder.startObject()
                 jsonEncoder.startField(name: "@type")
@@ -452,24 +661,47 @@ extension AnyMessageStorage {
             }
             // Transcode by decoding the binary data to a message object
             // and then recode back into JSON.
-            guard let messageType = Google_Protobuf_Any.messageType(forTypeURL: _typeURL) else {
+            guard let messageType = messageType else {
                 // If we don't have the type available, we can't decode the
                 // binary value, so we're stuck.  (The Google spec does not
                 // provide a way to just package the binary value for someone
                 // else to decode later.)
                 throw JSONEncodingError.anyTranscodeFailure
             }
-            let m = try messageType.init(serializedBytes: valueData, partial: true)
-            return try serializeAnyJSON(for: m, typeURL: _typeURL, options: options)
+            var nestedOptions = options
+            nestedOptions.recursionBudget -= 1
+            if let remainingDepth = _binaryRemainingDepth, remainingDepth < nestedOptions.recursionBudget {
+                nestedOptions.recursionBudget = remainingDepth
+            }
+            guard nestedOptions.recursionBudget > 0 else {
+                throw JSONEncodingError.anyTranscodeFailure
+            }
+            var binaryOptions = BinaryDecodingOptions()
+            binaryOptions.messageDepthLimit = nestedOptions.recursionBudget
+            guard
+                let m = try? messageType.init(
+                    serializedBytes: valueData,
+                    partial: true,
+                    options: binaryOptions
+                )
+            else {
+                throw JSONEncodingError.anyTranscodeFailure
+            }
+            return try serializeAnyJSON(for: m, typeURL: _typeURL, options: nestedOptions)
 
         case .message(let msg):
             // We should have been initialized with a typeURL, make sure it is valid.
             if !_typeURL.isEmpty && !isTypeURLValid() {
                 throw SwiftProtobufError.JSONEncoding.invalidAnyTypeURL(type_url: _typeURL)
             }
+            var nestedOptions = options
+            nestedOptions.recursionBudget -= 1
+            guard nestedOptions.recursionBudget > 0 else {
+                throw JSONEncodingError.anyTranscodeFailure
+            }
             // If it was cleared, default it.
             let url = !_typeURL.isEmpty ? _typeURL : buildTypeURL(forMessage: msg, typePrefix: defaultAnyTypeURLPrefix)
-            return try serializeAnyJSON(for: msg, typeURL: url, options: options)
+            return try serializeAnyJSON(for: msg, typeURL: url, options: nestedOptions)
 
         case .contentJSON(let contentJSON, _):
             guard isTypeURLValid() else {
@@ -513,7 +745,14 @@ extension AnyMessageStorage {
             let key = try decoder.scanner.nextQuotedString()
             try decoder.scanner.skipRequiredColon()
             if key == "@type" {
-                _typeURL = try decoder.scanner.nextQuotedString()
+                let typeURL = try decoder.scanner.nextQuotedString()
+                guard _typeURL.isEmpty else {
+                    throw SwiftProtobufError.JSONDecoding.duplicateAnyTypeURL(
+                        type_url: _typeURL,
+                        duplicate_type_url: typeURL
+                    )
+                }
+                _typeURL = typeURL
                 guard isTypeURLValid() else {
                     throw SwiftProtobufError.JSONDecoding.invalidAnyTypeURL(type_url: _typeURL)
                 }

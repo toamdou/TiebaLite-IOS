@@ -24,7 +24,7 @@ internal struct JSONEncodingVisitor: Visitor {
     private var encoder = JSONEncoder()
     private var nameMap: _NameMap
     private var extensions: ExtensionFieldValueSet?
-    private let options: JSONEncodingOptions
+    private var options: JSONEncodingOptions
 
     /// The JSON text produced by the visitor, as raw UTF8 bytes.
     var dataResult: [UInt8] {
@@ -57,15 +57,18 @@ internal struct JSONEncodingVisitor: Visitor {
 
     mutating func startObject(message: any Message) {
         self.extensions = (message as? (any ExtensibleMessage))?._protobuf_extensionFieldValues
+        options.recursionBudget -= 1
         encoder.startObject()
     }
 
     mutating func startArrayObject(message: any Message) {
         self.extensions = (message as? (any ExtensibleMessage))?._protobuf_extensionFieldValues
+        options.recursionBudget -= 1
         encoder.startArrayObject()
     }
 
     mutating func endObject() {
+        options.recursionBudget += 1
         encoder.endObject()
     }
 
@@ -312,7 +315,7 @@ internal struct JSONEncodingVisitor: Visitor {
             let alwaysPrintEnumsAsInts = options.alwaysPrintEnumsAsInts
             try _visitRepeated(value: value, fieldNumber: fieldNumber) {
                 (encoder: inout JSONEncoder, v: E) throws in
-                if !alwaysPrintEnumsAsInts, let n = v.name {
+                if !alwaysPrintEnumsAsInts, let n = v.jsonName {
                     encoder.appendQuoted(name: n)
                 } else {
                     encoder.putEnumInt(value: v.rawValue)
@@ -343,7 +346,7 @@ internal struct JSONEncodingVisitor: Visitor {
             for v in value {
                 startArrayObject(message: v)
                 try v.traverse(visitor: &self)
-                encoder.endObject()
+                endObject()
             }
             // Restore outer object's name and extension maps before returning
             self.nameMap = oldNameMap
@@ -427,7 +430,7 @@ internal struct JSONEncodingVisitor: Visitor {
         let name: _NameMap.Name?
 
         if options.preserveProtoFieldNames {
-            name = nameMap.names(for: number)?.proto
+            name = nameMap.names(for: number)?.protoFieldName
         } else {
             name = nameMap.names(for: number)?.json
         }

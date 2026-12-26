@@ -26,7 +26,7 @@ private func isPrintableASCII(_ s: String) -> Bool {
 }
 
 private func ProtoToJSON(name: String) -> String? {
-    guard isPrintableASCII(name) else { return nil }
+    guard !name.isEmpty, isPrintableASCII(name) else { return nil }
     var jsonPath = String()
     var chars = name.makeIterator()
     while let c = chars.next() {
@@ -44,7 +44,7 @@ private func ProtoToJSON(name: String) -> String? {
             }
         case "A"..."Z":
             return nil
-        case "a"..."z", "0"..."9", ".", "(", ")":
+        case "a"..."z", "0"..."9", ".":
             jsonPath.append(c)
         default:
             return nil
@@ -54,7 +54,7 @@ private func ProtoToJSON(name: String) -> String? {
 }
 
 private func JSONToProto(name: String) -> String? {
-    guard isPrintableASCII(name) else { return nil }
+    guard !name.isEmpty, isPrintableASCII(name) else { return nil }
     var path = String()
     for c in name {
         switch c {
@@ -63,7 +63,7 @@ private func JSONToProto(name: String) -> String? {
         case "A"..."Z":
             path.append(Character("_"))
             path.append(String(c).lowercased())
-        case "a"..."z", "0"..."9", ".", "(", ")":
+        case "a"..."z", "0"..."9", ".":
             path.append(c)
         default:
             return nil
@@ -134,7 +134,7 @@ extension Google_Protobuf_FieldMask: _CustomJSONCodable {
 
 #if FieldMaskUtilities
 extension Google_Protobuf_FieldMask {
-    /// Creates a new `Google_Protobuf_FieldMask` from the given array of paths.
+    /// Creates a new ``Google_Protobuf_FieldMask`` from the given array of paths.
     ///
     /// The paths should match the names used in the .proto file, which may be
     /// different than the corresponding Swift property names.
@@ -146,7 +146,7 @@ extension Google_Protobuf_FieldMask {
         paths = protoPaths
     }
 
-    /// Creates a new `Google_Protobuf_FieldMask` from the given paths.
+    /// Creates a new ``Google_Protobuf_FieldMask`` from the given paths.
     ///
     /// The paths should match the names used in the .proto file, which may be
     /// different than the corresponding Swift property names.
@@ -157,7 +157,7 @@ extension Google_Protobuf_FieldMask {
         self.init(protoPaths: protoPaths)
     }
 
-    /// Creates a new `Google_Protobuf_FieldMask` from the given paths.
+    /// Creates a new ``Google_Protobuf_FieldMask`` from the given paths.
     ///
     /// The paths should match the JSON names of the fields, which may be
     /// different than the corresponding Swift property names.
@@ -165,8 +165,15 @@ extension Google_Protobuf_FieldMask {
     /// - Parameter jsonPaths: The paths from which to create the field mask,
     ///   defined using the JSON names for the fields.
     public init?(jsonPaths: String...) {
-        // TODO: This should fail if any of the conversions from JSON fails
-        self.init(protoPaths: jsonPaths.compactMap(JSONToProto))
+        var protoPaths = [String]()
+        protoPaths.reserveCapacity(jsonPaths.count)
+        for jsonPath in jsonPaths {
+            guard let protoPath = JSONToProto(name: jsonPath) else {
+                return nil
+            }
+            protoPaths.append(protoPath)
+        }
+        self.init(protoPaths: protoPaths)
     }
 
     // It would be nice if to have an initializer that accepted Swift property
@@ -193,7 +200,7 @@ extension Google_Protobuf_FieldMask {
     ///   - messageType: Message type to get all paths from.
     ///   - fieldNumbers: Field numbers of paths to be included.
     /// - Returns: Field mask that include paths of corresponding field numbers.
-    /// - Throws: `FieldMaskError.invalidFieldNumber` if the field number
+    /// - Throws: ``FieldMaskError/invalidFieldNumber`` if the field number
     ///  is not on the message
     public init<M: Message & _ProtoNameProviding>(
         fieldNumbers: [Int],
@@ -210,6 +217,111 @@ extension Google_Protobuf_FieldMask {
             mask.paths = paths
         }
     }
+}
+
+/// Flat-arena component trie used by `intersect(_:)` and `subtract(_:)` to test
+/// whether a path or any of its dot-separated parent prefixes is present in a
+/// mask in linear time and memory without allocating intermediate prefix strings.
+private struct PathPrefixSet {
+    private struct Node {
+        var children: FieldMaskPathTree.Children<Substring> = .none
+        var isTerminal = false
+    }
+
+    private var nodes: [Node] = [Node()]
+
+    init(paths: [String]) {
+        for path in paths {
+            insert(path)
+        }
+    }
+
+    private mutating func insert(_ path: String) {
+        var nodeIndex = 0
+        var segmentStart = path.startIndex
+        while true {
+            if nodes[nodeIndex].isTerminal {
+                return
+            }
+            let dot = path[segmentStart...].firstIndex(of: ".")
+            let segment = dot.map { path[segmentStart..<$0] } ?? path[segmentStart...]
+            if let existing = nodes[nodeIndex].children[segment] {
+                nodeIndex = existing
+            } else {
+                let newIndex = nodes.count
+                nodes.append(Node())
+                nodes[nodeIndex].children[segment] = newIndex
+                nodeIndex = newIndex
+            }
+            guard let dot else {
+                break
+            }
+            segmentStart = path.index(after: dot)
+        }
+        if !nodes[nodeIndex].isTerminal {
+            nodes[nodeIndex].isTerminal = true
+            nodes[nodeIndex].children = .none
+        }
+    }
+
+    func covers(_ path: String) -> Bool {
+        var nodeIndex = 0
+        var segmentStart = path.startIndex
+        while true {
+            let dot = path[segmentStart...].firstIndex(of: ".")
+            let segment = dot.map { path[segmentStart..<$0] } ?? path[segmentStart...]
+            guard let next = nodes[nodeIndex].children[segment] else {
+                return false
+            }
+            if nodes[next].isTerminal {
+                return true
+            }
+            guard let dot else {
+                return false
+            }
+            nodeIndex = next
+            segmentStart = path.index(after: dot)
+        }
+    }
+}
+
+/// Returns true when `path` starts with `"\(prefix)."` without allocating a temporary concatenated string for ASCII
+/// paths, falling back to `String.hasPrefix` for non-ASCII bytes to preserve exact grapheme-cluster semantics.
+private func isPath(_ path: String, strictlyUnder prefix: String) -> Bool {
+    let pathUTF8 = path.utf8
+    let prefixUTF8 = prefix.utf8
+    var pathIdx = pathUTF8.startIndex
+    var prefixIdx = prefixUTF8.startIndex
+    while prefixIdx < prefixUTF8.endIndex {
+        guard pathIdx < pathUTF8.endIndex else {
+            return false
+        }
+        let pByte = prefixUTF8[prefixIdx]
+        let sByte = pathUTF8[pathIdx]
+        if pByte >= 0x80 || sByte >= 0x80 {
+            return path.hasPrefix("\(prefix).")
+        }
+        if pByte != sByte {
+            return false
+        }
+        prefixUTF8.formIndex(after: &prefixIdx)
+        pathUTF8.formIndex(after: &pathIdx)
+    }
+    guard pathIdx < pathUTF8.endIndex else {
+        return false
+    }
+    let dotByte = pathUTF8[pathIdx]
+    if dotByte >= 0x80 {
+        return path.hasPrefix("\(prefix).")
+    }
+    guard dotByte == UInt8(ascii: ".") else {
+        return false
+    }
+    let nextIdx = pathUTF8.index(after: pathIdx)
+    if nextIdx == pathUTF8.endIndex || pathUTF8[nextIdx] < 0x80 {
+        return true
+    }
+    return path.hasPrefix("\(prefix).")
 }
 
 extension Google_Protobuf_FieldMask {
@@ -240,7 +352,7 @@ extension Google_Protobuf_FieldMask {
         let sortedPaths = self.paths.sorted()
         for path in sortedPaths {
             if let lastPath = mask.paths.last {
-                if path != lastPath, !path.hasPrefix("\(lastPath).") {
+                if path != lastPath, !isPath(path, strictlyUnder: lastPath) {
                     mask.paths.append(path)
                 }
             } else {
@@ -271,37 +383,62 @@ extension Google_Protobuf_FieldMask {
 
     /// Creates an intersection of two FieldMasks.
     ///
+    /// A path is in the intersection if both masks contain it (see
+    /// ``contains(_:)``), so "foo.bar" intersected with "foo" is "foo.bar".
+    /// The result is in canonical form (see ``canonical``).
+    ///
     /// - Parameter mask: FieldMask to intersect with.
     /// - Returns: FieldMask with intersection of two path sets.
     public func intersect(
         _ mask: Google_Protobuf_FieldMask
     ) -> Google_Protobuf_FieldMask {
-        let set = Set<String>(mask.paths)
+        if self.paths.isEmpty || mask.paths.isEmpty {
+            return Google_Protobuf_FieldMask()
+        }
         var paths: [String] = []
         var buffer = Set<String>()
-        for path in self.paths where set.contains(path) && !buffer.contains(path) {
-            buffer.insert(path)
-            paths.append(path)
+        do {
+            let otherTree = PathPrefixSet(paths: mask.paths)
+            for path in self.paths where otherTree.covers(path) && buffer.insert(path).inserted {
+                paths.append(path)
+            }
         }
-        return .with { mask in
-            mask.paths = paths
+        do {
+            let selfTree = PathPrefixSet(paths: self.paths)
+            for path in mask.paths where selfTree.covers(path) && buffer.insert(path).inserted {
+                paths.append(path)
+            }
         }
+        return Google_Protobuf_FieldMask(protoPaths: paths).canonical
     }
 
     /// Creates a FieldMasks with paths of the original FieldMask
     /// that does not included in mask.
+    ///
+    /// A path is removed if `mask` contains it (see ``contains(_:)``), so
+    /// "foo.bar" minus "foo" is empty. A path that `mask` only covers part of
+    /// is kept as is ("foo" minus "foo.bar" is "foo"), since splitting it into
+    /// the remaining fields needs the message type.
     ///
     /// - Parameter mask: FieldMask with paths should be substracted.
     /// - Returns: FieldMask with all paths does not included in mask.
     public func subtract(
         _ mask: Google_Protobuf_FieldMask
     ) -> Google_Protobuf_FieldMask {
-        let set = Set<String>(mask.paths)
+        if self.paths.isEmpty {
+            return Google_Protobuf_FieldMask()
+        }
         var paths: [String] = []
         var buffer = Set<String>()
-        for path in self.paths where !set.contains(path) && !buffer.contains(path) {
-            buffer.insert(path)
-            paths.append(path)
+        if mask.paths.isEmpty {
+            for path in self.paths where buffer.insert(path).inserted {
+                paths.append(path)
+            }
+        } else {
+            let otherTree = PathPrefixSet(paths: mask.paths)
+            for path in self.paths where !otherTree.covers(path) && buffer.insert(path).inserted {
+                paths.append(path)
+            }
         }
         return .with { mask in
             mask.paths = paths
@@ -317,7 +454,7 @@ extension Google_Protobuf_FieldMask {
     /// - Returns: Boolean determines is path covered.
     public func contains(_ path: String) -> Bool {
         for fieldMaskPath in paths {
-            if path.hasPrefix("\(fieldMaskPath).") || fieldMaskPath == path {
+            if fieldMaskPath == path || isPath(path, strictlyUnder: fieldMaskPath) {
                 return true
             }
         }
@@ -334,9 +471,9 @@ extension Google_Protobuf_FieldMask {
     public func isValid<M: Message & _ProtoNameProviding>(
         for messageType: M.Type
     ) -> Bool {
-        var message = M()
+        var cache: [PathStepKey: PathStepKind] = [:]
         return paths.allSatisfy { path in
-            message.isPathValid(path)
+            isFieldMaskPathValid(path[...], on: M.self, cache: &cache)
         }
     }
 }

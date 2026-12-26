@@ -8,7 +8,7 @@
 //
 // -----------------------------------------------------------------------------
 ///
-/// Extensions to `Message` to provide binary coding and decoding.
+/// Extensions to ``Message`` to provide binary coding and decoding.
 ///
 // -----------------------------------------------------------------------------
 
@@ -25,7 +25,7 @@ extension Message {
     ///
     /// - Parameters:
     ///   - partial: If `false` (the default), this method will check
-    ///     `Message.isInitialized` before encoding to verify that all required
+    ///     ``Message/isInitialized-6abgi`` before encoding to verify that all required
     ///     fields are present. If any are missing, this method throws.
     ///     ``BinaryEncodingError/missingRequiredFields``.
     ///   - options: The ``BinaryEncodingOptions`` to use.
@@ -42,7 +42,7 @@ extension Message {
         }
 
         // Note that this assumes `options` will not change the required size.
-        let requiredSize = try serializedDataSize()
+        let requiredSize = try BinaryEncodingSizeVisitor.serializedSize(of: self)
 
         // Messages have a 2GB limit in encoded size, the upstread C++ code
         // (message_lite, etc.) does this enforcement also.
@@ -59,7 +59,7 @@ extension Message {
         var data = Bytes(repeating: 0, count: requiredSize)
         try data.withUnsafeMutableBytes { (body: UnsafeMutableRawBufferPointer) in
             var visitor = BinaryEncodingVisitor(forWritingInto: body, options: options)
-            try traverse(visitor: &visitor)
+            try visitor.encode(message: self)
             // Currently not exposing this from the api because it really would be
             // an internal error in the library and should never happen.
             assert(visitor.encoder.remainder.count == 0)
@@ -79,7 +79,7 @@ extension Message {
         return visitor.serializedSize
     }
 
-    /// Creates a new message by decoding the given `SwiftProtobufContiguousBytes` value
+    /// Creates a new message by decoding the given ``SwiftProtobufContiguousBytes`` value
     /// containing a serialized message in Protocol Buffer binary format.
     ///
     /// - Parameters:
@@ -104,7 +104,6 @@ extension Message {
         try merge(serializedBytes: bytes, extensions: extensions, partial: partial, options: options)
     }
 
-    #if compiler(>=6.2)
     /// Creates a new message by decoding the bytes provided by a `RawSpan`
     /// containing a serialized message in Protocol Buffer binary format.
     ///
@@ -130,9 +129,8 @@ extension Message {
         self.init()
         try merge(serializedBytes: bytes, extensions: extensions, partial: partial, options: options)
     }
-    #endif
 
-    /// Updates the message by decoding the given `SwiftProtobufContiguousBytes` value
+    /// Updates the message by decoding the given ``SwiftProtobufContiguousBytes`` value
     /// containing a serialized message in Protocol Buffer binary format into the
     /// receiver.
     ///
@@ -163,7 +161,6 @@ extension Message {
         }
     }
 
-    #if compiler(>=6.2)
     /// Updates the message by decoding the bytes provided by a `RawSpan` containing
     /// a serialized message in Protocol Buffer binary format into the receiver.
     ///
@@ -194,7 +191,6 @@ extension Message {
             try _merge(rawBuffer: body, extensions: extensions, partial: partial, options: options)
         }
     }
-    #endif
 
     // Helper for `merge()`s to keep the Decoder internal to SwiftProtobuf while
     // allowing the generic over `SwiftProtobufContiguousBytes` to get better codegen from the

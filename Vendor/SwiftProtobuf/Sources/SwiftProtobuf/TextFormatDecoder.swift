@@ -27,6 +27,8 @@ import Foundation
 internal struct TextFormatDecoder: Decoder {
     internal var scanner: TextFormatScanner
     private var fieldCount = 0
+    private var currentFieldNumber = 0
+    private var decodedSingularFields: Set<Int> = []
     private let terminator: UInt8?
     private let fieldNameMap: _NameMap
     private let messageType: any Message.Type
@@ -77,17 +79,46 @@ internal struct TextFormatDecoder: Decoder {
             terminator: terminator
         ) {
             fieldCount += 1
+            currentFieldNumber = fieldNumber
             return fieldNumber
         } else {
             return nil
         }
     }
 
+    internal mutating func nextAnyField() throws -> TextFormatScanner.AnyField? {
+        assert(messageType == Google_Protobuf_Any.self)
+        if fieldCount > 0 {
+            scanner.skipOptionalSeparator()
+        }
+        guard let field = try scanner.nextAnyField(names: fieldNameMap, terminator: terminator) else {
+            return nil
+        }
+        fieldCount += 1
+        switch field {
+        case .fieldNumber(let fieldNumber):
+            currentFieldNumber = fieldNumber
+        case .anyURL:
+            currentFieldNumber = 0
+        }
+        return field
+    }
+
+    private mutating func checkSingularField() throws {
+        // Field number 0 is never a real field; map entries use it to skip this check.
+        guard currentFieldNumber != 0 else { return }
+        guard decodedSingularFields.insert(currentFieldNumber).inserted else {
+            throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+        }
+    }
+
     mutating func decodeSingularFloatField(value: inout Float) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextFloat()
     }
     mutating func decodeSingularFloatField(value: inout Float?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextFloat()
     }
@@ -113,10 +144,12 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularDoubleField(value: inout Double) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextDouble()
     }
     mutating func decodeSingularDoubleField(value: inout Double?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextDouble()
     }
@@ -142,6 +175,7 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularInt32Field(value: inout Int32) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         let n = try scanner.nextSInt()
         if n > Int64(Int32.max) || n < Int64(Int32.min) {
@@ -150,6 +184,7 @@ internal struct TextFormatDecoder: Decoder {
         value = Int32(truncatingIfNeeded: n)
     }
     mutating func decodeSingularInt32Field(value: inout Int32?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         let n = try scanner.nextSInt()
         if n > Int64(Int32.max) || n < Int64(Int32.min) {
@@ -185,10 +220,12 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularInt64Field(value: inout Int64) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextSInt()
     }
     mutating func decodeSingularInt64Field(value: inout Int64?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextSInt()
     }
@@ -214,6 +251,7 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularUInt32Field(value: inout UInt32) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         let n = try scanner.nextUInt()
         if n > UInt64(UInt32.max) {
@@ -222,6 +260,7 @@ internal struct TextFormatDecoder: Decoder {
         value = UInt32(truncatingIfNeeded: n)
     }
     mutating func decodeSingularUInt32Field(value: inout UInt32?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         let n = try scanner.nextUInt()
         if n > UInt64(UInt32.max) {
@@ -257,10 +296,12 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularUInt64Field(value: inout UInt64) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextUInt()
     }
     mutating func decodeSingularUInt64Field(value: inout UInt64?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextUInt()
     }
@@ -340,10 +381,12 @@ internal struct TextFormatDecoder: Decoder {
         try decodeRepeatedInt64Field(value: &value)
     }
     mutating func decodeSingularBoolField(value: inout Bool) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextBool()
     }
     mutating func decodeSingularBoolField(value: inout Bool?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextBool()
     }
@@ -369,10 +412,12 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularStringField(value: inout String) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextStringValue()
     }
     mutating func decodeSingularStringField(value: inout String?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextStringValue()
     }
@@ -398,10 +443,12 @@ internal struct TextFormatDecoder: Decoder {
         }
     }
     mutating func decodeSingularBytesField(value: inout Data) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextBytesValue()
     }
     mutating func decodeSingularBytesField(value: inout Data?) throws {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         value = try scanner.nextBytesValue()
     }
@@ -429,7 +476,7 @@ internal struct TextFormatDecoder: Decoder {
 
     private mutating func decodeEnum<E: Enum>() throws -> E where E.RawValue == Int {
         if let name = try scanner.nextOptionalEnumName() {
-            if let b = E(rawUTF8: name) {
+            if let b = E(forProtoName: name) {
                 return b
             } else {
                 throw TextFormatDecodingError.unrecognizedEnumValue
@@ -449,12 +496,14 @@ internal struct TextFormatDecoder: Decoder {
     }
 
     mutating func decodeSingularEnumField<E: Enum>(value: inout E?) throws where E.RawValue == Int {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         let e: E = try decodeEnum()
         value = e
     }
 
     mutating func decodeSingularEnumField<E: Enum>(value: inout E) throws where E.RawValue == Int {
+        try checkSingularField()
         try scanner.skipRequiredColon()
         let e: E = try decodeEnum()
         value = e
@@ -483,6 +532,7 @@ internal struct TextFormatDecoder: Decoder {
     }
 
     mutating func decodeSingularMessageField<M: Message>(value: inout M?) throws {
+        try checkSingularField()
         _ = scanner.skipOptionalColon()
         if value == nil {
             value = M()
@@ -556,6 +606,11 @@ internal struct TextFormatDecoder: Decoder {
         mapType: _ProtobufMap<KeyType, ValueType>.Type,
         value: inout _ProtobufMap<KeyType, ValueType>.BaseType
     ) throws {
+        // Map entries check key/value presence directly, so field number 0
+        // turns off the per-message duplicate tracking while decoding them.
+        let savedFieldNumber = currentFieldNumber
+        currentFieldNumber = 0
+        defer { currentFieldNumber = savedFieldNumber }
         var keyField: KeyType.BaseType?
         var valueField: ValueType.BaseType?
         let terminator = try scanner.skipObjectStart()
@@ -572,8 +627,14 @@ internal struct TextFormatDecoder: Decoder {
             if let key = try scanner.nextKey(allowExtensions: ignoreExtensionFields) {
                 switch key {
                 case "key", "1":
+                    if keyField != nil {
+                        throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                    }
                     try KeyType.decodeSingular(value: &keyField, from: &self)
                 case "value", "2":
+                    if valueField != nil {
+                        throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                    }
                     try ValueType.decodeSingular(value: &valueField, from: &self)
                 default:
                     if ignoreExtensionFields && key.hasPrefix("[") {
@@ -618,6 +679,11 @@ internal struct TextFormatDecoder: Decoder {
         mapType: _ProtobufEnumMap<KeyType, ValueType>.Type,
         value: inout _ProtobufEnumMap<KeyType, ValueType>.BaseType
     ) throws where ValueType.RawValue == Int {
+        // Map entries check key/value presence directly, so field number 0
+        // turns off the per-message duplicate tracking while decoding them.
+        let savedFieldNumber = currentFieldNumber
+        currentFieldNumber = 0
+        defer { currentFieldNumber = savedFieldNumber }
         var keyField: KeyType.BaseType?
         var valueField: ValueType?
         let terminator = try scanner.skipObjectStart()
@@ -634,8 +700,14 @@ internal struct TextFormatDecoder: Decoder {
             if let key = try scanner.nextKey(allowExtensions: ignoreExtensionFields) {
                 switch key {
                 case "key", "1":
+                    if keyField != nil {
+                        throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                    }
                     try KeyType.decodeSingular(value: &keyField, from: &self)
                 case "value", "2":
+                    if valueField != nil {
+                        throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                    }
                     try decodeSingularEnumField(value: &valueField)
                 default:
                     if ignoreExtensionFields && key.hasPrefix("[") {
@@ -680,6 +752,11 @@ internal struct TextFormatDecoder: Decoder {
         mapType: _ProtobufMessageMap<KeyType, ValueType>.Type,
         value: inout _ProtobufMessageMap<KeyType, ValueType>.BaseType
     ) throws {
+        // Map entries check key/value presence directly, so field number 0
+        // turns off the per-message duplicate tracking while decoding them.
+        let savedFieldNumber = currentFieldNumber
+        currentFieldNumber = 0
+        defer { currentFieldNumber = savedFieldNumber }
         var keyField: KeyType.BaseType?
         var valueField: ValueType?
         let terminator = try scanner.skipObjectStart()
@@ -696,8 +773,14 @@ internal struct TextFormatDecoder: Decoder {
             if let key = try scanner.nextKey(allowExtensions: ignoreExtensionFields) {
                 switch key {
                 case "key", "1":
+                    if keyField != nil {
+                        throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                    }
                     try KeyType.decodeSingular(value: &keyField, from: &self)
                 case "value", "2":
+                    if valueField != nil {
+                        throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                    }
                     try decodeSingularMessageField(value: &valueField)
                 default:
                     if ignoreExtensionFields && key.hasPrefix("[") {

@@ -24,6 +24,13 @@ internal struct JSONDecoder: Decoder {
     private var fieldCount = 0
     private var isMapKey = false
     private var fieldNameMap: _NameMap?
+    // Field numbers already seen in this JSON object. The reference parser
+    // rejects a field that appears more than once in the same object
+    // (json/internal/parser.cc ParseField, RecordAsSeen), including the
+    // same field spelled with its JSON name and its proto name. A 'null'
+    // value counts as an occurrence too, since the field decoders reset the
+    // field on 'null'.
+    private var seenFieldNumbers = Set<Int>()
 
     internal var options: JSONDecodingOptions {
         scanner.options
@@ -65,9 +72,16 @@ internal struct JSONDecoder: Decoder {
         )
         if let fieldNumber = fieldNumber {
             fieldCount += 1
+            try recordFieldSeen(fieldNumber)
             return fieldNumber
         }
         return nil
+    }
+
+    private mutating func recordFieldSeen(_ fieldNumber: Int) throws {
+        guard seenFieldNumbers.insert(fieldNumber).inserted else {
+            throw SwiftProtobufError.JSONDecoding.duplicateField()
+        }
     }
 
     mutating func decodeSingularFloatField(value: inout Float) throws {
@@ -636,6 +650,7 @@ internal struct JSONDecoder: Decoder {
         if scanner.skipOptionalObjectEnd() {
             return
         }
+        var keysSeen = Set<KeyType.BaseType>()
         while true {
             // Next character must be double quote, because
             // map keys must always be quoted strings.
@@ -651,6 +666,9 @@ internal struct JSONDecoder: Decoder {
             var valueField: ValueType.BaseType?
             try ValueType.decodeSingular(value: &valueField, from: &self)
             if let keyField = keyField, let valueField = valueField {
+                if !keysSeen.insert(keyField).inserted {
+                    throw JSONDecodingError.malformedMap
+                }
                 value[keyField] = valueField
             } else {
                 throw JSONDecodingError.malformedMap
@@ -673,6 +691,7 @@ internal struct JSONDecoder: Decoder {
         if scanner.skipOptionalObjectEnd() {
             return
         }
+        var keysSeen = Set<KeyType.BaseType>()
         while true {
             // Next character must be double quote, because
             // map keys must always be quoted strings.
@@ -686,15 +705,26 @@ internal struct JSONDecoder: Decoder {
             guard let keyField = keyFieldOpt else {
                 throw JSONDecodingError.malformedMap
             }
+            if !keysSeen.insert(keyField).inserted {
+                throw JSONDecodingError.malformedMap
+            }
             isMapKey = false
             try scanner.skipRequiredColon()
-            var valueField: ValueType?
-            try decodeSingularEnumField(value: &valueField)
-            if let valueField = valueField {
+            if scanner.skipOptionalNull() {
+                // Only `google.protobuf.NullValue` has a `null` representation; for
+                // any other enum `null` is not a value, matching repeated enums
+                // (see ``decodeRepeatedEnumField(value:)``).
+                guard let customDecodable = ValueType.self as? any _CustomJSONCodable.Type,
+                    let e = try customDecodable.decodedFromJSONNull() as? ValueType
+                else {
+                    throw JSONDecodingError.illegalNull
+                }
+                value[keyField] = e
+            } else if let valueField: ValueType = try scanner.nextEnumValue() {
                 value[keyField] = valueField
             } else {
-                // Nothing, the only way ``decodeSingularEnumField(value:)`` leaves
-                // it as nil is if ignoreUnknownFields option is enabled which also
+                // Nothing: the only way ``JSONScanner/nextEnumValue()`` returns
+                // nil is when `ignoreUnknownFields` is enabled, which also
                 // means to ignore unknown enum values.
             }
             if scanner.skipOptionalObjectEnd() {
@@ -715,6 +745,7 @@ internal struct JSONDecoder: Decoder {
         if scanner.skipOptionalObjectEnd() {
             return
         }
+        var keysSeen = Set<KeyType.BaseType>()
         while true {
             // Next character must be double quote, because
             // map keys must always be quoted strings.
@@ -730,6 +761,9 @@ internal struct JSONDecoder: Decoder {
             var valueField: ValueType?
             try decodeSingularMessageField(value: &valueField)
             if let keyField = keyField, let valueField = valueField {
+                if !keysSeen.insert(keyField).inserted {
+                    throw JSONDecodingError.malformedMap
+                }
                 value[keyField] = valueField
             } else {
                 throw JSONDecodingError.malformedMap

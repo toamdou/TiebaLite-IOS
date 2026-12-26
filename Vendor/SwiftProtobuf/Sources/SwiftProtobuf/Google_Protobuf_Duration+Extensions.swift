@@ -128,7 +128,7 @@ private func formatDuration(seconds: Int64, nanos: Int32) -> String? {
 }
 
 extension Google_Protobuf_Duration {
-    /// Creates a new `Google_Protobuf_Duration` equal to the given number of
+    /// Creates a new ``Google_Protobuf_Duration`` equal to the given number of
     /// seconds and nanoseconds.
     ///
     /// - Parameter seconds: The number of seconds.
@@ -157,7 +157,7 @@ extension Google_Protobuf_Duration: _CustomJSONCodable {
 extension Google_Protobuf_Duration: ExpressibleByFloatLiteral {
     public typealias FloatLiteralType = Double
 
-    /// Creates a new `Google_Protobuf_Duration` from a floating point literal
+    /// Creates a new ``Google_Protobuf_Duration`` from a floating point literal
     /// that is interpreted as a duration in seconds, rounded to the nearest
     /// nanosecond.
     public init(floatLiteral value: Double) {
@@ -167,7 +167,7 @@ extension Google_Protobuf_Duration: ExpressibleByFloatLiteral {
 
 extension Google_Protobuf_Duration {
     #if !REMOVE_DEPRECATED_APIS
-    /// Creates a new `Google_Protobuf_Duration` that is equal to the given
+    /// Creates a new ``Google_Protobuf_Duration`` that is equal to the given
     /// `TimeInterval` (measured in seconds), rounded to the nearest nanosecond.
     ///
     /// - Parameter timeInterval: The `TimeInterval`.
@@ -177,7 +177,7 @@ extension Google_Protobuf_Duration {
     }
     #endif  // !REMOVE_DEPRECATED_APIS
 
-    /// Creates a new `Google_Protobuf_Duration` that is equal to the given
+    /// Creates a new ``Google_Protobuf_Duration`` that is equal to the given
     /// `TimeInterval` (measured in seconds), rounded to the nearest nanosecond
     /// according to the given rounding rule.
     ///
@@ -191,7 +191,7 @@ extension Google_Protobuf_Duration {
         let sd = Int64(timeInterval)
         let nd = ((timeInterval - Double(sd)) * TimeInterval(nanosPerSecond)).rounded(rule)
         // Normalize is here incase things round up to a full second worth of nanos.
-        let (s, n) = normalizeForDuration(seconds: sd, nanos: Int32(nd))
+        let (s, n) = normalizeForDuration(seconds: sd, nanos: Int64(nd))
         self.init(seconds: s, nanos: n)
     }
 
@@ -203,7 +203,7 @@ extension Google_Protobuf_Duration {
 
 @available(macOS 13.0, iOS 16.0, watchOS 9.0, tvOS 16.0, *)
 extension Google_Protobuf_Duration {
-    /// Creates a new `Google_Protobuf_Duration` by rounding a `Duration` to
+    /// Creates a new ``Google_Protobuf_Duration`` by rounding a `Duration` to
     /// the nearest nanosecond according to the given rounding rule.
     ///
     /// - Parameters:
@@ -217,7 +217,7 @@ extension Google_Protobuf_Duration {
         let attos = duration.components.attoseconds
         let fracNanos =
             (Double(attos % attosPerNanosecond) / Double(attosPerNanosecond)).rounded(rule)
-        let nanos = Int32(attos / attosPerNanosecond) + Int32(fracNanos)
+        let nanos = attos / attosPerNanosecond &+ Int64(fracNanos)
         // Normalize is here incase things round up to a full second worth of nanos.
         let (s, n) = normalizeForDuration(seconds: secs, nanos: nanos)
         self.init(seconds: s, nanos: n)
@@ -228,12 +228,12 @@ extension Google_Protobuf_Duration {
 extension Duration {
     /// Creates a new `Duration` that is equal to the given duration.
     ///
-    /// Swift `Duration` has a strictly higher precision than `Google_Protobuf_Duration`
+    /// Swift `Duration` has a strictly higher precision than ``Google_Protobuf_Duration``
     /// (attoseconds vs. nanoseconds, respectively), so this conversion is always
     /// value-preserving.
     ///
     /// - Parameters:
-    ///   - duration: The `Google_Protobuf_Duration`.
+    ///   - duration: The ``Google_Protobuf_Duration``.
     public init(_ duration: Google_Protobuf_Duration) {
         self.init(
             secondsComponent: duration.seconds,
@@ -244,29 +244,30 @@ extension Duration {
 
 private func normalizeForDuration(
     seconds: Int64,
-    nanos: Int32
+    nanos: Int64
 ) -> (seconds: Int64, nanos: Int32) {
+    let nanosPerSecond64 = Int64(nanosPerSecond)
     var s = seconds
     var n = nanos
 
     // If the magnitude of n exceeds a second then
     // we need to factor it into s instead.
-    if n >= nanosPerSecond || n <= -nanosPerSecond {
-        s += Int64(n / nanosPerSecond)
-        n = n % nanosPerSecond
+    if n >= nanosPerSecond64 || n <= -nanosPerSecond64 {
+        s += n / nanosPerSecond64
+        n = n % nanosPerSecond64
     }
 
     // The Duration spec says that when s != 0, s and
     // n must have the same sign.
     if s > 0 && n < 0 {
-        n += nanosPerSecond
+        n &+= nanosPerSecond64
         s -= 1
     } else if s < 0 && n > 0 {
-        n -= nanosPerSecond
+        n &-= nanosPerSecond64
         s += 1
     }
 
-    return (seconds: s, nanos: n)
+    return (seconds: s, nanos: Int32(truncatingIfNeeded: n))
 }
 
 public prefix func - (
@@ -277,7 +278,7 @@ public prefix func - (
     // over/under.
     let (s, n) = normalizeForDuration(
         seconds: -operand.seconds,
-        nanos: -operand.nanos
+        nanos: 0 &- Int64(operand.nanos)
     )
     return Google_Protobuf_Duration(seconds: s, nanos: n)
 }
@@ -288,7 +289,7 @@ public func + (
 ) -> Google_Protobuf_Duration {
     let (s, n) = normalizeForDuration(
         seconds: lhs.seconds + rhs.seconds,
-        nanos: lhs.nanos + rhs.nanos
+        nanos: Int64(lhs.nanos) &+ Int64(rhs.nanos)
     )
     return Google_Protobuf_Duration(seconds: s, nanos: n)
 }
@@ -299,7 +300,7 @@ public func - (
 ) -> Google_Protobuf_Duration {
     let (s, n) = normalizeForDuration(
         seconds: lhs.seconds - rhs.seconds,
-        nanos: lhs.nanos - rhs.nanos
+        nanos: Int64(lhs.nanos) &- Int64(rhs.nanos)
     )
     return Google_Protobuf_Duration(seconds: s, nanos: n)
 }
@@ -310,7 +311,7 @@ public func - (
 ) -> Google_Protobuf_Duration {
     let (s, n) = normalizeForDuration(
         seconds: lhs.seconds - rhs.seconds,
-        nanos: lhs.nanos - rhs.nanos
+        nanos: Int64(lhs.nanos) &- Int64(rhs.nanos)
     )
     return Google_Protobuf_Duration(seconds: s, nanos: n)
 }

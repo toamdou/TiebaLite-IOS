@@ -1,4 +1,4 @@
-# SwiftProtobuf 1.38.1 sources, vendored from the CocoaPods checkout (ios/Pods/SwiftProtobuf).
+# SwiftProtobuf 1.44.0 sources, vendored from upstream tag 1.44.0 (Apache-2.0 with Runtime Library Exception).
 # Runtime for the generated code in //Sources/TiebaNative/Proto/Generated.
 # The bundled PrivacyInfo.xcprivacy is a no-op manifest (no data/tracking/reason APIs) and is
 # not embedded, to avoid clashing with the app's own PrivacyInfo.xcprivacy in the app bundle.

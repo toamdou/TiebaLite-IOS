@@ -24,6 +24,14 @@ extension Google_Protobuf_FieldMask {
         /// to keep the entries from the source repeated field, set this flag
         /// to true.
         public var replaceRepeatedFields = false
+
+        /// When merging message fields, the default behavior is to merge the
+        /// content of two message fields together. If you instead want to use
+        /// the field from the source message to replace the corresponding field
+        /// in the destination message, set this flag to true. When this flag is
+        /// set, specified submessage fields that are missing in source will be
+        /// cleared in destination.
+        public var replaceMessageFields = false
     }
 }
 
@@ -44,25 +52,8 @@ extension Message {
     public static func isPathValid(
         _ path: String
     ) -> Bool {
-        var message = Self()
-        return message.hasPath(path: path)
-    }
-
-    internal mutating func hasPath(path: String) -> Bool {
-        do {
-            try set(path: path, value: nil, mergeOption: .init())
-            return true
-        } catch let error as PathDecodingError {
-            return error != .pathNotFound
-        } catch {
-            return false
-        }
-    }
-
-    internal mutating func isPathValid(
-        _ path: String
-    ) -> Bool {
-        hasPath(path: path)
+        var cache: [PathStepKey: PathStepKind] = [:]
+        return isFieldMaskPathValid(path[...], on: Self.self, cache: &cache)
     }
 }
 
@@ -79,17 +70,29 @@ extension Message {
         fieldMask: Google_Protobuf_FieldMask,
         mergeOption: Google_Protobuf_FieldMask.MergeOptions = .init()
     ) throws {
-        var visitor = PathVisitor<Self>()
-        try source.traverse(visitor: &visitor)
-        let values = visitor.values
-        // TODO: setting all values with only one decoding
-        for path in fieldMask.paths {
-            try? set(
-                path: path,
-                value: values[path],
-                mergeOption: mergeOption
-            )
+        if fieldMask.paths.isEmpty {
+            return
         }
+        // Build a component-keyed trie of canonicalized mask paths (matching
+        // C++ FieldMaskTree) in linear time/memory, deduplicating parent-covered
+        // paths and pruning invalid root segments early.
+        let tree = FieldMaskPathTree(paths: fieldMask.paths) { segment in
+            Self.number(for: segment) != nil
+        }
+        if tree.isEmpty {
+            return
+        }
+        let extracted = try extractPathValues(from: source, tree: tree)
+        // Stage mutations on a copy so a throw on a later path never leaves
+        // `self` partially modified.
+        var workingCopy = self
+        try applyFieldMaskTree(
+            tree,
+            extracted: extracted,
+            mergeOption: mergeOption,
+            into: &workingCopy
+        )
+        self = workingCopy
     }
 }
 

@@ -8,7 +8,7 @@
 //
 // -----------------------------------------------------------------------------
 ///
-/// Extends the `Google_Protobuf_Any` type with various custom behaviors.
+/// Extends the ``Google_Protobuf_Any`` type with various custom behaviors.
 ///
 // -----------------------------------------------------------------------------
 
@@ -55,15 +55,15 @@ extension Google_Protobuf_Any {
         _storage.state = .message(message)
     }
 
-    /// Creates a new `Google_Protobuf_Any` by decoding the given string
+    /// Creates a new ``Google_Protobuf_Any`` by decoding the given string
     /// containing a serialized message in Protocol Buffer text format.
     ///
     /// - Parameters:
     ///   - textFormatString: The text format string to decode.
-    ///   - extensions: An `ExtensionMap` used to look up and decode any
+    ///   - extensions: An ``ExtensionMap`` used to look up and decode any
     ///     extensions in this message or messages nested within this message's
     ///     fields.
-    /// - Throws: an instance of `TextFormatDecodingError` on failure.
+    /// - Throws: ``SwiftProtobufError`` or ``TextFormatDecodingError`` on failure.
     @_disfavoredOverload
     public init(
         textFormatString: String,
@@ -77,7 +77,7 @@ extension Google_Protobuf_Any {
         )
     }
 
-    /// Creates a new `Google_Protobuf_Any` by decoding the given string
+    /// Creates a new ``Google_Protobuf_Any`` by decoding the given string
     /// containing a serialized message in Protocol Buffer text format.
     ///
     /// - Parameters:
@@ -86,7 +86,7 @@ extension Google_Protobuf_Any {
     ///   - extensions: An ``ExtensionMap`` used to look up and decode any
     ///     extensions in this message or messages nested within this message's
     ///     fields.
-    /// - Throws: ``TextFormatDecodingError`` on failure.
+    /// - Throws: ``SwiftProtobufError`` or ``TextFormatDecodingError`` on failure.
     public init(
         textFormatString: String,
         options: TextFormatDecodingOptions = TextFormatDecodingOptions(),
@@ -114,10 +114,10 @@ extension Google_Protobuf_Any {
         }
     }
 
-    /// Returns true if this `Google_Protobuf_Any` message contains the given
+    /// Returns true if this ``Google_Protobuf_Any`` message contains the given
     /// message type.
     ///
-    /// The check is performed by looking at the passed `Message.Type` and the
+    /// The check is performed by looking at the passed ``Message`` type and the
     /// `typeURL` of this message.
     ///
     /// - Parameter type: The concrete message type.
@@ -136,6 +136,11 @@ extension Google_Protobuf_Any {
         _storage.textTraverse(visitor: &visitor)
         try! unknownFields.traverse(visitor: &visitor)
     }
+
+    internal mutating func recordDecodedBinaryDepthBudget(_ budget: Int) {
+        guard _storage !== AnyMessageStorage.defaultInstance else { return }
+        _uniqueStorage().recordDecodedBinaryDepthBudget(budget)
+    }
 }
 
 extension Google_Protobuf_Any {
@@ -146,21 +151,41 @@ extension Google_Protobuf_Any {
     internal mutating func decodeTextFormat(
         decoder: inout TextFormatDecoder
     ) throws {
-        // First, check if this uses the "verbose" Any encoding.
-        // If it does, and we have the type available, we can
-        // eagerly decode the contained Message object.
-        if let url = try decoder.scanner.nextOptionalAnyURL() {
-            try _uniqueStorage().decodeTextFormat(typeURL: url, decoder: &decoder)
-        } else {
-            // This is not using the specialized encoding, so we can use the
-            // standard path to decode the binary value.
-            // First, clear the fields so we don't waste time re-serializing
-            // the previous contents as this instances get replaced with a
-            // new value (can happen when a field name/number is repeated in
-            // the TextFormat input).
-            self.typeURL = ""
-            self.value = Data()
-            try decodeMessage(decoder: &decoder)
+        let remainingBudget = decoder.scanner.recursionBudget
+        var sawStandardField = false
+        var sawExpandedField = false
+        var typeURL = ""
+        var value = Data()
+        while let field = try decoder.nextAnyField() {
+            switch field {
+            case .anyURL(let url):
+                guard !sawStandardField && !sawExpandedField else {
+                    throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                }
+                sawExpandedField = true
+                try _uniqueStorage().decodeTextFormat(typeURL: url, decoder: &decoder)
+            case .fieldNumber(1):
+                guard !sawExpandedField else {
+                    throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                }
+                sawStandardField = true
+                try decoder.decodeSingularStringField(value: &typeURL)
+            case .fieldNumber(2):
+                guard !sawExpandedField else {
+                    throw SwiftProtobufError.TextFormatDecoding.duplicateSingularField()
+                }
+                sawStandardField = true
+                try decoder.decodeSingularBytesField(value: &value)
+            case .fieldNumber:
+                preconditionFailure("Unexpected field number on google.protobuf.Any")
+            }
+        }
+        if !sawExpandedField {
+            // Clear any existing fields so stale contents aren't carried over
+            // into the decoded value.
+            self.typeURL = typeURL
+            self.value = value
+            recordDecodedBinaryDepthBudget(remainingBudget)
         }
     }
 }
