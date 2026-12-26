@@ -47,7 +47,8 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private let stateView = TiebaStateContentView()
   private let statusLabel = UILabel()
 
-  private let avatarView = TiebaForumAvatarView(size: 64)
+  private static let avatarSize: CGFloat = 64
+  private let avatarView = TiebaForumAvatarView(size: TiebaUserCardViewController.avatarSize)
   private let nameLabel = UILabel()
   private let subtitleLabel = UILabel()
   private let roleLabel = UILabel()
@@ -59,8 +60,10 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private let progressView = UIProgressView(progressViewStyle: .default)
 
   private lazy var statRow = TiebaStatColumnsRow(
-    valueFont: TiebaSimpleText.font(size: 17, weight: .semibold),
-    labelFont: TiebaSimpleText.font(size: 11, weight: .regular),
+    valueFont: TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.title, weight: .semibold),
+    labelFont: TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption, weight: .regular),
     separator: .fixed(height: TiebaDesignSystem.Space.m)
   )
 
@@ -150,7 +153,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     let tint = TiebaChromeTheme.current.tint
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = tint
-    levelCard.backgroundColor = .secondarySystemGroupedBackground
+    TiebaDesignSystem.Surface.applyCard(to: levelCard)
     stateView.tintColor = tint
     if stateView.imageColor != nil { stateView.imageColor = tint }
     roleLabel.textColor = tint
@@ -159,6 +162,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     }
     levelValueLabel.textColor = tint
     progressView.progressTintColor = tint
+    progressView.trackTintColor = .separator
     configureActionButton(
       primaryButton,
       title: "进主页",
@@ -237,8 +241,8 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     header.addArrangedSubview(headerText)
     contentStack.addArrangedSubview(header)
 
-    // 等级卡：Lv / 头衔 / 经验进度（无数据整卡隐藏）。
-    levelCard.layer.cornerRadius = TiebaDesignSystem.Radius.card
+    // 等级卡：Lv / 头衔 / 经验进度（无数据整卡隐藏）。主卡表面 = 16 圆角 + 细边框。
+    TiebaDesignSystem.Surface.applyCard(to: levelCard)
     let levelStack = UIStackView()
     levelStack.axis = .vertical
     levelStack.spacing = TiebaDesignSystem.Space.xs
@@ -282,7 +286,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     scoreLabel.numberOfLines = 0
     progressView.accessibilityLabel = "本吧经验进度"
     progressView.progressTintColor = TiebaChromeTheme.current.tint
-    progressView.trackTintColor = .tertiarySystemFill
+    progressView.trackTintColor = .separator
     levelStack.addArrangedSubview(levelRow)
     levelStack.addArrangedSubview(progressView)
     levelStack.addArrangedSubview(scoreLabel)
@@ -386,7 +390,8 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     configuration.title = title
     configuration.image = UIImage(systemName: icon)
     configuration.imagePadding = TiebaDesignSystem.Space.xs
-    configuration.cornerStyle = .medium
+    configuration.cornerStyle = .fixed
+    configuration.background.cornerRadius = TiebaDesignSystem.Radius.media
     configuration.baseForegroundColor = prominent ? nil : TiebaChromeTheme.current.tint
     button.configuration = configuration
     button.contentHorizontalAlignment = .center
@@ -540,14 +545,14 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         "title": "重试",
         "style": "bordered",
         "icon": "arrow.clockwise",
-        "capsule": true,
+        "capsule": false,
       ]),
       TiebaStateButton(raw: [
         "id": "home",
         "title": "直接进入主页",
-        "style": "glassProminent",
+        "style": "borderedProminent",
         "icon": "person.crop.circle",
-        "capsule": true,
+        "capsule": false,
       ]),
     ]
   }
@@ -622,7 +627,8 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     configuration.title = blocked ? "取消拉黑" : "拉黑"
     configuration.image = UIImage(systemName: blocked ? "hand.raised.slash" : "hand.raised")
     configuration.imagePadding = TiebaDesignSystem.Space.xs
-    configuration.cornerStyle = .medium
+    configuration.cornerStyle = .fixed
+    configuration.background.cornerRadius = TiebaDesignSystem.Radius.media
     configuration.baseForegroundColor = blocked ? .secondaryLabel : TiebaChromeTheme.current.tint
     blockButton.configuration = configuration
   }

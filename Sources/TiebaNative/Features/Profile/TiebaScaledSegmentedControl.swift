@@ -5,8 +5,26 @@
 import UIKit
 
 final class TiebaScaledSegmentedControl: UISegmentedControl {
+  /// 分段标题的 AX 封顶字号：系统分段控件不支持自动换行，窄屏/多段时字号超过
+  /// 此档会横向截断标题。调用方走 `scaledTitleFont` 取同一口径。
+  static let maximumTitlePointSize: CGFloat = 22
   private var styleRegistration: UITraitChangeRegistration?
   private var scaledHeight: CGFloat = 32
+  /// 调用方通过 `applyScaledTitleFont` 显式下发过字体后，trait/入窗回调不再用默认
+  /// 未封顶样式覆盖它（由调用方自己的字号变化监听负责重算）。
+  private var hasExplicitTitleFont = false
+
+  /// 应用内界面字号 × Dynamic Type，并封顶到顶栏可完整容纳的 22pt。
+  static func scaledTitleFont(
+    size: CGFloat,
+    weight: UIFont.Weight = .medium,
+    textStyle: UIFont.TextStyle = .footnote
+  ) -> UIFont {
+    let base = UIFont.systemFont(
+      ofSize: max(size * TiebaTypography.uiScale(), 1), weight: weight)
+    return UIFontMetrics(forTextStyle: textStyle).scaledFont(
+      for: base, maximumPointSize: maximumTitlePointSize)
+  }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -40,8 +58,13 @@ final class TiebaScaledSegmentedControl: UISegmentedControl {
     applyScaledTitleStyle()
   }
 
-  /// 显式指定标题字体（调用方通常传 `TiebaSimpleText.uiFont(style: .footnote, weight: .medium)`）。
+  /// 显式指定标题字体（调用方通常传 `scaledTitleFont(size:weight:)` 或已封顶字体）。
   func applyScaledTitleFont(_ font: UIFont) {
+    hasExplicitTitleFont = true
+    applyTitleFont(font)
+  }
+
+  private func applyTitleFont(_ font: UIFont) {
     let attributes: [NSAttributedString.Key: Any] = [.font: font]
     setTitleTextAttributes(attributes, for: .normal)
     setTitleTextAttributes(attributes, for: .selected)
@@ -52,7 +75,9 @@ final class TiebaScaledSegmentedControl: UISegmentedControl {
   }
 
   private func applyScaledTitleStyle() {
-    applyScaledTitleFont(TiebaSimpleText.uiFont(style: .footnote, weight: .medium))
+    guard !hasExplicitTitleFont else { return }
+    applyTitleFont(
+      TiebaSimpleText.font(size: TiebaDesignSystem.Typography.footnote, weight: .medium))
   }
 
   override var intrinsicContentSize: CGSize {

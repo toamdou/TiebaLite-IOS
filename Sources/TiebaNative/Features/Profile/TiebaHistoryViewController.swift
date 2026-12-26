@@ -1,5 +1,5 @@
-// 浏览记录（旧实现）：分段（贴子记录 / 经过贴吧）+ 清除全部 +
-// 日期分组（今天/昨天/更早）的 feed 行列表；左滑删除走系统
+// 浏览记录：页内下划线分段（贴子记录 / 经过贴吧）+ 右上角清除全部 +
+// 日期分组（今天/昨天/更早）的连续 feed 行列表；左滑删除走系统
 // UISwipeActionsConfiguration，图片长按菜单（保存/分享照片）+ 原生查看器。
 //
 // 数据 = 全 App 唯一 SQLite 的 visit_history 表（TiebaVisitHistoryStore）；
@@ -11,13 +11,35 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private let list = TiebaKindListContentView()
   private let topBar = UIView()
-  private let segmented = TiebaScaledSegmentedControl(items: ["贴子记录", "经过贴吧"])
-  private let clearButton = TiebaHistoryHitButton(type: .system)
+  private let segmented = TiebaProfileUnderlineSegmentedControl(items: [
+    TiebaProfileUnderlineSegmentedControl.Item(title: "贴子记录", value: "thread"),
+    TiebaProfileUnderlineSegmentedControl.Item(title: "经过贴吧", value: "forum"),
+  ])
+  private let topHairline = TiebaProfileHairlineView()
   private let stateView = UIContentUnavailableView(configuration: .loading())
-  /// 首屏浏览记录骨架（旧实现同款：thread 变体、6 行）
-  private let skeletonView = TiebaSkeletonList(variant: .thread, count: 6)
-  private var topBarRowHeight: NSLayoutConstraint?
+  /// 首屏浏览记录骨架（与列表同构：日期小标题 + feed 卡片行）。
+  private let skeletonView = TiebaHistorySkeletonView()
+  private let emptyHost = TiebaHistoryEmptyHostView()
+  private let emptyView = TiebaProfileEmptyStateView()
+  private lazy var clearItem: UIBarButtonItem = {
+    let item = UIBarButtonItem(
+      image: UIImage(
+        systemName: "trash",
+        withConfiguration: UIImage.SymbolConfiguration(
+          pointSize: TiebaDesignSystem.Typography.body, weight: .regular)),
+      style: .plain,
+      target: self,
+      action: #selector(handleClearAll)
+    )
+    item.accessibilityLabel = "清除全部记录"
+    item.isEnabled = false
+    return item
+  }()
+  var screenRightBarItems: [UIBarButtonItem]? { [clearItem] }
+
+  private var topBarHeight: NSLayoutConstraint?
   private var contentSizeRegistration: UITraitChangeRegistration?
+  private var appearanceObservation: TiebaPreferenceObservation?
 
   /// "thread" | "forum"
   private var activeTab: String
@@ -55,8 +77,17 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private var isLoadingRows = true
   /// 离屏取消在途加载后：回来补拉一次，避免列表停在旧数据/刷新控件转圈。
   private var reloadInterrupted = false
+  /// 当前展示态（骨架 / 列表 / 错态）与交接代际：状态切换只经由 `setPresentation`，
+  /// 新视图先淡入盖住旧视图、完成时才隐藏旧视图，杜绝同帧全隐藏的白屏闪烁。
+  private enum Presentation {
+    case loading
+    case list
+    case error
+  }
+  private var presentedState: Presentation = .list
+  private var presentationGeneration = 0
 
-  /// 左滑删除（系统 UISwipeActionsConfiguration；视觉 = 原手写版）。
+  /// 左滑删除（系统 UISwipeActionsConfiguration）。
   private static let swipeActions: [[String: Any]] = [[
     "action": "delete", "title": "删除", "icon": "trash",
     "destructive": true, "backgroundColor": "#FF3B30",
@@ -72,14 +103,27 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     applyPalette()
     buildTopBar()
+    configureEmptyState()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.swipeActions = Self.swipeActions
     stateView.isHidden = true
     skeletonView.isHidden = true
-    for subview in [topBar, list, stateView, skeletonView] as [UIView] {
+    emptyHost.isHidden = true
+    topBar.addSubview(topHairline)
+    emptyHost.addSubview(emptyView)
+    NSLayoutConstraint.activate([
+      topHairline.leadingAnchor.constraint(equalTo: topBar.leadingAnchor),
+      topHairline.trailingAnchor.constraint(equalTo: topBar.trailingAnchor),
+      topHairline.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
+      emptyView.leadingAnchor.constraint(equalTo: emptyHost.leadingAnchor),
+      emptyView.trailingAnchor.constraint(equalTo: emptyHost.trailingAnchor),
+      emptyView.topAnchor.constraint(equalTo: emptyHost.topAnchor),
+      emptyView.bottomAnchor.constraint(equalTo: emptyHost.bottomAnchor),
+    ])
+    for subview in [topBar, list, stateView, skeletonView, emptyHost] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -99,12 +143,22 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       skeletonView.trailingAnchor.constraint(equalTo: list.trailingAnchor),
       skeletonView.topAnchor.constraint(equalTo: list.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: list.bottomAnchor),
+      emptyHost.leadingAnchor.constraint(equalTo: list.leadingAnchor),
+      emptyHost.trailingAnchor.constraint(equalTo: list.trailingAnchor),
+      emptyHost.topAnchor.constraint(equalTo: list.topAnchor),
+      emptyHost.bottomAnchor.constraint(equalTo: list.bottomAnchor),
     ])
-    // Dynamic Type：顶栏按钮（AX 下切纯图标避免撑破行宽）与行高/行字体一起重排。
+    // Dynamic Type：顶栏分段与行高/行字体一起重排。
     contentSizeRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaHistoryViewController, _: UITraitCollection) in
       controller.handleContentSizeChange()
+    }
+    appearanceObservation = TiebaPreferenceChange.observe(keys: [
+      TiebaListAppearance.key,
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+    ]) { [weak self] in
+      self?.handleContentSizeChange()
     }
     NotificationCenter.default.addObserver(
       self,
@@ -123,8 +177,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private func handleContentSizeChange() {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
-    applyClearButtonConfiguration()
-    applySegmentedTypography()
+    segmented.refreshTypography()
+    updateTopBarHeight()
     view.setNeedsLayout()
     guard !isLoadingRows else { return }
     let anchor = captureListAnchor()
@@ -173,118 +227,86 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     coalescedRepublishWork?.cancel()
   }
 
-  /// 顶部内白 = 旧实现的 listContent.paddingTop(2)（列表已在顶栏之下，
-  /// 不再叠加安全区）；底部 = insets.bottom + Spacing.lg(16)，与该页同值。
+  /// 顶部内白 = Space.xxs（列表已在顶栏之下，不再叠加安全区）；
+  /// 底部 = insets.bottom + Space.l，保证末行能滚到悬浮底栏之上。
   private func applyInsets() {
-    let top: CGFloat = 2
-    let bottom = view.safeAreaInsets.bottom + 16
+    let top = TiebaDesignSystem.Space.xxs
+    let bottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l
     list.contentInsetTop = top
     list.contentInsetBottom = bottom
     let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
     if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
       list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
     }
-    // 骨架与首行同起点（原 skeletonWrap paddingTop 2）
-    skeletonView.contentInsets = UIEdgeInsets(top: 2, left: 0, bottom: 16, right: 0)
-  }
-
-  /// 液态玻璃（用户 2026-10-06 报「清除全部是灰的，要液态玻璃按钮」）：文案/位置/点击行为
-  /// 一字不变，只把材质从 .gray()（灰底填充）换成系统 .glass() —— 本仓既有配方，
-  /// 同款见 Features/Home/TiebaHomeViewController.swift 的搜索胶囊与两颗圆钮、
-  /// UI/ListKit/TiebaKindListParts.swift 的「重试」；圆角档 .capsule 与前景色沿用原值。
-  /// 降级：.glass() 是 iOS 26 起；17 退回经典 gray（标题/图标/胶囊/字号逐值不变）。
-  /// Dynamic Type 辅助功能字号下只留垃圾桶图标（保留无障碍标签），避免长标题把行挤爆。
-  private func applyClearButtonConfiguration() {
-    var config: UIButton.Configuration =
-      if #available(iOS 26.0, *) { .glass() } else { .gray() }
-    config.cornerStyle = .capsule
-    config.image = UIImage(
-      systemName: "trash",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-    )
-    config.baseForegroundColor = .label
-    if traitCollection.preferredContentSizeCategory.isAccessibilityCategory {
-      config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12)
-    } else {
-      config.title = "清除全部"
-      config.imagePadding = 5
-      config.buttonSize = .small
-    }
-    clearButton.configuration = config
-    clearButton.accessibilityLabel = "清除全部记录"
   }
 
   private func buildTopBar() {
-    segmented.selectedSegmentIndex = activeTab == "forum" ? 1 : 0
-    segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
-    applyClearButtonConfiguration()
-    clearButton.addTarget(self, action: #selector(handleClearAll), for: .touchUpInside)
-    clearButton.setContentHuggingPriority(.required, for: .horizontal)
-    clearButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-    // 顶栏高度必须**确定**：本页顶部栏与列表共享竖向空间（list.bottom 钉死 view 底），
-    // 而 list 的高度偏好来自与它四边同框的 stateView（UIContentUnavailableView 自带
-    // 内在高度，实测 87pt）与 skeletonView。顶栏此前只有 row 的内在高度（hugging 250）
-    // ⇒ 求解器选择"满足 stateView 的 750 优先级"：list 被挤成 87pt，顶栏吃掉其余
-    // 672pt（row 的 .center 把 picker 居中到屏幕正中，列表只剩底部一条 = 用户报的错位）。
-    // 把分段控件的高度升成硬值、row 直接等于它，顶栏高度即 required 确定值
-    //（口径同 TiebaForumSearchViewController 给 toolRow 定高 34）。
-    segmented.setContentHuggingPriority(.required, for: .vertical)
-    applySegmentedTypography()
-
-    let row = UIStackView(arrangedSubviews: [segmented, clearButton])
-    row.axis = .horizontal
-    row.spacing = 10
-    row.alignment = .center
-    row.translatesAutoresizingMaskIntoConstraints = false
-    topBar.addSubview(row)
-    let rowHeight = row.heightAnchor.constraint(
-      equalToConstant: max(
-        44,
-        max(
-          ceil(clearButton.intrinsicContentSize.height),
-          ceil(segmented.intrinsicContentSize.height)
-        )
-      )
-    )
-    topBarRowHeight = rowHeight
-    // iPad 可读宽度：顶栏分段/清除按钮与 700pt 居中列表列对齐（窄屏保持左右 16）。
-    let rowFill = row.widthAnchor.constraint(equalTo: topBar.widthAnchor, constant: -32)
-    rowFill.priority = UILayoutPriority(750)
+    segmented.setSelectedIndex(activeTab == "forum" ? 1 : 0, animated: false)
+    segmented.onSelect = { [weak self] index in
+      guard let self else { return }
+      self.segmented.setSelectedIndex(index, animated: true)
+      self.switchTab(index == 1 ? "forum" : "thread")
+    }
+    segmented.translatesAutoresizingMaskIntoConstraints = false
+    topBar.addSubview(segmented)
+    let contentGuide = UILayoutGuide()
+    topBar.addLayoutGuide(contentGuide)
+    let height = topBar.heightAnchor.constraint(
+      equalToConstant: segmented.barHeight + TiebaProfileMetrics.hairline)
+    topBarHeight = height
     NSLayoutConstraint.activate([
-      row.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
-      row.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - 32),
-      row.leadingAnchor.constraint(
-        greaterThanOrEqualTo: topBar.safeAreaLayoutGuide.leadingAnchor, constant: 16),
-      row.trailingAnchor.constraint(
-        lessThanOrEqualTo: topBar.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-      rowFill,
-      // 顶栏总高 44 起：分段/清除按钮垂直居中（与旧 6 + 32 + 6 视觉一致），
-      // 同时给 clearButton 留出 44pt 高的命中行（按钮本体视觉尺寸不变）。
-      row.topAnchor.constraint(equalTo: topBar.topAnchor),
-      row.bottomAnchor.constraint(equalTo: topBar.bottomAnchor),
-      rowHeight,
-    ])
-    updateTopBarHeight()
-  }
+      contentGuide.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
+      contentGuide.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaProfileMetrics.contentMaxWidth),
+      contentGuide.leadingAnchor.constraint(
+        greaterThanOrEqualTo: topBar.leadingAnchor, constant: TiebaProfileMetrics.pageMargin),
+      contentGuide.trailingAnchor.constraint(
+        lessThanOrEqualTo: topBar.trailingAnchor, constant: -TiebaProfileMetrics.pageMargin),
 
-  /// 分段标题跟随 Dynamic Type / 界面字号：系统默认 13pt 不缩放，大字号下会
-  /// 与旁边 AX 字号的清除按钮/列表极不协调，且固定 32pt 高度会裁字。
-  private func applySegmentedTypography() {
-    let font = TiebaSimpleText.uiFont(style: .footnote, weight: .medium)
-    segmented.applyScaledTitleFont(font)
-    updateTopBarHeight()
+      segmented.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      segmented.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
+      segmented.topAnchor.constraint(equalTo: topBar.topAnchor),
+      segmented.bottomAnchor.constraint(
+        equalTo: topBar.bottomAnchor, constant: -TiebaProfileMetrics.hairline),
+      height,
+    ])
+    let fillWidth = contentGuide.widthAnchor.constraint(
+      equalTo: topBar.widthAnchor, constant: -TiebaProfileMetrics.pageMargin * 2)
+    fillWidth.priority = UILayoutPriority(999)
+    fillWidth.isActive = true
   }
 
   private func updateTopBarHeight() {
     guard isViewLoaded else { return }
-    topBarRowHeight?.constant = max(
-      44,
-      max(
-        ceil(clearButton.intrinsicContentSize.height),
-        ceil(segmented.intrinsicContentSize.height)
-      )
-    )
+    topBarHeight?.constant = segmented.barHeight + TiebaProfileMetrics.hairline
+  }
+
+  private func configureEmptyState() {
+    if activeTab == "thread" {
+      emptyView.configure(
+        icon: "clock.arrow.circlepath",
+        title: "还没有浏览记录",
+        subtitle: "浏览过的帖子会出现在这里",
+        buttonTitle: "去逛动态",
+        buttonImage: "square.grid.2x2",
+        buttonStyle: .primary
+      ) {
+        TiebaSceneHaptics.fire("press")
+        TiebaNavigator.shared.selectTab(1)
+      }
+    } else {
+      emptyView.configure(
+        icon: "building.2",
+        title: "还没有逛吧记录",
+        subtitle: "访问过的贴吧会出现在这里",
+        buttonTitle: "去逛动态",
+        buttonImage: "square.grid.2x2",
+        buttonStyle: .primary
+      ) {
+        TiebaSceneHaptics.fire("press")
+        TiebaNavigator.shared.selectTab(1)
+      }
+    }
   }
 
   // MARK: - 数据
@@ -299,11 +321,10 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     cancelBackfill()
     isLoadingRows = entries.isEmpty
     if isLoadingRows {
-      // 首次加载且无记录：骨架（原 loading && history.length === 0 分支）
-      list.isHidden = true
-      stateView.isHidden = true
-      skeletonView.isHidden = false
+      // 首次加载且无记录：骨架（同形日期标题 + feed 卡片）
+      setPresentation(.loading, animated: true)
     } else {
+      setPresentation(.list, animated: false)
       rebuildRows()
       publish(fresh: driver.pageKey.isEmpty)
     }
@@ -315,14 +336,13 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         self.entries = items
         self.isLoadingRows = false
         self.list.endRefreshing()
+        self.syncClearItem()
         self.rebuildRows()
         // 新页真正落地后再让位：避免切分段时旧分段残留行先被 reveal 出来。
         self.publish(fresh: true, onLanded: { [weak self] in
           guard let self else { return }
           self.list.revealWhenReady {
-            self.skeletonView.isHidden = true
-            self.stateView.isHidden = true
-            self.list.isHidden = false
+            self.setPresentation(.list, animated: true)
           }
         })
         self.ensureAvatars()
@@ -330,13 +350,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         guard let self, !Task.isCancelled, seq == self.loadSeq, tab == self.activeTab else { return }
         self.reloadTask = nil
         self.isLoadingRows = false
-        self.skeletonView.isHidden = true
         self.list.endRefreshing()
-        // 已有数据时保留列表（原页 error 只在 history.length === 0 时整屏显示）；
-        // 空态由 schema 自愈后的空行承担，不把整屏顶成"加载失败"。
+        self.syncClearItem()
+        // 已有数据时保留列表（原页 error 只在 history.length == 0 时整屏显示）；
+        // 空态由带页面上下文的空态层承担，不把整屏顶成"加载失败"。
         if self.entries.isEmpty {
           self.showErrorState(TiebaErrorCopy.message(for: error))
         } else {
+          self.setPresentation(.list, animated: false)
           // 已有内容时保留列表，但要给出失败反馈（下拉可重试）。
           let message = TiebaErrorCopy.message(for: error)
           TiebaStatusPill.shared.show(
@@ -349,6 +370,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
+  /// 右上角「清除全部」可用性：仅当记录非空时启用（确认/清空逻辑保留）。
+  private func syncClearItem() {
+    let enabled = !entries.isEmpty
+    guard clearItem.isEnabled != enabled else { return }
+    clearItem.isEnabled = enabled
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+  }
+
   /// 条目 → 页面行（分组标题行 + 数据行，同一数组里各自带条目引用）。
   private func rebuildRows() {
     var built: [PageRow] = []
@@ -358,10 +387,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         built.append(PageRow(row: entryRow(entry), entry: entry))
       }
     }
-    if built.isEmpty {
-      built = [PageRow(row: emptyRow(), entry: nil)]
-    }
     pageRows = built
+    syncEmptyHost()
   }
 
   private func grouped(_ items: [TiebaHistoryEntry]) -> [(title: String, items: [TiebaHistoryEntry])] {
@@ -389,34 +416,21 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       .map { (title: $0.0, items: $0.1) }
   }
 
-  /// 分组标题行（原 styles.sectionHeader：13/600/18、上 6 下 4、无色条）。
-  /// 横向对齐 16pt 栅格：扁平档 feed 行内容列从 cardPaddingX = 16 起画，
-  /// 分组标题原先 10pt 会与下方行错开 6pt，且 16 与数据行/页面其余部分同列。
+  /// 分组标题行（12/600/16、上 Space.s 下 Space.xs、无色条），弱文字轻量分组。
   private func sectionRow(_ title: String) -> TiebaTypedKindRow {
     .simple(TiebaTypedSimpleRow(
       variant: .section,
       a11y: title,
       title: title,
-      marginH: 16,
-      marginTop: 6,
-      marginBottom: 4,
+      marginH: TiebaDesignSystem.Space.m,
+      marginTop: TiebaDesignSystem.Space.s,
+      marginBottom: TiebaDesignSystem.Space.xs,
       dotWidth: 0,
       dotHeight: 0,
       dotSpacing: 0,
-      titleSize: 13,
+      titleSize: TiebaDesignSystem.Typography.meta,
       titleWeight: 600,
-      titleLineHeight: 18
-    ))
-  }
-
-  private func emptyRow() -> TiebaTypedKindRow {
-    let title = isLoadingRows ? "加载中…" : "暂无记录"
-    return .simple(TiebaTypedSimpleRow(
-      variant: .summary,
-      a11y: title,
-      title: title,
-      subtitle: isLoadingRows ? "" : (activeTab == "thread" ? "还没有浏览过贴子" : "还没有浏览过贴吧"),
-      icon: "clock.arrow.circlepath"
+      titleLineHeight: 16
     ))
   }
 
@@ -766,16 +780,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private func promptDelete(_ entry: TiebaHistoryEntry) {
     guard presentedViewController == nil else { return }
-    let alert = UIAlertController(
+    TiebaDestructiveConfirm.present(
       title: "删除记录",
       message: "确定要删除这条浏览记录吗？",
-      preferredStyle: .alert
-    )
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    alert.addAction(UIAlertAction(title: "删除", style: .destructive) { [weak self] _ in
+      confirmTitle: "删除",
+      from: self
+    ) { [weak self] in
       self?.delete(entry)
-    })
-    present(alert, animated: true)
+    }
   }
 
   private func delete(_ entry: TiebaHistoryEntry) {
@@ -786,6 +798,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
         try await TiebaVisitHistoryStore.remove(rowIds: [entry.rowId])
         guard let self, !Task.isCancelled, self.loadSeq == seq, self.activeTab == tab else { return }
         self.entries.removeAll { $0.rowId == entry.rowId }
+        self.syncClearItem()
         // 已发布页仍持有被删项 → 必须换页键重推（同页键只重配可见行）。
         self.rebuildRows()
         self.publish(fresh: true)
@@ -799,11 +812,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  @objc private func handleSegmentChange() {
+  private func switchTab(_ next: String) {
+    guard next != activeTab else { return }
     TiebaSceneHaptics.fire("segment")
-    activeTab = segmented.selectedSegmentIndex == 1 ? "forum" : "thread"
+    activeTab = next
+    configureEmptyState()
     list.scrollToTop(animated: false)
     entries = []
+    syncClearItem()
     rebuildRows()
     publish(fresh: true)
     reload()
@@ -811,14 +827,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   @objc private func handleClearAll() {
     guard !entries.isEmpty, presentedViewController == nil else { return }
+    let tabForMessage = activeTab
     TiebaSceneHaptics.fire("destructive")
-    let alert = UIAlertController(
+    TiebaDestructiveConfirm.present(
       title: "清空记录",
-      message: "确定要清空所有\(activeTab == "thread" ? "贴子" : "贴吧")记录吗？此操作不可恢复。",
-      preferredStyle: .alert
-    )
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    alert.addAction(UIAlertAction(title: "清空", style: .destructive) { [weak self] _ in
+      message: "确定要清空所有\(tabForMessage == "thread" ? "贴子" : "贴吧")记录吗？此操作不可恢复。",
+      confirmTitle: "清空",
+      from: self
+    ) { [weak self] in
       guard let self else { return }
       let tab = self.activeTab
       let seq = self.loadSeq
@@ -829,6 +845,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
             self.activeTab == tab, self.loadSeq == seq
           else { return }
           self.entries = []
+          self.clearItem.isEnabled = false
+          (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
           self.rebuildRows()
           self.publish(fresh: true)
           UIAccessibility.post(notification: .announcement, argument: "已清空记录")
@@ -840,14 +858,83 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
           self.showError(TiebaErrorCopy.message(for: error))
         }
       }
-    })
-    present(alert, animated: true)
+    }
   }
 
   private func showErrorState(_ message: String) {
-    list.isHidden = true
-    skeletonView.isHidden = true
     stateView.showError(message) { [weak self] in self?.reload() }
+    setPresentation(.error, animated: true)
+  }
+
+  private func view(for presentation: Presentation) -> UIView {
+    switch presentation {
+    case .loading: return skeletonView
+    case .list: return list
+    case .error: return stateView
+    }
+  }
+
+  /// 空态保持页面上下文（顶部分段 + 下拉刷新）：仅列表态且无记录时覆盖，
+  /// 除可点按钮外触摸穿透给列表用于下拉刷新。
+  private func syncEmptyHost() {
+    guard isViewLoaded else { return }
+    let shouldShow = presentedState == .list && !list.isHidden
+      && entries.isEmpty && !isLoadingRows
+    emptyHost.isHidden = !shouldShow
+    if shouldShow {
+      view.bringSubviewToFront(emptyHost)
+    }
+  }
+
+  /// 原子状态交接：目标视图先置顶并淡入覆盖旧视图，动画完成时才隐藏旧视图，
+  /// 任意时刻都有一层完整内容在屏（不会出现同帧全隐藏的空白帧）；列表显隐不碰
+  /// contentOffset，布局后位置保持不变。Reduce Motion 下立即落位，不做过渡动画。
+  private func setPresentation(_ target: Presentation, animated: Bool) {
+    let targetView = view(for: target)
+    guard target != presentedState || targetView.isHidden else {
+      syncEmptyHost()
+      return
+    }
+    presentedState = target
+    presentationGeneration += 1
+    let generation = presentationGeneration
+    let allViews: [UIView] = [list, stateView, skeletonView]
+    let canAnimate = animated
+      && view.window != nil
+      && !TiebaReduceMotion.isEnabled
+    guard canAnimate else {
+      for v in allViews {
+        v.layer.removeAllAnimations()
+        v.isHidden = v !== targetView
+        v.alpha = 1
+      }
+      view.bringSubviewToFront(targetView)
+      view.bringSubviewToFront(topBar)
+      syncEmptyHost()
+      return
+    }
+    emptyHost.isHidden = true
+    targetView.layer.removeAllAnimations()
+    targetView.isHidden = false
+    targetView.alpha = 0
+    view.bringSubviewToFront(targetView)
+    view.bringSubviewToFront(topBar)
+    TiebaAnimation.animate(
+      curve: .easeOut,
+      duration: TiebaAnimationDuration.fastFade,
+      options: [.beginFromCurrentState, .allowUserInteraction],
+      animations: { targetView.alpha = 1 },
+      completion: { [weak self, weak targetView] _ in
+        guard let self, let targetView, generation == self.presentationGeneration else { return }
+        for v in allViews where v !== targetView {
+          v.layer.removeAllAnimations()
+          v.isHidden = true
+          v.alpha = 1
+        }
+        targetView.alpha = 1
+        self.syncEmptyHost()
+      }
+    )
   }
 
   private func showError(_ message: String) {
@@ -858,25 +945,157 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   /// 列表色板跟导航壳主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
-  /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
+  /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/状态 tint）。
   func screenThemeDidChange() {
     applyPalette()
   }
 
   private func applyPalette() {
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     list.palette = TiebaChromePalette.listPalette()
-    skeletonView.isDark = TiebaChromeTheme.current.dark
+    stateView.tintColor = TiebaChromeTheme.current.tint
+    segmented.applyTheme()
+    emptyView.applyTheme()
   }
-
 }
 
-/// 命中区至少 44×44 的按钮（视觉尺寸不变，透明扩展命中；顶栏行高 44 承接）。
-private final class TiebaHistoryHitButton: UIButton {
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    let dx = max(44 - bounds.width, 0) / 2
-    let dy = max(44 - bounds.height, 0) / 2
-    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+// MARK: - 空态层（除按钮外触摸穿透给底层列表，保留 / 下拉刷新）
+
+final class TiebaHistoryEmptyHostView: UIView {
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard let hit = super.hitTest(point, with: event) else { return nil }
+    var current: UIView? = hit
+    while let view = current {
+      if view is UIControl { return hit }
+      current = view.superview
+    }
+    return nil
+  }
+}
+
+// MARK: - 浏览记录骨架（日期分组小标题 + 连续 feed 卡片，与真实列表同几何）
+
+final class TiebaHistorySkeletonView: TiebaProfileSkeletonContainerView {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    clipsToBounds = true
+    let guide = UILayoutGuide()
+    addLayoutGuide(guide)
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.ms
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+
+    let dateBar = makeBar(height: 12)
+    let dateHolder = UIView()
+    dateHolder.translatesAutoresizingMaskIntoConstraints = false
+    dateHolder.addSubview(dateBar)
+    NSLayoutConstraint.activate([
+      dateBar.leadingAnchor.constraint(equalTo: dateHolder.leadingAnchor),
+      dateBar.topAnchor.constraint(equalTo: dateHolder.topAnchor, constant: TiebaDesignSystem.Space.xs),
+      dateBar.bottomAnchor.constraint(equalTo: dateHolder.bottomAnchor),
+      dateBar.widthAnchor.constraint(equalToConstant: 64),
+    ])
+    stack.addArrangedSubview(dateHolder)
+    stack.setCustomSpacing(TiebaDesignSystem.Space.xs, after: dateHolder)
+
+    for index in 0..<3 {
+      stack.addArrangedSubview(makeFeedCardSkeleton(withMedia: index == 0))
+    }
+
+    NSLayoutConstraint.activate([
+      guide.centerXAnchor.constraint(equalTo: centerXAnchor),
+      guide.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaProfileMetrics.contentMaxWidth),
+      guide.leadingAnchor.constraint(
+        greaterThanOrEqualTo: leadingAnchor, constant: TiebaProfileMetrics.pageMargin),
+      guide.trailingAnchor.constraint(
+        lessThanOrEqualTo: trailingAnchor, constant: -TiebaProfileMetrics.pageMargin),
+
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.s),
+      stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.l),
+    ])
+    let fillWidth = guide.widthAnchor.constraint(
+      equalTo: widthAnchor, constant: -TiebaProfileMetrics.pageMargin * 2)
+    fillWidth.priority = UILayoutPriority(999)
+    fillWidth.isActive = true
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func addBar(
+    _ bar: UIView,
+    width: CGFloat? = nil,
+    to stack: UIStackView
+  ) {
+    guard let width else {
+      stack.addArrangedSubview(bar)
+      return
+    }
+    let holder = UIView()
+    holder.translatesAutoresizingMaskIntoConstraints = false
+    holder.addSubview(bar)
+    NSLayoutConstraint.activate([
+      bar.leadingAnchor.constraint(equalTo: holder.leadingAnchor),
+      bar.topAnchor.constraint(equalTo: holder.topAnchor),
+      bar.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+      bar.widthAnchor.constraint(equalToConstant: width),
+    ])
+    stack.addArrangedSubview(holder)
+  }
+
+  private func makeFeedCardSkeleton(withMedia: Bool) -> UIView {
+    let card = TiebaProfileCardView(surface: .primary)
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.s
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+    ])
+
+    let avatar = makeBone(radius: 16)
+    NSLayoutConstraint.activate([
+      avatar.widthAnchor.constraint(equalToConstant: 32),
+      avatar.heightAnchor.constraint(equalToConstant: 32),
+    ])
+    let authorColumn = UIStackView()
+    authorColumn.axis = .vertical
+    authorColumn.alignment = .leading
+    authorColumn.spacing = TiebaDesignSystem.Space.xs
+    let author = makeBar(height: 14)
+    author.widthAnchor.constraint(equalToConstant: 96).isActive = true
+    let time = makeBar(height: 10)
+    time.widthAnchor.constraint(equalToConstant: 52).isActive = true
+    authorColumn.addArrangedSubview(author)
+    authorColumn.addArrangedSubview(time)
+    let header = UIStackView(arrangedSubviews: [avatar, authorColumn])
+    header.axis = .horizontal
+    header.alignment = .center
+    header.spacing = TiebaDesignSystem.Space.s
+    stack.addArrangedSubview(header)
+
+    addBar(makeBar(height: 17), to: stack)
+    addBar(makeBar(height: 13), to: stack)
+    addBar(makeBar(height: 13), width: 200, to: stack)
+    if withMedia {
+      addBar(makeBar(height: 132, radius: TiebaDesignSystem.Radius.media), to: stack)
+    }
+    addBar(makeBar(height: 12), width: 140, to: stack)
+    return card
   }
 }

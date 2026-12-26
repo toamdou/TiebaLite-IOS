@@ -10,10 +10,15 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   private let list = TiebaKindListContentView()
   private let stateView = UIContentUnavailableView(configuration: .loading())
-  /// 首屏收藏骨架（旧实现同款：thread 变体、6 行）
-  private let skeletonView = TiebaSkeletonList(variant: .thread, count: 6)
+  /// 首屏收藏骨架（与列表同构：顶部计数 + 连续信息流行）。
+  private let skeletonView = TiebaThreadStoreSkeletonView()
+  private let headerView = TiebaThreadStoreHeaderView()
+  private let emptyHost = TiebaThreadStoreEmptyHostView()
+  private let emptyView = TiebaProfileEmptyStateView()
   private let pill = TiebaPhotoBrowserPillView()
   private let undoBar = TiebaThreadStoreUndoBar()
+  private var headerCount = -1
+  private var headerHasMore = false
 
   private var items: [TiebaTypedFeedItem] = []
   private var page = 1
@@ -41,6 +46,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private var contentSizeRegistration: UITraitChangeRegistration?
   /// 登录/切号/登出/冷启动快照回填：登录页是上推表单，关闭后无 viewWillAppear。
   private var sessionObserver: TiebaPreferenceObservation?
+  /// 应用内字号偏好观察：设置页改字号返回前即时按新字体重测重推，保滚动位。
+  private var typographyObserver: TiebaPreferenceObservation?
   private var observedSessionLoggedIn = false
   private var observedSessionUid = ""
 
@@ -51,17 +58,37 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.swipeActions = Self.swipeActions
     list.reachEndThreshold = 0.3
+    list.customHeaderView = headerView
     stateView.isHidden = true
     skeletonView.isHidden = true
     undoBar.isHidden = true
+    emptyHost.isHidden = true
     undoBar.onUndo = { [weak self] in self?.undoRemoval() }
     undoBar.onVisibilityChange = { [weak self] in self?.applyListInsets() }
-    for subview in [list, stateView, skeletonView, pill, undoBar] as [UIView] {
+    emptyView.configure(
+      icon: "star",
+      title: "还没有收藏内容",
+      subtitle: "浏览帖子时点击收藏，内容会出现在这里",
+      buttonTitle: "去逛动态",
+      buttonImage: "square.grid.2x2",
+      buttonStyle: .primary
+    ) {
+      TiebaSceneHaptics.fire("press")
+      TiebaNavigator.shared.selectTab(1)
+    }
+    emptyHost.addSubview(emptyView)
+    NSLayoutConstraint.activate([
+      emptyView.leadingAnchor.constraint(equalTo: emptyHost.leadingAnchor),
+      emptyView.trailingAnchor.constraint(equalTo: emptyHost.trailingAnchor),
+      emptyView.topAnchor.constraint(equalTo: emptyHost.topAnchor),
+      emptyView.bottomAnchor.constraint(equalTo: emptyHost.bottomAnchor),
+    ])
+    for subview in [list, stateView, skeletonView, emptyHost, pill, undoBar] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -80,6 +107,10 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       skeletonView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      emptyHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      emptyHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      emptyHost.topAnchor.constraint(equalTo: view.topAnchor),
+      emptyHost.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
       pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
       pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
@@ -96,6 +127,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       UITraitPreferredContentSizeCategory.self,
     ]) { (controller: TiebaThreadStoreViewController, _: UITraitCollection) in
       controller.handleContentSizeChange()
+    }
+    typographyObserver = TiebaPreferenceChange.observe(keys: [
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
+      TiebaTypography.followsBodyKey, TiebaTypography.legacyScaleKey,
+    ]) { [weak self] in
+      self?.handleTypographyPreferenceChange()
     }
     observedSessionLoggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
     observedSessionUid = TiebaBackgroundSnapshot.shared.uid
@@ -143,12 +180,29 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     removed = nil
     undoBar.hide()
     driver.cancelPendingPublish()
+    syncHeaderCount()
+    refreshEmptyHost()
     reload()
   }
 
   private func handleContentSizeChange() {
-    guard isViewLoaded, !items.isEmpty || !list.isHidden else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    republishForTypographyChange()
+  }
+
+  /// 应用内字号偏好变化：Typography.reload 已在偏好写盘路径完成，直接重测重推。
+  private func handleTypographyPreferenceChange() {
+    republishForTypographyChange()
+  }
+
+  private func republishForTypographyChange() {
+    guard isViewLoaded else { return }
+    headerView.applyTypography()
+    undoBar.applyTypography()
+    emptyView.applyTheme()
+    list.refreshHeaderForContentSizeChange()
+    applyListInsets()
+    guard !items.isEmpty || !list.isHidden else { return }
     let collectionView = list.collectionView
     let offsetY = collectionView.contentOffset.y
     publish(fresh: true, onLanded: { [weak self] in
@@ -224,8 +278,6 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     if list.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
       list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
     }
-    // 骨架与首行同起点（原 skeletonWrap paddingTop Spacing.sm）
-    skeletonView.contentInsets = UIEdgeInsets(top: top, left: 0, bottom: 24, right: 0)
   }
 
   // MARK: - 数据
@@ -254,6 +306,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       undoBar.hide()
       driver.cancelPendingPublish()
       list.endRefreshing()
+      syncHeaderCount()
+      refreshEmptyHost()
       showLoginState()
       return
     }
@@ -301,9 +355,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         self.publish(fresh: !hadItems || self.driver.pageKey.isEmpty) { [weak self] in
           guard let self else { return }
           self.list.revealWhenReady {
-            self.stateView.isHidden = true
-            self.skeletonView.isHidden = true
-            self.list.isHidden = false
+            self.commitPresentation(listVisible: true, stateVisible: false, skeletonVisible: false)
           }
           guard hadItems, offsetBefore > 0 else { return }
           let scrollView = self.list.collectionView
@@ -426,9 +478,11 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   // MARK: - 强类型发布
 
   private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    syncHeaderCount()
     driver.publishTypedRows(fresh: fresh, onLanded: { [weak self] in
       guard let self else { return }
       onLanded?()
+      self.refreshEmptyHost()
       if self.loadMoreAwaitingLand {
         self.loadMoreAwaitingLand = false
         self.isLoadingMore = false
@@ -436,7 +490,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       }
     }) { [weak self] () -> [TiebaTypedKindRow] in
       guard let self else { return [] }
-      if items.isEmpty { return emptyRows() }
+      // 空收藏由带页面上下文的空态层承担（真实「去逛动态」按钮 + 列表仍支持下拉刷新）。
+      if items.isEmpty { return [] }
       let options = TiebaTypedFeedRowOptions.current(
         closeMenuOptions: [],
         imageContextMenu: true,
@@ -454,16 +509,24 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     }
   }
 
-  private func emptyRows() -> [TiebaTypedKindRow] {
-    [
-      .simple(TiebaTypedSimpleRow(
-        variant: .summary,
-        a11y: "暂无收藏",
-        title: "暂无收藏",
-        subtitle: "浏览帖子时点击收藏即可添加到此处",
-        icon: "star.fill"
-      ))
-    ]
+  /// 顶部真实已加载数量（不编造总数）；仅在数量/是否有下一页变化时刷新页头。
+  private func syncHeaderCount() {
+    guard isViewLoaded else { return }
+    let count = items.count
+    guard count != headerCount || hasMore != headerHasMore else { return }
+    headerCount = count
+    headerHasMore = hasMore
+    headerView.configure(count: count, hasMore: hasMore)
+    if list.customHeaderView != nil {
+      list.refreshHeaderForContentSizeChange()
+    }
+  }
+
+  /// 空收藏保持页面上下文（页头计数 + 列表占据屏幕，支持下拉刷新），空态层只在
+  /// 非列表展示（登录/错误/骨架）时隐藏；触摸除按钮外穿透给底层列表用于下拉。
+  private func refreshEmptyHost() {
+    guard isViewLoaded else { return }
+    emptyHost.isHidden = list.isHidden || !items.isEmpty
   }
 
   // MARK: - 状态
@@ -473,17 +536,38 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     case error(String)
   }
 
+  /// 同拍提交 列表 / 状态块 / 骨架 的显隐：先展示并布局 incoming，再在同一事务隐藏
+  /// outgoing，避免骨架→列表/错误态出现空白帧或跳动（无 alpha 动画，RM 下亦静态）。
+  private func commitPresentation(
+    listVisible: Bool,
+    stateVisible: Bool,
+    skeletonVisible: Bool
+  ) {
+    UIView.performWithoutAnimation {
+      if listVisible {
+        list.isHidden = false
+        view.layoutIfNeeded()
+        stateView.isHidden = true
+        skeletonView.isHidden = true
+      } else {
+        stateView.isHidden = !stateVisible
+        skeletonView.isHidden = !skeletonVisible
+        view.layoutIfNeeded()
+        list.isHidden = true
+      }
+      refreshEmptyHost()
+    }
+  }
+
   private func showState(_ state: State) {
-    list.isHidden = true
     switch state {
     case .loading:
       // 首次加载且无收藏：骨架（原 loading && items.length === 0 分支）
-      skeletonView.isHidden = false
-      stateView.isHidden = true
       stateView.configuration = UIContentUnavailableConfiguration.loading()
+      commitPresentation(listVisible: false, stateVisible: false, skeletonVisible: true)
     case .error(let message):
-      skeletonView.isHidden = true
       stateView.showError(message) { [weak self] in self?.reload() }
+      commitPresentation(listVisible: false, stateVisible: true, skeletonVisible: false)
     }
   }
 
@@ -491,20 +575,22 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/页头）。
   func screenThemeDidChange() {
     applyPalette()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    // 容器表面按当前外观档/主题重刷（卡片档分组底 / 扁平档整页底）。
+    list.refreshVisibleRowsSurface()
+    applyPalette()
     if !items.isEmpty { publish(fresh: driver.pageKey.isEmpty) }
   }
 
   private func applyPalette() {
     list.palette = TiebaChromePalette.listPalette()
-    skeletonView.isDark = TiebaChromeTheme.current.dark
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
+    headerView.applyTheme()
+    emptyView.applyTheme()
+    undoBar.applyTheme()
   }
 
   private func showLoginState() {
-    list.isHidden = true
-    skeletonView.isHidden = true
     stateView.showEmpty(
       image: "person.crop.circle.badge.questionmark",
       text: "需要登录",
@@ -515,6 +601,7 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
         TiebaNavigator.shared.navigate(.login)
       }
     )
+    commitPresentation(listVisible: false, stateVisible: true, skeletonVisible: false)
   }
 
   // MARK: - 事件
@@ -643,6 +730,13 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       guard !Task.isCancelled else { return }
       do {
         try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: safePostId, store: true)
+        guard !Task.isCancelled else { return }
+        // 取消收藏落定时本地图片快照已被删；恢复收藏成功后补回快照，
+        // 否则返回收藏页列表封面会缺失（收藏页封面依赖本地快照）。
+        let images = pending.item.mediaList
+          .map { $0.src.isEmpty ? $0.originSrc : $0.src }
+          .filter { !$0.isEmpty }
+        TiebaVisitHistoryStore.saveFavoriteImages(tid: tid, images: Array(images))
       } catch {
         guard !Task.isCancelled, let self else { return }
         // 恢复失败：本地乐观插回的收藏要撤回，避免列表显示已收藏但服务端实际未收藏。
@@ -677,16 +771,7 @@ private final class TiebaThreadStoreUndoBar: UIView {
     layer.cornerRadius = TiebaDesignSystem.Radius.card
     layer.cornerCurve = .continuous
     clipsToBounds = true
-    // 液态玻璃底（与同批 FAB 的 .glass() 同材质；部署底线 iOS 26，恒可用）。
-    let glass = TiebaGlassContainerView.makeEffect(clear: true)
-    glass.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(glass)
-    NSLayoutConstraint.activate([
-      glass.leadingAnchor.constraint(equalTo: leadingAnchor),
-      glass.trailingAnchor.constraint(equalTo: trailingAnchor),
-      glass.topAnchor.constraint(equalTo: topAnchor),
-      glass.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
+    applyTheme()
     label.text = "已取消收藏"
     label.textColor = .label
     label.numberOfLines = 0
@@ -699,9 +784,13 @@ private final class TiebaThreadStoreUndoBar: UIView {
     applyFonts()
     traitRegistration = registerForTraitChanges([
       UITraitPreferredContentSizeCategory.self,
-    ]) { (bar: TiebaThreadStoreUndoBar, _: UITraitCollection) in
+      UITraitUserInterfaceStyle.self,
+      UITraitAccessibilityContrast.self,
+    ]) { (bar: TiebaThreadStoreUndoBar, traits: UITraitCollection) in
       bar.applyFonts()
       bar.applyStackPadding()
+      bar.applyTheme()
+      _ = traits
       bar.onVisibilityChange?()
     }
     stack.axis = .horizontal
@@ -751,10 +840,32 @@ private final class TiebaThreadStoreUndoBar: UIView {
     return ceil(size.height)
   }
 
+  func applyTypography() {
+    applyFonts()
+    applyStackPadding()
+  }
+
+  func applyTheme() {
+    let theme = TiebaChromeTheme.current
+    TiebaDesignSystem.Surface.applyCard(to: self, theme: theme)
+    layer.borderWidth = max(
+      TiebaDesignSystem.Surface.borderWidth(
+        displayScale: traitCollection.displayScale > 0 ? traitCollection.displayScale : 3),
+      0.5)
+    layer.borderColor = theme.cardBorder.resolvedColor(with: traitCollection).cgColor
+    label.textColor = theme.labelColor
+    let tint = TiebaChromeTheme.accessibleForeground(
+      from: theme.tint, on: theme.surface(.primary))
+    button.setTitleColor(tint, for: .normal)
+    button.tintColor = tint
+  }
+
   private func applyFonts() {
-    let font = TiebaSimpleText.uiFont(style: .footnote)
+    let font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
     label.font = font
-    button.titleLabel?.font = font
+    button.titleLabel?.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.action, weight: .semibold)
   }
 
   func show(text: String) {
@@ -788,4 +899,246 @@ private final class TiebaThreadStoreUndoBar: UIView {
   }
 
 
+}
+
+// MARK: - 顶部收藏数量页头（只显示已加载数量，不编造总数）
+
+final class TiebaThreadStoreHeaderView: UIView, TiebaKindListHeaderView {
+  var onAction: ((TiebaKindListHeaderAction, [String: Any]) -> Void)?
+
+  private let label = UILabel()
+  private let contentGuide = UILayoutGuide()
+  private var heightCache: (width: CGFloat, category: UIContentSizeCategory, height: CGFloat)?
+  private var traitRegistration: UITraitChangeRegistration?
+  private var palette: TiebaSimpleRowPalette = .default
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    backgroundColor = .clear
+    isOpaque = false
+    insetsLayoutMarginsFromSafeArea = false
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .medium)
+    label.adjustsFontForContentSizeCategory = true
+    label.textColor = TiebaSelectionTone.secondaryText
+    label.numberOfLines = 0
+    label.lineBreakMode = .byWordWrapping
+    label.accessibilityTraits = .header
+    addSubview(label)
+    addLayoutGuide(contentGuide)
+    NSLayoutConstraint.activate([
+      contentGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
+      contentGuide.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
+      contentGuide.leadingAnchor.constraint(
+        greaterThanOrEqualTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      contentGuide.trailingAnchor.constraint(
+        lessThanOrEqualTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+
+      label.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      label.trailingAnchor.constraint(lessThanOrEqualTo: contentGuide.trailingAnchor),
+      label.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.s),
+      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+    ])
+    let fillWidth = contentGuide.widthAnchor.constraint(
+      equalTo: widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
+    fillWidth.priority = UILayoutPriority(999)
+    fillWidth.isActive = true
+    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (view: TiebaThreadStoreHeaderView, _: UITraitCollection) in
+      view.heightCache = nil
+      view.setNeedsLayout()
+    }
+    configure(count: 0, hasMore: false)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(count: Int, hasMore: Bool) {
+    let text = "已加载 \(count) 条收藏"
+    label.text = text
+    label.accessibilityLabel = text
+    heightCache = nil
+  }
+
+  func applyPalette(_ palette: TiebaSimpleRowPalette) {
+    self.palette = palette
+    label.textColor = palette.base.textSecondary
+  }
+
+  func applyTheme() {
+    label.textColor = palette.base.textSecondary
+  }
+
+  /// 应用内字号偏好变化：重取字阶并清高度缓存（列表下次问高度会重测）。
+  func applyTypography() {
+    label.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .medium)
+    heightCache = nil
+    setNeedsLayout()
+  }
+
+  private static func contentWidth(for width: CGFloat) -> CGFloat {
+    max(min(width - TiebaDesignSystem.Space.m * 2, TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2), 1)
+  }
+
+  func headerHeight(forWidth width: CGFloat) -> CGFloat {
+    let category = traitCollection.preferredContentSizeCategory
+    if let cache = heightCache, cache.width == width, cache.category == category {
+      return cache.height
+    }
+    label.preferredMaxLayoutWidth = Self.contentWidth(for: width)
+    let target = CGSize(width: max(width, 1), height: UIView.layoutFittingCompressedSize.height)
+    let size = systemLayoutSizeFitting(
+      target,
+      withHorizontalFittingPriority: .required,
+      verticalFittingPriority: .fittingSizeLevel
+    )
+    let height = ceil(size.height)
+    heightCache = (width, category, height)
+    return height
+  }
+}
+
+// MARK: - 空态层（除按钮外触摸穿透给底层列表，保留下拉刷新）
+
+final class TiebaThreadStoreEmptyHostView: UIView {
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    guard let hit = super.hitTest(point, with: event) else { return nil }
+    var current: UIView? = hit
+    while let view = current {
+      if view is UIControl { return hit }
+      current = view.superview
+    }
+    return nil
+  }
+}
+
+// MARK: - 收藏骨架（顶部计数 + 连续信息流行，与真实列表同几何）
+
+final class TiebaThreadStoreSkeletonView: TiebaProfileSkeletonContainerView {
+  private let contentGuide = UILayoutGuide()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    clipsToBounds = true
+    addLayoutGuide(contentGuide)
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.ms
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      contentGuide.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
+      contentGuide.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
+      contentGuide.leadingAnchor.constraint(
+        greaterThanOrEqualTo: safeAreaLayoutGuide.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      contentGuide.trailingAnchor.constraint(
+        lessThanOrEqualTo: safeAreaLayoutGuide.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      stack.topAnchor.constraint(
+        equalTo: safeAreaLayoutGuide.topAnchor, constant: TiebaDesignSystem.Space.s),
+      stack.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
+      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.l),
+    ])
+    let fillWidth = contentGuide.widthAnchor.constraint(
+      equalTo: safeAreaLayoutGuide.widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
+    fillWidth.priority = UILayoutPriority(999)
+    fillWidth.isActive = true
+
+    // 顶部计数占位
+    let headerBar = makeBar(height: 12)
+    let headerHolder = UIView()
+    headerHolder.translatesAutoresizingMaskIntoConstraints = false
+    headerHolder.addSubview(headerBar)
+    NSLayoutConstraint.activate([
+      headerBar.leadingAnchor.constraint(equalTo: headerHolder.leadingAnchor),
+      headerBar.topAnchor.constraint(equalTo: headerHolder.topAnchor),
+      headerBar.bottomAnchor.constraint(equalTo: headerHolder.bottomAnchor),
+      headerBar.widthAnchor.constraint(equalToConstant: 104),
+    ])
+    stack.addArrangedSubview(headerHolder)
+    stack.setCustomSpacing(TiebaDesignSystem.Space.xs, after: headerHolder)
+
+    for index in 0..<3 {
+      stack.addArrangedSubview(makeFeedCardSkeleton(withMedia: index == 0))
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  private func makeFeedCardSkeleton(withMedia: Bool) -> UIView {
+    let card = TiebaProfileCardView(surface: .primary)
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.s
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    card.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(
+        equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.trailingAnchor.constraint(
+        equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      stack.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.bottomAnchor.constraint(
+        equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+    ])
+    let avatar = makeBone(radius: 16)
+    NSLayoutConstraint.activate([
+      avatar.widthAnchor.constraint(equalToConstant: 32),
+      avatar.heightAnchor.constraint(equalToConstant: 32),
+    ])
+    let author = makeBar(height: 14)
+    author.widthAnchor.constraint(equalToConstant: 96).isActive = true
+    let time = makeBar(height: 10)
+    time.widthAnchor.constraint(equalToConstant: 52).isActive = true
+    let authorStack = UIStackView(arrangedSubviews: [author, time])
+    authorStack.axis = .vertical
+    authorStack.alignment = .leading
+    authorStack.spacing = TiebaDesignSystem.Space.xs
+    let header = UIStackView(arrangedSubviews: [avatar, authorStack])
+    header.axis = .horizontal
+    header.alignment = .center
+    header.spacing = TiebaDesignSystem.Space.s
+    stack.addArrangedSubview(header)
+
+    let title = makeBar(height: 17)
+    stack.addArrangedSubview(title)
+    let line1 = makeBar(height: 13)
+    stack.addArrangedSubview(line1)
+    let line2 = makeBar(height: 13)
+    let line2Holder = UIView()
+    line2Holder.translatesAutoresizingMaskIntoConstraints = false
+    line2Holder.addSubview(line2)
+    NSLayoutConstraint.activate([
+      line2.leadingAnchor.constraint(equalTo: line2Holder.leadingAnchor),
+      line2.topAnchor.constraint(equalTo: line2Holder.topAnchor),
+      line2.bottomAnchor.constraint(equalTo: line2Holder.bottomAnchor),
+      line2.widthAnchor.constraint(equalTo: line2Holder.widthAnchor, multiplier: 0.62),
+    ])
+    stack.addArrangedSubview(line2Holder)
+    if withMedia {
+      let media = makeBar(height: 132, radius: TiebaDesignSystem.Radius.media)
+      stack.addArrangedSubview(media)
+    }
+    let footer = makeBar(height: 12)
+    let footerHolder = UIView()
+    footerHolder.translatesAutoresizingMaskIntoConstraints = false
+    footerHolder.addSubview(footer)
+    NSLayoutConstraint.activate([
+      footer.leadingAnchor.constraint(equalTo: footerHolder.leadingAnchor),
+      footer.topAnchor.constraint(equalTo: footerHolder.topAnchor),
+      footer.bottomAnchor.constraint(equalTo: footerHolder.bottomAnchor),
+      footer.widthAnchor.constraint(equalToConstant: 140),
+    ])
+    stack.addArrangedSubview(footerHolder)
+    return card
+  }
 }

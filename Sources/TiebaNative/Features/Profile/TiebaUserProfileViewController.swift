@@ -1,20 +1,21 @@
-// 用户主页（旧实现）：资料卡 + 分段（贴子/回复/关注的吧）+
-// 信息流卡片行 / 吧行；关注、拉黑、UID 复制、主页分享、粉丝关注列表全原生。
+// 用户主页：资料主卡（TiebaUserProfileHeaderView）+ 吸顶 chrome（紧凑身份栏 +
+// 页内下划线分段）+ 连续内容流（TiebaKindListContentView）；关注、拉黑、UID 复制、
+// 主页分享、资料详情 sheet、吧内名片、粉丝关注列表全原生。
 //
 // 数据 TiebaProfileAPI；行渲染 TiebaKindListContentView（feed 行复用
-// TiebaFeedRowView/TiebaRowMetrics，吧行走 TiebaSimpleRows 的 user 变体），
-// 资料卡 = TiebaUserProfileHeaderView（滚动头，挂 headerSpec 的 userProfile）。
+// TiebaFeedRowView/TiebaRowMetrics，吧行用 TiebaSimpleRows 的 user 变体）。
 import UIKit
 
 final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen {
   var screenTitle: String? { detail?.displayName }
-  var screenRightBarItems: [UIBarButtonItem]? { (shareBarItem() ?? []) + forumCardBarItem() }
+  var screenRightBarItems: [UIBarButtonItem]? { moreBarItems() }
 
   let uid: String
   let list = TiebaKindListContentView()
-  let stateView = UIContentUnavailableView(configuration: .loading())
-  /// 首屏资料骨架（旧实现同款：row 变体、8 行）
-  let skeletonView = TiebaSkeletonList(variant: .row, count: 8)
+  /// 首屏资料骨架（资料主卡 + 分段 + 内容行，与真实页同几何）。
+  let skeletonView = TiebaUserProfileSkeletonView()
+  /// 两段式吸顶：自然分段到顶后出现的紧凑身份栏 + 下划线分段。
+  let stickyChrome = TiebaUserProfileStickyChromeView()
 
   var detail: TiebaProfileDetail?
   var isFollowing = false
@@ -34,6 +35,8 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var loadMoreAwaitingLand = false
   var isUserRefresh = false
   var loadSeq = 0
+  /// 首屏/资料刷新代际：取消后旧任务不得再清状态或让位覆盖新加载态。
+  var reloadSeq = 0
   var likeGeneration: [String: Int] = [:]
   var likeTasks: [String: Task<Void, Never>] = [:]
   /// 当前 rows/rowItems 所属 tab：切 tab 失败时用于判断能否保留旧内容。
@@ -71,8 +74,19 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 关注 / 拉黑请求：同一时间只允许一个在途，离屏时取消。
   var followTask: Task<Void, Never>?
   var blockTask: Task<Void, Never>?
-  /// 吧内名片（可选页头行）请求：离屏/出栈取消，避免网络挂着旧页面。
+  /// 吧内名片（详情 sheet 入口）请求：离屏/出栈取消，避免网络挂着旧页面。
   var forumCardTask: Task<Void, Never>?
+
+  /// 右上角单一「更多」菜单的缓存 item / 签名（状态变化才重建，避免栏按钮反复翻转）。
+  var cachedMoreBarItem: UIBarButtonItem?
+  var cachedMoreMenuSignature = ""
+
+  /// 吸顶阈值缓存（按列表宽 + 页头高 + 分段高）。
+  struct StickyGeometry {
+    let width: CGFloat
+    let threshold: CGFloat
+  }
+  var stickyGeometry: StickyGeometry?
 
   /// 行源数据（与 rows 同序，用于点击定位；吧 tab 为 nil 占位）。
   var rowItems: [ProfileRowItem] = []
@@ -84,7 +98,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   /// 页面级栅格：内容列只保留**一层** 16pt 内缩（列表 horizontalInset 归零，
   /// 16pt 由行内 paddingH 统一产出，页头/骨架沿同一栅格，不再叠成 20/22pt）。
   enum Metrics {
-    /// 资料卡上方留白 = 8 + 4 = 12（Space 令牌组合，与旧版视觉同值）。
+    /// 资料卡上方留白 = 8 + 4 = 12（Space 令牌组合）。
     static let headerTopGap: CGFloat = TiebaDesignSystem.Space.s + TiebaDesignSystem.Space.xs
     /// 内容列左右内缩：全页唯一一层。
     static let contentInsetH: CGFloat = TiebaDesignSystem.Space.m
@@ -101,12 +115,12 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.background
+    view.backgroundColor = TiebaListAppearance.pageBackground
     applyPalette()
     forumContext = TiebaUserCardBridge.consumeProfileContext(matching: uid)
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
+    list.onScroll = { [weak self] scrollView in self?.handleListScroll(scrollView) }
     list.isHidden = true
-    stateView.isHidden = true
     skeletonView.isHidden = true
     registerBlockedState()
     contentSizeRegistration = registerForTraitChanges([
@@ -114,7 +128,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     ]) { (controller: TiebaUserProfileViewController, _: UITraitCollection) in
       controller.contentSizeDidChange()
     }
-    for subview in [list, stateView, skeletonView] as [UIView] {
+    for subview in [list, skeletonView, stickyChrome] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
@@ -123,15 +137,20 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       list.topAnchor.constraint(equalTo: view.topAnchor),
       list.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
       skeletonView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       skeletonView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      stickyChrome.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      stickyChrome.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      stickyChrome.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
     ])
+    stickyChrome.onTapIdentity = { [weak self] in
+      self?.scrollToTopFromSticky()
+    }
+    stickyChrome.onTabSelected = { [weak self] value in
+      self?.switchTab(value)
+    }
     lastObservedLoggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
     lastObservedUid = TiebaBackgroundSnapshot.shared.uid
     let sessionToken = NotificationCenter.default.addObserver(
@@ -161,13 +180,21 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     ]) { [weak self] in
       guard let self, self.isViewLoaded else { return }
       self.applyPalette()
+      self.refreshHeaderForAppearanceChange()
       self.syncHeader()
       self.publish(fresh: false)
     }
     hiddenFeatureObservation = TiebaPreferenceChange.observe(
       keys: [TiebaHiddenFeature.legacyUserPostPreferenceKey]
     ) { [weak self] in
-      guard let self, self.isViewLoaded, self.activeTab != "forums" else { return }
+      guard let self, self.isViewLoaded else { return }
+      // 开关变化会增删他人主页的「回复」分段：当前正停在回复段且被关闭时，
+      // 先回落贴子再同步页头（reload 内也会再次兜底），其余只重拉当前动态。
+      if !self.isOwn, !TiebaHiddenFeature.legacyUserPostEnabled, self.activeTab == "replies" {
+        self.activeTab = "threads"
+      }
+      self.syncHeader()
+      guard self.activeTab != "forums" else { return }
       self.reload()
     }
     reload()
@@ -188,6 +215,9 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     }
     lastObservedLoggedIn = loggedIn
     lastObservedUid = uid
+    applyPalette()
+    updateStickyGeometry()
+    syncStickyVisibility(animated: false)
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -212,11 +242,14 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     applyInsets()
     // 行宽契约 = 列表宽 − 2×horizontalInset（列表内缩恒 0，宽度直接用 list 宽）。
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
+    updateStickyGeometry()
+    syncStickyVisibility(animated: false)
   }
 
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
     applyInsets()
+    updateStickyGeometry()
   }
 
   // MARK: - 状态
@@ -229,15 +262,14 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   func showState(_ state: State) {
     switch state {
     case .loading:
-      // 首次加载且无资料：骨架（原 loadingProfile && !user 分支）
-      stateView.configuration = UIContentUnavailableConfiguration.loading()
-      stateView.isHidden = true
+      skeletonView.showLoading(tab: activeTab)
       skeletonView.isHidden = false
     case .error(let message):
-      stateView.showError(message) { [weak self] in self?.reload() }
-      skeletonView.isHidden = true
+      skeletonView.showLoadError(message) { [weak self] in self?.reload() }
+      skeletonView.isHidden = false
     }
     list.isHidden = true
+    stickyChrome.setVisible(false, animated: false)
   }
 
   /// 拉黑本页用户后网络层会把作者内容过滤掉：本地屏蔽表里有它即提示（不猜服务端）。

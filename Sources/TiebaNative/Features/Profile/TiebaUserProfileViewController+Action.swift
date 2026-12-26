@@ -1,35 +1,83 @@
-// TiebaUserProfileViewController 的 动作/导航 分片（由 TiebaUserProfileViewController.swift 逐字拆出，行为与原实现完全一致）。
-// 拆分纪律：只搬方法/嵌套类型；跨文件访问的 private 成员已放宽为 internal。
+// TiebaUserProfileViewController 的 动作/导航 分片。
 import UIKit
 
 extension TiebaUserProfileViewController {
-  // MARK: - 顶栏
+  // MARK: - 顶栏（单一「更多」菜单）
 
-  func shareBarItem() -> [UIBarButtonItem]? {
-    let item = UIBarButtonItem(
-      image: UIImage(systemName: "square.and.arrow.up"),
-      style: .plain,
-      target: nil,
-      action: nil
-    )
-    item.accessibilityLabel = "分享主页"
+  func moreBarItems() -> [UIBarButtonItem] {
+    refreshMoreMenuIfNeeded()
+    guard let item = cachedMoreBarItem else { return [] }
     item.tintColor = TiebaChromeTheme.current.navTint
-    item.primaryAction = UIAction { [weak self] _ in self?.shareProfile() }
     return [item]
   }
 
-  func forumCardBarItem() -> [UIBarButtonItem] {
-    guard forumCard != nil else { return [] }
-    let item = UIBarButtonItem(
-      image: UIImage(systemName: "person.text.rectangle"),
-      style: .plain,
-      target: nil,
-      action: nil
+  func moreMenuSignature() -> String {
+    [
+      detail == nil ? "0" : "1",
+      isOwn ? "own" : "other",
+      isFollowing ? "following" : "notFollowing",
+      isBlocked ? "blocked" : "unblocked",
+      forumContext == nil ? "noCard" : "card",
+      detail?.uidText ?? "",
+    ].joined(separator: "|")
+  }
+
+  func refreshMoreMenuIfNeeded(force: Bool = false) {
+    let sig = moreMenuSignature()
+    guard force || sig != cachedMoreMenuSignature || cachedMoreBarItem == nil else { return }
+    cachedMoreMenuSignature = sig
+    cachedMoreBarItem = makeMoreBarItem()
+    if isViewLoaded, parent is TiebaRouteHostViewController {
+      (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+    }
+  }
+
+  private func makeMoreBarItem() -> UIBarButtonItem? {
+    guard detail != nil else { return nil }
+    var children: [UIMenuElement] = []
+    children.append(
+      UIAction(
+        title: "分享主页",
+        image: UIImage(systemName: "square.and.arrow.up")
+      ) { [weak self] _ in self?.shareProfile() }
     )
-    item.accessibilityLabel = "吧内名片"
+    children.append(
+      UIAction(
+        title: "复制 UID",
+        image: UIImage(systemName: "doc.on.doc")
+      ) { [weak self] _ in self?.copyUid() }
+    )
+    children.append(
+      UIAction(
+        title: "资料详情",
+        image: UIImage(systemName: "info.circle")
+      ) { [weak self] _ in self?.presentDetails() }
+    )
+    if !isOwn {
+      let blockTitle = isBlocked ? "解除拉黑" : "拉黑"
+      children.append(
+        UIAction(
+          title: blockTitle,
+          image: UIImage(systemName: isBlocked ? "person.crop.circle.badge.checkmark" : "nosign"),
+          attributes: isBlocked ? [] : .destructive
+        ) { [weak self] _ in self?.toggleBlock() }
+      )
+    }
+    if forumContext != nil {
+      children.append(
+        UIAction(
+          title: "吧内名片",
+          image: UIImage(systemName: "person.text.rectangle")
+        ) { [weak self] _ in self?.openForumCard() }
+      )
+    }
+    let item = UIBarButtonItem(
+      image: UIImage(systemName: "ellipsis.circle"),
+      menu: UIMenu(children: children)
+    )
+    item.accessibilityLabel = "更多"
     item.tintColor = TiebaChromeTheme.current.navTint
-    item.primaryAction = UIAction { [weak self] _ in self?.openForumCard() }
-    return [item]
+    return item
   }
 
   func openForumCard() {
@@ -50,6 +98,38 @@ extension TiebaUserProfileViewController {
       ),
       animated: true
     )
+  }
+
+  /// 轻量资料详情 sheet（真实字段；IP 受 showIpLocation 偏好控制；吧内名片作为入口）。
+  func presentDetails() {
+    guard let detail else { return }
+    let model = TiebaUserProfileDetailsViewController.Model(
+      displayName: detail.displayName,
+      uidText: detail.uidText,
+      ipLocation: detail.ipLocation,
+      showIp: TiebaPreferenceSnapshot.bool("showIpLocation", default: true),
+      tbAge: detail.tbAge,
+      sex: detail.sex,
+      bazhuDesc: detail.bazhuDesc,
+      godField: detail.godStatus != 0
+        ? (detail.godFieldName.isEmpty ? "大神认证" : detail.godFieldName) : "",
+      forumCardSummary: forumContext == nil
+        ? nil : (forumCard.map { forumCardSubtitle($0) } ?? "查看在本吧的等级与头衔")
+    )
+    let controller = TiebaUserProfileDetailsViewController(model: model)
+    controller.onCopyUid = { [weak self] in self?.copyUid() }
+    controller.onOpenForumCard = { [weak self] in
+      guard let self else { return }
+      self.presentedViewController?.dismiss(animated: true) { [weak self] in
+        self?.openForumCard()
+      }
+    }
+    if let sheet = controller.sheetPresentationController {
+      sheet.detents = [.medium(), .large()]
+      sheet.prefersGrabberVisible = true
+      sheet.preferredCornerRadius = TiebaDesignSystem.Radius.sheet
+    }
+    present(controller, animated: true)
   }
 
   func shareProfile() {
@@ -95,6 +175,8 @@ extension TiebaUserProfileViewController {
       toggleBlock()
     case .copyUid:
       copyUid()
+    case .details:
+      presentDetails()
     case .social(let mode):
       presentSocial(mode: mode)
     case .tab(let value):
@@ -138,6 +220,7 @@ extension TiebaUserProfileViewController {
     loadMoreAwaitingLand = false
     if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     list.scrollToTop(animated: false)
+    stickyChrome.setVisible(false, animated: false)
     syncHeader()
     // 换 tab 不立即清空：旧 tab 内容保留并压暗（或无内容时显示加载占位行），
     // 只有新 tab 成功返回空结果才显示空态；失败则显示错误占位行，不再假空态。
@@ -169,6 +252,7 @@ extension TiebaUserProfileViewController {
 
   /// 出栈/关闭：取消在途首屏、翻页、点赞与头像重推，避免离屏后仍写 UI/持有页面。
   func cancelInFlightWork() {
+    reloadSeq += 1
     reloadTask?.cancel()
     reloadTask = nil
     listLoadTask?.cancel()
@@ -195,20 +279,13 @@ extension TiebaUserProfileViewController {
   }
 
   func handleRowTap(index: Int, region: String, actionIndex: Int?) {
-    if forumCardRow != nil {
-      guard index != 0 else {
-        openForumCard()
-        return
-      }
-    }
-    let contentIndex = index - (forumCardRow == nil ? 0 : 1)
-    guard rows.indices.contains(contentIndex) else { return }
+    guard rows.indices.contains(index) else { return }
     if activeTab == "forums" {
-      guard case .forum(let forum) = rowItems[safe: contentIndex] else { return }
+      guard case .forum(let forum) = rowItems[index] else { return }
       openForum(forum.forumName)
       return
     }
-    guard case .feed(var input) = rows[contentIndex] else { return }
+    guard case .feed(var input) = rows[index] else { return }
     let item = input.item
     switch region {
     case "chip":
@@ -219,12 +296,12 @@ extension TiebaUserProfileViewController {
       let expanded = expandedKeys.toggle(rowKey(item))
       TiebaSceneHaptics.fire("toggle")
       input.expanded = expanded
-      rows[contentIndex] = .feed(input)
+      rows[index] = .feed(input)
       publish(fresh: false)
     case "action":
       switch actionIndex {
       case 1: shareThread(item)
-      case 2: toggleLike(contentIndex)
+      case 2: toggleLike(index)
       default: openThread(item)
       }
     case "quote":
@@ -241,9 +318,8 @@ extension TiebaUserProfileViewController {
 
   /// 行内图片长按菜单（保存照片 / 分享照片）：与动态流/搜索同口径（originURL 优先）。
   func handleMediaAction(index: Int, action: String, url: String?, originURL: String?) {
-    let contentIndex = index - (forumCardRow == nil ? 0 : 1)
-    guard rows.indices.contains(contentIndex),
-      case .feed(let input) = rows[contentIndex]
+    guard rows.indices.contains(index),
+      case .feed(let input) = rows[index]
     else { return }
     let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
     guard !source.isEmpty else { return }
@@ -261,9 +337,10 @@ extension TiebaUserProfileViewController {
   }
 
   func openThread(_ item: TiebaTypedFeedItem) {
-    guard !item.threadId.isEmpty else { return }
+    let target = item.resolvedThreadTarget()
+    guard !target.threadId.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
-    TiebaNavigator.shared.navigate(.thread(id: item.threadId))
+    TiebaNavigator.shared.navigate(.thread(id: target.threadId, postId: target.replyPostId))
   }
 
   func openForum(_ name: String) {
@@ -301,7 +378,10 @@ extension TiebaUserProfileViewController {
     likeGeneration[id] = generation
     TiebaSceneHaptics.fire("like")
     applyLike(index, next)
-    let postId = item.firstPostId
+    let target = item.resolvedThreadTarget()
+    let threadId = target.threadId.isEmpty ? id : target.threadId
+    // 回复 tab 的 post_id 是回复楼层 id，不是首楼；只有贴子 tab 的 postID 可当首楼兜底。
+    let knownFirstPostId = activeTab == "threads" ? item.firstPostId : ""
     let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
       if let previous { await previous.value }
@@ -309,21 +389,41 @@ extension TiebaUserProfileViewController {
       defer {
         if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
       }
+      guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
+        threadId: threadId,
+        known: knownFirstPostId
+      ) else {
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
+        TiebaSceneHaptics.fire("action-fail")
+        self.likeMirror[id] = latest
+        if let current = self.rows.firstIndex(where: {
+          if case .feed(let r) = $0 { return r.item.threadId == id }
+          return false
+        }) {
+          self.applyLike(current, latest)
+        }
+        TiebaStatusPill.shared.show(
+          message: "点赞失败，请稍后重试",
+          style: .error
+        )
+        return
+      }
+      guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
       do {
         try await TiebaThreadActionAPI.setAgree(
-          threadId: id,
-          postId: postId.isEmpty ? id : postId,
+          threadId: threadId,
+          postId: likePostId,
           agree: next
         )
-        guard self.likeGeneration[id] == generation else { return }
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
+        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
         if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaSceneHaptics.fire("action-success")
           return
         }
-        guard self.likeGeneration[id] == generation else { return }
         TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         if let current = self.rows.firstIndex(where: {
@@ -438,10 +538,4 @@ extension TiebaUserProfileViewController {
     present(nav, animated: true)
   }
 
-}
-
-private extension Array {
-  subscript(safe index: Int) -> Element? {
-    indices.contains(index) ? self[index] : nil
-  }
 }

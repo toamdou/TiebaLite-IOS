@@ -18,54 +18,68 @@ extension TiebaUserProfileViewController {
     }
     isLoading = true
     pendingReload = false
+    reloadSeq += 1
+    let seq = reloadSeq
     if detail == nil { showState(.loading) }
     reloadTask?.cancel()
     reloadTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
-        self.isLoading = false
-        self.reloadTask = nil
-        self.list.endRefreshing()
-        if Task.isCancelled {
-          self.pendingReload = false
-          self.isUserRefresh = false
-        } else if self.pendingReload {
-          self.pendingReload = false
-          self.reload()
-        } else {
-          self.isUserRefresh = false
+        if seq == self.reloadSeq {
+          self.isLoading = false
+          self.reloadTask = nil
+          self.list.endRefreshing()
+          if Task.isCancelled {
+            self.pendingReload = false
+            self.isUserRefresh = false
+          } else if self.pendingReload {
+            self.pendingReload = false
+            self.reload()
+          } else {
+            self.isUserRefresh = false
+          }
         }
       }
       // 列表 tab 校正要在并发前定下来（loadList 一进去就读 activeTab）：回复 tab
-      // 只在本人主页存在，别人的主页被指到 replies 时回落贴子（旧实现同判据）。
-      if uid != TiebaBackgroundSnapshot.shared.uid, activeTab == "replies" { activeTab = "threads" }
+      // 默认只在本人主页存在；开启隐藏功能「旧版历史动态接口」后，他人主页也可
+      // 通过旧协议查看历史回复，因此此时保留 replies 分段（关掉开关后回落贴子）。
+      if uid != TiebaBackgroundSnapshot.shared.uid,
+        activeTab == "replies",
+        !TiebaHiddenFeature.legacyUserPostEnabled
+      {
+        activeTab = "threads"
+      }
       // 资料卡与第一页列表**并发**（原来 profile → userpost 串两个 RTT，首屏白等
       // 一个来回）。两边都回来后各走各的落地：列表落地在 loadList 里。
       async let profileTask = TiebaProfileAPI.profile(uid: uid)
       async let listTask: Void = loadList(reset: true)
       do {
         let result = try await profileTask
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, seq == self.reloadSeq else { return }
         detail = result
         isFollowing = result.isConcerned
         isOwn = result.uid == TiebaBackgroundSnapshot.shared.uid
-        if !isOwn, activeTab == "replies" { activeTab = "threads" }
+        if !isOwn, activeTab == "replies", !TiebaHiddenFeature.legacyUserPostEnabled {
+          activeTab = "threads"
+        }
         // 行还没测量落地时不让位：列表行由 loadList 另路发布，数据到手 ≠ 行能画，
         // 这里提前让位就是页头先画出来、正文空白。
         list.revealWhenReady { [weak self] in
-          self?.stateView.isHidden = true
-          self?.skeletonView.isHidden = true
-          self?.list.isHidden = false
+          guard let self, seq == self.reloadSeq else { return }
+          self.skeletonView.isHidden = true
+          self.list.isHidden = false
+          self.updateStickyGeometry()
+          self.syncStickyVisibility(animated: false)
         }
         syncHeader()
         loadForumCardIfNeeded()
         // 标题来自资料卡（路由表标题为空），到数据后让壳重刷一次。
         (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
         await listTask
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, seq == self.reloadSeq else { return }
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, seq == self.reloadSeq else { return }
         if detail == nil {
           showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
@@ -87,7 +101,8 @@ extension TiebaUserProfileViewController {
       isLoadingMore = false
       loadMoreAwaitingLand = false
       if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
-      page = 1
+      // page 只在成功（或切 tab 失败清空）时重置：刷新失败保留旧内容时也必须保留
+      // 旧分页游标，否则下一次 loadMore 会重拉 page 2 并重复追加已有行。
       if rowsTab != tab {
         // 切到新 tab：旧 tab 内容不视为当前 tab 已加载（失败时不能显示空态）。
         listLoaded = false
@@ -293,22 +308,22 @@ extension TiebaUserProfileViewController {
   func forumRow(_ forum: TiebaProfileForum, theme: TiebaTypedSimpleRowColors) -> TiebaTypedKindRow {
     .simple(TiebaTypedSimpleRow(
       variant: .user,
-      a11y: "\(forum.forumName)吧",
+      a11y: "\(forum.forumName)吧，\(forum.levelName)",
       title: "\(forum.forumName)吧",
       subtitle: forum.levelName,
       avatar: forum.avatar,
       avatarInitial: String(forum.forumName.prefix(2)),
       showsChevron: true,
-      marginV: Double(TiebaDesignSystem.Space.xs),
+      marginV: Double(TiebaDesignSystem.Space.s),
       paddingH: Double(Metrics.contentInsetH),
-      paddingV: 12,
-      gap: Double(TiebaDesignSystem.Space.s),
+      paddingV: Double(TiebaDesignSystem.Space.ms),
+      gap: Double(TiebaDesignSystem.Space.ms),
       radius: Double(TiebaDesignSystem.Radius.card),
-      avatarSize: 36,
-      subtitleMarginTop: Double(TiebaDesignSystem.Space.xxs),
-      titleSize: 14,
+      avatarSize: 44,
+      subtitleMarginTop: Double(TiebaDesignSystem.Space.xs),
+      titleSize: TiebaDesignSystem.Typography.body,
       titleWeight: 600,
-      subtitleSize: 11,
+      subtitleSize: TiebaDesignSystem.Typography.footnote,
       subtitleWeight: 400,
       colors: theme
     ))
@@ -366,6 +381,8 @@ extension TiebaUserProfileViewController {
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
     syncHeader()
     list.refreshHeaderForContentSizeChange()
+    stickyChrome.refreshTypography()
+    updateStickyGeometry()
     applyInsets()
     publish(fresh: true, onLanded: { [weak self] in
       guard let self else { return }
@@ -410,8 +427,7 @@ extension TiebaUserProfileViewController {
     } else {
       content = refreshedRows(rows)
     }
-    guard let cardRow = forumCardRow else { return content }
-    return [cardRow] + content
+    return content
   }
 
   /// fetch 时行已固化当时的字号/隐藏媒体/主题色：发布前按当前偏好重写行输入，
@@ -433,31 +449,6 @@ extension TiebaUserProfileViewController {
         return .simple(simple)
       }
     }
-  }
-
-  var forumCardRow: TiebaTypedKindRow? {
-    guard let card = forumCard else { return nil }
-    return .simple(TiebaTypedSimpleRow(
-      variant: .user,
-      a11y: "在本吧等级 Lv.\(card.levelId)",
-      title: "在本吧等级 Lv.\(card.levelId)",
-      subtitle: forumCardSubtitle(card),
-      avatar: card.forumAvatar,
-      avatarInitial: String(card.forumName.prefix(2)),
-      showsChevron: true,
-      marginV: Double(TiebaDesignSystem.Space.xs),
-      paddingH: Double(Metrics.contentInsetH),
-      paddingV: 12,
-      gap: Double(TiebaDesignSystem.Space.s),
-      radius: Double(TiebaDesignSystem.Radius.card),
-      avatarSize: 36,
-      subtitleMarginTop: Double(TiebaDesignSystem.Space.xxs),
-      titleSize: 14,
-      titleWeight: 600,
-      subtitleSize: 11,
-      subtitleWeight: 400,
-      colors: TiebaTypedSimpleRowColors.currentTheme()
-    ))
   }
 
   func forumCardSubtitle(_ card: TiebaUserCardAPI.ForumUserCard) -> String {
@@ -491,46 +482,46 @@ extension TiebaUserProfileViewController {
         )
         guard let self, !Task.isCancelled else { return }
         self.forumCardTask = nil
-        // 吧内名片插到列表首行：同页键更新 + 保留可见锚点（插入在顶部，锚点下标 +1）。
-        // 若用户正停在顶部则保持顶部，让新名片自然出现在首行。
-        let collectionView = self.list.collectionView
-        let atTop = collectionView.contentOffset.y <= -collectionView.adjustedContentInset.top + 0.5
-        let anchor = atTop ? nil : self.captureListAnchor()
-        let seq = self.loadSeq
-        let tab = self.activeTab
+        // 吧内名片入口收进资料详情 sheet：拉到数据只更新状态/菜单摘要，不再插入列表首行
+        // （不打断滚动锚点，列表结构与旧内容保持一致）。
         self.forumCard = card
-        self.publish(fresh: false, onLanded: { [weak self] in
-          guard let self else { return }
-          DispatchQueue.main.async {
-            guard self.loadSeq == seq, self.activeTab == tab else { return }
-            self.restoreListAnchor(anchor, indexShift: anchor == nil ? 0 : 1)
-          }
-        })
+        self.refreshMoreMenuIfNeeded()
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       } catch {
         guard let self, !Task.isCancelled else { return }
         self.forumCardTask = nil
-        // 降级：不展示吧内等级（无数据隐藏），主页其余功能不受影响。
+        // 降级：详情 sheet 仍保留吧内名片入口（无卡数据时提示查看本吧等级），主页其余功能不受影响。
         self.forumCard = nil
       }
     }
   }
 
-  /// 空 tab 的占位行（列表头仍在，滚动不塌）：仅在成功拿到空结果后显示。
+  /// 空 tab 的占位行（列表头/分段仍在，保持页面上下文与可操作引导）。
   func emptyRows() -> [TiebaTypedKindRow] {
-    let description: String
+    let title: String
+    let subtitle: String
+    let icon: String
     switch activeTab {
-    case "replies": description = "还没有回复"
-    case "forums": description = "还没有关注的吧"
-    default: description = "还没有发过贴子"
+    case "replies":
+      title = "还没有回复"
+      subtitle = "该用户还没有回复过帖子，下拉刷新或稍后再来看看"
+      icon = "bubble.left"
+    case "forums":
+      title = "还没有关注任何吧"
+      subtitle = "关注感兴趣的贴吧后，会出现在这里"
+      icon = "tray"
+    default:
+      title = "还没有发布帖子"
+      subtitle = "该用户还没有发布过帖子，下拉刷新或稍后再来看看"
+      icon = "tray"
     }
     return [
       .simple(TiebaTypedSimpleRow(
         variant: .summary,
-        a11y: "暂无内容",
-        title: "暂无内容",
-        subtitle: description,
-        icon: "tray"
+        a11y: "\(title)，\(subtitle)",
+        title: title,
+        subtitle: subtitle,
+        icon: icon
       ))
     ]
   }
@@ -546,7 +537,7 @@ extension TiebaUserProfileViewController {
     return [
       .simple(TiebaTypedSimpleRow(
         variant: .summary,
-        a11y: "加载中",
+        a11y: "加载中，\(description)",
         title: "加载中…",
         subtitle: description,
         icon: "hourglass"
@@ -559,7 +550,7 @@ extension TiebaUserProfileViewController {
     [
       .simple(TiebaTypedSimpleRow(
         variant: .summary,
-        a11y: "加载失败",
+        a11y: "加载失败，下拉刷新重试",
         title: "加载失败",
         subtitle: "下拉刷新重试",
         icon: "exclamationmark.triangle"

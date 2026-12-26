@@ -1,10 +1,15 @@
 // 贴吧广场（F-D）：探索页第 4 分段「广场」的容器页。
 //
-// 顶部一条系统分段「找吧 / 签到榜」，两个子页常驻单实例（对齐探索页三子页的
-// attach/detach 口径：切回不丢滚动位置与已加载数据）。
-// 之所以不做成独立路由：F-D 允许「导航栏菜单或分段内新板块」，内嵌分段既满足
-// 需求，又不必给 TiebaRoute / TiebaNativeRouteTable 加 case（那是 App 层写域，
-// 属于跨域需求；路由表加 case 由 root 接线，见报告）。
+// 内容导航首页（轻标题 + 一张「签到排行」主卡 + 轻量「吧列表 / 广场吧」入口），
+// 子页沿用两个常驻单实例：广场吧列表（找吧）与签到排行（SignRank）。
+// 子页只在首次进入时挂载并常驻（切回首页/子页不丢滚动位置、已加载数据与在途请求）；
+// 返回入口由容器顶部的轻量上下文条承担，不叠加第二套玻璃/重阴影。
+//
+// 与 Explore 根屏的集成契约保持不变：
+//   · TiebaSquareViewController() 默认构造
+//   · chromeTopInset（绝对内白，未加载视图时只记值、不提前触发 viewDidLoad）
+//   · screenThemeDidChange()（转发给已挂载子页；未加载时直接返回）
+//   · TiebaSquareThemeable / TiebaSquareReloadable 协议签名不变
 import UIKit
 
 /// 广场子页的主题刷新协议：Explore 的 screenThemeDidChange 只会打到容器，
@@ -14,121 +19,295 @@ protocol TiebaSquareThemeable: AnyObject {
   func squareThemeDidChange()
 }
 
+/// 子页首次出现时才发请求（Explore 只有在用户切换到「广场」分段时才会 attach 容器，
+/// 因此这里就是「进入广场」的时机；两个子页共用一条协议，各自判 loaded）。
+@MainActor
+protocol TiebaSquareReloadable: AnyObject {
+  func squareReloadIfNeeded()
+}
+
 final class TiebaSquareViewController: UIViewController {
-  private let segmented = TiebaScaledSegmentedControl(scaledTitles: ["找吧", "签到榜"])
+  private enum Destination {
+    case forums
+    case rank
+
+    var title: String {
+      switch self {
+      case .forums: return "广场吧"
+      case .rank: return "签到排行"
+      }
+    }
+  }
+
+  private let homeView = TiebaSquareHomeView(frame: .zero)
+  private let subpageHost = UIView()
+  private let navBar = UIView()
+  private let navTitleLabel = UILabel()
+  private let backButton = TiebaSquareBackButton(frame: .zero)
   private let container = UIView()
   private let forums = TiebaSquareForumListViewController()
   private let rank = TiebaSignRankViewController()
-  private var activeIndex = -1
-  /// 外层（动态页）页内头部占用的高度：本页分段要往下让，避免与 4 段控件重叠。
+  private var navBarTopConstraint: NSLayoutConstraint?
+  private var activeDestination: Destination?
+  private var preferenceObservation: TiebaPreferenceObservation?
+  private var traitRegistration: UITraitChangeRegistration?
+
+  /// 外层（动态页）页内头部占用的高度：本页内容要往下让，避免与 4 段控件重叠。
   /// 值是「从 view 顶算起的绝对内白」，由 TiebaExploreViewController 下发。
   var chromeTopInset: CGFloat = 0 {
     didSet {
       guard abs(oldValue - chromeTopInset) > 0.5 else { return }
-      applyChromeInset()
+      applyChromeMetrics()
     }
   }
-  private var segmentedTopConstraint: NSLayoutConstraint?
-
-  private var pages: [UIViewController] { [forums, rank] }
 
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
-
-    segmented.selectedSegmentIndex = 0
-    segmented.accessibilityLabel = "广场分区"
-    segmented.setContentCompressionResistancePriority(.required, for: .horizontal)
-    // 宽度由下方宽度约束定（iPhone 铺满、iPad 封顶居中），不再用 required hugging 把宽度钉在 intrinsic。
-    segmented.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-    segmented.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
-    if #available(iOS 26.0, *) {
-      // iOS 26 默认胶囊分段自绘背景，显式置空让系统走 Liquid Glass 版本。
-      segmented.selectedSegmentTintColor = nil
+    setupHome()
+    setupSubpageHost()
+    applyChromeMetrics()
+    refreshTypography()
+    applyTheme()
+    preferenceObservation = TiebaPreferenceChange.observe(keys: [
+      TiebaTypography.bodySizeKey,
+      TiebaTypography.uiSizeKey,
+      TiebaTypography.followsBodyKey,
+      TiebaListAppearance.key,
+    ]) { [weak self] in
+      MainActor.assumeIsolated {
+        guard let self, self.isViewLoaded else { return }
+        self.applyTheme()
+        self.refreshTypography()
+        for page in self.pages where page.parent === self {
+          (page as? TiebaSquareThemeable)?.squareThemeDidChange()
+        }
+      }
     }
-
-    for subview in [segmented, container] as [UIView] {
-      subview.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(subview)
+    traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (controller: TiebaSquareViewController, _: UITraitCollection) in
+      guard controller.isViewLoaded else { return }
+      TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+      controller.refreshTypography()
+      controller.applyChromeMetrics()
     }
-    let safe = view.safeAreaLayoutGuide
-    let topConstraint = segmented.topAnchor.constraint(
-      equalTo: safe.topAnchor,
-      constant: TiebaExploreSurface.pageTopInset
-    )
-    segmentedTopConstraint = topConstraint
-    // iPad 可读宽度：分段封顶 360pt 居中，横屏/刘海屏左右让位安全区。
-    let widthFill = segmented.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)
-    widthFill.priority = UILayoutPriority(999)
-    let widthCapped = segmented.widthAnchor.constraint(equalToConstant: 360)
-    widthCapped.priority = UILayoutPriority(998)
-    NSLayoutConstraint.activate([
-      topConstraint,
-      segmented.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
-      segmented.widthAnchor.constraint(lessThanOrEqualToConstant: 360),
-      widthFill,
-      widthCapped,
-      container.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 10),
-      container.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-    applyChromeInset()
-    show(0)
   }
 
   override func viewSafeAreaInsetsDidChange() {
     super.viewSafeAreaInsetsDidChange()
-    applyChromeInset()
+    applyChromeMetrics()
   }
 
-  /// 外层头部高度（相对安全区顶）= chromeTopInset − safeAreaInsets.top，夹到 ≥0。
-  private func applyChromeInset() {
-    // `chromeTopInset` 在 Explore 装配阶段就会下发：未加载视图时只记值，
-    // 否则读 `view` 会提前触发 viewDidLoad / 首屏请求，破坏广场懒挂载。
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    applyChromeMetrics()
+  }
+
+  private var pages: [UIViewController] { [forums, rank] }
+
+  // MARK: - 装配
+
+  private func setupHome() {
+    view.addSubview(homeView)
+    homeView.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      homeView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      homeView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      homeView.topAnchor.constraint(equalTo: view.topAnchor),
+      homeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+    ])
+    homeView.onOpenRank = { [weak self] in
+      TiebaSceneHaptics.fire("press")
+      self?.setDestination(.rank, animated: true)
+    }
+    homeView.onOpenForums = { [weak self] in
+      TiebaSceneHaptics.fire("press")
+      self?.setDestination(.forums, animated: true)
+    }
+  }
+
+  private func setupSubpageHost() {
+    subpageHost.translatesAutoresizingMaskIntoConstraints = false
+    subpageHost.backgroundColor = .clear
+    subpageHost.isHidden = true
+    view.addSubview(subpageHost)
+
+    navBar.translatesAutoresizingMaskIntoConstraints = false
+    navBar.backgroundColor = .clear
+    subpageHost.addSubview(navBar)
+
+    navTitleLabel.text = ""
+    navTitleLabel.numberOfLines = 0
+    navTitleLabel.lineBreakMode = .byWordWrapping
+    navTitleLabel.adjustsFontForContentSizeCategory = true
+    navTitleLabel.accessibilityTraits = .header
+    navTitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+    navTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    navTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+    backButton.translatesAutoresizingMaskIntoConstraints = false
+    backButton.addTarget(self, action: #selector(handleBack), for: .touchUpInside)
+    navBar.addSubview(backButton)
+    navBar.addSubview(navTitleLabel)
+
+    container.translatesAutoresizingMaskIntoConstraints = false
+    container.backgroundColor = .clear
+    subpageHost.addSubview(container)
+
+    let navTop = navBar.topAnchor.constraint(equalTo: subpageHost.topAnchor, constant: TiebaDesignSystem.Space.xs)
+    navBarTopConstraint = navTop
+    // 导航条高度随 Dynamic Type 增长：默认 52；返回按钮/标题更大时自动撑开，不截断不重叠。
+    let navHeightDefault = navBar.heightAnchor.constraint(equalToConstant: 52)
+    navHeightDefault.priority = UILayoutPriority(999)
+    let navHeightFromButton = navBar.heightAnchor.constraint(
+      equalTo: backButton.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2)
+    navHeightFromButton.priority = UILayoutPriority(998)
+    let navHeightFromTitle = navBar.heightAnchor.constraint(
+      equalTo: navTitleLabel.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2)
+    navHeightFromTitle.priority = UILayoutPriority(997)
+
+    NSLayoutConstraint.activate([
+      subpageHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      subpageHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      subpageHost.topAnchor.constraint(equalTo: view.topAnchor),
+      subpageHost.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+      navTop,
+      navBar.leadingAnchor.constraint(equalTo: subpageHost.leadingAnchor),
+      navBar.trailingAnchor.constraint(equalTo: subpageHost.trailingAnchor),
+      navBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
+      navBar.heightAnchor.constraint(greaterThanOrEqualTo: backButton.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2),
+      navBar.heightAnchor.constraint(greaterThanOrEqualTo: navTitleLabel.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2),
+      navHeightDefault,
+      navHeightFromButton,
+      navHeightFromTitle,
+
+      backButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: TiebaSquareMetrics.pageMargin),
+      backButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      backButton.topAnchor.constraint(greaterThanOrEqualTo: navBar.topAnchor, constant: TiebaDesignSystem.Space.xs),
+      backButton.bottomAnchor.constraint(lessThanOrEqualTo: navBar.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
+      backButton.centerYAnchor.constraint(equalTo: navBar.centerYAnchor),
+
+      navTitleLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: TiebaDesignSystem.Space.s),
+      navTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin),
+      navTitleLabel.centerYAnchor.constraint(equalTo: navBar.centerYAnchor),
+      navTitleLabel.topAnchor.constraint(greaterThanOrEqualTo: navBar.topAnchor, constant: TiebaDesignSystem.Space.xs),
+      navTitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: navBar.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
+
+      container.leadingAnchor.constraint(equalTo: subpageHost.leadingAnchor),
+      container.trailingAnchor.constraint(equalTo: subpageHost.trailingAnchor),
+      container.topAnchor.constraint(equalTo: navBar.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
+      container.bottomAnchor.constraint(equalTo: subpageHost.bottomAnchor),
+    ])
+  }
+
+  /// 外层头部高度（绝对内白）+ 子页导航条让位；未加载视图时不触发 viewDidLoad。
+  private func applyChromeMetrics() {
     guard isViewLoaded else { return }
-    let extra = max(chromeTopInset - view.safeAreaInsets.top, 0)
-    segmentedTopConstraint?.constant = TiebaExploreSurface.pageTopInset + extra
+    let base = max(view.safeAreaInsets.top, chromeTopInset)
+    navBarTopConstraint?.constant = base + TiebaDesignSystem.Space.xs
+    homeView.setTopInset(base + TiebaExploreSurface.pageTopInset)
   }
 
-  /// 主题变化：容器底色 + 分段色 + 两个子页各自重刷。
+  private func applyTheme() {
+    guard isViewLoaded else { return }
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.tintColor = TiebaChromeTheme.current.tint
+    homeView.applyTheme()
+    navTitleLabel.textColor = TiebaSquarePalette.primaryText
+    backButton.applyTheme()
+  }
+
+  private func refreshTypography() {
+    guard isViewLoaded else { return }
+    navTitleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.titleLarge, weight: .semibold)
+    backButton.refreshFonts()
+    homeView.refreshFonts()
+  }
+
+  /// 主题变化：容器底色 + 首页 + 已挂载子页各自重刷。
   /// 未加载视图时不提前触发 viewDidLoad（Explore 切主题会无条件转发到本容器；
   /// 否则未进过「广场」就提前挂载子页并发出首屏请求）；加载时自会读取最新主题。
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    view.tintColor = TiebaChromeTheme.current.tint
+    applyTheme()
     for page in pages where page.parent === self {
       (page as? TiebaSquareThemeable)?.squareThemeDidChange()
     }
   }
 
-  @objc private func handleSegmentChange() {
-    guard segmented.selectedSegmentIndex != activeIndex else { return }
-    TiebaSceneHaptics.fire("segment")
-    show(segmented.selectedSegmentIndex)
+  // MARK: - 内容导航
+
+  @objc private func handleBack() {
+    TiebaSceneHaptics.fire("press")
+    setDestination(nil, animated: true)
   }
 
-  private func show(_ index: Int) {
-    guard index >= 0, index < pages.count else { return }
-    let next = pages[index]
-    if activeIndex >= 0, pages.indices.contains(activeIndex), pages[activeIndex] === next {
-      return
+  private func destination(for page: UIViewController) -> Destination? {
+    if page === forums { return .forums }
+    if page === rank { return .rank }
+    return nil
+  }
+
+  private func page(for destination: Destination) -> UIViewController {
+    switch destination {
+    case .forums: return forums
+    case .rank: return rank
     }
-    // 子页只 attach 一次并常驻：切换只切可见性，不 detach/reattach，
-    // 这样列表滚动位置、已加载数据与在途请求都不丢（P2-7）。
-    for (offset, page) in pages.enumerated() where offset != index {
-      guard page.parent === self else { continue }
-      page.view.isHidden = true
+  }
+
+  private func setDestination(_ destination: Destination?, animated: Bool) {
+    guard destination != activeDestination else { return }
+    // 打断进行中的页面淡入动画，先落到确定状态再开始下一次切换。
+    homeView.layer.removeAllAnimations()
+    subpageHost.layer.removeAllAnimations()
+    homeView.alpha = 1
+    homeView.transform = .identity
+    subpageHost.alpha = 1
+    subpageHost.transform = .identity
+
+    if let destination {
+      let child = page(for: destination)
+      if child.parent !== self {
+        attach(child)
+      }
+      for page in pages {
+        page.view.isHidden = page !== child
+      }
+      navTitleLabel.text = destination.title
+      navBar.accessibilityLabel = destination.title
+      subpageHost.isHidden = false
+      homeView.isHidden = true
+      activeDestination = destination
+      // 子页常驻：只切可见性；首次挂载或错误态回来时按各自 guard 重试首屏。
+      (child as? TiebaSquareReloadable)?.squareReloadIfNeeded()
+    } else {
+      navTitleLabel.text = ""
+      homeView.isHidden = false
+      subpageHost.isHidden = true
+      activeDestination = nil
     }
-    if next.parent !== self {
-      attach(next)
+
+    let incoming: UIView = destination == nil ? homeView : subpageHost
+    if animated, !TiebaReduceMotion.isEnabled, view.window != nil {
+      incoming.alpha = 0
+      incoming.transform = CGAffineTransform(translationX: 0, y: 6)
+      UIView.animate(
+        withDuration: TiebaSquareMotion.pageDuration,
+        delay: 0,
+        options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]
+      ) {
+        incoming.alpha = 1
+        incoming.transform = .identity
+      }
     }
-    view.bringSubviewToFront(container)
-    next.view.isHidden = false
-    activeIndex = index
-    (next as? TiebaSquareReloadable)?.squareReloadIfNeeded()
+    if UIAccessibility.isVoiceOverRunning {
+      UIAccessibility.post(
+        notification: .screenChanged,
+        argument: destination == nil ? homeView : navTitleLabel
+      )
+    }
   }
 
   private func attach(_ child: UIViewController) {
@@ -143,12 +322,68 @@ final class TiebaSquareViewController: UIViewController {
     ])
     child.didMove(toParent: self)
   }
-
 }
 
-/// 子页首次出现时才发请求（Explore 只有在用户切换到「广场」分段时才会 attach 容器，
-/// 因此这里就是「进入广场」的时机；两个子页共用一条协议，各自判 loaded）。
-@MainActor
-protocol TiebaSquareReloadable: AnyObject {
-  func squareReloadIfNeeded()
+// MARK: - 子页返回按钮
+
+private final class TiebaSquareBackButton: TiebaSquareControl {
+  private let chevronView = UIImageView()
+  private let titleLabel = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    highlightAlpha = 0.6
+    accessibilityLabel = "返回广场"
+    accessibilityHint = "返回广场首页"
+
+    chevronView.translatesAutoresizingMaskIntoConstraints = false
+    chevronView.image = UIImage(
+      systemName: "chevron.left",
+      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)
+    )
+    chevronView.contentMode = .scaleAspectFit
+    chevronView.isAccessibilityElement = false
+    titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    titleLabel.text = "广场"
+    titleLabel.numberOfLines = 1
+    titleLabel.isAccessibilityElement = false
+    titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+    titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    addSubview(chevronView)
+    addSubview(titleLabel)
+    NSLayoutConstraint.activate([
+      chevronView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      chevronView.centerYAnchor.constraint(equalTo: centerYAnchor),
+      chevronView.widthAnchor.constraint(equalToConstant: 10),
+      chevronView.heightAnchor.constraint(equalToConstant: 16),
+
+      titleLabel.leadingAnchor.constraint(equalTo: chevronView.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
+      titleLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
+      titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+      titleLabel.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: TiebaDesignSystem.Space.s),
+      titleLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+    ])
+    let contentHeight = heightAnchor.constraint(
+      equalTo: titleLabel.heightAnchor, constant: TiebaDesignSystem.Space.s * 2)
+    contentHeight.priority = UILayoutPriority(999)
+    contentHeight.isActive = true
+    refreshFonts()
+    applyTheme()
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func refreshFonts() {
+    titleLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .medium)
+    applyTheme()
+  }
+
+  func applyTheme() {
+    chevronView.tintColor = TiebaSquarePalette.brandText
+    titleLabel.textColor = TiebaSquarePalette.brandText
+  }
 }

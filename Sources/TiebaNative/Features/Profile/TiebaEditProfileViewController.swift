@@ -1,19 +1,62 @@
-// 编辑资料（旧实现）：头像上传 + 昵称/性别/简介 +
-// 保存。资料每 uid 只拉一次（头像上传等重渲染不覆写未保存的编辑）；输入值由
-// 原生输入行自持，仅非编辑态才被 sections 回写（TiebaFormListView 的约定）。
+// 编辑资料：顶部实时预览（头像 88 / 昵称 / 简介）+ 统一 10 圆角细边输入容器
+// （昵称 / 性别 / 个人简介）+ 底部固定单一保存主按钮。
 //
-// 2026-10-05（报告 32 §1.2）：头像上传失败不再只飘 toast —— 失败挂在头像行上就地可操作
-//   （预览留图 + 分组 footer 写原因 + 行内「重试上传」+ 追加「换一张图」）。
+// 保留全部既有数据逻辑：头像相册选择 + 压缩上传 / 失败就地重试 / 换一张图 /
+// 资料每 uid 只拉一次 / 失败说明 + 重试 / 资料未加载确认 / 保存后
+// TiebaSession.refreshProfile 回填 / uid + seq 代际与离屏取消 / 键盘避让 / 未登录态。
 import UIKit
 
-final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen {
-  private static let sexOptions = [
-    ("0", "保密"), ("1", "男"), ("2", "女"),
+final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
+  UITextFieldDelegate, UITextViewDelegate
+{
+  private static let sexOptions: [(value: Int, title: String)] = [
+    (0, "保密"), (1, "男"), (2, "女"),
   ]
+  private static let avatarSize: CGFloat = 88
+  private static let maxNickLength = 30
+  private static let maxIntroLength = 200
 
-  private let form = TiebaSettingsForm.makeForm()
-  private let stateView = TiebaStateContentView()
+  private let scrollView = UIScrollView()
+  private let contentStack = UIStackView()
+  private let loggedOutView = TiebaProfileEmptyStateView()
+  private let bottomBar = UIView()
+  private let saveButton = TiebaProfilePressButton(type: .system)
+
+  // 预览
+  private let previewCard = TiebaProfileCardView(surface: .primary)
+  private let previewAvatar = TiebaForumAvatarView(size: TiebaEditProfileViewController.avatarSize)
+  private let previewNameLabel = UILabel()
+  private let previewIntroLabel = UILabel()
+  private let avatarActionButton = TiebaProfilePressButton(type: .system)
+  private let avatarErrorLabel = UILabel()
+  private let repickButton = TiebaProfilePressButton(type: .system)
+  private let avatarActionHolder = UIView()
+  private let avatarFailureStack = UIStackView()
+
+  // 输入容器
+  private let inputSurface = TiebaEditInputSurfaceView()
+  private let nickField = UITextField()
+  private let introView = UITextView()
+  private let introPlaceholder = UILabel()
+  private let introCountLabel = UILabel()
+  private let introCountRow = UIStackView()
+  private var sexButtons: [UIButton] = []
+  private let nickLabel = UILabel()
+  private let sexLabel = UILabel()
+  private let introLabel = UILabel()
+
+  // 状态展示
+  private let loadingRow = UIStackView()
+  private let loadingIndicator = UIActivityIndicatorView(style: .medium)
+  private let loadingLabel = UILabel()
+  private let profileErrorCard = TiebaProfileCardView(surface: .secondary)
+  private let profileErrorLabel = UILabel()
+  private let profileRetryButton = TiebaProfilePressButton(type: .system)
+
   private var sessionObserver: TiebaPreferenceObservation?
+  private var appearanceObservation: TiebaPreferenceObservation?
+  private var contentSizeRegistration: UITraitChangeRegistration?
+
   private var observedLoggedIn = false
   private var observedUid = ""
   private var uid = ""
@@ -23,16 +66,19 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
   private var intro = ""
   private var sex = 0
 
+  private var nickEditedByUser = false
+  private var introEditedByUser = false
+  private var sexEditedByUser = false
+
   private var fetchedUid = ""
   private var failedUid = ""
   /// 拉取失败的原因。失败后本页的简介/性别停在初始默认值，静默保存会把默认值写回服务端，
-  /// 所以失败必须在页面上可见（走查 D11-1）。
+  /// 所以失败必须在页面上可见。
   private var failedProfileReason = ""
   private var loading = false
   private var saving = false
   private var uploading = false
-  /// 上传失败的那张图 + 失败原因：非空 = 错误挂在头像行上就地重试
-  ///（报告 31 §一-6：错误是"对象"的一部分，不是屏幕中央一闪而过的 toast）。
+  /// 上传失败的那张图 + 失败原因：非空 = 错误挂在头像区上就地重试。
   private var failedPortrait: (uri: String, reason: String)?
 
   private var fetched = false
@@ -46,27 +92,11 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    form.onRowPress = { [weak self] id in self?.handleRowPress(id) }
-    form.onPick = { [weak self] group, value in self?.handlePick(group, value) }
-    form.onTextChange = { [weak self] id, value in self?.handleTextChange(id, value) }
-    stateView.isHidden = true
-    stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.tintColor = TiebaChromeTheme.current.tint
-    stateView.onButtonPress = { id in
-      guard id == "login" else { return }
-      TiebaNavigator.shared.navigate(.login)
-    }
-    view.addSubview(form)
-    TiebaSettingsForm.pin(form, in: view)
-    stateView.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(stateView)
-    NSLayoutConstraint.activate([
-      stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      stateView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
-    ])
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.m
+    buildViews()
+    applyTypography()
+    tiebaRefreshUI()
     let sessionToken = NotificationCenter.default.addObserver(
       forName: TiebaSession.didChangeNotification,
       object: nil,
@@ -75,6 +105,18 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
       MainActor.assumeIsolated { self?.handleSessionChange() }
     }
     sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
+    appearanceObservation = TiebaPreferenceChange.observe(keys: [
+      TiebaListAppearance.key,
+      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
+    ]) { [weak self] in
+      self?.applyTypography()
+      self?.tiebaRefreshUI()
+    }
+    contentSizeRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (controller: TiebaEditProfileViewController, _: UITraitCollection) in
+      controller.applyTypography()
+      controller.tiebaRefreshUI()
+    }
     let center = NotificationCenter.default
     center.addObserver(
       self,
@@ -102,11 +144,11 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
 
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
-    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
-    stateView.isDark = TiebaChromeTheme.current.dark
-    stateView.tintColor = TiebaChromeTheme.current.tint
-    form.applyThemeAppearance()
-    reload()
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    bottomBar.backgroundColor = TiebaListAppearance.pageBackground
+    inputSurface.applyTheme()
+    loggedOutView.applyTheme()
+    tiebaRefreshUI()
   }
 
   override func viewDidDisappear(_ animated: Bool) {
@@ -130,6 +172,473 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
     uploadTask?.cancel()
   }
 
+  // MARK: - 视图装配
+
+  private func buildViews() {
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.alwaysBounceVertical = true
+    scrollView.keyboardDismissMode = .interactive
+    scrollView.contentInsetAdjustmentBehavior = .never
+    view.addSubview(scrollView)
+
+    contentStack.axis = .vertical
+    contentStack.alignment = .fill
+    contentStack.spacing = TiebaDesignSystem.Space.ms
+    contentStack.translatesAutoresizingMaskIntoConstraints = false
+    scrollView.addSubview(contentStack)
+
+    NSLayoutConstraint.activate([
+      scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+
+      contentStack.topAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.topAnchor, constant: TiebaDesignSystem.Space.m),
+      contentStack.bottomAnchor.constraint(
+        equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -TiebaDesignSystem.Space.l),
+      contentStack.centerXAnchor.constraint(equalTo: scrollView.safeAreaLayoutGuide.centerXAnchor),
+      contentStack.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
+      contentStack.leadingAnchor.constraint(
+        greaterThanOrEqualTo: scrollView.safeAreaLayoutGuide.leadingAnchor,
+        constant: TiebaDesignSystem.Space.m),
+      contentStack.trailingAnchor.constraint(
+        lessThanOrEqualTo: scrollView.safeAreaLayoutGuide.trailingAnchor,
+        constant: -TiebaDesignSystem.Space.m),
+    ])
+    let fillWidth = contentStack.widthAnchor.constraint(
+      equalTo: scrollView.safeAreaLayoutGuide.widthAnchor,
+      constant: -TiebaDesignSystem.Space.m * 2)
+    fillWidth.priority = UILayoutPriority(999)
+    fillWidth.isActive = true
+
+    // 底部保存栏
+    bottomBar.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(bottomBar)
+    let bottomHairline = TiebaProfileHairlineView()
+    bottomBar.addSubview(bottomHairline)
+    saveButton.translatesAutoresizingMaskIntoConstraints = false
+    saveButton.addTarget(self, action: #selector(handleSaveTap), for: .touchUpInside)
+    bottomBar.addSubview(saveButton)
+    NSLayoutConstraint.activate([
+      bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      bottomBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      bottomBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+
+      bottomHairline.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+      bottomHairline.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+      bottomHairline.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
+
+      saveButton.topAnchor.constraint(
+        equalTo: bottomBar.topAnchor, constant: TiebaDesignSystem.Space.ms),
+      saveButton.bottomAnchor.constraint(
+        equalTo: bottomBar.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
+      saveButton.centerXAnchor.constraint(equalTo: bottomBar.centerXAnchor),
+      saveButton.widthAnchor.constraint(
+        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
+      saveButton.leadingAnchor.constraint(
+        greaterThanOrEqualTo: bottomBar.safeAreaLayoutGuide.leadingAnchor,
+        constant: TiebaDesignSystem.Space.m),
+      saveButton.trailingAnchor.constraint(
+        lessThanOrEqualTo: bottomBar.safeAreaLayoutGuide.trailingAnchor,
+        constant: -TiebaDesignSystem.Space.m),
+      saveButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+
+      scrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+    ])
+    let saveFill = saveButton.widthAnchor.constraint(
+      equalTo: bottomBar.safeAreaLayoutGuide.widthAnchor,
+      constant: -TiebaDesignSystem.Space.m * 2)
+    saveFill.priority = UILayoutPriority(999)
+    saveFill.isActive = true
+
+    // 未登录引导
+    loggedOutView.isHidden = true
+    view.addSubview(loggedOutView)
+    NSLayoutConstraint.activate([
+      loggedOutView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      loggedOutView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      loggedOutView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+      loggedOutView.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+    ])
+    loggedOutView.configure(
+      icon: "person.crop.circle",
+      title: "登录贴吧Lite",
+      subtitle: "登录后可编辑个人资料",
+      buttonTitle: "登录百度账号",
+      buttonStyle: .primary
+    ) { [weak self] in
+      self?.view.endEditing(true)
+      TiebaNavigator.shared.navigate(.login)
+      _ = self
+    }
+
+    buildPreviewCard()
+    buildInputSurface()
+    buildStatusViews()
+    contentStack.addArrangedSubview(previewCard)
+    contentStack.addArrangedSubview(inputSurface)
+    contentStack.addArrangedSubview(loadingRow)
+    contentStack.addArrangedSubview(profileErrorCard)
+  }
+
+  private func buildPreviewCard() {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = TiebaDesignSystem.Space.s
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    previewCard.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(
+        equalTo: previewCard.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.trailingAnchor.constraint(
+        equalTo: previewCard.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      stack.topAnchor.constraint(equalTo: previewCard.topAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.bottomAnchor.constraint(
+        equalTo: previewCard.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+    ])
+
+    previewAvatar.translatesAutoresizingMaskIntoConstraints = false
+    previewAvatar.isAccessibilityElement = false
+    let avatarHolder = UIView()
+    avatarHolder.translatesAutoresizingMaskIntoConstraints = false
+    avatarHolder.addSubview(previewAvatar)
+    NSLayoutConstraint.activate([
+      previewAvatar.centerXAnchor.constraint(equalTo: avatarHolder.centerXAnchor),
+      previewAvatar.topAnchor.constraint(equalTo: avatarHolder.topAnchor),
+      previewAvatar.bottomAnchor.constraint(equalTo: avatarHolder.bottomAnchor),
+      previewAvatar.leadingAnchor.constraint(greaterThanOrEqualTo: avatarHolder.leadingAnchor),
+      previewAvatar.trailingAnchor.constraint(lessThanOrEqualTo: avatarHolder.trailingAnchor),
+    ])
+    stack.addArrangedSubview(avatarHolder)
+    stack.setCustomSpacing(TiebaDesignSystem.Space.ms, after: avatarHolder)
+
+    previewNameLabel.textAlignment = .center
+    previewNameLabel.adjustsFontForContentSizeCategory = true
+    previewNameLabel.numberOfLines = 0
+    previewNameLabel.lineBreakMode = .byWordWrapping
+    previewNameLabel.textColor = .label
+    stack.addArrangedSubview(previewNameLabel)
+
+    previewIntroLabel.textAlignment = .center
+    previewIntroLabel.adjustsFontForContentSizeCategory = true
+    previewIntroLabel.numberOfLines = 2
+    previewIntroLabel.lineBreakMode = .byTruncatingTail
+    previewIntroLabel.textColor = TiebaSelectionTone.secondaryText
+    stack.addArrangedSubview(previewIntroLabel)
+
+    avatarActionButton.translatesAutoresizingMaskIntoConstraints = false
+    avatarActionButton.addTarget(self, action: #selector(handleAvatarTap), for: .touchUpInside)
+    avatarActionButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    avatarActionHolder.translatesAutoresizingMaskIntoConstraints = false
+    avatarActionHolder.addSubview(avatarActionButton)
+    NSLayoutConstraint.activate([
+      avatarActionButton.centerXAnchor.constraint(equalTo: avatarActionHolder.centerXAnchor),
+      avatarActionButton.topAnchor.constraint(equalTo: avatarActionHolder.topAnchor, constant: 4),
+      avatarActionButton.bottomAnchor.constraint(equalTo: avatarActionHolder.bottomAnchor),
+      avatarActionButton.leadingAnchor.constraint(
+        greaterThanOrEqualTo: avatarActionHolder.leadingAnchor),
+      avatarActionButton.trailingAnchor.constraint(
+        lessThanOrEqualTo: avatarActionHolder.trailingAnchor),
+    ])
+    stack.addArrangedSubview(avatarActionHolder)
+    stack.setCustomSpacing(TiebaDesignSystem.Space.s, after: avatarActionHolder)
+
+    avatarFailureStack.axis = .vertical
+    avatarFailureStack.alignment = .center
+    avatarFailureStack.spacing = TiebaDesignSystem.Space.xs
+    avatarFailureStack.addArrangedSubview(avatarErrorLabel)
+    repickButton.translatesAutoresizingMaskIntoConstraints = false
+    repickButton.addTarget(self, action: #selector(handleRepickTap), for: .touchUpInside)
+    repickButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    avatarFailureStack.addArrangedSubview(repickButton)
+    stack.addArrangedSubview(avatarFailureStack)
+
+    avatarErrorLabel.textAlignment = .center
+    avatarErrorLabel.numberOfLines = 0
+    avatarErrorLabel.lineBreakMode = .byWordWrapping
+    avatarErrorLabel.textColor = TiebaDangerTone.foreground
+  }
+
+  private func buildInputSurface() {
+    let stack = UIStackView()
+    stack.axis = .vertical
+    stack.alignment = .fill
+    stack.spacing = 0
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    inputSurface.addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: inputSurface.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: inputSurface.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: inputSurface.topAnchor),
+      stack.bottomAnchor.constraint(equalTo: inputSurface.bottomAnchor),
+    ])
+
+    // 昵称行
+    nickLabel.adjustsFontForContentSizeCategory = true
+    nickLabel.textColor = .label
+    nickLabel.numberOfLines = 0
+    nickLabel.setContentHuggingPriority(.required, for: .horizontal)
+    nickLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+    nickField.translatesAutoresizingMaskIntoConstraints = false
+    nickField.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    nickField.adjustsFontForContentSizeCategory = true
+    nickField.textColor = .label
+    nickField.tintColor = TiebaChromeTheme.current.tint
+    nickField.placeholder = "请输入昵称"
+    nickField.delegate = self
+    nickField.returnKeyType = .done
+    nickField.clearButtonMode = .whileEditing
+    nickField.accessibilityLabel = "昵称"
+    nickField.addTarget(self, action: #selector(handleNickChanged), for: .editingChanged)
+    let nickRow = UIView()
+    nickRow.translatesAutoresizingMaskIntoConstraints = false
+    nickRow.addSubview(nickLabel)
+    nickRow.addSubview(nickField)
+    NSLayoutConstraint.activate([
+      nickLabel.leadingAnchor.constraint(
+        equalTo: nickRow.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      nickLabel.topAnchor.constraint(
+        greaterThanOrEqualTo: nickRow.topAnchor, constant: TiebaDesignSystem.Space.m),
+      nickLabel.bottomAnchor.constraint(
+        lessThanOrEqualTo: nickRow.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+      nickLabel.centerYAnchor.constraint(equalTo: nickRow.centerYAnchor),
+      nickLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+      nickField.leadingAnchor.constraint(
+        equalTo: nickLabel.trailingAnchor, constant: TiebaDesignSystem.Space.m),
+      nickField.trailingAnchor.constraint(
+        equalTo: nickRow.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      nickField.topAnchor.constraint(equalTo: nickRow.topAnchor, constant: TiebaDesignSystem.Space.s),
+      nickField.bottomAnchor.constraint(
+        equalTo: nickRow.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+      nickRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
+    ])
+    stack.addArrangedSubview(nickRow)
+    let line1 = wrapInsetHairline()
+    stack.addArrangedSubview(line1)
+
+    // 性别行
+    sexLabel.adjustsFontForContentSizeCategory = true
+    sexLabel.textColor = .label
+    sexLabel.numberOfLines = 0
+    sexLabel.setContentHuggingPriority(.required, for: .horizontal)
+    sexLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let sexStack = UIStackView()
+    sexStack.axis = .horizontal
+    sexStack.alignment = .center
+    sexStack.spacing = TiebaDesignSystem.Space.s
+    sexStack.translatesAutoresizingMaskIntoConstraints = false
+    sexStack.distribution = .fillEqually
+    sexButtons = Self.sexOptions.map { option in
+      let button = UIButton(type: .system)
+      button.translatesAutoresizingMaskIntoConstraints = false
+      button.tag = option.value
+      button.setTitle(option.title, for: .normal)
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+      button.addTarget(self, action: #selector(handleSexTap(_:)), for: .touchUpInside)
+      sexStack.addArrangedSubview(button)
+      return button
+    }
+    let sexRow = UIView()
+    sexRow.translatesAutoresizingMaskIntoConstraints = false
+    sexRow.addSubview(sexLabel)
+    sexRow.addSubview(sexStack)
+    NSLayoutConstraint.activate([
+      sexLabel.leadingAnchor.constraint(
+        equalTo: sexRow.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      sexLabel.centerYAnchor.constraint(equalTo: sexRow.centerYAnchor),
+      sexLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 56),
+      sexLabel.topAnchor.constraint(
+        greaterThanOrEqualTo: sexRow.topAnchor, constant: TiebaDesignSystem.Space.ms),
+      sexLabel.bottomAnchor.constraint(
+        lessThanOrEqualTo: sexRow.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
+      sexStack.leadingAnchor.constraint(
+        equalTo: sexLabel.trailingAnchor, constant: TiebaDesignSystem.Space.m),
+      sexStack.trailingAnchor.constraint(
+        equalTo: sexRow.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      sexStack.topAnchor.constraint(equalTo: sexRow.topAnchor, constant: TiebaDesignSystem.Space.s),
+      sexStack.bottomAnchor.constraint(
+        equalTo: sexRow.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+      sexRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
+    ])
+    stack.addArrangedSubview(sexRow)
+    let line2 = wrapInsetHairline()
+    stack.addArrangedSubview(line2)
+
+    // 简介行
+    introLabel.adjustsFontForContentSizeCategory = true
+    introLabel.textColor = .label
+    introLabel.numberOfLines = 0
+    introCountLabel.textAlignment = .right
+    introCountLabel.adjustsFontForContentSizeCategory = true
+    introCountLabel.textColor = TiebaSelectionTone.tertiaryText
+    introCountLabel.setContentHuggingPriority(.required, for: .horizontal)
+    introLabel.setContentHuggingPriority(.required, for: .horizontal)
+    introCountRow.axis = .horizontal
+    introCountRow.alignment = .center
+    introCountRow.spacing = TiebaDesignSystem.Space.s
+    introCountRow.addArrangedSubview(introLabel)
+    introCountRow.addArrangedSubview(introCountLabel)
+    introCountRow.translatesAutoresizingMaskIntoConstraints = false
+
+    introView.translatesAutoresizingMaskIntoConstraints = false
+    introView.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    introView.adjustsFontForContentSizeCategory = true
+    introView.textColor = .label
+    introView.tintColor = TiebaChromeTheme.current.tint
+    introView.backgroundColor = .clear
+    introView.isScrollEnabled = false
+    introView.textContainerInset = .zero
+    introView.textContainer.lineFragmentPadding = 0
+    introView.delegate = self
+    introView.accessibilityLabel = "个人简介"
+    introView.setContentCompressionResistancePriority(.required, for: .vertical)
+
+    introPlaceholder.translatesAutoresizingMaskIntoConstraints = false
+    introPlaceholder.text = "介绍一下自己"
+    introPlaceholder.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    introPlaceholder.adjustsFontForContentSizeCategory = true
+    introPlaceholder.textColor = TiebaSelectionTone.tertiaryText
+    introPlaceholder.isUserInteractionEnabled = false
+    introPlaceholder.isAccessibilityElement = false
+
+    let introRow = UIView()
+    introRow.translatesAutoresizingMaskIntoConstraints = false
+    introRow.addSubview(introCountRow)
+    introRow.addSubview(introView)
+    introRow.addSubview(introPlaceholder)
+    NSLayoutConstraint.activate([
+      introCountRow.leadingAnchor.constraint(
+        equalTo: introRow.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      introCountRow.trailingAnchor.constraint(
+        equalTo: introRow.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      introCountRow.topAnchor.constraint(
+        equalTo: introRow.topAnchor, constant: TiebaDesignSystem.Space.ms),
+
+      introView.leadingAnchor.constraint(
+        equalTo: introRow.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      introView.trailingAnchor.constraint(
+        equalTo: introRow.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      introView.topAnchor.constraint(
+        equalTo: introCountRow.bottomAnchor, constant: TiebaDesignSystem.Space.s),
+      introView.bottomAnchor.constraint(
+        equalTo: introRow.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+      introView.heightAnchor.constraint(greaterThanOrEqualToConstant: 84),
+
+      introPlaceholder.leadingAnchor.constraint(equalTo: introView.leadingAnchor),
+      introPlaceholder.topAnchor.constraint(equalTo: introView.topAnchor),
+      introPlaceholder.trailingAnchor.constraint(lessThanOrEqualTo: introView.trailingAnchor),
+    ])
+    stack.addArrangedSubview(introRow)
+  }
+
+  private func wrapInsetHairline() -> UIView {
+    let wrapper = UIView()
+    wrapper.translatesAutoresizingMaskIntoConstraints = false
+    let line = TiebaProfileHairlineView()
+    wrapper.addSubview(line)
+    NSLayoutConstraint.activate([
+      line.leadingAnchor.constraint(
+        equalTo: wrapper.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      line.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+      line.topAnchor.constraint(equalTo: wrapper.topAnchor),
+      line.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+    ])
+    return wrapper
+  }
+
+  private func buildStatusViews() {
+    loadingRow.axis = .horizontal
+    loadingRow.alignment = .center
+    loadingRow.spacing = TiebaDesignSystem.Space.s
+    loadingRow.translatesAutoresizingMaskIntoConstraints = false
+    loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
+    loadingIndicator.hidesWhenStopped = true
+    loadingIndicator.color = TiebaSelectionTone.secondaryText
+    loadingLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+    loadingLabel.adjustsFontForContentSizeCategory = true
+    loadingLabel.textColor = TiebaSelectionTone.secondaryText
+    loadingLabel.text = "正在同步资料…"
+    loadingLabel.numberOfLines = 0
+    loadingRow.addArrangedSubview(loadingIndicator)
+    loadingRow.addArrangedSubview(loadingLabel)
+    let loadingIconHolder = UIView()
+    loadingIconHolder.translatesAutoresizingMaskIntoConstraints = false
+    loadingIndicator.removeFromSuperview()
+    loadingIconHolder.addSubview(loadingIndicator)
+    NSLayoutConstraint.activate([
+      loadingIndicator.centerXAnchor.constraint(equalTo: loadingIconHolder.centerXAnchor),
+      loadingIndicator.centerYAnchor.constraint(equalTo: loadingIconHolder.centerYAnchor),
+      loadingIndicator.widthAnchor.constraint(equalToConstant: 20),
+      loadingIndicator.heightAnchor.constraint(equalToConstant: 20),
+      loadingIconHolder.widthAnchor.constraint(equalToConstant: 20),
+      loadingIconHolder.heightAnchor.constraint(equalToConstant: 20),
+    ])
+    loadingRow.insertArrangedSubview(loadingIconHolder, at: 0)
+
+    profileErrorLabel.numberOfLines = 0
+    profileErrorLabel.lineBreakMode = .byWordWrapping
+    profileErrorLabel.adjustsFontForContentSizeCategory = true
+    profileErrorLabel.textColor = TiebaSelectionTone.secondaryText
+    profileRetryButton.translatesAutoresizingMaskIntoConstraints = false
+    profileRetryButton.addTarget(self, action: #selector(handleRetryProfileTap), for: .touchUpInside)
+    profileRetryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    let errorStack = UIStackView(arrangedSubviews: [profileErrorLabel, profileRetryButton])
+    errorStack.axis = .vertical
+    errorStack.alignment = .leading
+    errorStack.spacing = TiebaDesignSystem.Space.ms
+    errorStack.translatesAutoresizingMaskIntoConstraints = false
+    profileErrorCard.addSubview(errorStack)
+    NSLayoutConstraint.activate([
+      errorStack.leadingAnchor.constraint(
+        equalTo: profileErrorCard.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      errorStack.trailingAnchor.constraint(
+        equalTo: profileErrorCard.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      errorStack.topAnchor.constraint(
+        equalTo: profileErrorCard.topAnchor, constant: TiebaDesignSystem.Space.m),
+      errorStack.bottomAnchor.constraint(
+        equalTo: profileErrorCard.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
+    ])
+  }
+
+  // MARK: - 字体 / 主题
+
+  private func applyTypography() {
+    previewNameLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.titleLarge, weight: .semibold)
+    previewIntroLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+    nickLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    sexLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    introLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    introCountLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.meta, weight: .regular)
+    nickField.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    introView.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    introPlaceholder.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .regular)
+    loadingLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+    profileErrorLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+    avatarErrorLabel.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+    nickLabel.text = "昵称"
+    sexLabel.text = "性别"
+    introLabel.text = "个人简介"
+  }
+
   // MARK: - 数据
 
   private func loadAccount() {
@@ -141,8 +650,9 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
       showLoggedOutState()
       return
     }
-    stateView.isHidden = true
-    form.isHidden = false
+    loggedOutView.isHidden = true
+    scrollView.isHidden = false
+    bottomBar.isHidden = false
     if account.uid != uid {
       profileLoadSeq += 1
       saveSeq += 1
@@ -163,14 +673,17 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
       failedUid = ""
       failedProfileReason = ""
       failedPortrait = nil
+      nickEditedByUser = false
+      introEditedByUser = false
+      sexEditedByUser = false
       uid = account.uid
       portrait = account.portrait
       nickName = account.nameShow.isEmpty ? account.name : account.nameShow
-      // loadProfile() 下方会置 loading 并重建一次表单；只有 uid 为空导致它提前
-      // 返回时才需要这里补一次刷新，避免进入页面连续重建两遍整张表单。
-      if uid.isEmpty { reload() }
+      syncFieldsFromState(force: true)
+      if uid.isEmpty { tiebaRefreshUI() }
     }
     loadProfile()
+    tiebaRefreshUI()
   }
 
   /// 未登录不显示可编辑的空表单：给与其他页一致的登录引导。
@@ -197,9 +710,14 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
     failedUid = ""
     failedProfileReason = ""
     failedPortrait = nil
-    form.isHidden = true
-    stateView.state = .login(text: "请先登录", secondary: "登录后可编辑个人资料")
-    stateView.isHidden = false
+    nickEditedByUser = false
+    introEditedByUser = false
+    sexEditedByUser = false
+    view.endEditing(true)
+    scrollView.isHidden = true
+    bottomBar.isHidden = true
+    loggedOutView.isHidden = false
+    tiebaRefreshUI()
   }
 
   private func handleSessionChange() {
@@ -209,11 +727,11 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
     loadAccount()
   }
 
-  /// 资料拉取只做一次（每 uid）：失败记 failedUid 不再重试，成功记 fetchedUid。
+  /// 资料拉取只做一次（每 uid）：失败记 failedUid 不再重试（用户可点重试），成功记 fetchedUid。
   private func loadProfile() {
     guard !uid.isEmpty, fetchedUid != uid, failedUid != uid else { return }
     loading = true
-    reload()
+    tiebaRefreshUI()
     let target = uid
     profileLoadSeq += 1
     let seq = profileLoadSeq
@@ -225,18 +743,21 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
           self.loading = false
           self.fetched = true
           self.loadTask = nil
-          if self.viewIfLoaded?.window != nil { self.reload() }
+          if self.viewIfLoaded?.window != nil { self.tiebaRefreshUI() }
         }
       }
       do {
         let detail = try await TiebaProfileAPI.profile(uid: target)
         guard !Task.isCancelled, target == self.uid, self.profileLoadSeq == seq else { return }
-        self.nickName = detail.nameShow.isEmpty ? detail.name : detail.nameShow
-        self.intro = detail.intro
-        self.sex = detail.sex
+        if !self.nickEditedByUser {
+          self.nickName = detail.nameShow.isEmpty ? detail.name : detail.nameShow
+        }
+        if !self.introEditedByUser { self.intro = detail.intro }
+        if !self.sexEditedByUser { self.sex = detail.sex }
         self.fetchedUid = target
         self.failedUid = ""
         self.failedProfileReason = ""
+        self.syncFieldsFromState(force: false)
       } catch {
         guard !Task.isCancelled, self.profileLoadSeq == seq else { return }
         self.failedUid = target
@@ -245,110 +766,234 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
     }
   }
 
-  private func reload() {
-    let dark = TiebaSettingsForm.isDark(in: self)
-    TiebaSettingsForm.reload(form, isDark: dark)
-    form.sections = buildSections(dark: dark)
+  /// 将状态值同步进输入控件：force = 切号/首次（覆盖）；否则只覆盖用户尚未编辑的字段。
+  private func syncFieldsFromState(force: Bool) {
+    guard isViewLoaded else { return }
+    if force || !nickEditedByUser {
+      let value = String(nickName.prefix(Self.maxNickLength))
+      if nickField.text != value { nickField.text = value }
+    }
+    if force || !introEditedByUser {
+      let value = String(intro.prefix(Self.maxIntroLength))
+      if introView.text != value { introView.text = value }
+    }
+    if force || !sexEditedByUser {
+      // sex 按钮状态在 tiebaRefreshUI 里统一刷新
+    }
+    tiebaRefreshUI()
   }
 
-  private func buildSections(dark: Bool) -> [TiebaFormSection] {
-    if loading {
-      return [TiebaFormSection(rows: [TiebaFormRow(id: "loading", kind: .spinner, title: "")])]
-    }
-    let tint = TiebaChromeTheme.current.tint
-    let avatarURL = TiebaSimpleRowParser.avatarURL(portrait)?.absoluteString ?? ""
-    // 失败态（上传中不显示）：行内按钮变「重试上传」+ 系统红，失败原因写在本组 footer，
-    // 再追加一行「换一张图」—— 一个错误给出两个就地出路，用户不必重进编辑页。
+  /// 状态 → 界面（不重建视图、不覆写输入框文本；输入变化时实时刷新预览）。
+  private func tiebaRefreshUI() {
+    guard isViewLoaded else { return }
+    let theme = TiebaChromeTheme.current
+    let trimmedNick = nickName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedIntro = intro.trimmingCharacters(in: .whitespacesAndNewlines)
+    let displayName = trimmedNick.isEmpty ? "未填写昵称" : trimmedNick
+    previewNameLabel.text = displayName
+    previewNameLabel.textColor = trimmedNick.isEmpty ? TiebaSelectionTone.secondaryText : .label
+    previewIntroLabel.text = trimmedIntro.isEmpty ? "还没有填写简介" : trimmedIntro
+    previewIntroLabel.textColor = TiebaSelectionTone.secondaryText
+    previewAvatar.configure(
+      url: previewAvatarURL(),
+      initial: trimmedNick.isEmpty ? "?" : String(trimmedNick.prefix(1))
+    )
+
+    // 头像操作状态
     let failure = uploading ? nil : failedPortrait
-    let avatarRow = TiebaFormRow(
-      id: "avatar",
-      kind: .avatar,
-      title: "",
-      avatarURL: avatarURL,
-      initials: String(nickName.prefix(1)),
-      avatarSize: 64.0,
-      trailingStyle: "filledButton",
-      trailingTitle: uploading ? "上传中…" : (failure == nil ? "更换头像" : "重试上传"),
-      trailingIcon: failure == nil ? "camera.fill" : "arrow.clockwise",
-      trailingColor: TiebaFormColor.resolve(failure == nil ? TiebaFormListView.hexString(from: tint) : "systemRed"),
-      trailingBusy: uploading,
-      trailingDisabled: uploading
-    )
-    var avatarSection = TiebaFormSection(title: "头像", rows: [avatarRow])
+    let actionTitle = uploading ? "上传中…" : (failure == nil ? "更换头像" : "重试上传")
+    let actionIcon = failure == nil ? "camera.fill" : "arrow.clockwise"
+    TiebaProfileButtons.configure(
+      avatarActionButton, title: actionTitle, systemImage: actionIcon, style: .secondary, theme: theme)
+    if uploading, var config = avatarActionButton.configuration {
+      config.showsActivityIndicator = true
+      avatarActionButton.configuration = config
+    }
+    avatarActionButton.isEnabled = !uploading
+    avatarActionButton.alpha = uploading ? 0.65 : 1
+    avatarFailureStack.isHidden = failure == nil
     if let failure {
-      avatarSection.footer = "头像上传失败：\(failure.reason)"
-      avatarSection.rows = [
-        avatarRow,
-        TiebaFormRow(id: "avatarRepick", kind: .button, title: "换一张图"),
-      ]
+      avatarErrorLabel.text = "头像上传失败：\(failure.reason)"
+      TiebaProfileButtons.configure(
+        repickButton, title: "换一张图", systemImage: "photo.on.rectangle", style: .plain, theme: theme)
     }
-    let nickRow = TiebaFormRow(
-      id: "nickName",
-      kind: .textField,
-      title: "",
-      value: nickName,
-      placeholder: "昵称",
-      maxLength: 30
+
+    // 保存按钮
+    TiebaProfileButtons.configure(
+      saveButton,
+      title: saving ? "保存中…" : "保存",
+      systemImage: nil,
+      style: .primary,
+      theme: theme
     )
-    let introRow = TiebaFormRow(
-      id: "intro",
-      kind: .textField,
-      title: "",
-      value: intro,
-      placeholder: "介绍一下自己",
-      maxLength: 200,
-      multiline: true
-    )
-    let sexRows = Self.sexOptions.map { value, label in
-      TiebaFormRow(id: "sex", kind: .option, title: label, value: value, selected: sex == Int(value))
+    if saving, var config = saveButton.configuration {
+      config.showsActivityIndicator = true
+      saveButton.configuration = config
     }
-    let saveRow = saving
-      ? TiebaFormRow(id: "saving", kind: .spinner, title: "")
-      : TiebaFormRow(id: "save", kind: .button, title: "保存")
-    // 资料没拉到时把"这一页的值不可信"写在页面上，并给一次重试：否则页面看起来完全正常，
-    // 用户只改昵称就保存，简介/性别按默认值覆盖服务端（走查 D11-1）。
+    saveButton.isEnabled = !saving && !uid.isEmpty
+    saveButton.alpha = (saving || uid.isEmpty) ? 0.65 : 1
+
+    // 输入辅助状态
+    introCountLabel.text = "\(intro.count)/\(Self.maxIntroLength)"
+    introPlaceholder.isHidden = !intro.isEmpty
+    for button in sexButtons {
+      let selected = button.tag == sex
+      var config = UIButton.Configuration.plain()
+      config.title = Self.sexOptions.first(where: { $0.value == button.tag })?.title
+      config.baseForegroundColor = selected
+        ? TiebaChromeTheme.accessibleForeground(
+          from: theme.tint, on: theme.surface(.primary))
+        : theme.unselectedControl
+      config.background.backgroundColor = selected
+        ? theme.tint.resolvedColor(with: traitCollection).withAlphaComponent(0.12) : .clear
+      config.background.cornerRadius = TiebaDesignSystem.Radius.media
+      config.cornerStyle = .fixed
+      config.contentInsets = NSDirectionalEdgeInsets(
+        top: TiebaDesignSystem.Space.s, leading: TiebaDesignSystem.Space.s,
+        bottom: TiebaDesignSystem.Space.s, trailing: TiebaDesignSystem.Space.s)
+      let font = TiebaSimpleText.font(
+        size: TiebaDesignSystem.Typography.action,
+        weight: selected ? .semibold : .regular)
+      config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var out = incoming
+        out.font = font
+        return out
+      }
+      button.configuration = config
+      button.accessibilityTraits = selected ? [.button, .selected] : .button
+      button.accessibilityLabel = config.title
+    }
+
+    // 加载 / 错误
+    loadingRow.isHidden = !loading
+    if loading { loadingIndicator.startAnimating() } else { loadingIndicator.stopAnimating() }
     let profileLoadFailed = !uid.isEmpty && failedUid == uid && !loading
-    var nickSection = TiebaFormSection(title: "昵称", rows: [nickRow])
+    profileErrorCard.isHidden = !profileLoadFailed
     if profileLoadFailed {
-      nickSection.rows.append(TiebaFormRow(id: "reloadProfile", kind: .button, title: "重试加载资料"))
-      nickSection.footer = "资料未能加载：\(failedProfileReason)。简介与性别仍是默认值，保存会按默认值覆盖服务端。"
+      profileErrorLabel.text = "资料未能加载：\(failedProfileReason)。简介与性别仍是默认值，保存会按默认值覆盖服务端。"
+      TiebaProfileButtons.configure(
+        profileRetryButton, title: "重试加载资料", systemImage: "arrow.clockwise",
+        style: .secondary, theme: theme)
     }
-    return [
-      avatarSection,
-      nickSection,
-      TiebaFormSection(title: "性别", rows: sexRows),
-      TiebaFormSection(title: "个人简介", rows: [introRow]),
-      TiebaFormSection(rows: [saveRow]),
-    ]
+    contentStack.setCustomSpacing(
+      TiebaDesignSystem.Space.ms, after: inputSurface)
+    if loadingRow.isHidden && profileErrorCard.isHidden {
+      // 无状态项时不占额外间距
+    }
+    view.backgroundColor = TiebaListAppearance.pageBackground
+    bottomBar.backgroundColor = TiebaListAppearance.pageBackground
+    inputSurface.applyTheme()
+  }
+
+  private func previewAvatarURL() -> String {
+    let trimmed = portrait.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "" }
+    if trimmed.hasPrefix("file://") || trimmed.hasPrefix("ph://") {
+      return trimmed
+    }
+    return TiebaSimpleRowParser.avatarURL(trimmed)?.absoluteString ?? trimmed
+  }
+
+  // MARK: - 输入事件
+
+  @objc private func handleNickChanged() {
+    nickName = nickField.text ?? ""
+    nickEditedByUser = true
+    tiebaRefreshUI()
+  }
+
+  @objc private func handleSexTap(_ sender: UIButton) {
+    let next = sender.tag
+    guard next != sex else { return }
+    TiebaSceneHaptics.fire("press")
+    sex = next
+    sexEditedByUser = true
+    tiebaRefreshUI()
+  }
+
+  func textField(
+    _ textField: UITextField,
+    shouldChangeCharactersIn range: NSRange,
+    replacementString string: String
+  ) -> Bool {
+    guard textField === nickField else { return true }
+    let current = (textField.text ?? "") as NSString
+    let proposed = current.replacingCharacters(in: range, with: string)
+    return proposed.count <= Self.maxNickLength
+  }
+
+  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    textField.resignFirstResponder()
+    return true
+  }
+
+  func textFieldDidBeginEditing(_ textField: UITextField) {
+    ensureVisible(rect: textField.superview?.frame ?? textField.frame, in: textField.superview)
+  }
+
+  func textViewDidChange(_ textView: UITextView) {
+    var text = textView.text ?? ""
+    if text.count > Self.maxIntroLength {
+      text = String(text.prefix(Self.maxIntroLength))
+      textView.text = text
+    }
+    intro = text
+    introEditedByUser = true
+    tiebaRefreshUI()
+  }
+
+  func textView(
+    _ textView: UITextView,
+    shouldChangeTextIn range: NSRange,
+    replacementText text: String
+  ) -> Bool {
+    guard textView === introView else { return true }
+    let current = (textView.text ?? "") as NSString
+    let proposed = current.replacingCharacters(in: range, with: text)
+    return proposed.count <= Self.maxIntroLength
+  }
+
+  func textViewDidBeginEditing(_ textView: UITextView) {
+    ensureVisible(rect: textView.superview?.frame ?? textView.frame, in: textView.superview)
+  }
+
+  private func ensureVisible(rect: CGRect?, in coordinateView: UIView?) {
+    guard let coordinateView else { return }
+    let target = coordinateView.convert(rect ?? coordinateView.bounds, to: scrollView)
+    DispatchQueue.main.async { [weak self] in
+      self?.scrollView.scrollRectToVisible(
+        target.insetBy(dx: 0, dy: -TiebaDesignSystem.Space.m), animated: true)
+    }
   }
 
   // MARK: - 动作
 
-  private func handleRowPress(_ id: String) {
-    if id == "save" {
-      save()
-    } else if id == "avatar" {
-      // 有未处理的上传失败时，这一下就是「就地重试」；否则才是选新图。
-      if let failure = failedPortrait { uploadPortrait(failure.uri) } else { openPicker() }
-    } else if id == "reloadProfile" {
-      // 两个门都要清：failedUid 挡住 loadProfile 自身，fetched 挡住 viewWillAppear 的入口。
-      failedUid = ""
-      failedProfileReason = ""
-      fetched = false
-      loadProfile()
-    } else if id == "avatarRepick" {
+  @objc private func handleAvatarTap() {
+    if let failure = failedPortrait {
+      uploadPortrait(failure.uri)
+    } else {
       openPicker()
     }
   }
 
-  private func handlePick(_ group: String, _ value: String) {
-    guard group == "sex", let next = Int(value) else { return }
-    sex = next
-    reload()
+  @objc private func handleRepickTap() {
+    openPicker()
   }
 
-  private func handleTextChange(_ id: String, _ value: String) {
-    if id == "nickName" { nickName = value } else if id == "intro" { intro = value }
+  @objc private func handleRetryProfileTap() {
+    retryLoadProfile()
+  }
+
+  @objc private func handleSaveTap() {
+    save()
+  }
+
+  private func retryLoadProfile() {
+    failedUid = ""
+    failedProfileReason = ""
+    fetched = false
+    loadProfile()
+    tiebaRefreshUI()
   }
 
   private func save() {
@@ -357,8 +1002,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
       return
     }
     guard !saving else { return }
-    // 资料没拉到就提交 = 用本页初始默认值（简介空、性别保密）覆写服务端昵称之外的字段
-    //（走查 D11-1）。先把后果讲清楚，用户选「仍然保存」才真的写。
+    // 资料没拉到就提交 = 用本页初始默认值（简介空、性别保密）覆写服务端昵称之外的字段。
+    // 先把后果讲清楚，用户选「仍然保存」才真的写。
     guard fetchedUid == uid else {
       presentUnloadedProfileConfirm()
       return
@@ -367,28 +1012,33 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
   }
 
   /// 资料未加载时的保存确认：说清"简介/性别会按默认值写回"，并给"重试加载"这条正路。
+  /// 统一操作菜单 sheet：重试加载（普通）/ 仍然保存（底部低饱和红危险）/ 取消。
   private func presentUnloadedProfileConfirm() {
-    let alert = UIAlertController(
+    let message = failedProfileReason.isEmpty
+      ? "简介与性别仍是默认值，继续保存会用默认值覆盖服务端。"
+      : "资料未能加载（\(failedProfileReason)），继续保存会用默认值覆盖服务端。"
+    let presenter = TiebaTopViewController.find() ?? self
+    TiebaActionSheetViewController.present(
       title: "资料未加载",
-      message: failedProfileReason.isEmpty
-        ? "简介与性别仍是默认值，继续保存会用默认值覆盖服务端。"
-        : "资料未能加载（\(failedProfileReason)），继续保存会用默认值覆盖服务端。",
-      preferredStyle: .alert
+      message: message,
+      actions: [
+        .init(title: "重试加载", iconName: "arrow.clockwise") { [weak self] in
+          self?.retryLoadProfile()
+        },
+        .init(title: "仍然保存", iconName: "exclamationmark.triangle", isDestructive: true) {
+          [weak self] in
+          self?.performSave()
+        },
+      ],
+      cancelTitle: "取消",
+      from: presenter
     )
-    alert.addAction(UIAlertAction(title: "重试加载", style: .default) { [weak self] _ in
-      self?.handleRowPress("reloadProfile")
-    })
-    alert.addAction(UIAlertAction(title: "仍然保存", style: .destructive) { [weak self] _ in
-      self?.performSave()
-    })
-    alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-    (TiebaTopViewController.find() ?? self).present(alert, animated: true)
   }
 
   private func performSave() {
     guard !saving else { return }
     saving = true
-    reload()
+    tiebaRefreshUI()
     let nick = nickName.trimmingCharacters(in: .whitespacesAndNewlines)
     let bio = intro.trimmingCharacters(in: .whitespacesAndNewlines)
     let sexValue = sex
@@ -402,30 +1052,29 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
         if self.saveSeq == seq {
           self.saving = false
           self.saveTask = nil
-          if self.viewIfLoaded?.window != nil { self.reload() }
+          if self.viewIfLoaded?.window != nil { self.tiebaRefreshUI() }
         }
       }
       do {
         try await TiebaSocialAPI.modifyProfile(intro: bio, sex: sexValue, nickName: nick)
-        // 档案缓存立即回填：否则改造过的昵称/简介要到过期或重登才生效
-        //（首页、图片水印都读这份缓存）。
+        // 档案缓存立即回填：否则改造过的昵称/简介要到过期或重登才生效。
         await TiebaSession.refreshProfile(uid: targetUid)
         guard !Task.isCancelled, self.saveSeq == seq else { return }
         TiebaSceneHaptics.fire("action-success")
         guard self.viewIfLoaded?.window != nil else { return }
-        let alert = UIAlertController(title: "已保存", message: "个人资料已更新", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "好", style: .default) { _ in
-          _ = TiebaNavigator.shared.goBack()
-        })
-        (TiebaTopViewController.find() ?? self).present(alert, animated: true)
+        TiebaStatusPill.shared.show(message: "个人资料已更新", style: .success)
+        _ = TiebaNavigator.shared.goBack()
       } catch {
         guard !Task.isCancelled, self.saveSeq == seq, self.viewIfLoaded?.window != nil else { return }
-        self.presentAlert("保存失败", TiebaErrorCopy.message(for: error))
+        TiebaSceneHaptics.fire("action-fail")
+        TiebaStatusPill.shared.show(
+          message: TiebaErrorCopy.message(for: error), style: .error)
       }
     }
   }
 
   private func openPicker() {
+    guard !uploading else { return }
     TiebaPhotoPicker.presentSingleImage { [weak self] result in
       guard let self else { return }
       switch result {
@@ -442,7 +1091,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
   private func uploadPortrait(_ uri: String) {
     guard !uploading else { return }
     uploading = true
-    reload()
+    failedPortrait = nil
+    tiebaRefreshUI()
     let targetUid = uid
     uploadSeq += 1
     let seq = uploadSeq
@@ -453,7 +1103,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
         if self.uploadSeq == seq {
           self.uploading = false
           self.uploadTask = nil
-          if self.viewIfLoaded?.window != nil { self.reload() }
+          if self.viewIfLoaded?.window != nil { self.tiebaRefreshUI() }
         }
       }
       do {
@@ -462,9 +1112,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
         guard !Task.isCancelled, self.uploadSeq == seq, self.uid == targetUid else { return }
         self.portrait = uri
         self.failedPortrait = nil
-        // 不把 Caches 临时路径写进会话档案：refreshProfile 是 fire-and-forget 且吞错，
-        // 一旦落盘，系统清 Caches 后所有读账号头像的入口都加载死路径。即时预览只需本页
-        // 的 portrait（下面那行 refreshProfile 成功后会写服务端值）。
+        // 不把 Caches 临时路径写进会话档案：refreshProfile 成功后会写服务端值。
         if self.viewIfLoaded?.window != nil {
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(message: "头像已更新", style: .success)
@@ -474,9 +1122,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
       } catch {
         guard !Task.isCancelled, self.uploadSeq == seq, self.uid == targetUid else { return }
         TiebaSceneHaptics.fire("action-fail")
-        // 就地可操作：选中的图留在预览位（只写本页 portrait，不写会话/档案），失败原因挂到
-        // 「头像」分组的 footer，行内按钮变「重试上传」并追加一行「换一张图」。
-        // 不再飘 toast —— 用户在原地看着那一条失败的头像就能补救。
+        // 就地可操作：选中的图留在预览位（只写本页 portrait，不写会话/档案），
+        // 失败原因挂在头像区，按钮变「重试上传」并出现「换一张图」。
         self.portrait = uri
         self.failedPortrait = (uri, TiebaErrorCopy.message(for: error))
       }
@@ -507,12 +1154,13 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
     applyKeyboardOverlap(0, note: note)
   }
 
-  /// 把键盘遮挡折进底部安全区：表单表格自动内白/滚动条随之抬高，输入行可滚到键盘上方。
+  /// 把键盘遮挡折进底部安全区：底部保存栏/滚动视图随之抬高，输入区可滚到键盘上方。
   private func applyKeyboardOverlap(_ overlap: CGFloat, note: Notification) {
     guard let view = viewIfLoaded else { return }
     let baseBottom = max(view.safeAreaInsets.bottom - additionalSafeAreaInsets.bottom, 0)
     let target = max(baseBottom, overlap)
-    let extra = max(0, target - baseBottom)
+    // 底部常驻 Space.m 呼吸边距；键盘抬起时不得被 extra 抹掉。
+    let extra = max(0, target - baseBottom) + TiebaDesignSystem.Space.m
     guard abs(additionalSafeAreaInsets.bottom - extra) > 0.5 else { return }
     let duration =
       (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double) ?? 0.25
@@ -528,5 +1176,38 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen 
       self.additionalSafeAreaInsets = insets
       view.layoutIfNeeded()
     }
+  }
+}
+
+// MARK: - 输入容器表面（10 圆角 / 细边 / 浅色表面）
+
+private final class TiebaEditInputSurfaceView: UIView {
+  private var traitRegistration: UITraitChangeRegistration?
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    translatesAutoresizingMaskIntoConstraints = false
+    layer.cornerRadius = TiebaDesignSystem.Radius.media
+    layer.cornerCurve = .continuous
+    clipsToBounds = false
+    applyTheme()
+    traitRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitDisplayScale.self,
+    ]) { (view: TiebaEditInputSurfaceView, _: UITraitCollection) in
+      view.applyTheme()
+    }
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func applyTheme() {
+    let theme = TiebaChromeTheme.current
+    backgroundColor = theme.surface(.primary)
+    layer.borderWidth = max(
+      TiebaDesignSystem.Surface.borderWidth(
+        displayScale: traitCollection.displayScale > 0 ? traitCollection.displayScale : 3),
+      0.5)
+    layer.borderColor = TiebaSelectionTone.fieldBorder.resolvedColor(with: traitCollection).cgColor
   }
 }
