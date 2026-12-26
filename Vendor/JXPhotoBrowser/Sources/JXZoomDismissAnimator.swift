@@ -26,13 +26,12 @@ open class JXZoomDismissAnimator: NSObject, UIViewControllerAnimatedTransitionin
             toView.layoutIfNeeded()
         }
         
-        let pageIndex = fromVC.pageIndex
         // 前置条件不满足则直接降级为淡出
         guard let srcCell = fromVC.visibleCell(),
               let srcIV = srcCell.transitionImageView, srcIV.bounds.size != .zero,
-              let thumbnailView = fromVC.delegate?.photoBrowser(fromVC, thumbnailViewAt: pageIndex) else {
+              let thumbnailView = fromVC.thumbnailViewForCurrentPage() else {
             // 降级为淡出前先恢复列表缩略图显示，避免淡出完成后缩略图永久隐藏
-            fromVC.delegate?.photoBrowser(fromVC, setThumbnailHidden: false, at: pageIndex)
+            fromVC.restoreThumbnail()
             animateFadeOut(view: fromView, duration: duration, ctx: ctx)
             return
         }
@@ -72,10 +71,10 @@ open class JXZoomDismissAnimator: NSObject, UIViewControllerAnimatedTransitionin
         let endFrame = thumbnailView.convert(thumbnailView.bounds, to: container)
 
         // 隐藏真实视图，避免重影
-        // 缩略图显隐统一走 delegate 通道（setThumbnailHidden），不直接操作视图；
-        // 浏览期间缩略图理应已隐藏，此处再设一次以覆盖列表 Cell 复用导致隐藏状态丢失的情况
+        // 缩略图显隐统一走框架的隐藏/恢复通道（浏览期间缩略图理应已隐藏，
+        // 此处再设一次以覆盖列表 Cell 复用导致隐藏状态丢失的情况）
         srcIV.isHidden = true
-        fromVC.delegate?.photoBrowser(fromVC, setThumbnailHidden: true, at: pageIndex)
+        fromVC.hideCurrentThumbnail()
 
         zoomIV.frame = startFrame
         // 内层起点 = 整张图在起始窗口坐标系里的位置（负值即"图上边被窗口裁掉"）
@@ -102,16 +101,16 @@ open class JXZoomDismissAnimator: NSObject, UIViewControllerAnimatedTransitionin
             if completed {
                 // 先恢复列表缩略图、再撤临时图：反过来会有一帧「临时图已移除、
                 // 缩略图还没显示」的空档，看起来就是退出看图时闪一下白/黑。
-                fromVC.delegate?.photoBrowser(fromVC, setThumbnailHidden: false, at: pageIndex)
-                srcIV.isHidden = false
-                zoomIV.removeFromSuperview()
+                fromVC.restoreThumbnail()
                 fromView.removeFromSuperview()
                 fromView.alpha = 1
+                srcIV.isHidden = false
+                zoomIV.removeFromSuperview()
             } else {
                 zoomIV.removeFromSuperview()
                 srcIV.isHidden = false
                 fromView.alpha = 1
-                fromVC.delegate?.photoBrowser(fromVC, setThumbnailHidden: true, at: pageIndex)
+                fromVC.hideCurrentThumbnail()
             }
             ctx.completeTransition(completed)
         }

@@ -1,5 +1,10 @@
-# JXPhotoBrowser 4.1.0 sources, vendored from the CocoaPods checkout (ios/Pods/JXPhotoBrowser).
-# Used by modules/tieba-native/ios/TiebaPhotoBrowser.swift.
+# JXPhotoBrowser 4.3.1 sources, vendored from upstream tag 4.3.1, with local host patches
+# re-applied (4 files: JXPhotoBrowserViewController / JXZoomImageCell / JXZoomPresentAnimator /
+# JXZoomDismissAnimator — see the 【本仓补丁】 comments in those files; the Zoom/Dismiss patches
+# preserve long-image geometry + thumbnail handoff, host-driven GIF frame control,
+# custom dismiss thresholds/settle and zoomed-dismiss gating; host-side fit-relative zoom
+# limits are adapted in Sources/TiebaNative/UI/Media/TiebaPhotoBrowserCells.swift).
+# Used by Sources/TiebaNative/UI/Media/TiebaPhotoBrowser*.swift.
 # The pod's PrivacyInfo.xcprivacy is a no-op manifest (empty collections, no tracking) and is not
 # embedded, to avoid clashing with the app's own PrivacyInfo.xcprivacy in the app bundle.
 load("@rules_swift//swift:swift_library.bzl", "swift_library")

@@ -18,10 +18,7 @@ open class JXPhotoBrowserViewController: UIViewController {
             if pageIndex != oldValue, !isSynchronizingData {
                 // 仅在 Zoom 转场动画时，才对源视图进行显隐操作
                 if transitionType == .zoom {
-                    // 恢复旧的
-                    delegate?.photoBrowser(self, setThumbnailHidden: false, at: oldValue)
-                    // 隐藏新的
-                    delegate?.photoBrowser(self, setThumbnailHidden: true, at: pageIndex)
+                    hideCurrentThumbnail()
                 }
                 // 通知所有 Overlay 页码变化
                 overlays.forEach { $0.didChangedPageIndex(pageIndex) }
@@ -82,7 +79,11 @@ open class JXPhotoBrowserViewController: UIViewController {
     }
 
     /// 是否启用拖拽关闭手势（下拉 / 上滑，视滚动位置决定哪个方向生效）。内嵌 Banner 场景应设为 false
-    public var isDismissGestureEnabled: Bool = true
+    public var isDismissGestureEnabled: Bool = true {
+        didSet {
+            if !isDismissGestureEnabled { resetDismissInteraction(animated: false) }
+        }
+    }
 
     // MARK: - 【本仓补丁】交互式关闭的判据与收尾（值不在这里，见注释）
 
@@ -124,7 +125,44 @@ open class JXPhotoBrowserViewController: UIViewController {
 
     private var isProgrammaticScrollAnimating = false
 
+    /// 正在进行的程序化滚动（自动轮播 / scrollToPage）目标虚拟索引，用于尺寸过渡时判断应保留哪一页
+    private var programmaticScrollTargetVirtual: Int?
+
+    /// 当前尺寸转场的最新目标。刷新和导航直接更新它，完成回调不持有旧页码。
+    private final class SizeTransition {
+        var pageIndex: Int?
+        var cells: [ObjectIdentifier: JXZoomImageCell] = [:]
+        let wasScrollEnabled: Bool
+
+        init(pageIndex: Int, wasScrollEnabled: Bool) {
+            self.pageIndex = pageIndex
+            self.wasScrollEnabled = wasScrollEnabled
+        }
+    }
+
+    private var sizeTransition: SizeTransition?
+
     private var isSynchronizingData = false
+    private var isDisappearing = false
+
+    @MainActor
+    private final class HiddenThumbnail {
+        weak var delegate: JXPhotoBrowserDelegate?
+        weak var view: UIView?
+        let index: Int
+        let wasHidden: Bool
+        let restoration: (() -> Void)?
+
+        init(delegate: JXPhotoBrowserDelegate, view: UIView?, index: Int, restoration: (() -> Void)?) {
+            self.delegate = delegate
+            self.view = view
+            self.index = index
+            self.wasHidden = view?.isHidden ?? false
+            self.restoration = restoration
+        }
+    }
+
+    private var hiddenThumbnail: HiddenThumbnail?
 
     private var displayedRealIndexes: [ObjectIdentifier: Int] = [:]
     
@@ -144,6 +182,8 @@ open class JXPhotoBrowserViewController: UIViewController {
         cv.showsHorizontalScrollIndicator = false
         cv.showsVerticalScrollIndicator = false
         cv.isPagingEnabled = true
+        // 整页 Cell 已覆盖浏览器 bounds，不再由安全区缩小分页区域。
+        cv.contentInsetAdjustmentBehavior = .never
         
         // 注册默认Cell
         cv.register(JXZoomImageCell.self, forCellWithReuseIdentifier: JXZoomImageCell.reuseIdentifier)
@@ -164,21 +204,38 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     /// 是否已滚动到初始位置（避免重复滚动）
     fileprivate var didScrollToInitial = false
-    
-    /// 上一次布局的视图尺寸（旋转/分屏改宽时 itemSize 变化 → 需重新对齐当前页）
-    private var lastLayoutSize: CGSize = .zero
+    private var preservesPageBeforeInitialLayout = false
+    private var needsReloadAlignment = false
     
     /// 交互手势
     private var panGesture: UIPanGestureRecognizer!
+    private var dismissGestureCanBegin: Bool?
     
-    /// 下拉交互开始时的触摸点（用于计算跟随偏移）
-    private var initialTouchPoint: CGPoint = .zero
-    
-    /// 下拉交互开始时的图片中心点
-    private var initialImageCenter: CGPoint = .zero
-    
-    /// 正在进行下拉交互的Cell
-    private weak var interactiveDismissCell: JXPhotoBrowserCellProtocol?
+
+    @MainActor
+    private final class DismissInteraction {
+        let cell: JXPhotoBrowserAnyCell
+        let touchPoint: CGPoint
+        let imageCenter: CGPoint
+        let imageTransform: CGAffineTransform
+        let scrollEnabled: Bool
+        let viewClips: Bool
+        let collectionClips: Bool
+        let backgroundColor: UIColor?
+
+        init(cell: JXPhotoBrowserAnyCell, imageView: UIImageView, touchPoint: CGPoint, browser: JXPhotoBrowserViewController) {
+            self.cell = cell
+            self.touchPoint = touchPoint
+            imageCenter = imageView.center
+            imageTransform = imageView.transform
+            scrollEnabled = browser.collectionView.isScrollEnabled
+            viewClips = browser.view.clipsToBounds
+            collectionClips = browser.collectionView.clipsToBounds
+            backgroundColor = browser.view.backgroundColor
+        }
+    }
+
+    private var dismissInteraction: DismissInteraction?
     
     // MARK: - Lifecycle Methods
     
@@ -190,6 +247,7 @@ open class JXPhotoBrowserViewController: UIViewController {
         reloadData(preservingCurrentPage: false)
         
         panGesture = UIPanGestureRecognizer(target: self, action: #selector(handlePanGesture(_:)))
+        panGesture.maximumNumberOfTouches = 1
         panGesture.delegate = self
         view.addGestureRecognizer(panGesture)
         
@@ -199,14 +257,12 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     open override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
-
-        if interactiveDismissCell != nil {
-            resetDismissInteraction(animated: false)
-        }
+        isDisappearing = false
+        resetDismissInteraction(animated: false)
         
         // 仅在 Zoom 转场动画时，初始显示时隐藏源视图
         if transitionType == .zoom {
-            delegate?.photoBrowser(self, setThumbnailHidden: true, at: pageIndex)
+            hideCurrentThumbnail()
         }
         
         // 启动自动轮播
@@ -215,9 +271,18 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     open override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        
+        isDisappearing = true
         // 停止自动轮播
         stopAutoPlay()
+    }
+
+    open override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        resetDismissInteraction(animated: false)
+        // 容器关闭时子控制器仍保留 parent，需检查父容器的退出状态；临时覆盖不满足此条件。
+        if isBeingDismissed || parent?.isBeingDismissed == true || isMovingFromParent || (presentingViewController == nil && parent == nil) {
+            restoreThumbnail()
+        }
     }
     
     open override func viewWillLayoutSubviews() {
@@ -252,36 +317,97 @@ open class JXPhotoBrowserViewController: UIViewController {
             layout.invalidateLayout()
         }
         
-        let layoutSize = view.bounds.size
-        if layoutSize != lastLayoutSize {
-            lastLayoutSize = layoutSize
-            realignCurrentPageAfterBoundsChange()
+        if needsReloadAlignment {
+            alignReloadedPageIfNeeded()
+        } else {
+            scrollToInitialIndexIfNeeded()
         }
-        
-        scrollToInitialIndexIfNeeded()
         
         // 通知所有 Overlay 刷新数据（布局变化后更新位置和内容）
         let count = realCount
         overlays.forEach { $0.reloadData(numberOfItems: count, pageIndex: pageIndex) }
     }
     
-    /// itemSize 变化（旋转 / 分屏改宽）后按已记录的 pageIndex 重新对齐：此时
-    /// contentOffset 仍是旧页宽下的偏移（isPagingEnabled 不换算），不重新对齐
-    /// 会停在两页之间，且下次滚动把页码重算成错误值。
-    private func realignCurrentPageAfterBoundsChange() {
-        guard didScrollToInitial else { return }
-        let count = realCount
-        guard count > 0 else { return }
-        
-        collectionView.layoutIfNeeded()
-        let target = centeredVirtualIndex(for: pageIndex)
-        collectionView.scrollToItem(
-            at: IndexPath(item: target, section: 0),
-            at: scrollDirection.scrollPosition,
-            animated: false
-        )
+    open override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        resetDismissInteraction(animated: false)
+
+        // 尺寸变化（旋转、分屏等）会改变 itemSize，但 collectionView 不会自动保持当前页的 contentOffset，
+        // 需要在过渡动画中重新滚动到目标位置
+        guard didScrollToInitial, realCount > 0 else { return }
+
+        // pageIndex 仅在拖拽/减速/程序化滚动结束时才更新，尺寸变化发生在滚动过程中时可能仍是旧值。
+        // 若存在进行中的程序化滚动（如自动轮播），应保留其目标页，避免回退到旧页；
+        // 否则在旧布局仍然有效时，按当前 contentOffset 换算出的几何居中页，兼容拖拽/减速中的场景
+        let preservedReal: Int
+        if needsReloadAlignment {
+            preservedReal = pageIndex
+        } else if isProgrammaticScrollAnimating, let targetVirtual = programmaticScrollTargetVirtual {
+            preservedReal = realIndex(fromVirtual: targetVirtual)
+        } else {
+            preservedReal = realIndex(fromVirtual: calculateCurrentVirtualIndex())
+        }
+        // 若系统开始另一次尺寸转场，先释放上一轮的 Cell 布局状态。
+        if let previous = sizeTransition {
+            finishSizeTransition(previous)
+        }
+        let transition = SizeTransition(pageIndex: preservedReal, wasScrollEnabled: collectionView.isScrollEnabled)
+        sizeTransition = transition
+        stopAutoPlay()
+
+        // 停止旧拖拽、减速和程序化滚动，不依赖被打断动画的完成回调。
+        collectionView.isScrollEnabled = false
+        collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+        isUserInteracting = false
+        isProgrammaticScrollAnimating = false
+        programmaticScrollTargetVirtual = nil
+
+        collectionView.visibleCells.forEach { prepareCellForSizeTransition($0) }
+
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self = self, self.sizeTransition === transition else { return }
+            // 定位不继承系统的滚动动画，图片几何则在 coordinator 的动画中更新。
+            UIView.performWithoutAnimation {
+                self.view.layoutIfNeeded()
+                self.alignPageForSizeTransition(transition)
+            }
+            transition.cells.values.forEach { $0.applySizeTransition(to: self.view.bounds.size) }
+        }, completion: { [weak self] _ in
+            guard let self = self, self.sizeTransition === transition else { return }
+            UIView.performWithoutAnimation {
+                self.alignPageForSizeTransition(transition)
+                self.finishSizeTransition(transition)
+            }
+            self.startAutoPlayIfNeeded()
+        })
     }
-    
+
+    private func prepareCellForSizeTransition(_ cell: UICollectionViewCell) {
+        guard let transition = sizeTransition, let cell = cell as? JXZoomImageCell else { return }
+        transition.cells[ObjectIdentifier(cell)] = cell
+        cell.prepareForSizeTransition()
+    }
+
+    private func alignPageForSizeTransition(_ transition: SizeTransition) {
+        collectionView.collectionViewLayout.invalidateLayout()
+        guard let target = transition.pageIndex, (0..<realCount).contains(target) else {
+            collectionView.layoutIfNeeded()
+            return
+        }
+        collectionView.scrollToItem(at: IndexPath(item: centeredVirtualIndex(for: target), section: 0), at: scrollDirection.scrollPosition, animated: false)
+        collectionView.layoutIfNeeded()
+        // 宿主可在 Cell 生命周期回调中再次刷新或导航。
+        if sizeTransition === transition, transition.pageIndex == target {
+            pageIndex = target
+        }
+    }
+
+    private func finishSizeTransition(_ transition: SizeTransition) {
+        sizeTransition = nil
+        transition.cells.values.forEach { $0.finishSizeTransition() }
+        collectionView.isScrollEnabled = transition.wasScrollEnabled
+    }
+
     // 方向不在此处锁定：跟随宿主 App（iPhone 竖屏锁由 Info.plist 的
     // UISupportedInterfaceOrientations 兜住，iPad 全方向时查看器随之旋转）。
     
@@ -289,85 +415,67 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     /// 计算整页 Cell 尺寸
     private func calculateItemSize() -> CGSize {
-        let viewSize = view.bounds.size
-        if viewSize.width > 0 && viewSize.height > 0 {
-            return viewSize
-        }
-        
-        // 布局前退窗口尺寸：UIScreen.main 在 iPad 分屏/多场景下不是窗口尺寸（且已废弃）
-        return view.window?.bounds.size ?? .zero
+        return view.bounds.size
     }
     
     @objc private func handlePanGesture(_ gesture: UIPanGestureRecognizer) {
         guard isDismissGestureEnabled else { return }
-        // 垂直滚动模式下禁用拖拽关闭手势，避免与列表滚动冲突
+        // 垂直滚动模式下禁用下拉关闭手势，避免与列表滚动冲突
         if scrollDirection == .vertical { return }
         
         switch gesture.state {
         case .began:
-            guard let cell = visibleCell(), let imageView = cell.transitionImageView, let container = imageView.superview else {
-                resetDismissInteraction(animated: false)
-                return
-            }
-            interactiveDismissCell = cell
+            guard dismissGestureCanBegin != false,
+                  dismissInteraction == nil, sizeTransition == nil, !isProgrammaticScrollAnimating,
+                  let cell = visibleCell(), cell.canBeginDismissInteraction,
+                  let imageView = cell.transitionImageView, let container = imageView.superview else { return }
+            stopAutoPlay()
+            dismissInteraction = DismissInteraction(cell: cell, imageView: imageView,
+                                                    touchPoint: gesture.location(in: container), browser: self)
             collectionView.isScrollEnabled = false
-            setDismissInteractionClippingDisabled(true, for: cell)
-            // 如果是 JXZoomImageCell，禁用其内部 scrollView 滚动以避免手势冲突
-            if let photoCell = cell as? JXZoomImageCell {
-                photoCell.scrollView.isScrollEnabled = false
-            }
-            
-            // 记录初始状态以计算跟随
-            // 触摸点与图片中心必须在同一坐标系下，故统一取 imageView.superview 坐标系
-            initialTouchPoint = gesture.location(in: container)
-            initialImageCenter = imageView.center
-            
+            view.clipsToBounds = false
+            collectionView.clipsToBounds = false
+            cell.photoBrowserDismissInteractionDidChange(isInteracting: true)
+
             // 仅在 Zoom 转场动画时，确保源视图隐藏
             if transitionType == .zoom {
-                delegate?.photoBrowser(self, setThumbnailHidden: true, at: pageIndex)
+                hideCurrentThumbnail()
             }
-            
+
         case .changed:
-            guard let cell = interactiveDismissCell, let imageView = cell.transitionImageView else { return }
+            guard let interaction = dismissInteraction, let imageView = interaction.cell.transitionImageView,
+                  let container = imageView.superview else { return }
             let translation = gesture.translation(in: view)
 
-            // 【本仓补丁】imageView 的父层（zoomContentView）本身带 zoom 缩放：
-            // 缩放态下屏幕位移要 ÷ zoomScale 才是容器坐标系位移，否则图片会跑得比手指快一倍。
-            // 进度 / 透明度 / 阈值仍用**屏幕**位移（用户感知与判据都以屏幕为准）。
-            // 未缩放时 zoomScale == 1，下面的分支数值与上游逐字相同（行为零变化）。
-            let containerTranslation: CGPoint
-            if let photoCell = cell as? JXZoomImageCell,
-               photoCell.scrollView.zoomScale > photoCell.scrollView.minimumZoomScale + 0.01 {
-                let zoomScale = max(photoCell.scrollView.zoomScale, 0.01)
-                containerTranslation = CGPoint(x: translation.x / zoomScale, y: translation.y / zoomScale)
-            } else {
-                containerTranslation = translation
-            }
 
             // 下拉时缩小；上拉时（负值）不放大，保持原大小但跟随位移
             let progress = translation.y / view.bounds.height
             let scale = translation.y > 0 ? max(0.5, 1 - abs(progress)) : 1.0
-            
+
             // 计算让图片跟随手指的偏移量
             // 触摸点相对于图片中心的向量
-            let vector = CGPoint(x: initialTouchPoint.x - initialImageCenter.x,
-                                 y: initialTouchPoint.y - initialImageCenter.y)
+            let vector = CGPoint(x: interaction.touchPoint.x - interaction.imageCenter.x,
+                                 y: interaction.touchPoint.y - interaction.imageCenter.y)
             // 当图片缩小时，为了保持触摸点位置不变，需要补偿的位移
             // 公式：Offset = Vector * (1 - Scale)
             let adjustX = vector.x * (1 - scale)
             let adjustY = vector.y * (1 - scale)
             
-            // 变换图片：Translation + Adjustment
-            let transform = CGAffineTransform(translationX: containerTranslation.x + adjustX, y: containerTranslation.y + adjustY)
-                .scaledBy(x: scale, y: scale)
-            imageView.transform = transform
+            // 图片父容器可能处于缩放状态，先把屏幕位移转换到它的坐标系。
+            let origin = view.convert(CGPoint.zero, to: container)
+            let translated = view.convert(translation, to: container)
+            let localTranslation = CGPoint(x: translated.x - origin.x, y: translated.y - origin.y)
+            imageView.transform = interaction.imageTransform
+                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
+                .concatenating(CGAffineTransform(translationX: localTranslation.x + adjustX,
+                                               y: localTranslation.y + adjustY))
             
             // 背景透明度：只有下拉时才变透明
             let alpha = translation.y > 0 ? max(0, 1 - abs(progress) * 1.5) : 1.0
             view.backgroundColor = UIColor.black.withAlphaComponent(alpha)
             
         case .ended, .cancelled:
-            guard interactiveDismissCell?.transitionImageView != nil else {
+            guard dismissInteraction?.cell.transitionImageView != nil else {
                 resetDismissInteraction(animated: false)
                 return
             }
@@ -470,38 +578,39 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     /// 滚动到初始索引位置
     open func scrollToInitialIndexIfNeeded() {
-        guard didScrollToInitial == false else {
-            return
-        }
-        
-        guard view.window != nil else {
-            return
-        }
-        
-        let bounds = collectionView.bounds
-        if bounds.size == .zero {
-            return
-        }
+        guard !didScrollToInitial, !needsReloadAlignment, view.window != nil, realCount > 0,
+              hasValidPageSize else { return }
 
-        let count = realCount
-        guard count > 0 else {
-            return
-        }
-
-        let safeInitialIndex = JXPhotoBrowserPaging.normalizedInitialIndex(initialIndex, count: count, looping: isLoopingEnabled)
-
-        let target = centeredVirtualIndex(for: safeInitialIndex)
-        
-        collectionView.scrollToItem(at: IndexPath(item: target, section: 0), at: scrollDirection.scrollPosition, animated: false)
+        let target = preservesPageBeforeInitialLayout ? pageIndex
+            : JXPhotoBrowserPaging.normalizedInitialIndex(initialIndex, count: realCount, looping: isLoopingEnabled)
+        alignPage(target)
         didScrollToInitial = true
-        pageIndex = safeInitialIndex
-        
+        pageIndex = target
+
         // 初始定位完成后，启动自动轮播（支持嵌入式使用场景）
+        startAutoPlayIfNeeded()
+    }
+
+    private var hasValidPageSize: Bool {
+        view.bounds.width > 0 && view.bounds.height > 0 && collectionView.frame == calculateCollectionViewFrame()
+    }
+
+    private func alignPage(_ realIndex: Int) {
+        let target = centeredVirtualIndex(for: realIndex)
+        collectionView.scrollToItem(at: IndexPath(item: target, section: 0), at: scrollDirection.scrollPosition, animated: false)
+    }
+
+    private func alignReloadedPageIfNeeded() {
+        guard needsReloadAlignment, hasValidPageSize else { return }
+        needsReloadAlignment = false
+        alignPage(pageIndex)
+        didScrollToInitial = true
         startAutoPlayIfNeeded()
     }
     
     /// 循环模式变更时重新加载数据并调整位置
     private func reloadForLoopingChange() {
+        resetDismissInteraction(animated: false)
         stopAutoPlay()
         let currentReal = pageIndex
         collectionView.reloadData()
@@ -528,8 +637,13 @@ open class JXPhotoBrowserViewController: UIViewController {
     /// 判断是否可以启动自动轮播
     private var canStartAutoPlay: Bool {
         guard isAutoPlayEnabled,
+              sizeTransition == nil,
+              dismissInteraction == nil,
+              !isDisappearing,
+              !isSynchronizingData,
               !isUserInteracting,
               !isProgrammaticScrollAnimating,
+              !needsReloadAlignment,
               didScrollToInitial,
               isViewLoaded,
               view.window != nil else { return false }
@@ -567,15 +681,7 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     /// 自动滚动到下一页
     private func autoPlayToNextPage() {
-        guard !isProgrammaticScrollAnimating else { return }
-        let count = realCount
-        guard count > 1 else {
-            stopAutoPlay()
-            return
-        }
-        
-        // 未开启无限循环且已到达最后一页，停止轮播
-        if !isLoopingEnabled && pageIndex >= count - 1 {
+        guard canStartAutoPlay else {
             stopAutoPlay()
             return
         }
@@ -595,8 +701,10 @@ open class JXPhotoBrowserViewController: UIViewController {
 
     /// 执行翻页并在 UIKit 没有产生实际滚动动画时同步完成状态
     private func performProgrammaticScroll(to targetVirtual: Int, animated: Bool) {
-        let shouldAnimate = animated && willMoveContent(to: targetVirtual)
+        // 尺寸转场内的导航由系统转场统一定位，避免与另一段滚动动画竞争。
+        let shouldAnimate = animated && sizeTransition == nil && willMoveContent(to: targetVirtual)
         isProgrammaticScrollAnimating = shouldAnimate
+        programmaticScrollTargetVirtual = shouldAnimate ? targetVirtual : nil
         collectionView.scrollToItem(
             at: IndexPath(item: targetVirtual, section: 0),
             at: scrollDirection.scrollPosition,
@@ -632,6 +740,7 @@ open class JXPhotoBrowserViewController: UIViewController {
 
     private func finishProgrammaticScroll() {
         isProgrammaticScrollAnimating = false
+        programmaticScrollTargetVirtual = nil
         updateCurrentPageIndex()
         recenterForLoopingIfNeeded()
         startAutoPlayIfNeeded()
@@ -650,10 +759,21 @@ open class JXPhotoBrowserViewController: UIViewController {
     /// - Parameters:
     ///   - index: 真实数据源索引（0..<count），越界时忽略
     ///   - animated: false 时瞬间跳页，可连续快速调用；true 时使用系统滚动动画
+    /// - Note: 尺寸转场期间立即选中目标页，由尺寸转场统一定位，不叠加分页动画。
     open func scrollToPage(at index: Int, animated: Bool) {
         let count = realCount
         guard count > 0, (0..<count).contains(index) else { return }
+        resetDismissInteraction(animated: false)
 
+        if !didScrollToInitial {
+            preservesPageBeforeInitialLayout = true
+            if view.window == nil || !hasValidPageSize {
+                pageIndex = index
+                return
+            }
+        }
+
+        sizeTransition?.pageIndex = index
         stopAutoPlay()
 
         let targetVirtual = nearestVirtualIndex(for: index, near: calculateCurrentVirtualIndex())
@@ -662,23 +782,24 @@ open class JXPhotoBrowserViewController: UIViewController {
 
     /// 重新读取 delegate 数据并同步页码、循环位置、Overlay 与自动轮播
     open func reloadData(preservingCurrentPage: Bool = true) {
-        let previousCount = realCount
         let previousPage = pageIndex
-
-        if transitionType == .zoom, previousCount > 0, previousPage < previousCount {
-            delegate?.photoBrowser(self, setThumbnailHidden: false, at: previousPage)
-        }
+        let wasSynchronizingData = isSynchronizingData
+        isSynchronizingData = true
+        defer { isSynchronizingData = wasSynchronizingData }
+        resetDismissInteraction(animated: false)
+        restoreThumbnail(dataWasReplaced: true)
 
         realCount = max(0, min(delegate?.numberOfItems(in: self) ?? 0, Int.max / loopMultiplier))
         stopAutoPlay()
         isProgrammaticScrollAnimating = false
+        programmaticScrollTargetVirtual = nil
         collectionView.reloadData()
 
         guard realCount > 0 else {
-            isSynchronizingData = true
+            sizeTransition?.pageIndex = nil
             pageIndex = 0
-            isSynchronizingData = false
-            didScrollToInitial = false
+            needsReloadAlignment = false
+            preservesPageBeforeInitialLayout = false
             overlays.forEach { $0.reloadData(numberOfItems: 0, pageIndex: 0) }
             return
         }
@@ -686,23 +807,22 @@ open class JXPhotoBrowserViewController: UIViewController {
         let targetReal = preservingCurrentPage
             ? max(0, min(previousPage, realCount - 1))
             : JXPhotoBrowserPaging.normalizedInitialIndex(initialIndex, count: realCount, looping: isLoopingEnabled)
-        let targetVirtual = centeredVirtualIndex(for: targetReal)
-
-        collectionView.layoutIfNeeded()
-        if collectionView.bounds.size != .zero {
-            collectionView.scrollToItem(at: IndexPath(item: targetVirtual, section: 0), at: scrollDirection.scrollPosition, animated: false)
-            didScrollToInitial = true
-        } else {
-            didScrollToInitial = false
-        }
-        isSynchronizingData = true
+        sizeTransition?.pageIndex = targetReal
         pageIndex = targetReal
-        isSynchronizingData = false
+        if didScrollToInitial || view.window != nil {
+            // 已定位的浏览器可以按当前尺寸在离窗时刷新，同尺寸重新挂载不一定会触发布局。
+            needsReloadAlignment = true
+            alignReloadedPageIfNeeded()
+            if needsReloadAlignment { view.setNeedsLayout() }
+        } else {
+            preservesPageBeforeInitialLayout = preservingCurrentPage
+        }
         overlays.forEach { $0.reloadData(numberOfItems: realCount, pageIndex: targetReal) }
 
         if transitionType == .zoom, view.window != nil {
-            delegate?.photoBrowser(self, setThumbnailHidden: true, at: targetReal)
+            hideCurrentThumbnail()
         }
+        isSynchronizingData = wasSynchronizingData
         startAutoPlayIfNeeded()
     }
 
@@ -729,6 +849,49 @@ open class JXPhotoBrowserViewController: UIViewController {
         return visibleCell() as? JXZoomImageCell
     }
     
+    // MARK: - Thumbnail Visibility
+
+    /// 所有缩略图查询都以宿主的当前数据为准，包括刷新前已经更换数据的窗口期。
+    func thumbnailViewForCurrentPage() -> UIView? {
+        guard let delegate = delegate, (0..<max(0, delegate.numberOfItems(in: self))).contains(pageIndex) else { return nil }
+        return delegate.photoBrowser(self, thumbnailViewAt: pageIndex)
+    }
+
+    func hideCurrentThumbnail() {
+        guard transitionType == .zoom, viewIfLoaded?.window != nil,
+              let delegate = delegate, (0..<max(0, delegate.numberOfItems(in: self))).contains(pageIndex) else { return }
+        let thumbnail = delegate.photoBrowser(self, thumbnailViewAt: pageIndex)
+        if let hidden = hiddenThumbnail, hidden.delegate === delegate,
+           hidden.index == pageIndex, hidden.view === thumbnail {
+            // 列表复用可能重置显隐；重新隐藏但保留最初的恢复状态。
+            delegate.photoBrowser(self, setThumbnailHidden: true, at: pageIndex)
+            return
+        }
+
+        restoreThumbnail()
+        hiddenThumbnail = HiddenThumbnail(delegate: delegate, view: thumbnail, index: pageIndex,
+                                          restoration: delegate.photoBrowser(self, thumbnailRestorationAt: pageIndex))
+        delegate.photoBrowser(self, setThumbnailHidden: true, at: pageIndex)
+    }
+
+    func restoreThumbnail(dataWasReplaced: Bool = false) {
+        guard let hidden = hiddenThumbnail else { return }
+        hiddenThumbnail = nil
+        if let restoration = hidden.restoration {
+            restoration()
+            return
+        }
+
+        // 保留旧显隐接口，但不以失效索引访问新数据，也不把恢复操作施加到替换后的视图。
+        if let delegate = hidden.delegate, (0..<max(0, delegate.numberOfItems(in: self))).contains(hidden.index) {
+            let currentView = delegate.photoBrowser(self, thumbnailViewAt: hidden.index)
+            if currentView === hidden.view, currentView != nil || !dataWasReplaced {
+                delegate.photoBrowser(self, setThumbnailHidden: false, at: hidden.index)
+            }
+        }
+        hidden.view?.isHidden = hidden.wasHidden
+    }
+
     // MARK: - Overlay Management
     
     /// 装载一个 Overlay 组件到浏览器
@@ -821,6 +984,7 @@ open class JXPhotoBrowserViewController: UIViewController {
     
     /// 根据当前属性应用集合视图配置（支持运行时切换）
     open func applyCollectionViewConfig() {
+        resetDismissInteraction(animated: false)
         // 始终开启系统分页（itemSize 已适配间距）
         collectionView.isPagingEnabled = true
         
@@ -879,6 +1043,11 @@ extension JXPhotoBrowserViewController: UICollectionViewDataSource, UICollection
         }
         let cell = delegate.photoBrowser(self, cellForItemAt: real, at: indexPath)
         cell.browser = self
+        // 新出现或复用的 Cell 必须在集合视图首次布局前加入当前转场。
+        prepareCellForSizeTransition(cell)
+        if sizeTransition != nil, let photoCell = cell as? JXZoomImageCell {
+            photoCell.applySizeTransition(to: view.bounds.size)
+        }
         return cell
     }
     
@@ -899,11 +1068,13 @@ extension JXPhotoBrowserViewController: UICollectionViewDataSource, UICollection
     open func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         // 用户开始手动滚动，暂停自动轮播
         isProgrammaticScrollAnimating = false
+        programmaticScrollTargetVirtual = nil
         isUserInteracting = true
         stopAutoPlay()
     }
     
     open func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        guard sizeTransition == nil else { return }
         updateCurrentPageIndex()
         recenterForLoopingIfNeeded()
 
@@ -913,6 +1084,7 @@ extension JXPhotoBrowserViewController: UICollectionViewDataSource, UICollection
     }
 
     open func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        guard sizeTransition == nil else { return }
         if !decelerate {
             updateCurrentPageIndex()
             recenterForLoopingIfNeeded()
@@ -924,6 +1096,7 @@ extension JXPhotoBrowserViewController: UICollectionViewDataSource, UICollection
     }
 
     open func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        guard sizeTransition == nil else { return }
         finishProgrammaticScroll()
     }
     
@@ -937,9 +1110,19 @@ extension JXPhotoBrowserViewController: UICollectionViewDataSource, UICollection
 
 // MARK: - UIGestureRecognizerDelegate
 extension JXPhotoBrowserViewController: UIGestureRecognizerDelegate {
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer == panGesture {
+            // 在触摸开始时锁定准入，避免识别阈值内的滚动先到顶后接管同一次拖动。
+            dismissGestureCanBegin = visibleCell()?.canBeginDismissInteraction ?? false
+        }
+        return true
+    }
+
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer == panGesture {
             if !isDismissGestureEnabled || scrollDirection == .vertical { return false }
+            guard dismissGestureCanBegin != false,
+                  dismissInteraction == nil, sizeTransition == nil, !isProgrammaticScrollAnimating else { return false }
             
             let velocity = panGesture.velocity(in: view)
             // 垂直手势（下拉/上滑都接管），斜向拖拽交给横向翻页
@@ -966,16 +1149,19 @@ extension JXPhotoBrowserViewController: UIGestureRecognizerDelegate {
                 // 唯一例外：cell 用 allowsDismissWhileZoomed 声明"我这一页缩放态下拉就是退出"
                 // （长图 fit-width 页）。框架不猜页面类型，只认这个声明。
                 if isZoomed {
-                    return photoCell.allowsDismissWhileZoomed
+                    if !(photoCell.allowsDismissWhileZoomed
                         && velocity.y > 0
-                        && (isAtTop || !hasVerticalScrollableContent)
+                        && (isAtTop || !hasVerticalScrollableContent)) {
+                        return false
+                    }
+                } else if velocity.y > 0 {
+                    if !(isAtTop || !hasVerticalScrollableContent) { return false }
+                } else if !(isAtBottom || !hasVerticalScrollableContent) {
+                    return false
                 }
-                return velocity.y > 0
-                    ? (isAtTop || !hasVerticalScrollableContent)
-                    : (isAtBottom || !hasVerticalScrollableContent)
             }
             
-            return true
+            return cell.canBeginDismissInteraction
         }
         return true
     }
@@ -989,20 +1175,21 @@ extension JXPhotoBrowserViewController: UIGestureRecognizerDelegate {
 private extension JXPhotoBrowserViewController {
     /// 【本仓补丁】带 `velocity`：收尾时长按上游 NavigationTransitionCoordinator.swift:333 由手速决定。
     func resetDismissInteraction(animated: Bool, velocity: CGPoint = .zero) {
-        let cell = interactiveDismissCell
+        guard let interaction = dismissInteraction else { return }
+        let imageView = interaction.cell.transitionImageView
+        if !animated { imageView?.layer.removeAllAnimations() }
         let updates = {
-            cell?.transitionImageView?.transform = .identity
-            self.view.backgroundColor = .black
+            imageView?.transform = interaction.imageTransform
+            self.view.backgroundColor = interaction.backgroundColor
         }
         let completion: (Bool) -> Void = { _ in
-            self.collectionView.isScrollEnabled = true
-            self.setDismissInteractionClippingDisabled(false, for: cell)
-            if let photoCell = cell as? JXZoomImageCell {
-                photoCell.scrollView.isScrollEnabled = true
-            }
-            self.interactiveDismissCell = nil
-            self.initialTouchPoint = .zero
-            self.initialImageCenter = .zero
+            guard self.dismissInteraction === interaction else { return }
+            self.dismissInteraction = nil
+            self.collectionView.isScrollEnabled = interaction.scrollEnabled
+            self.view.clipsToBounds = interaction.viewClips
+            self.collectionView.clipsToBounds = interaction.collectionClips
+            interaction.cell.photoBrowserDismissInteractionDidChange(isInteracting: false)
+            self.startAutoPlayIfNeeded()
         }
 
         if animated {
@@ -1011,8 +1198,8 @@ private extension JXPhotoBrowserViewController {
             //   ② 几乎没速度（按住不动后抬手）→ 0.5s + 关闭档弹簧（ζ = 0.924）：慢慢"坐"回去，收尾一次极轻回弹。
             // 上游：NavigationTransitionCoordinator.swift:328-335。
             let distance = hypot(
-                cell?.transitionImageView?.transform.tx ?? 0,
-                cell?.transitionImageView?.transform.ty ?? 0
+                imageView?.transform.tx ?? 0,
+                imageView?.transform.ty ?? 0
             )
             let speed = hypot(velocity.x, velocity.y)
             if speed > 1.0, distance > 1.0 {
@@ -1042,12 +1229,6 @@ private extension JXPhotoBrowserViewController {
             updates()
             completion(true)
         }
-    }
-
-    func setDismissInteractionClippingDisabled(_ disabled: Bool, for cell: JXPhotoBrowserAnyCell?) {
-        view.clipsToBounds = !disabled
-        collectionView.clipsToBounds = !disabled
-        cell?.photoBrowserDismissInteractionDidChange(isInteracting: disabled)
     }
 }
 

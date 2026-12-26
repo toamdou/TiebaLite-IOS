@@ -71,7 +71,7 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
 
 final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   static let tiebaReuseIdentifier = "TiebaPhotoBrowserImageCell"
-  /// 长图阅读模式的缩放上限（fit-width 需要超过默认 3.0；见 applyLongImageFit）。
+  /// 长图阅读模式的缩放上限（旧查看器为相对 fit 的 12 倍；4.3 迁移换算见 updateZoomLimitsForCurrentGeometry）。
   private static let longImageMaximumZoom: CGFloat = 12
 
   var onSingleTap: (() -> Void)?
@@ -249,6 +249,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   }
 
   override func prepareForReuse() {
+    isInSizeTransition = false
     super.prepareForReuse()
     cancelLoading()
     generation += 1
@@ -310,13 +311,9 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     contentSizeHint = item.width > 0 && item.height > 0
       ? CGSize(width: item.width, height: item.height)
       : nil
+    wantsLongFit = item.isLongImage(in: containerSize)
     adjustImageViewFrame()
     scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
-    // 旧查看器缩放域 1~5、双击 3x（旧实现 useZoomGesture maxScale:5 /
-    // doubleTapConfig defaultScale:3）；框架默认上限 3.0，这里对齐旧值。
-    scrollView.maximumZoomScale = 5
-    doubleTapZoomScale = 3
-    wantsLongFit = item.isLongImage(in: containerSize)
     stopLoadingIndicator()
 
     // 展示档已在内存缓存里（二次进入 / 预取命中）：它就是转场终点，落地时已经是
@@ -749,12 +746,32 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
 
   // MARK: 长图阅读模式
 
+  /// 4.3 缩放基准改为：1 倍 = 等比例铺满（aspectFill），minimumZoomScale = 完整适配（aspectFit）。
+  /// 本仓旧查看器的缩放域 1~5、双击 3x 都是相对「完整适配」而言的；按 4.3 迁移指南换算成
+  /// `k * minimumZoomScale`。长图的基础铺满本身就是 fit-width：旧 `maximumZoomScale`/
+  /// 双击倍率同样按旧 fit 基准换算，并保证初始 fit-width(=1) 一定可达。
+  private func updateZoomLimitsForCurrentGeometry() {
+    let minimum = scrollView.minimumZoomScale > 0 ? scrollView.minimumZoomScale : 1
+    doubleTapZoomScale = 3.0 * minimum
+    if wantsLongFit {
+      let legacyMaximum = min(max(5.0, 1.0 / minimum), Self.longImageMaximumZoom) * minimum
+      scrollView.maximumZoomScale = max(1.0, legacyMaximum)
+    } else {
+      scrollView.maximumZoomScale = 5.0 * minimum
+    }
+    if scrollView.zoomScale > scrollView.maximumZoomScale {
+      scrollView.setZoomScale(scrollView.maximumZoomScale, animated: false)
+    }
+  }
+
+  override func adjustImageViewFrame() {
+    super.adjustImageViewFrame()
+    updateZoomLimitsForCurrentGeometry()
+  }
+
   /// 长图 = 进入即 fit-width（旧 LongImageView：宽=屏宽、单指上下读完）。
-  /// 框架 cell 的基础布局是长边铺满（aspectFit），长图会缩成一条；这里在
-  /// 大图落位后把 scrollView 程序化放大到 fit-width（只用公开 API：提高
-  /// maximumZoomScale + setZoomScale，未改框架）。副作用：zoomScale >
-  /// minimum 后框架的关闭手势守卫判定为"已缩放" → 长图页下拉/上滑都不退出，
-  /// 用关闭按钮退出；旧查看器长图页也只在贴顶/贴底才移交退出（见文件头缺口 4）。
+  /// 4.3 的铺满基准对长图而言恰好就是 fit-width（zoomScale == 1），完整适配为 minimumZoomScale；
+  /// 大图落位后把缩放定位到 1、偏移贴顶。长图页关闭声明见 allowsDismissWhileZoomed。
   private func applyLongImageFitIfNeeded() {
     guard wantsLongFit, !longFitApplied, !isApplyingLongFit,
           let image = imageView.image, image.size.width > 1, image.size.height > 1,
@@ -763,20 +780,36 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     isApplyingLongFit = true
     defer { isApplyingLongFit = false }
 
-    let fitScale = min(bounds.width / image.size.width, bounds.height / image.size.height)
-    let contentWidth = max(image.size.width * fitScale, 1)
-    let neededZoom = bounds.width / contentWidth
-    guard neededZoom > 1.02 else { return }
-    scrollView.minimumZoomScale = 1
-    scrollView.maximumZoomScale = min(max(5, neededZoom), Self.longImageMaximumZoom)
-    scrollView.setZoomScale(neededZoom, animated: false)
-    scrollView.contentOffset = CGPoint(x: 0, y: 0)
+    updateZoomLimitsForCurrentGeometry()
+    scrollView.setZoomScale(1, animated: false)
+    scrollView.contentOffset = CGPoint(
+      x: -scrollView.adjustedContentInset.left,
+      y: -scrollView.adjustedContentInset.top
+    )
+  }
+
+  /// 4.3.1 的尺寸过渡会先把缩放重置回 minimumZoomScale；过渡期间不抢跑 applyLongImageFit，
+  /// 等 finishSizeTransition 完成后再按新容器尺寸重做 fit-width。
+  private var isInSizeTransition = false
+
+  override func prepareForSizeTransition() {
+    isInSizeTransition = true
+    super.prepareForSizeTransition()
+  }
+
+  override func finishSizeTransition() {
+    super.finishSizeTransition()
+    isInSizeTransition = false
+    longFitBoundsSize = bounds.size
+    longFitApplied = false
+    applyLongImageFitIfNeeded()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    // 旋转 / 分屏改宽后容器尺寸变了：框架把缩放回位到 fit，长图要按新宽重做 fit-width，
-    // 否则会退回长边铺满（1024pt 宽的页面上长图缩成一条）。
+    guard !isInSizeTransition else { return }
+    // 旋转 / 分屏改宽后容器尺寸变了：框架把缩放回位到 minimum，长图要按新宽重做 fit-width，
+    // 否则会退回完整适配（1024pt 宽的页面上长图缩成一条）。
     if bounds.size != longFitBoundsSize {
       longFitBoundsSize = bounds.size
       longFitApplied = false
