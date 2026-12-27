@@ -37,7 +37,7 @@ public final class TiebaPerformanceCenter {
   )
 
   /// 非主 actor 可读的实时快照缓存（NSLock 保护；渲染/图片/后台线程只读，主线程写入）。
-  private nonisolated(unsafe) static let snapshotLock = NSLock()
+  private nonisolated static let snapshotLock = NSLock()
   private nonisolated(unsafe) static var cachedSnapshot: Snapshot?
 
   public nonisolated static func currentSnapshot() -> Snapshot {
@@ -184,4 +184,52 @@ public final class TiebaPerformanceCenter {
     NotificationCenter.default.post(name: Self.stateDidChange, object: nil)
   }
   // 进程级单例，不实现 deinit：避免 Swift 6 MainActor 隔离下的非主 actor 析构访问。
+}
+
+
+// 按实际网络工作分配共享名额。前台请求只计数，不因投机任务被拒绝。
+nonisolated enum TiebaWorkBudget {
+  @TaskLocal static var speculative = false
+  private struct State {
+    var visible = 0
+    var active = 0
+  }
+  private static let state = TiebaMutex(State())
+
+  static var allowsBitmap: Bool {
+    let snapshot = TiebaPerformanceCenter.currentSnapshot()
+    return !snapshot.background && !snapshot.memoryPressure && snapshot.actions.imagePrefetch < .restricted
+  }
+
+  static func foreground(_ delta: Int) {
+    state.withLock { $0.visible = max(0, $0.visible + delta) }
+  }
+
+  final class Lease: Sendable {
+    let kind: String
+    private let done = TiebaMutex(false)
+    fileprivate init(_ kind: String) { self.kind = kind }
+    func release() {
+      guard done.withLock({ if $0 { return false }; $0 = true; return true }) else { return }
+      state.withLock { $0.active -= 1 }
+      TiebaPerformanceMetrics.shared.increment("work." + kind + ".released")
+    }
+    deinit { release() }
+  }
+
+  static func acquire(_ kind: String) -> Lease? {
+    let policy = TiebaPerformanceCenter.currentSnapshot()
+    let action = kind == "thread" ? policy.actions.threadPreheat : policy.actions.imagePrefetch
+    let (reason, count) = state.withLock { state -> (TiebaWorkAdmission, Int) in
+      let result = TiebaWorkAdmission.decide(
+        blocked: policy.background || policy.memoryPressure || policy.lowPowerMode || action >= .restricted,
+        reduced: action != .normal, visible: state.visible, active: state.active)
+      if result == .admitted { state.active += 1 }
+      return (result, state.active)
+    }
+    TiebaPerformanceMetrics.shared.record("work.admission", dimensions: [
+      "kind": kind, "policy": String(action.rawValue), "reason": reason.rawValue, "active": String(count)
+    ])
+    return reason == .admitted ? Lease(kind) : nil
+  }
 }

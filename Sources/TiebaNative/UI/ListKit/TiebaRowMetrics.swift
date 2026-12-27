@@ -52,6 +52,7 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
 
   /// 行内容存储：键 =（内容身份, 量化宽度）—— 同一行内容在任何页里命中同一份测量。
   /// 行预算 512 ≈ 旧整页 LRU(8) × 每页 64 行的量级；内容去重后覆盖的实际屏数更多。
+  private let measured = TiebaRowStore<TiebaRowCacheKey, CGFloat>(maxRows: 8192)
   private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaFeedRowModel>(maxRows: 512)
 
   /// 强类型信息流行源（零 [String: Any] 路径专用，支持换宽度同步补测）。
@@ -83,6 +84,16 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
 
   /// 内存告警：只裁掉最久未用的行 / 页索引，保留最近读过的行和在显页；被裁的行由
   /// 现有缺页自愈重推恢复（读取会刷新 LRU，在屏行天然留在最近 64 行内）。
+  func applyMemoryBudget() {
+    rows.trim(toCost: TiebaPerformanceCenter.currentSnapshot().budget.layoutModelBytes / 2)
+  }
+
+  private func retainModel(_ model: TiebaFeedRowModel, for key: TiebaRowCacheKey) {
+    // 固定对象开销加按行高估算的排版成本，已 pin 的可见行优先。
+    rows.insert(model, forKey: key, cost: 24576 + Int(model.measuredHeight) * 32)
+    applyMemoryBudget()
+  }
+
   func clearMemoryCache() {
     rows.trim(to: 64)
     pages.evictUnpinned(keepingRecent: 2)
@@ -93,6 +104,7 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   /// 的旧测量（字号变了却复用旧高度）。
   private func invalidateAll() {
     pages.removeAll()
+    measured.removeAll()
     rows.removeAll()
   }
 
@@ -116,11 +128,16 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     let page = PageKey(pageKey: pageKey, width: width)
     let previous = pages.value(forKey: page)
     var heights: [CGFloat] = []
+    var created = 0
     heights.reserveCapacity(keys.count)
     for (index, key) in keys.enumerated() {
       if Task.isCancelled { return }
       if let previous, previous.indices.contains(index), previous[index] == key {
         heights.append(previous.heights[index])
+        continue
+      }
+      if let height = measured.value(forKey: key) {
+        heights.append(height)
         continue
       }
       if let cached = rows.value(forKey: key) {
@@ -129,13 +146,17 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
       }
       let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: inputs[index], containerWidth: width)
       heights.append(model.measuredHeight)
+      created += 1
+      measured.insert(model.measuredHeight, forKey: key)
       // 首屏与追加后缀保留重模型，长页中段只存输入和权威高度。
       if keys.count <= 512 || index < 32 || index >= keys.count - 32 {
-        rows.insert(model, forKey: key)
+        retainModel(model, for: key)
       }
     }
     guard !Task.isCancelled else { return }
-    pages.publish(Page(keys: keys, inputs: inputs, heights: heights), forKey: page)
+    TiebaPerformanceMetrics.shared.record("feed.prepare", dimensions: ["count": String(keys.count), "created": String(created)])
+    let snapshot = Page(keys: keys, inputs: inputs, heights: heights)
+    TiebaPageBatch.stage { [pages] in pages.publish(snapshot, forKey: page) }
   }
 
   func anchorID(pageKey: String, width: CGFloat, index: Int, identity: TiebaRowDiff.Entry.Identity) -> String? {
@@ -213,7 +234,7 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     guard let page, page.indices.contains(index), page[index].identity == identity else { return nil }
     let typed = page.inputs[index]
     let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
-    rows.insert(model, forKey: key)
+    retainModel(model, for: key)
     return model
   }
 

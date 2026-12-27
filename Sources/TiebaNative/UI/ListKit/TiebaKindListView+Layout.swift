@@ -89,6 +89,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
       return
     }
     if rebuild, !remeasureRowsForPreciseInvalidation(at: validItems) {
+      frameHeightCache = nil
       performGeometryInvalidation(rebuild: true)
       return
     }

@@ -246,35 +246,51 @@ enum TiebaSocialAPI {
     coalescingKey: String? = nil,
     retryRead: Bool = false
   ) async throws -> [String: Any] {
-    var params = commonParams()
-    params.merge(stParams()) { _, new in new }
-    params.merge(fields) { _, new in new }
-    params["sign"] = TiebaSigner.signParams(params)
-    let body = TiebaRoutePath.formBody(params)
+    return try await TiebaHttpClient.withReadBudget(seconds: retryRead ? 35 : .infinity) {
+      var params = commonParams()
+      params.merge(stParams()) { _, new in new }
+      params.merge(fields) { _, new in new }
+      params["sign"] = TiebaSigner.signParams(params)
+      let body = TiebaRoutePath.formBody(params)
 
-    let snapshot = TiebaBackgroundSnapshot.shared
-    var headers: [String: String] = [
-      "User-Agent": "tieba/22.6.5.1",
-      "Accept-Language": "zh-CN,zh;q=0.9",
-      "Accept": "application/json",
-      "Charset": "UTF-8",
-      "Content-Type": "application/x-www-form-urlencoded",
-      "force_login": "true",
-    ]
-    if let coalescingKey, !coalescingKey.isEmpty {
-      headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
-    }
-    if !snapshot.uid.isEmpty { headers["client_user_token"] = snapshot.uid }
-    var cookies: [String] = []
-    if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
-    if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
-    if !cookies.isEmpty { headers["Cookie"] = cookies.joined(separator: "; ") }
+      let snapshot = TiebaBackgroundSnapshot.shared
+      var headers: [String: String] = [
+        "User-Agent": "tieba/22.6.5.1",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Accept": "application/json",
+        "Charset": "UTF-8",
+        "Content-Type": "application/x-www-form-urlencoded",
+        "force_login": "true",
+      ]
+      if let coalescingKey, !coalescingKey.isEmpty {
+        headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
+      }
+      if !snapshot.uid.isEmpty { headers["client_user_token"] = snapshot.uid }
+      var cookies: [String] = []
+      if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
+      if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
+      if !cookies.isEmpty { headers["Cookie"] = cookies.joined(separator: "; ") }
 
-    let urlString = "https://tiebac.baidu.com\(path)"
-    let response: TiebaHttpRawResponse
-    if retryRead {
-      response = try await TiebaHttpClient.retryRead {
-        let result = try await TiebaHttpClient.shared.send(
+      let urlString = "https://tiebac.baidu.com\(path)"
+      let response: TiebaHttpRawResponse
+      if retryRead {
+        response = try await TiebaHttpClient.retryRead {
+          let result = try await TiebaHttpClient.shared.send(
+            urlString: urlString,
+            method: "POST",
+            headers: headers,
+            body: body,
+            formParts: [],
+            requestId: "native-social-\(UUID().uuidString)",
+            timeoutMs: 15000
+          )
+          guard (200..<300).contains(result.status) else {
+            throw TiebaForumAPIError.http(result.status)
+          }
+          return result
+        }
+      } else {
+        response = try await TiebaHttpClient.shared.send(
           urlString: urlString,
           method: "POST",
           headers: headers,
@@ -283,27 +299,15 @@ enum TiebaSocialAPI {
           requestId: "native-social-\(UUID().uuidString)",
           timeoutMs: 15000
         )
-        guard (200..<300).contains(result.status) else {
-          throw TiebaForumAPIError.http(result.status)
-        }
-        return result
+        guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
       }
-    } else {
-      response = try await TiebaHttpClient.shared.send(
-        urlString: urlString,
-        method: "POST",
-        headers: headers,
-        body: body,
-        formParts: [],
-        requestId: "native-social-\(UUID().uuidString)",
-        timeoutMs: 15000
-      )
-      guard (200..<300).contains(response.status) else { throw TiebaForumAPIError.http(response.status) }
+      if retryRead { try TiebaHttpClient.checkReadBudget() }
+      TiebaLoadTrace.current?.mark("decode")
+      guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
+      else { throw TiebaForumAPIError.invalidResponse }
+      try assertNoError(object)
+      return object
     }
-    guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
-    else { throw TiebaForumAPIError.invalidResponse }
-    try assertNoError(object)
-    return object
   }
 
   /// 公共参数（_client_version 22.6.5.1 一组，与 proto 通道的

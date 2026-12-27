@@ -218,7 +218,7 @@ extension TiebaForumViewController {
     let preferCache = forceNetwork ? false : !isUserRefresh
     let userInitiated = page == 1 && (isUserRefresh || forceNetwork)
     let timeType = semantics.timeType
-    let task = Task { @MainActor [weak self] in
+    let task = TiebaLoadTrace.run("forum", owner: self) { [weak self] in
       guard let self else { return }
       defer {
         // C2：旧请求的 defer 只能摘掉自己仍拥有的 inFlight 键；loading/刷新态只由当前代际复位。
@@ -247,6 +247,7 @@ extension TiebaForumViewController {
         guard !Task.isCancelled, seq == self.loadSeqs[tab] else { return }
         self.apply(result, tab: tab, page: page, timeType: timeType, userInitiated: userInitiated)
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, seq == self.loadSeqs[tab] else { return }
         let message = self.message(from: error)
         if page == 1, TiebaErrorAvailability.isPermanent(error) {
@@ -328,10 +329,9 @@ extension TiebaForumViewController {
           ? $0.sourceIndices[oldIndex] : nil }
         let next = filteredInputs(for: tab).sourceIndices
         let fallback = source.flatMap { raw in next.firstIndex { $0 >= raw - removed } } ?? 0
-        trimAnchor = (tab, TiebaListContentAnchor(
-          identity: anchor.identity, offsetFromViewportTop: anchor.offsetFromViewportTop,
-          fallbackIndex: fallback, fallbackMinY: anchor.fallbackMinY
-        ))
+        var adjusted = anchor
+        adjusted.fallbackIndex = fallback
+        trimAnchor = (tab, adjusted)
       }
       pages[tab] = page
     }
@@ -400,7 +400,7 @@ extension TiebaForumViewController {
     loadMoreBoard = tab
     boardLists[tab]?.content.footerState = .loading
     loadMoreTask?.cancel()
-    loadMoreTask = Task { @MainActor [weak self] in
+    loadMoreTask = TiebaLoadTrace.run("forum.more", owner: self) { [weak self] in
       do {
         let result = try await TiebaForumBoardAPI.page(
           board: board,
@@ -421,6 +421,7 @@ extension TiebaForumViewController {
           settleLoadMoreAfterLand: true
         )
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, token == self.loadMoreToken,
               tab == self.currentTab, seq == self.loadSeqs[tab]
         else {

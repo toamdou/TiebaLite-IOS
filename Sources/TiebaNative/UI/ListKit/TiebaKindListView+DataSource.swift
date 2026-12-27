@@ -16,6 +16,18 @@ extension TiebaKindListContentView {
   public func setPage(
     pageKey: String, identities: [TiebaRowDiff.Entry.Identity] = [], isColdLoad: Bool
   ) {
+    presentationSequence &+= 1
+    let sequence = presentationSequence
+    defer {
+      if let trace = TiebaLoadTrace.current, trace.active {
+        trace.mark("snapshotApplied")
+        if identities.isEmpty {
+          trace.finish("empty")
+        } else {
+          checkPresentation(trace, sequence: sequence, remaining: 8)
+        }
+      }
+    }
     entrancePending = false
     let previousItemCount = itemCount
     let previousIdentities = currentIdentities
@@ -125,13 +137,8 @@ extension TiebaKindListContentView {
       }
       if preciseChangedRows.isEmpty {
         refreshGeometry()
-      } else if remeasureRowsForPreciseInvalidation(at: preciseChangedRows) {
-        geometryInvalidations.invalidateAndRebuild(itemsAt: preciseChangedRows)
       } else {
-        // 精确路径的前提（同页/同宽/同行数的帧高缓存）不成立：退回整表强失效；
-        // 缓存已不可信，清掉让它按新内容重测。
-        frameHeightCache = nil
-        refreshGeometry()
+        geometryInvalidations.invalidateAndRebuild(itemsAt: preciseChangedRows)
       }
       flushPendingReveal()
       // 本次发布已按当前宽度产出内容：记下这一版宽度，避免紧随其后的布局趟再重配一次。
@@ -205,12 +212,7 @@ extension TiebaKindListContentView {
     snapshot.reconfigureItems([items[index]])
     dataSource.apply(snapshot, animatingDifferences: false)
     if rebuildHeights {
-      if remeasureRowsForPreciseInvalidation(at: [indexPath]) {
-        geometryInvalidations.invalidateAndRebuild(itemsAt: [indexPath])
-      } else {
-        frameHeightCache = nil
-        refreshGeometry()
-      }
+      geometryInvalidations.invalidateAndRebuild(itemsAt: [indexPath])
     } else {
       geometryInvalidations.invalidate(itemsAt: [indexPath])
     }
@@ -245,6 +247,47 @@ extension TiebaKindListContentView {
       return nil
     }
     return currentIdentities[index]
+  }
+
+  // 等待下一帧真实可交互的已绑定 cell，排除占位、失败重试与旧快照。
+  private func checkPresentation(_ trace: TiebaLoadTrace, sequence: UInt64, remaining: Int) {
+    let delay = remaining >= 6 ? 17 : 100
+    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delay)) { [weak self] in
+      guard trace.active else { return }
+      guard let self, self.presentationSequence == sequence, remaining > 0 else {
+        trace.finish("cancelled")
+        return
+      }
+      let visible = self.collectionView.visibleCells.contains { cell in
+        guard let path = self.collectionView.indexPath(for: cell),
+              let item = self.dataSource.itemIdentifier(for: path),
+              item.pageKey == self.pageKey, self.contentIdentity(at: path.item) == item.identity,
+              cell.contentView.viewWithTag(Self.retryButtonTag) == nil,
+              !cell.contentView.subviews.isEmpty, !cell.bounds.isEmpty,
+              let window = cell.window else { return false }
+        switch self.kind(at: path.item, pageKey: self.pageKey) {
+        case .feed:
+          guard let model = TiebaRowMetrics.shared.feedRow(identity: item.identity, containerWidth: self.itemWidth),
+                !model.titleText.isEmpty || !model.abstractText.isEmpty || !model.replyText.isEmpty ||
+                (model.showsMedia && !model.media.isEmpty) else { return false }
+        case .post:
+          guard let model = self.postModel(at: path.item),
+                !model.sourceTitle.isEmpty || !model.post.content.isEmpty else { return false }
+        default: return false
+        }
+        let rect = cell.convert(cell.bounds, to: window).intersection(window.bounds)
+        guard !rect.isEmpty, let hit = window.hitTest(CGPoint(x: rect.midX, y: rect.midY), with: nil)
+        else { return false }
+        return hit.isDescendant(of: cell) || hit === cell
+      }
+      if visible {
+        trace.mark("firstVisibleContent")
+        trace.mark("interactive")
+        trace.finish("success")
+      } else {
+        self.checkPresentation(trace, sequence: sequence, remaining: remaining - 1)
+      }
+    }
   }
 
   private static let retryButtonTag = 0x544252

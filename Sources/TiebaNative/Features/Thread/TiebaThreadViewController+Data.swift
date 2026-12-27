@@ -26,7 +26,7 @@ extension TiebaThreadViewController {
     let restoreSeeLz = rollbackSeeLz
     let restoreSort = rollbackSort
     cancelLoadTasks()
-    reloadTask = Task { @MainActor [weak self] in
+    reloadTask = TiebaLoadTrace.run("thread", owner: self) { [weak self] in
       defer {
         if let self, generation == self.loadGeneration {
           self.isLoading = false
@@ -48,6 +48,7 @@ extension TiebaThreadViewController {
         self.apply(page, replacing: true, generation: generation, keepMain: true)
         if generation == self.loadGeneration { self.pill.hide() }
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         self.pendingScrollRepliesToTop = false
         self.pill.hide()
@@ -71,7 +72,7 @@ extension TiebaThreadViewController {
     cancelLoadTasks()
     // 跳页要等一次服务端往返：与切排序/只看楼主同口径挂加载药丸，别让用户以为没点到。
     pill.show(text: "正在加载", progress: nil)
-    reloadTask = Task { @MainActor [weak self] in
+    reloadTask = TiebaLoadTrace.run("thread", owner: self) { [weak self] in
       defer {
         if let self, generation == self.loadGeneration {
           self.isLoading = false
@@ -99,6 +100,7 @@ extension TiebaThreadViewController {
           TiebaStatusPill.shared.show(message: "跳转失败", style: .error)
         }
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
       }

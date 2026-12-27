@@ -9,7 +9,6 @@
 //   · 哈希与解析都在非主线程完成；并发请求同一键合并到同一个在途解析任务；
 //   · 容量有界（默认 12，审计建议 8～16），LRU 淘汰；内存告警时清空。
 // 播放器仍各自创建 AnimatedImagePlayer，播放进度互相独立；source 只共享元数据与原始字节。
-import CryptoKit
 import Foundation
 import Nuke
 
@@ -18,10 +17,7 @@ actor TiebaAnimatedImageSourceStore {
   /// 有界容量（8～16 之间，取 12）。
   static let defaultCapacity = 12
 
-  struct ResourceKey: Hashable, Sendable {
-    let identity: String
-    let fingerprint: Data
-  }
+  typealias ResourceKey = TiebaAnimationResourceKey
 
   private struct Entry {
     let source: AnimatedImageSource
@@ -55,24 +51,29 @@ actor TiebaAnimatedImageSourceStore {
   func source(for data: Data, identity: String?) async -> AnimatedImageSource? {
     guard !Task.isCancelled else { return nil }
     let startEpoch = epoch
-    // 内容指纹必须覆盖完整字节：同 URL 的资源更新后不能命中旧 source。
-    let fingerprint = await Task.detached(priority: .userInitiated) {
-      Data(SHA256.hash(data: data))
-    }.value
-    guard !Task.isCancelled else { return nil }
-    let key = ResourceKey(identity: identity ?? "", fingerprint: fingerprint)
+    // Data 是写时复制值。字典按完整内容校验相等性，同一缓冲区无需重复计算全量摘要。
+    let key = ResourceKey(identity: identity ?? "", bytes: data)
+    let start = ProcessInfo.processInfo.systemUptime
+    defer {
+      TiebaPerformanceMetrics.shared.record("gif.source.prepare",
+        duration: ProcessInfo.processInfo.systemUptime - start,
+        dimensions: ["retainedBytes": String(retainedBytes)])
+    }
 
     if var entry = entries[key] {
       accessCounter &+= 1
+      TiebaPerformanceMetrics.shared.increment("gif.source.hit")
       entry.lastAccess = accessCounter
       entries[key] = entry
       return entry.source
     }
 
     if let pending = inFlight[key] {
+      TiebaPerformanceMetrics.shared.increment("gif.source.join")
       return await pending.task.value
     }
 
+    TiebaPerformanceMetrics.shared.increment("gif.source.create")
     let startLoadID = nextLoadID()
     let task = Task.detached(priority: .userInitiated) {
       AnimatedImageSource(data: data)

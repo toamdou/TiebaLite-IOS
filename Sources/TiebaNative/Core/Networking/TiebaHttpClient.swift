@@ -110,7 +110,9 @@ private final class TiebaURLSessionTaskBox: @unchecked Sendable {
   /// 否则高优先级请求会跟在 utility 预热后面排队。
   private var desiredPriority: Float
 
-  init(desiredPriority: Float) {
+  let transferID: String?
+  init(desiredPriority: Float, transferID: String? = nil) {
+    self.transferID = transferID
     self.desiredPriority = desiredPriority
   }
 
@@ -181,50 +183,9 @@ private final class TiebaTaskValueWaiter<Success: Sendable>: @unchecked Sendable
 /// 被开放重定向带到白名单外的主机）。类无状态，回调在 callbackQueue 上执行。
 private final class TiebaRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-    func interval(_ start: Date?, _ end: Date?) -> TimeInterval? {
-      guard let start, let end, end >= start else { return nil }
-      return end.timeIntervalSince(start)
-    }
-    let sink = TiebaPerformanceMetrics.shared
-    let transfers = metrics.transactionMetrics.filter { $0.resourceFetchType == .networkLoad }
-    guard !transfers.isEmpty else { return }
-    let taskID = String(task.taskIdentifier)
-    sink.record("network.api.task", duration: metrics.taskInterval.duration, dimensions: [
-      "task": taskID,
-      "redirects": String(metrics.redirectCount), "transactions": String(transfers.count)
-    ])
-    for (index, transfer) in transfers.enumerated() {
-      let proto = transfer.networkProtocolName ?? "unknown"
-      var fields = [
-        "task": taskID, "index": String(index),
-        "protocol": ["http/1.1", "h2", "h3"].contains(proto) ? proto : "other",
-        "reused": String(transfer.isReusedConnection)
-      ]
-      // 各时间点均相对物理任务起点，单位为秒。TTFB 包含上传。
-      for (name, date) in [("requestStart", transfer.requestStartDate),
-                           ("responseStart", transfer.responseStartDate),
-                           ("responseEnd", transfer.responseEndDate)] {
-        if let offset = interval(metrics.taskInterval.start, date) { fields[name] = String(offset) }
-      }
-      for (name, count) in [("requestHeaderBytes", transfer.countOfRequestHeaderBytesSent),
-                            ("requestBodyBytes", transfer.countOfRequestBodyBytesSent),
-                            ("responseHeaderBytes", transfer.countOfResponseHeaderBytesReceived),
-                            ("responseBodyBytes", transfer.countOfResponseBodyBytesReceived)] where count >= 0 {
-        fields[name] = String(count)
-      }
-      sink.record("network.api.transaction", duration: interval(transfer.fetchStartDate, transfer.responseEndDate), dimensions: fields)
-      let bytes = transfer.countOfResponseBodyBytesReceived
-      if bytes >= 0 { sink.increment("network.api.bodyBytes", by: Double(bytes)) }
-      sink.recordNetworkTransfer(
-        dns: interval(transfer.domainLookupStartDate, transfer.domainLookupEndDate),
-        connection: interval(transfer.connectStartDate, transfer.connectEndDate),
-        tls: interval(transfer.secureConnectionStartDate, transfer.secureConnectionEndDate),
-        ttfb: interval(transfer.requestStartDate, transfer.responseStartDate),
-        download: interval(transfer.responseStartDate, transfer.responseEndDate),
-        elapsed: interval(transfer.fetchStartDate, transfer.responseEndDate)
-      )
-    }
+    collector.urlSession(session, task: task, didFinishCollecting: metrics)
   }
+  private let collector = TiebaTransferCollector("api")
 
   func urlSession(
     _ session: URLSession,
@@ -417,8 +378,13 @@ final class TiebaHttpClient: @unchecked Sendable {
     }
 
     let sink = TiebaPerformanceMetrics.shared
+    let foreground = currentPriority >= .medium && !TiebaWorkBudget.speculative
+    if foreground { TiebaWorkBudget.foreground(1) }
+    TiebaLoadTrace.current?.mark("networkWait")
     var outcome = "error"
     defer {
+      if foreground { TiebaWorkBudget.foreground(-1) }
+      TiebaLoadTrace.current?.mark("response", fields: ["outcome": outcome])
       sink.record("network.api.wait", duration: Self.now - started, dimensions: [
         "outcome": outcome, "priority": currentPriority >= .medium ? "visible" : "low"
       ])
@@ -477,7 +443,7 @@ final class TiebaHttpClient: @unchecked Sendable {
         return (existing, true, promoted)
       }
       let id = UUID()
-      let priorityBox = TiebaURLSessionTaskBox(desiredPriority: priority)
+      let priorityBox = TiebaURLSessionTaskBox(desiredPriority: priority, transferID: id.uuidString)
       let task = Task<TiebaHttpTransportResponse, Error> {
         defer {
           self.finishInFlight(key: key, id: id)
@@ -489,6 +455,7 @@ final class TiebaHttpClient: @unchecked Sendable {
       return (entry, false, false)
     }
 
+    TiebaLoadTrace.current?.mark("subscription", fields: ["transfer": acquisition.entry.id.uuidString])
     if acquisition.isDedupeHit {
       TiebaPerformanceMetrics.shared.increment("network.api.coalesced")
     }
@@ -631,6 +598,7 @@ final class TiebaHttpClient: @unchecked Sendable {
             setCookies: Self.setCookieStrings(http, url: request.url)
           ))
         }
+        task.taskDescription = sharedBox?.transferID ?? TiebaLoadTrace.current?.id
         cancellationBox.install(task)
         TiebaPerformanceMetrics.shared.increment("network.api.started")
         task.resume()
@@ -691,6 +659,8 @@ final class TiebaHttpClient: @unchecked Sendable {
   private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
   @TaskLocal private static var readDeadline: TimeInterval?
 
+  static var remainingReadTime: TimeInterval? { readDeadline.map { max(0, $0 - now) } }
+
   static func checkReadBudget() throws {
     try Task.checkCancellation()
     if let readDeadline, now >= readDeadline { throw URLError(.timedOut) }
@@ -698,6 +668,7 @@ final class TiebaHttpClient: @unchecked Sendable {
 
   /// 自定义重试循环也可包在同一预算内。嵌套调用只能缩短截止时间。
   static func withReadBudget<T>(seconds: TimeInterval, operation: () async throws -> T) async throws -> T {
+    guard seconds.isFinite else { return try await operation() }
     let deadline = min(readDeadline ?? .infinity, now + max(0, seconds))
     return try await $readDeadline.withValue(deadline) {
       try checkReadBudget()
@@ -965,4 +936,65 @@ final class TiebaHttpClient: @unchecked Sendable {
       return candidate == rootPath || candidate.hasPrefix(prefix)
     }
   }
+}
+
+
+final class TiebaTransferCollector: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  private let channel: String
+  private let sessionID = UUID().uuidString
+  init(_ channel: String) { self.channel = channel }
+
+  func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+    TiebaPerformanceMetrics.shared.increment("network.\(channel).started")
+    // 不采集外部库设置的 taskDescription。
+    task.taskDescription = TiebaLoadTrace.current?.id
+  }
+  func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+    func interval(_ start: Date?, _ end: Date?) -> TimeInterval? {
+      guard let start, let end, end >= start else { return nil }
+      return end.timeIntervalSince(start)
+    }
+    let sink = TiebaPerformanceMetrics.shared
+    sink.increment("network.\(channel).collected")
+    let transfers = metrics.transactionMetrics.filter { $0.resourceFetchType == .networkLoad }
+    guard !transfers.isEmpty else { return }
+    let taskID = sessionID + "-" + String(task.taskIdentifier)
+    let parent = task.taskDescription ?? ""
+    sink.record("network.\(channel).task", duration: metrics.taskInterval.duration, dimensions: [
+      "task": taskID, "parent": parent,
+      "redirects": String(metrics.redirectCount), "transactions": String(transfers.count)
+    ])
+    for (index, transfer) in transfers.enumerated() {
+      let proto = transfer.networkProtocolName ?? "unknown"
+      var fields = [
+        "task": taskID, "parent": parent, "index": String(index),
+        "protocol": ["http/1.1", "h2", "h3"].contains(proto) ? proto : "other",
+        "reused": String(transfer.isReusedConnection)
+      ]
+      // 各时间点均相对物理任务起点，单位为秒。TTFB 包含上传。
+      for (name, date) in [("requestStart", transfer.requestStartDate),
+                           ("responseStart", transfer.responseStartDate),
+                           ("responseEnd", transfer.responseEndDate)] {
+        if let offset = interval(metrics.taskInterval.start, date) { fields[name] = String(offset) }
+      }
+      for (name, count) in [("requestHeaderBytes", transfer.countOfRequestHeaderBytesSent),
+                            ("requestBodyBytes", transfer.countOfRequestBodyBytesSent),
+                            ("responseHeaderBytes", transfer.countOfResponseHeaderBytesReceived),
+                            ("responseBodyBytes", transfer.countOfResponseBodyBytesReceived)] where count >= 0 {
+        fields[name] = String(count)
+      }
+      sink.record("network.\(channel).transaction", duration: interval(transfer.fetchStartDate, transfer.responseEndDate), dimensions: fields)
+      let bytes = transfer.countOfResponseBodyBytesReceived
+      if bytes >= 0 { sink.increment("network.\(channel).bodyBytes", by: Double(bytes)) }
+      sink.recordNetworkTransfer(
+        dns: interval(transfer.domainLookupStartDate, transfer.domainLookupEndDate),
+        connection: interval(transfer.connectStartDate, transfer.connectEndDate),
+        tls: interval(transfer.secureConnectionStartDate, transfer.secureConnectionEndDate),
+        ttfb: interval(transfer.requestStartDate, transfer.responseStartDate),
+        download: interval(transfer.responseStartDate, transfer.responseEndDate),
+        elapsed: interval(transfer.fetchStartDate, transfer.responseEndDate)
+      )
+    }
+  }
+
 }

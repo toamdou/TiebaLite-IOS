@@ -88,45 +88,49 @@ enum TiebaTopicAPI {
 
   /// web 通道：common headers + auth cookie（与 App 内 web 请求头同值）。
   private static func webGET(path: String, query: [String: String]) async throws -> [String: Any] {
-    var components = URLComponents()
-    components.scheme = "https"
-    components.host = "tieba.baidu.com"
-    components.path = path
-    components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-    guard let url = components.url else { throw TiebaForumAPIError.invalidURL }
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      var components = URLComponents()
+      components.scheme = "https"
+      components.host = "tieba.baidu.com"
+      components.path = path
+      components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+      guard let url = components.url else { throw TiebaForumAPIError.invalidURL }
 
-    let snapshot = TiebaBackgroundSnapshot.shared
-    var cookies: [String] = []
-    if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
-    if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
-    let queryKey = query.keys.sorted().map { key -> String in
-      let value = query[key] ?? ""
-      return "\(key.utf8.count):\(key)=\(value.utf8.count):\(value)"
-    }.joined(separator: "\u{1F}")
-    let headers: [String: String] = [
-      "User-Agent": "tieba/22.6.5.1",
-      "Accept-Language": "zh-CN,zh;q=0.9",
-      "Accept": "application/json",
-      "Charset": "UTF-8",
-      "Cookie": cookies.joined(separator: "; "),
-      TiebaHttpClient.coalescingKeyHeader: "topic|\(snapshot.uid)|\(path)|\(queryKey)",
-    ]
-    let urlString = url.absoluteString
-    let response = try await TiebaHttpClient.retryRead {
-      let result = try await TiebaHttpClient.shared.send(
-        urlString: urlString,
-        method: "GET",
-        headers: headers,
-        body: nil,
-        formParts: [],
-        requestId: "native-topic-\(UUID().uuidString)",
-        timeoutMs: 15000
-      )
-      guard (200..<300).contains(result.status) else { throw TiebaForumAPIError.http(result.status) }
-      return result
+      let snapshot = TiebaBackgroundSnapshot.shared
+      var cookies: [String] = []
+      if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
+      if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
+      let queryKey = query.keys.sorted().map { key -> String in
+        let value = query[key] ?? ""
+        return "\(key.utf8.count):\(key)=\(value.utf8.count):\(value)"
+      }.joined(separator: "\u{1F}")
+      let headers: [String: String] = [
+        "User-Agent": "tieba/22.6.5.1",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Accept": "application/json",
+        "Charset": "UTF-8",
+        "Cookie": cookies.joined(separator: "; "),
+        TiebaHttpClient.coalescingKeyHeader: "topic|\(snapshot.uid)|\(path)|\(queryKey)",
+      ]
+      let urlString = url.absoluteString
+      let response = try await TiebaHttpClient.retryRead {
+        let result = try await TiebaHttpClient.shared.send(
+          urlString: urlString,
+          method: "GET",
+          headers: headers,
+          body: nil,
+          formParts: [],
+          requestId: "native-topic-\(UUID().uuidString)",
+          timeoutMs: 15000
+        )
+        guard (200..<300).contains(result.status) else { throw TiebaForumAPIError.http(result.status) }
+        return result
+      }
+      try TiebaHttpClient.checkReadBudget()
+      TiebaLoadTrace.current?.mark("decode")
+      guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
+      else { throw TiebaForumAPIError.invalidResponse }
+      return object
     }
-    guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
-    else { throw TiebaForumAPIError.invalidResponse }
-    return object
   }
 }

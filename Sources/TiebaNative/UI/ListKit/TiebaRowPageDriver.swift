@@ -34,10 +34,7 @@ public final class TiebaRowPageDriver {
   private var lastOnLanded: (@MainActor () -> Void)?
   /// 上一次「宿主自建模型」发布的两个闭包：宽度变化 / 缺页自愈时用它以同页键重推。
   /// 两条发布路径互斥 —— 同一屏只走一条发布路径，谁发布谁就把另一条清空。
-  private var lastPrepared: (
-    prepare: @Sendable (String, CGFloat) -> Void,
-    land: @MainActor (String) -> Void
-  )?
+  private var lastPrepared: (@MainActor (TiebaRowPageDriver) -> Void)?
 
   /// 发布序号（单调递增）。**回主守卫必须同时比它**：纯追加（loadMore）与 fresh:false
   /// （乐观点赞）都不换页键，只比 pageKey 时两次在途测量的完成闭包会互相覆盖 ——
@@ -145,8 +142,7 @@ public final class TiebaRowPageDriver {
     // 正在发布的快照落地时也会修复缺行，避免缺行回调取消更新中的数据。
     guard publishTask == nil || landedSeq == publishSeq else { return }
     if let prepared = lastPrepared {
-      publishPrepared(
-        fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
+      prepared(self)
       return
     }
     if !pageKey.isEmpty, let makeTyped = lastMakeTypedInputs {
@@ -175,8 +171,7 @@ public final class TiebaRowPageDriver {
       return
     }
     if let prepared = lastPrepared {
-      publishPrepared(
-        fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
+      prepared(self)
       return
     }
     if let makeTyped = lastMakeTypedInputs {
@@ -204,12 +199,13 @@ public final class TiebaRowPageDriver {
   ///   结果写进宿主持有的属性；**不要**在这里碰列表/UIKit。
   /// - Parameter land: 双守卫（页键 + 序号）通过后回主调用，参数是本次页键。宿主在这里
   ///   `setPage` / reveal / 滚动恢复 —— 不需要自己再比 pageKey。
-  public func publishPrepared(
+  func publishPrepared<Page: Sendable>(
     fresh: Bool,
     appendOnly: Bool,
-    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Void,
-    land: @escaping @MainActor (_ pageKey: String) -> Void
+    prepare: @escaping @Sendable (_ pageKey: String, _ width: CGFloat) -> Page?,
+    land: @escaping @MainActor (_ pageKey: String, _ page: Page) -> Void
   ) {
+    TiebaLoadTrace.current?.mark("rowsReady")
     publishSeq += 1
     let seq = publishSeq
     cancelPublishTask()
@@ -223,17 +219,19 @@ public final class TiebaRowPageDriver {
     lastMakeTypedInputs = nil
     lastMakeTypedKindRows = nil
     lastOnLanded = nil
-    lastPrepared = (prepare, land)
+    lastPrepared = { driver in
+      driver.publishPrepared(fresh: false, appendOnly: true, prepare: prepare, land: land)
+    }
     // 宽度未就位：直接返回，由 updateWidth 用 lastPrepared 以同页键补发（与强类型 feed 通道同款）。
     guard lastWidth > 0 else { return }
     runPrepared(seq: seq, key: pageKey, prepare: prepare, land: land)
   }
 
-  private func runPrepared(
+  private func runPrepared<Page: Sendable>(
     seq: Int,
     key: String,
-    prepare: @escaping @Sendable (String, CGFloat) -> Void,
-    land: @escaping @MainActor (String) -> Void
+    prepare: @escaping @Sendable (String, CGFloat) -> Page?,
+    land: @escaping @MainActor (String, Page) -> Void
   ) {
     let offscreen = list.isOffScreen
     // 宽度在进 Task 前取好：Task 里 self 是 weak，读属性要解包。
@@ -243,7 +241,7 @@ public final class TiebaRowPageDriver {
       let work = Task.detached(priority: offscreen ? .utility : .userInitiated) {
         prepare(key, width)
       }
-      await withTaskCancellationHandler {
+      let result = await withTaskCancellationHandler {
         await work.value
       } onCancel: {
         work.cancel()
@@ -254,11 +252,12 @@ public final class TiebaRowPageDriver {
             self.pageKey == key,
             seq > self.landedSeq
       else { return }
+      TiebaLoadTrace.current?.mark("layout")
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
       #endif
-      land(key)
+      if let result { land(key, result) }
     }
     publishTask = task
   }
@@ -270,6 +269,7 @@ public final class TiebaRowPageDriver {
     makeInputs: @escaping () -> [TiebaTypedFeedRowInput]
   ) {
     let started = ProcessInfo.processInfo.systemUptime
+    TiebaLoadTrace.current?.mark("rowsReady")
     publishSeq += 1
     let seq = publishSeq
     cancelPublishTask()
@@ -337,22 +337,27 @@ public final class TiebaRowPageDriver {
         self.lastTypedIdentities = identities
         return
       }
+      let batch = TiebaPageBatch()
       let prepareWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
-        TiebaKindRowPages.shared.prepareTypedFeedBlocking(
-          pageKey: key,
-          inputs: inputs,
-          containerWidth: width,
-          identities: identities
-        )
+        TiebaPageBatch.$current.withValue(batch) {
+          TiebaKindRowPages.shared.prepareTypedFeedBlocking(
+            pageKey: key,
+            inputs: inputs,
+            containerWidth: width,
+            identities: identities
+          )
+        }
       }
       await withTaskCancellationHandler {
         await prepareWork.value
       } onCancel: {
         prepareWork.cancel()
       }
-      guard !Task.isCancelled, seq == self.publishSeq,
-            self.pageKey == key, seq > self.landedSeq
-      else { return }
+      let current = !Task.isCancelled && seq == self.publishSeq
+        && self.pageKey == key && seq > self.landedSeq
+      batch.commit(ifCurrent: current)
+      guard current else { return }
+      TiebaLoadTrace.current?.mark("layout")
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()
@@ -377,6 +382,7 @@ public final class TiebaRowPageDriver {
     makeRows: @escaping () -> [TiebaTypedKindRow]
   ) {
     let started = ProcessInfo.processInfo.systemUptime
+    TiebaLoadTrace.current?.mark("rowsReady")
     publishSeq += 1
     let seq = publishSeq
     cancelPublishTask()
@@ -423,22 +429,27 @@ public final class TiebaRowPageDriver {
         self.lastTypedIdentities = identities
         return
       }
+      let batch = TiebaPageBatch()
       let prepareWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
-        TiebaKindRowPages.shared.prepareTypedRowsBlocking(
-          pageKey: key,
-          rows: rows,
-          containerWidth: width,
-          identities: identities
-        )
+        TiebaPageBatch.$current.withValue(batch) {
+          TiebaKindRowPages.shared.prepareTypedRowsBlocking(
+            pageKey: key,
+            rows: rows,
+            containerWidth: width,
+            identities: identities
+          )
+        }
       }
       await withTaskCancellationHandler {
         await prepareWork.value
       } onCancel: {
         prepareWork.cancel()
       }
-      guard !Task.isCancelled, seq == self.publishSeq,
-            self.pageKey == key, seq > self.landedSeq
-      else { return }
+      let current = !Task.isCancelled && seq == self.publishSeq
+        && self.pageKey == key && seq > self.landedSeq
+      batch.commit(ifCurrent: current)
+      guard current else { return }
+      TiebaLoadTrace.current?.mark("layout")
       self.landedSeq = seq
       #if DEBUG
       self.logReuseStatsIfNeeded()

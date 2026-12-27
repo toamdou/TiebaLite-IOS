@@ -9,6 +9,7 @@ import Nuke
 /// 通用行列表的实体：UICollectionView + TiebaRowListLayout（拉取式，
 /// 帧由测量缓存逐个给出）+ DiffableDataSource。事件经 `onListEvent` 闭包外传。
 public final class TiebaKindListContentView: UIView {
+  var presentationSequence: UInt64 = 0
   /// 帧高无源等"本该不可能"的诊断出口。**刻意不用 assertionFailure**：默认构建是
   /// Debug（.bazelrc: build --compilation_mode=dbg），断言在这类包里 = 用户闪退；
   /// 触发条件（页记录/度量被整页 LRU 挤掉、宿主已离窗的那一拍）恰好落在"返回上一级"。

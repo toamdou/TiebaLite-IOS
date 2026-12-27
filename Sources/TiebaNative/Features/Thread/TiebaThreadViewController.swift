@@ -283,7 +283,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     let preferCache = !self.isUserRefresh
     let isUserRefresh = self.isUserRefresh
     cancelLoadTasks()
-    reloadTask = Task { @MainActor [weak self] in
+    reloadTask = TiebaLoadTrace.run("thread", owner: self) { [weak self] in
       defer {
         // 期间被更新的代际（切排序/切只看楼主）接管：它自己收尾 isLoading。
         if let self, generation == self.loadGeneration {
@@ -314,6 +314,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
           UIAccessibility.post(notification: .announcement, argument: "刷新完成")
         }
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         // 带楼锚点（回复 pid）进帖时，那条回复可能已被删除：服务端按 pid 找不到
         // 楼层就整页报错，前端只剩「帖子已被删除」（推荐流/搜索里「回复：…」卡
@@ -353,7 +354,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     let preferCache = !self.isUserRefresh
     let targetPage = currentPage + 1
     loadMoreTask?.cancel()
-    loadMoreTask = Task { @MainActor [weak self] in
+    loadMoreTask = TiebaLoadTrace.run("thread.more", owner: self) { [weak self] in
       var didFail = false
       defer {
         if let self, generation == self.loadGeneration {
@@ -378,6 +379,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         self.loadMoreAwaitingLand = true
         self.apply(page, replacing: false, generation: generation)
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         didFail = true
         TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)

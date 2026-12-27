@@ -36,7 +36,7 @@ public struct TiebaListContentAnchor: Equatable, Sendable {
   var sequence: UInt64 = 0
   public let identity: TiebaRowDiff.Entry.Identity
   public let offsetFromViewportTop: CGFloat
-  public let fallbackIndex: Int
+  public internal(set) var fallbackIndex: Int
   public let fallbackMinY: CGFloat
 
   public init(

@@ -264,6 +264,11 @@ public final class TiebaFeedBitmapBaker: Sendable {
         self.finish(key: key, image: nil, bytes: 0)
         return
       }
+      if entry.tier == .prewarm && !TiebaWorkBudget.allowsBitmap {
+        TiebaPerformanceMetrics.shared.increment("work.bitmap.skipped")
+        self.finish(key: key, image: nil, bytes: 0)
+        return
+      }
       let isCancelled = Self.cancellationProbe(for: entry.waiters)
       let image = TiebaFeedGraphics.render(
         entry.job,

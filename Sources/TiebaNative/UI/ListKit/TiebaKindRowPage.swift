@@ -549,6 +549,6 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
   // MARK: - 内部
 
   private func publish(_ page: TiebaKindRowPage) {
-    pages.publish(Entry(page: page), forKey: page.pageKey)
+    TiebaPageBatch.stage { [pages] in pages.publish(Entry(page: page), forKey: page.pageKey) }
   }
 }

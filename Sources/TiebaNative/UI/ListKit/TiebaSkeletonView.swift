@@ -258,7 +258,7 @@ final class TiebaSkeletonBoneView: UIView {
   // 搜索、消息等页面也单独使用骨块。共享一组监听，保留宿主的播放意图。
   private static let requested = NSHashTable<TiebaSkeletonBoneView>.weakObjects()
   private static let visibilityObservers = (TiebaDecorationAnimationGate.visibilityNotifications
-    + [ProcessInfo.thermalStateDidChangeNotification]).map { name in
+    + [ProcessInfo.thermalStateDidChangeNotification, TiebaPerformanceCenter.stateDidChange]).map { name in
     NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated {
         for bone in TiebaSkeletonBoneView.requested.allObjects { bone.startSweep() }
@@ -281,6 +281,7 @@ final class TiebaSkeletonBoneView: UIView {
     let thermal = ProcessInfo.processInfo.thermalState
     guard let sweepDeadline, sweepDeadline > startTime,
           thermal != .serious, thermal != .critical,
+          TiebaPerformanceCenter.currentSnapshot().actions.skeletonShimmer < .restricted,
           isShimmering, window != nil, !bounds.isEmpty, !shimmer.bounds.isEmpty,
           UIApplication.shared.applicationState == .active,
           TiebaMotionWiring.allowsDecorativeMotion else {
@@ -1386,7 +1387,10 @@ final class TiebaSkeletonList: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override var isHidden: Bool {
-    didSet { updatePulse() }
+    didSet {
+      if isHidden && !oldValue { TiebaLoadTrace.current?.mark("skeletonRemoved") }
+      updatePulse()
+    }
   }
 
   override func didMoveToWindow() {

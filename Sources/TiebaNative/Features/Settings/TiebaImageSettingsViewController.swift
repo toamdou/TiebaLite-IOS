@@ -258,7 +258,7 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
 
   override func refreshSettingsValues() {
     for (id, row) in appearanceToggles {
-      row.setOn(TiebaPreferences.bool(id, default: true), animated: false)
+      row.setOn(TiebaPreferences.bool(id, default: id != "staticIdentityBlur"), animated: false)
     }
     loadGroup?.setSelected(TiebaImageSettingsCatalog.loadTypeValue(), animated: true)
     dataSaverGroup?.setSelected(TiebaImageSettingsCatalog.dataSaverValue(), animated: true)

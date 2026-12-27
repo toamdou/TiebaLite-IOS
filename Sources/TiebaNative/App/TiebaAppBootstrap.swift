@@ -75,6 +75,7 @@ public final class TiebaAppBootstrap {
   public func start(in window: UIWindow) {
     guard !started else { return }
     started = true
+    let bootStart = ProcessInfo.processInfo.systemUptime
     self.window = window
 
     // 首帧前登记导航栏外观和滚动关联。
@@ -90,6 +91,21 @@ public final class TiebaAppBootstrap {
     observeTraitChanges(on: window)
     startSplash()
     TiebaPerformanceCenter.shared.start()
+    NotificationCenter.default.addObserver(forName: TiebaSession.didChangeNotification, object: nil, queue: nil) { _ in
+      TiebaThreadAPI.purgeDecodedPages()
+    }
+    NotificationCenter.default.addObserver(forName: TiebaPerformanceCenter.stateDidChange, object: nil, queue: .main) { _ in
+      if TiebaNuke.prefetchLimit(2) < 2 { TiebaNuke.stopSpeculativeLoads() }
+      MainActor.assumeIsolated { TiebaFeedBitmapStore.shared.applyMemoryBudget() }
+      Task { await TiebaAnimatedImageSourceStore.shared.trimToCapacity() }
+      Self.budgetQueue.async {
+        Self.applyCacheLimits()
+        TiebaPageCache.shared.applyMemoryBudget()
+        TiebaThreadAPI.applyDecodedBudget()
+        TiebaRowMetrics.shared.applyMemoryBudget()
+        TiebaSimpleRowMetrics.shared.applyMemoryBudget()
+      }
+    }
     TiebaPerformanceMetrics.shared.installMetricSubscriber()
     installMemoryWarningObserver()
     observeLegacyImportFinish()
@@ -111,6 +127,7 @@ public final class TiebaAppBootstrap {
         // 主题/偏好：SQLite 点查（此时库已预热，不再触发开库）。必须早于深链压栈。
         self.applyBootPreferences()
         TiebaSplashController.shared.hide()
+        TiebaPerformanceMetrics.shared.record("launch.splashRemoved", duration: ProcessInfo.processInfo.systemUptime - bootStart)
         #if DEBUG
         // 无头验证入口（DEBUG 专用；release 不包含环境变量门控的自动化代码）。
         self.applyLaunchRouteIfNeeded()
@@ -240,15 +257,11 @@ public final class TiebaAppBootstrap {
   /// 但缩容分支会同步 `dataCache.sweep()` 全目录扫描 —— 必须离开首帧主线程执行，
   /// 由 runDeferredWork（协作线程池）调用；设置页改档仍走自己的主线程路径（用户
   /// 主动动作，那次 sweep 是预期成本）。
+  private nonisolated static let budgetQueue = DispatchQueue(label: "tieba.memory.budget", qos: .utility)
   private nonisolated static func applyCacheLimits() {
     let mb = max(0, TiebaPreferences.number("cacheMaxSizeMb", default: 400))
     let bytes = Int(mb * 1024 * 1024)
-    let budget = TiebaMemoryBudget.compute(
-      physicalMemoryBytes: Int(ProcessInfo.processInfo.physicalMemory),
-      processorCount: max(ProcessInfo.processInfo.activeProcessorCount, 1),
-      thermal: .nominal,
-      lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
-    )
+    let budget = TiebaPerformanceCenter.currentSnapshot().budget
     TiebaNuke.setCacheLimits(
       diskBytes: bytes,
       memoryBytes: min(TiebaNuke.memoryLimitBytes(forDiskBytes: bytes), budget.staticImageBytes)
@@ -285,7 +298,7 @@ public final class TiebaAppBootstrap {
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { _ in
-      TiebaPerformanceCenter.shared.noteMemoryWarning()
+      MainActor.assumeIsolated { TiebaPerformanceCenter.shared.noteMemoryWarning() }
       // 内存告警只清 Nuke 内存层（已解码位图 + GIF 探测字典），不动 400MB 磁盘原图
       // 缓存；手动「清理缓存」仍走 clearCaches()。见 TiebaNuke.clearMemoryCache 说明。
       TiebaNuke.clearMemoryCache()
@@ -360,6 +373,10 @@ public final class TiebaAppBootstrap {
   /// Keychain/JSON/磁盘工作不能占主线程；主 actor 只接收末尾的挂载点。
   /// 独立分支并行执行，尤其不能把前台通知器/更新检查串行排在通知权限弹窗后。
   private nonisolated static func runDeferredWork() async {
+    let started = ProcessInfo.processInfo.systemUptime
+    defer {
+      TiebaPerformanceMetrics.shared.record("launch.deferred", duration: ProcessInfo.processInfo.systemUptime - started)
+    }
     await withTaskGroup(of: Void.self) { group in
       // 预热主 API 域名的 DNS + TCP + TLS 1.3 + HTTP/2 连接池，缩短首次点进贴吧/帖子的首字节耗时。
       group.addTask(priority: .utility) {

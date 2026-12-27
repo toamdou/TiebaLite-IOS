@@ -154,6 +154,12 @@ enum TiebaThreadWarmup {
   /// 单条预热：成功返回 true；失败/取消返回 false 且静默。
   private static func warmOne(_ id: String) async -> Bool {
     guard !Task.isCancelled, shouldWarmupOnCurrentNetwork() else { return false }
+    guard let lease = TiebaWorkBudget.acquire("thread") else { return false }
+    defer { lease.release() }
+    return await TiebaWorkBudget.$speculative.withValue(true) { await runWarmup(id) }
+  }
+
+  private static func runWarmup(_ id: String) async -> Bool {
     let sort = defaultSort()
     // 磁盘命中也走共享解码，点击时可直接加入同一任务或命中 decoded L1。
     if await TiebaThreadAPI.warmFreshCachedPage(

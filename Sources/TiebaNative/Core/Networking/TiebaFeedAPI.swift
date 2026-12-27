@@ -92,89 +92,101 @@ enum TiebaFeedAPI {
   // MARK: - 推荐 / 关注
 
   static func personalized(loadType: Int, page: Int) async throws -> FeedPage {
-    let uid = TiebaBackgroundSnapshot.shared.uid
-    let data = try await TiebaForumAPI.protoPost(
-      path: "/c/f/excellent/personalized",
-      cmd: "309264",
-      coalescingKey: "feed-personalized|\(uid)|\(loadType)|\(page)"
-    ) { common in
-      var body = Tieba_PersonalizedRequestData()
-      body.common = common
-      body.loadType = UInt32(clamping: loadType)
-      body.pn = UInt32(clamping: page)
-      body.pageThreadCount = UInt32(personalizedPageSize)
-      body.qType = 1
-      body.newNetType = 1
-      body.scrDip = 3
-      body.scrH = 2532
-      body.scrW = 1170
-      body.appPos.apMac = "02:00:00:00:00:00"
-      body.appPos.apConnected = true
-      body.appPos.coordinateType = "BD09LL"
-      var request = Tieba_PersonalizedRequest()
-      request.data = body
-      return request
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      let uid = TiebaBackgroundSnapshot.shared.uid
+      let data = try await TiebaForumAPI.protoPost(
+        path: "/c/f/excellent/personalized",
+        cmd: "309264",
+        coalescingKey: "feed-personalized|\(uid)|\(loadType)|\(page)"
+      ) { common in
+        var body = Tieba_PersonalizedRequestData()
+        body.common = common
+        body.loadType = UInt32(clamping: loadType)
+        body.pn = UInt32(clamping: page)
+        body.pageThreadCount = UInt32(personalizedPageSize)
+        body.qType = 1
+        body.newNetType = 1
+        body.scrDip = 3
+        body.scrH = 2532
+        body.scrW = 1170
+        body.appPos.apMac = "02:00:00:00:00:00"
+        body.appPos.apConnected = true
+        body.appPos.coordinateType = "BD09LL"
+        var request = Tieba_PersonalizedRequest()
+        request.data = body
+        return request
+      }
+      // 纯强类型直解：Wire → SwiftProtobuf → [TiebaTypedFeedItem]（零 [String: Any]、零 @unchecked Sendable）。
+      try TiebaHttpClient.checkReadBudget()
+      TiebaLoadTrace.current?.mark("decode")
+      let items = try await Task.detached(priority: .userInitiated) { () throws -> [TiebaTypedFeedItem] in
+        let response = try Tieba_PersonalizedResponse(serializedBytes: data)
+        try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
+        return TiebaFeedDirectDecoder.typedFeedItems(response)
+      }.value
+      return FeedPage(items: items, hasMore: items.count >= personalizedPageSize)
     }
-    // 纯强类型直解：Wire → SwiftProtobuf → [TiebaTypedFeedItem]（零 [String: Any]、零 @unchecked Sendable）。
-    let items = try await Task.detached(priority: .userInitiated) { () throws -> [TiebaTypedFeedItem] in
-      let response = try Tieba_PersonalizedResponse(serializedBytes: data)
-      try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
-      return TiebaFeedDirectDecoder.typedFeedItems(response)
-    }.value
-    return FeedPage(items: items, hasMore: items.count >= personalizedPageSize)
   }
 
   static func userLike(pageTag: String, loadType: Int) async throws -> UserLikePage {
-    let uid = TiebaBackgroundSnapshot.shared.uid
-    let unix = currentUserLikeUnix(uid: uid)
-    let data = try await TiebaForumAPI.protoPost(
-      path: "/c/f/concern/userlike",
-      cmd: "309474",
-      coalescingKey: "feed-userlike|\(uid)|\(pageTag.utf8.count):\(pageTag)|\(loadType)|\(unix)"
-    ) { common in
-      var body = Tieba_UserLike_UserLikeRequestData()
-      body.common = common
-      body.pageTag = pageTag
-      body.lastRequestUnix = UInt64(max(unix, 0))
-      body.followType = 1
-      body.loadType = Int32(clamping: loadType)
-      var request = Tieba_UserLike_UserLikeRequest()
-      request.data = body
-      return request
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      let uid = TiebaBackgroundSnapshot.shared.uid
+      let unix = currentUserLikeUnix(uid: uid)
+      let data = try await TiebaForumAPI.protoPost(
+        path: "/c/f/concern/userlike",
+        cmd: "309474",
+        coalescingKey: "feed-userlike|\(uid)|\(pageTag.utf8.count):\(pageTag)|\(loadType)|\(unix)"
+      ) { common in
+        var body = Tieba_UserLike_UserLikeRequestData()
+        body.common = common
+        body.pageTag = pageTag
+        body.lastRequestUnix = UInt64(max(unix, 0))
+        body.followType = 1
+        body.loadType = Int32(clamping: loadType)
+        var request = Tieba_UserLike_UserLikeRequest()
+        request.data = body
+        return request
+      }
+      try TiebaHttpClient.checkReadBudget()
+      TiebaLoadTrace.current?.mark("decode")
+      let decoded = try await Task.detached(priority: .userInitiated) {
+        let response = try Tieba_UserLike_UserLikeResponse(serializedBytes: data)
+        try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
+        return TiebaFeedDirectDecoder.typedUserLikePage(response)
+      }.value
+      if decoded.requestUnix > 0 {
+        advanceUserLikeUnix(Int(decoded.requestUnix), uid: uid)
+      }
+      return UserLikePage(items: decoded.items, pageTag: decoded.pageTag, hasMore: decoded.hasMore)
     }
-    let decoded = try await Task.detached(priority: .userInitiated) {
-      let response = try Tieba_UserLike_UserLikeResponse(serializedBytes: data)
-      try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
-      return TiebaFeedDirectDecoder.typedUserLikePage(response)
-    }.value
-    if decoded.requestUnix > 0 {
-      advanceUserLikeUnix(Int(decoded.requestUnix), uid: uid)
-    }
-    return UserLikePage(items: decoded.items, pageTag: decoded.pageTag, hasMore: decoded.hasMore)
   }
 
   // MARK: - 热榜
 
   static func hotThreadList(tabCode: String) async throws -> Hot {
-    let uid = TiebaBackgroundSnapshot.shared.uid
-    let data = try await TiebaForumAPI.protoPost(
-      path: "/c/f/forum/hotThreadList",
-      cmd: "309661",
-      coalescingKey: "feed-hot|\(uid)|\(tabCode.utf8.count):\(tabCode)"
-    ) { common in
-      var body = Tieba_HotThreadList_HotThreadListRequestData()
-      body.common = common
-      body.tabID = "1"
-      body.tabCode = tabCode
-      var request = Tieba_HotThreadList_HotThreadListRequest()
-      request.data = body
-      return request
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      let uid = TiebaBackgroundSnapshot.shared.uid
+      let data = try await TiebaForumAPI.protoPost(
+        path: "/c/f/forum/hotThreadList",
+        cmd: "309661",
+        coalescingKey: "feed-hot|\(uid)|\(tabCode.utf8.count):\(tabCode)"
+      ) { common in
+        var body = Tieba_HotThreadList_HotThreadListRequestData()
+        body.common = common
+        body.tabID = "1"
+        body.tabCode = tabCode
+        var request = Tieba_HotThreadList_HotThreadListRequest()
+        request.data = body
+        return request
+      }
+      try TiebaHttpClient.checkReadBudget()
+      TiebaLoadTrace.current?.mark("decode")
+      return try await Task.detached(priority: .userInitiated) { () throws -> Hot in
+        let response = try Tieba_HotThreadList_HotThreadListResponse(serializedBytes: data)
+        try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
+        return TiebaFeedDirectDecoder.typedHotList(response)
+      }.value
     }
-    return try await Task.detached(priority: .userInitiated) { () throws -> Hot in
-      let response = try Tieba_HotThreadList_HotThreadListResponse(serializedBytes: data)
-      try TiebaFeedDirectDecoder.assertSuccess(error: response.error, hasError: response.hasError)
-      return TiebaFeedDirectDecoder.typedHotList(response)
-    }.value
   }
 
   // MARK: - 不感兴趣

@@ -448,72 +448,76 @@ enum TiebaSearchAPI {
     keyword: String,
     referer: String? = nil
   ) async throws -> [String: Any] {
-    var components = URLComponents()
-    components.scheme = "https"
-    components.host = "tieba.baidu.com"
-    components.path = path
-    components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-    guard let url = components.url else { throw TiebaForumAPIError.invalidURL }
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      var components = URLComponents()
+      components.scheme = "https"
+      components.host = "tieba.baidu.com"
+      components.path = path
+      components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+      guard let url = components.url else { throw TiebaForumAPIError.invalidURL }
 
-    let snapshot = TiebaBackgroundSnapshot.shared
-    let cuid = TiebaForumAPI.cuidValue()
-    var cookies = [
-      "CUID=\(cuid)",
-      "TBBRAND=SM-G9910",
-      "cuid_galaxy2=\(cuid)",
-      "SP_FW_VER=3.340.42",
-      "SG_FW_VER=1.38.0",
-    ]
-    if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
-    if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
-    cookies.append("BAIDU_WISE_UID=\(snapshot.uid.isEmpty ? cuid : snapshot.uid)")
-    cookies.append("USER_JUMP=-1")
-    if !snapshot.bduss.isEmpty { cookies.append("BDUSS_BFESS=\(snapshot.bduss)") }
-    if let baiduId = TiebaKvStore.shared.get(key: baiduIdKey), !baiduId.isEmpty {
-      cookies.append("BAIDUID=\(baiduId)")
-      cookies.append("BAIDUID_BFESS=\(baiduId)")
-    }
-    cookies.append("mo_originid=2")
-    if !snapshot.zid.isEmpty { cookies.append("BAIDUZID=\(snapshot.zid)") }
+      let snapshot = TiebaBackgroundSnapshot.shared
+      let cuid = TiebaForumAPI.cuidValue()
+      var cookies = [
+        "CUID=\(cuid)",
+        "TBBRAND=SM-G9910",
+        "cuid_galaxy2=\(cuid)",
+        "SP_FW_VER=3.340.42",
+        "SG_FW_VER=1.38.0",
+      ]
+      if !snapshot.bduss.isEmpty { cookies.append("BDUSS=\(snapshot.bduss)") }
+      if !snapshot.stoken.isEmpty { cookies.append("STOKEN=\(snapshot.stoken)") }
+      cookies.append("BAIDU_WISE_UID=\(snapshot.uid.isEmpty ? cuid : snapshot.uid)")
+      cookies.append("USER_JUMP=-1")
+      if !snapshot.bduss.isEmpty { cookies.append("BDUSS_BFESS=\(snapshot.bduss)") }
+      if let baiduId = TiebaKvStore.shared.get(key: baiduIdKey), !baiduId.isEmpty {
+        cookies.append("BAIDUID=\(baiduId)")
+        cookies.append("BAIDUID_BFESS=\(baiduId)")
+      }
+      cookies.append("mo_originid=2")
+      if !snapshot.zid.isEmpty { cookies.append("BAIDUZID=\(snapshot.zid)") }
 
-    // Referer 去掉了毫秒时间戳 `_webview_time`：它是服务端可选的跟踪参数，保留会让
-    // 同一搜索请求每次 headers 都不同、显式 coalescingKey 也无法复用。
-    let refererValue = referer
-      ?? "https://tieba.baidu.com/mo/q/hybrid/search?keyword=\(escape(keyword))"
-    let queryKey = query.keys.sorted().map { key -> String in
-      let value = query[key] ?? ""
-      return "\(key.utf8.count):\(key)=\(value.utf8.count):\(value)"
-    }.joined(separator: "\u{1F}")
-    let coalescingKey = "search|\(snapshot.uid)|\(path)|\(queryKey)"
-    let headers: [String: String] = [
-      "User-Agent": "tieba/12.35.1.0 skin/default",
-      "Pragma": "no-cache",
-      "Cache-Control": "no-cache",
-      "Accept": "application/json, text/plain, */*",
-      "Accept-Language": "zh-CN,zh;q=0.9",
-      "X-Requested-With": "com.baidu.tieba",
-      "Referer": refererValue,
-      "Cookie": cookies.joined(separator: "; "),
-      TiebaHttpClient.coalescingKeyHeader: coalescingKey,
-    ]
-    let urlString = url.absoluteString
-    let response = try await TiebaHttpClient.retryRead {
-      let result = try await TiebaHttpClient.shared.send(
-        urlString: urlString,
-        method: "GET",
-        headers: headers,
-        body: nil,
-        formParts: [],
-        requestId: "native-search-\(UUID().uuidString)",
-        timeoutMs: 15000
-      )
-      guard (200..<300).contains(result.status) else { throw TiebaForumAPIError.http(result.status) }
-      return result
+      // Referer 去掉了毫秒时间戳 `_webview_time`：它是服务端可选的跟踪参数，保留会让
+      // 同一搜索请求每次 headers 都不同、显式 coalescingKey 也无法复用。
+      let refererValue = referer
+        ?? "https://tieba.baidu.com/mo/q/hybrid/search?keyword=\(escape(keyword))"
+      let queryKey = query.keys.sorted().map { key -> String in
+        let value = query[key] ?? ""
+        return "\(key.utf8.count):\(key)=\(value.utf8.count):\(value)"
+      }.joined(separator: "\u{1F}")
+      let coalescingKey = "search|\(snapshot.uid)|\(path)|\(queryKey)"
+      let headers: [String: String] = [
+        "User-Agent": "tieba/12.35.1.0 skin/default",
+        "Pragma": "no-cache",
+        "Cache-Control": "no-cache",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "X-Requested-With": "com.baidu.tieba",
+        "Referer": refererValue,
+        "Cookie": cookies.joined(separator: "; "),
+        TiebaHttpClient.coalescingKeyHeader: coalescingKey,
+      ]
+      let urlString = url.absoluteString
+      let response = try await TiebaHttpClient.retryRead {
+        let result = try await TiebaHttpClient.shared.send(
+          urlString: urlString,
+          method: "GET",
+          headers: headers,
+          body: nil,
+          formParts: [],
+          requestId: "native-search-\(UUID().uuidString)",
+          timeoutMs: 15000
+        )
+        guard (200..<300).contains(result.status) else { throw TiebaForumAPIError.http(result.status) }
+        return result
+      }
+      captureBaiduId(response.setCookies)
+      try TiebaHttpClient.checkReadBudget()
+      TiebaLoadTrace.current?.mark("decode")
+      guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
+      else { throw TiebaForumAPIError.invalidResponse }
+      return object
     }
-    captureBaiduId(response.setCookies)
-    guard let object = try? JSONSerialization.jsonObject(with: response.bodyData) as? [String: Any]
-    else { throw TiebaForumAPIError.invalidResponse }
-    return object
   }
 
   /// 搜索通道的唯一副作用：服务端回吐 BAIDUID 时落 KV（首次请求不带）。

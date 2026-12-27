@@ -11,6 +11,10 @@ private enum TiebaAudioDownloader {
 
   private final class SizeGuard: NSObject, URLSessionDownloadDelegate {
     let exceeded = TiebaMutex(false)
+    private let collector = TiebaTransferCollector("audio")
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+      collector.urlSession(session, task: task, didFinishCollecting: metrics)
+    }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                     didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
@@ -52,6 +56,7 @@ private enum TiebaAudioDownloader {
     request.setValue(TiebaNuke.referer, forHTTPHeaderField: "Referer")
     request.timeoutInterval = 30
     let sizeGuard = SizeGuard()
+    TiebaPerformanceMetrics.shared.increment("network.audio.started")
     let tempURL: URL
     let response: URLResponse
     do {

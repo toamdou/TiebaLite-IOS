@@ -635,6 +635,10 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     // 本类已 @MainActor，宿主构造（TiebaNativeRouteTable.make 也是 @MainActor）直接调。
     // 类型化路由的每个 case 都有页面（make 非可选）：这里没有"未登记就换页"的兜底。
     let native = TiebaNativeRouteTable.make(route)
+    if eager && (native is TiebaForumViewController || native is TiebaThreadViewController ||
+                 native is TiebaSubpostsViewController || native is TiebaExploreFeedViewController) {
+      TiebaLoadTrace.beginNavigation(native, name: route.name)
+    }
     let host = TiebaRouteHostViewController(route: route, hostId: hostId, nativeChild: native)
     hostsById.setObject(host, forKey: NSNumber(value: hostId))
     if eager {

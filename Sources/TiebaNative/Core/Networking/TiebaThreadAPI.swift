@@ -269,82 +269,16 @@ enum TiebaThreadAPI {
     retryRead: Bool = true,
     decodePriority: TiebaThreadDecodePriority = .userInitiated
   ) async throws -> TiebaThreadPage {
-    guard threadId.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
-    let scope = cacheScope(
-      threadId: threadId,
-      page: page,
-      postId: postId,
-      seeLz: seeLz,
-      sort: sort
-    )
-    if preferCache,
-       let entry = await TiebaPageCache.shared.load(
-         scope: scope,
-         maxStale: TiebaPageCacheKind.thread.maxStale
-       ),
-       TiebaPageCache.isScopeCurrent(scope),
-       let cached = try? await decodeCachedPage(
-         entry: entry,
-         scope: scope,
-         threadId: threadId,
-         page: page,
-         priority: decodePriority
-       ),
-       TiebaPageCache.isScopeCurrent(scope) {
-      try Task.checkCancellation()
-      if entry.isFresh() == false {
-        scheduleRevalidate(
-          scope: scope,
-          threadId: threadId,
-          page: page,
-          postId: postId,
-          seeLz: seeLz,
-          sort: sort
-        )
-      }
-      return cached
-    }
-
-    try Task.checkCancellation()
-    guard TiebaPageCache.isScopeCurrent(scope) else { throw CancellationError() }
-    do {
-      let data = try await fetchRawPageData(
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      guard threadId.isEmpty == false else { throw TiebaForumAPIError.invalidURL }
+      let scope = cacheScope(
         threadId: threadId,
         page: page,
         postId: postId,
         seeLz: seeLz,
-        sort: sort,
-        retryRead: retryRead
+        sort: sort
       )
-      try Task.checkCancellation()
-      // 一次扫描算 content token：decoded L1/in-flight key 与 raw cache 落盘共用同一
-      // 版本标识，后续缓存读取命中 decoded L1 时无需再次扫描 payload 或重新解码。
-      let contentToken = TiebaPageCache.contentToken(for: data)
-      let result = try await decodeAndRegisterPage(
-        data,
-        contentToken: contentToken,
-        scope: scope,
-        threadId: threadId,
-        page: page,
-        priority: decodePriority
-      )
-      try Task.checkCancellation()
-      if TiebaPageCache.isScopeCurrent(scope) {
-        TiebaPageCache.shared.storeInBackground(
-          scope: scope,
-          payload: data,
-          ttl: TiebaPageCacheKind.thread.freshTTL,
-          contentToken: contentToken
-        )
-      }
-      return result
-    } catch {
-      try Task.checkCancellation()
-      // preferCache 为 false 是用户显式触发的刷新/换档/强制重试：网络失败必须上抛，
-      // 让页面保留旧内容并提示错误，不能拿旧缓存冒充刷新成功。
       if preferCache,
-         TiebaPageCache.isScopeCurrent(scope),
-         TiebaPageCache.shouldFallbackToCache(error),
          let entry = await TiebaPageCache.shared.load(
            scope: scope,
            maxStale: TiebaPageCacheKind.thread.maxStale
@@ -358,9 +292,78 @@ enum TiebaThreadAPI {
            priority: decodePriority
          ),
          TiebaPageCache.isScopeCurrent(scope) {
+        try Task.checkCancellation()
+        if entry.isFresh() == false {
+          scheduleRevalidate(
+            scope: scope,
+            threadId: threadId,
+            page: page,
+            postId: postId,
+            seeLz: seeLz,
+            sort: sort
+          )
+        }
         return cached
       }
-      throw error
+
+      try Task.checkCancellation()
+      guard TiebaPageCache.isScopeCurrent(scope) else { throw CancellationError() }
+      do {
+        let data = try await fetchRawPageData(
+          threadId: threadId,
+          page: page,
+          postId: postId,
+          seeLz: seeLz,
+          sort: sort,
+          retryRead: retryRead
+        )
+        try Task.checkCancellation()
+        // 一次扫描算 content token：decoded L1/in-flight key 与 raw cache 落盘共用同一
+        // 版本标识，后续缓存读取命中 decoded L1 时无需再次扫描 payload 或重新解码。
+        let contentToken = TiebaPageCache.contentToken(for: data)
+        try TiebaHttpClient.checkReadBudget()
+        let result = try await decodeAndRegisterPage(
+          data,
+          contentToken: contentToken,
+          scope: scope,
+          threadId: threadId,
+          page: page,
+          priority: decodePriority
+        )
+        try Task.checkCancellation()
+        if TiebaPageCache.isScopeCurrent(scope) {
+          TiebaPageCache.shared.storeInBackground(
+            scope: scope,
+            payload: data,
+            ttl: TiebaPageCacheKind.thread.freshTTL,
+            contentToken: contentToken
+          )
+        }
+        return result
+      } catch {
+        try Task.checkCancellation()
+        // preferCache 为 false 是用户显式触发的刷新/换档/强制重试：网络失败必须上抛，
+        // 让页面保留旧内容并提示错误，不能拿旧缓存冒充刷新成功。
+        if preferCache,
+           TiebaPageCache.isScopeCurrent(scope),
+           TiebaPageCache.shouldFallbackToCache(error),
+           let entry = await TiebaPageCache.shared.load(
+             scope: scope,
+             maxStale: TiebaPageCacheKind.thread.maxStale
+           ),
+           TiebaPageCache.isScopeCurrent(scope),
+           let cached = try? await decodeCachedPage(
+             entry: entry,
+             scope: scope,
+             threadId: threadId,
+             page: page,
+             priority: decodePriority
+           ),
+           TiebaPageCache.isScopeCurrent(scope) {
+          return cached
+        }
+        throw error
+      }
     }
   }
 
@@ -378,6 +381,7 @@ enum TiebaThreadAPI {
   }
 
   private struct DecodeFlight {
+    let payloadBytes: Int
     let id: UInt64
     let key: String
     let epoch: DecodedCacheEpoch
@@ -392,6 +396,7 @@ enum TiebaThreadAPI {
     var lastAccountKey = ""
     var lastGeneration = -1
     var entries: [String: TiebaThreadPage] = [:]
+    var costs: [String: Int] = [:]
     var order: [String] = []
     var flights: [DecodedFlightKey: DecodeFlight] = [:]
     var nextWaiterID: UInt64 = 1
@@ -429,7 +434,21 @@ enum TiebaThreadAPI {
     }
   }
 
-  private static let decodedPageCapacity = 16
+  static func purgeDecodedPages() {
+    let old = decodedPageState.withLock { state in
+      let old = state.entries
+      state.accountEpoch &+= 1
+      state.entries = [:]
+      state.costs = [:]
+      state.order = []
+      return old
+    }
+    withExtendedLifetime(old) {}
+  }
+
+  static func applyDecodedBudget() {
+    decodedPageState.withLock { trimDecoded(&$0) }
+  }
   /// 所有跨线程共享的可变状态（decoded L1、in-flight flights、LRU、代际）
   /// 统一由 TiebaMutex 串行化；底层解码在 detached task 上执行，不阻塞主线程。
   private static let decodedPageState = TiebaMutex(DecodedPageState())
@@ -460,10 +479,12 @@ enum TiebaThreadAPI {
       state.accountEpoch &+= 1
       state.lastAccountKey = accountKey
       state.lastGeneration = generation
+      state.costs.removeAll()
       state.entries.removeAll(keepingCapacity: true)
       state.order.removeAll(keepingCapacity: true)
     } else if state.lastGeneration != generation {
       state.lastGeneration = generation
+      state.costs.removeAll()
       state.entries.removeAll(keepingCapacity: true)
       state.order.removeAll(keepingCapacity: true)
     }
@@ -486,21 +507,29 @@ enum TiebaThreadAPI {
 
   private static func storeDecodedPageLocked(
     _ state: inout DecodedPageState,
-    _ page: TiebaThreadPage,
+    _ page: TiebaThreadPage, bytes: Int,
     for key: String
   ) {
+    state.costs[key] = max(64 * 1024, bytes * 4) // 解码对象估算，避免仅按页数计费
     state.entries[key] = page
     state.order.removeAll { $0 == key }
     state.order.append(key)
-    while state.order.count > decodedPageCapacity {
+    trimDecoded(&state)
+  }
+
+  private static func trimDecoded(_ state: inout DecodedPageState) {
+    let budget = TiebaPerformanceCenter.currentSnapshot().budget.layoutModelBytes / 4
+    var bytes = state.costs.values.reduce(0, +)
+    while !state.order.isEmpty && (state.order.count > 16 || bytes > budget) {
       let evicted = state.order.removeFirst()
+      bytes -= state.costs.removeValue(forKey: evicted) ?? 0
       state.entries.removeValue(forKey: evicted)
     }
   }
 
   /// 任意成功解码的统一入口（network / warmup / raw cache / disk cache / fallback）：
   /// 命中 decoded L1 直接返回；同 key 并发请求合并到一个 in-flight 解码；低优先级
-  /// 在途解码被高优先级请求提权重跑；结果只在缓存代际/账号未变时回填 L1。
+  /// 在途解码由高优先级请求直接复用；结果只在缓存代际/账号未变时回填 L1。
   private static func decodeAndRegisterPage(
     _ data: Data,
     contentToken: UInt64,
@@ -509,7 +538,8 @@ enum TiebaThreadAPI {
     page: Int,
     priority: TiebaThreadDecodePriority
   ) async throws -> TiebaThreadPage {
-    if Task.isCancelled { throw CancellationError() }
+    try TiebaHttpClient.checkReadBudget()
+    TiebaLoadTrace.current?.mark("decode")
     let key = decodedCacheKey(
       scope: scope,
       threadId: threadId,
@@ -518,6 +548,16 @@ enum TiebaThreadAPI {
       contentToken: contentToken
     )
     let box = DecodeWaiterBox()
+    // 每个订阅者独立到期。仍有用户在等待时，共享解码继续。
+    let timeout = TiebaHttpClient.remainingReadTime.map { remaining in
+      Task {
+        do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+        if let waiter = box.markCancelled() {
+          cancelDecodeWaiter(waiterID: waiter.waiterID, flightKey: waiter.flightKey, expired: true)
+        }
+      }
+    }
+    defer { timeout?.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         if let immediate = registerDecodeWaiter(
@@ -562,11 +602,13 @@ enum TiebaThreadAPI {
       let flightKey = DecodedFlightKey(epoch: epoch, key: key)
       var flight: DecodeFlight
       if let existing = state.flights[flightKey] {
+        TiebaPerformanceMetrics.shared.increment("thread.decode.join")
         flight = existing
       } else {
         let flightID = state.nextFlightID
         state.nextFlightID &+= 1
         flight = DecodeFlight(
+          payloadBytes: data.count,
           id: flightID,
           key: key,
           epoch: epoch,
@@ -592,6 +634,7 @@ enum TiebaThreadAPI {
         return
       }
       if flight.task == nil {
+        TiebaPerformanceMetrics.shared.increment("thread.decode.created")
         flight.task = startDecodeTask(
           flightKey: flightKey,
           flightID: flight.id,
@@ -657,7 +700,7 @@ enum TiebaThreadAPI {
         if currentEpoch == flight.epoch,
           currentEpoch.accountKey == flight.scopeAccountKey
         {
-          storeDecodedPageLocked(&state, page, for: flight.key)
+          storeDecodedPageLocked(&state, page, bytes: flight.payloadBytes, for: flight.key)
         }
       }
     }
@@ -668,7 +711,7 @@ enum TiebaThreadAPI {
 
   private static func cancelDecodeWaiter(
     waiterID: UInt64,
-    flightKey: DecodedFlightKey
+    flightKey: DecodedFlightKey, expired: Bool = false
   ) {
     var continuation: CheckedContinuation<TiebaThreadPage, Error>?
     var taskToCancel: Task<Void, Never>?
@@ -684,7 +727,8 @@ enum TiebaThreadAPI {
       }
     }
     taskToCancel?.cancel()
-    continuation?.resume(throwing: CancellationError())
+    if expired { continuation?.resume(throwing: URLError(.timedOut)) }
+    else { continuation?.resume(throwing: CancellationError()) }
   }
 
   private static func decodeCachedPage(
@@ -889,56 +933,60 @@ enum TiebaThreadAPI {
     forumId: String,
     page: Int
   ) async throws -> TiebaThreadFloorPage {
-    guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidURL }
-    let uid = TiebaBackgroundSnapshot.shared.uid
-    let coalescingKey = "threadfloor|\(uid)|\(threadId)|\(postId)|\(forumId)|\(page)"
-    let data = try await TiebaForumAPI.protoPost(
-      path: "/c/f/pb/floor",
-      cmd: "302002&format=protobuf",
-      coalescingKey: coalescingKey
-    ) { common in
-      var request = Tieba_PbFloor_PbFloorRequestData()
-      request.common = common
-      request.kz = Int64(threadId) ?? 0
-      request.pid = Int64(postId) ?? 0
-      request.pn = Int32(clamping: max(page, 1))
-      request.forumID = Int64(forumId) ?? 0
-      // 服务端要求的非零常量（其余保持 proto 默认 0）。
-      request.scrW = 1170
-      request.scrH = 2532
-      request.scrDip = 3
-      request.isCommReverse = 0
-      request.oriUgcType = 0
-      var wrapper = Tieba_PbFloor_PbFloorRequest()
-      wrapper.data = request
-      return wrapper
-    }
-    // 解码下放：楼中楼页在主线程打开时会连父楼内容一起解，原实现同步解析
-    //（perf.txt: 楼中楼解码阻塞点击）。detached + userInitiated 与 pbPage 同范式。
-    let started = DispatchTime.now().uptimeNanoseconds
-    try Task.checkCancellation()
-    let decode = Task.detached(priority: .userInitiated) {
-      try Task.checkCancellation()
-      let response = try Tieba_PbFloor_PbFloorResponse(serializedBytes: data)
-      if response.hasError, response.error.errorCode != 0 {
-        let message = response.error.errorMsg.trimmingCharacters(in: .whitespacesAndNewlines)
-        throw TiebaViewModelError(
-          code: Double(response.error.errorCode),
-          message: message.isEmpty ? "加载失败，请稍后重试" : response.error.errorMsg
-        )
+    return try await TiebaHttpClient.withReadBudget(seconds: 35) {
+      guard !threadId.isEmpty, !postId.isEmpty else { throw TiebaForumAPIError.invalidURL }
+      let uid = TiebaBackgroundSnapshot.shared.uid
+      let coalescingKey = "threadfloor|\(uid)|\(threadId)|\(postId)|\(forumId)|\(page)"
+      let data = try await TiebaForumAPI.protoPost(
+        path: "/c/f/pb/floor",
+        cmd: "302002&format=protobuf",
+        coalescingKey: coalescingKey
+      ) { common in
+        var request = Tieba_PbFloor_PbFloorRequestData()
+        request.common = common
+        request.kz = Int64(threadId) ?? 0
+        request.pid = Int64(postId) ?? 0
+        request.pn = Int32(clamping: max(page, 1))
+        request.forumID = Int64(forumId) ?? 0
+        // 服务端要求的非零常量（其余保持 proto 默认 0）。
+        request.scrW = 1170
+        request.scrH = 2532
+        request.scrDip = 3
+        request.isCommReverse = 0
+        request.oriUgcType = 0
+        var wrapper = Tieba_PbFloor_PbFloorRequest()
+        wrapper.data = request
+        return wrapper
       }
-      guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
+      // 解码下放：楼中楼页在主线程打开时会连父楼内容一起解，原实现同步解析
+      //（perf.txt: 楼中楼解码阻塞点击）。detached + userInitiated 与 pbPage 同范式。
+      let started = DispatchTime.now().uptimeNanoseconds
       try Task.checkCancellation()
-      return try makeFloorPage(response.data, page: page)
+      try TiebaHttpClient.checkReadBudget()
+      TiebaLoadTrace.current?.mark("decode")
+      let decode = Task.detached(priority: .userInitiated) {
+        try Task.checkCancellation()
+        let response = try Tieba_PbFloor_PbFloorResponse(serializedBytes: data)
+        if response.hasError, response.error.errorCode != 0 {
+          let message = response.error.errorMsg.trimmingCharacters(in: .whitespacesAndNewlines)
+          throw TiebaViewModelError(
+            code: Double(response.error.errorCode),
+            message: message.isEmpty ? "加载失败，请稍后重试" : response.error.errorMsg
+          )
+        }
+        guard response.hasData else { throw TiebaForumAPIError.invalidResponse }
+        try Task.checkCancellation()
+        return try makeFloorPage(response.data, page: page)
+      }
+      let result = try await withTaskCancellationHandler {
+        try await decode.value
+      } onCancel: {
+        decode.cancel()
+      }
+      try Task.checkCancellation()
+      TiebaPageCache.debugDidDecode(kind: .thread, pageKey: "floor:\(threadId)", started: started)
+      return result
     }
-    let result = try await withTaskCancellationHandler {
-      try await decode.value
-    } onCancel: {
-      decode.cancel()
-    }
-    try Task.checkCancellation()
-    TiebaPageCache.debugDidDecode(kind: .thread, pageKey: "floor:\(threadId)", started: started)
-    return result
   }
 
   // MARK: - 映射（pbPage 投影；本页直接读生成类型）

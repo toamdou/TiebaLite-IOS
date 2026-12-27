@@ -442,22 +442,17 @@ enum TiebaChrome {
     // 只写主窗口（key 且 .normal）：系统临时浮层（上下文菜单等）被刷成不透明
     // 底色后，菜单收起时残留窗口会把整屏盖成纯色——长按图片退出后"整个画面
     // 一片空白"的真根因（2026-08-27 真机两次复现；该浮层非 key、level 更高）。
-    for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
-      for window in scene.windows
-      where window.isKeyWindow && window.windowLevel == .normal {
-        // 求值一次再比较/赋值：改前这里访问两遍 chromeWindowColor
-        //（动态色时代两遍就是**两个不同实例**，比较必然为真）。
-        let windowColor = TiebaChrome.chromeWindowColor
+    let style = chromeUserInterfaceStyle
+    let windowColor = TiebaChrome.chromeWindowColor
+    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+      for window in scene.windows where window.windowLevel == .normal {
+        if window.overrideUserInterfaceStyle != style { window.overrideUserInterfaceStyle = style }
+        guard window.isKeyWindow else { continue }
         if window.backgroundColor != windowColor {
           window.backgroundColor = windowColor
         }
       }
     }
-    // 窗口 trait 幂等重申（决策结果是 setChromeDarkMode 时同步写的）：2026-09-02
-    // 修复"右滑退出漏白"——pop/push 转场容器（UITransitionView）背景跟随 window
-    // 的 trait 而非 backgroundColor，手动深色 + 系统浅色时容器按系统渲染成白，
-    // 页面移开露出白底（真机实测）。跟随系统时是 .unspecified，不锁窗口。
-    applyWindowUserInterfaceStyle()
     // 2026-09-02 修复"用力回弹漏白"：UIScrollView 回弹露出的是导航栈容器
     // （UINavigationController.view）——iOS 27 其默认背景跟随系统 trait，
     // 手动深色 + 系统浅色/居中系统时按浅色 systemBackground 渲染成白。

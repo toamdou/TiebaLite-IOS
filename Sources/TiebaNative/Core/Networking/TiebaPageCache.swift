@@ -115,7 +115,7 @@ final class TiebaPageCache: @unchecked Sendable {
   }
 
   private static let memoryCapacity = 36
-  private static let memoryByteCapacity = 8 * 1024 * 1024
+  private static var memoryByteCapacity: Int { TiebaPerformanceCenter.currentSnapshot().budget.rawPageCacheBytes }
   private static let memoryMaxEntryBytes = 2 * 1024 * 1024
   private let memory = TiebaMutex<MemoryState>(MemoryState())
 
@@ -234,6 +234,7 @@ final class TiebaPageCache: @unchecked Sendable {
     maxStale: TimeInterval,
     touch: Bool = true
   ) async -> TiebaPageCacheEntry? {
+    TiebaLoadTrace.current?.mark("cacheLookup")
     // L1 命中直接返回（已解码 payload 的内存副本，不需要 await 磁盘）。
     // 命中记一次 L2 的 last_access_at（≤1 次/分钟/页），否则长期只读 L1 的热页
     // 在 L2 里会显得很旧，被预算淘汰时先删掉。写操作同样只是排队，不阻塞。
@@ -241,6 +242,7 @@ final class TiebaPageCache: @unchecked Sendable {
       if touch, Self.nowMilliseconds() - memoryHit.lastAccessAt > 60_000 {
         enqueueTouch(scope: scope)
       }
+      TiebaLoadTrace.current?.mark("cacheHit", fields: ["tier": "memory"])
       return memoryHit
     }
     // L2：点查走 TiebaSQLite 的异步入口（串行 IO 队列），主线程只 await。
@@ -457,6 +459,7 @@ final class TiebaPageCache: @unchecked Sendable {
       // 代际 +1：在飞的读请求不许把刚清掉的 payload 回填。
       state.generation += 1
     }
+    TiebaThreadAPI.purgeDecodedPages()
   }
 
   /// 全清：L1 + L2。页面缓存库在 Caches 目录、与主库物理隔离，
@@ -543,6 +546,15 @@ final class TiebaPageCache: @unchecked Sendable {
     state.bytes += entry.payload.count
     state.order.removeAll { $0 == key }
     state.order.append(key)
+    trimLocked(&state)
+  }
+
+  func applyMemoryBudget() {
+    memory.withLock { Self.trimLocked(&$0) }
+  }
+
+  private static func trimLocked(_ state: inout MemoryState) {
+    let memoryByteCapacity = Self.memoryByteCapacity
     while state.order.count > memoryCapacity || state.bytes > memoryByteCapacity {
       guard let evicted = state.order.first else { break }
       state.order.removeFirst()

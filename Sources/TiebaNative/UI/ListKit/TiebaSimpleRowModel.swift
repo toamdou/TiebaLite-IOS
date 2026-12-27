@@ -52,6 +52,16 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   }
 
   /// 内存告警：只裁掉最久未用的行 / 页索引，保留最近读过的行与在显页。
+  func applyMemoryBudget() {
+    rows.trim(toCost: TiebaPerformanceCenter.currentSnapshot().budget.layoutModelBytes / 4)
+  }
+
+  private func retainModel(_ model: TiebaSimpleRowModel, for key: TiebaRowCacheKey) {
+    // 固定对象开销加按行高估算的排版成本，已 pin 的可见行优先。
+    rows.insert(model, forKey: key, cost: 8192 + Int(model.measuredHeight) * 32)
+    applyMemoryBudget()
+  }
+
   func clearMemoryCache() {
     rows.trim(to: 64)
     pages.evictUnpinned(keepingRecent: 2)
@@ -97,11 +107,12 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
       heights.append(model.measuredHeight)
       // 首屏与追加后缀保留重模型，长页中段只存输入和权威高度。
       if keys.count <= 512 || index < 32 || index >= keys.count - 32 {
-        rows.insert(model, forKey: key)
+        retainModel(model, for: key)
       }
     }
     guard !Task.isCancelled else { return }
-    pages.publish(Page(keys: keys, inputs: inputs, heights: heights), forKey: page)
+    let snapshot = Page(keys: keys, inputs: inputs, heights: heights)
+    TiebaPageBatch.stage { [pages] in pages.publish(snapshot, forKey: page) }
   }
 
   func preparedHeight(pageKey: String, width: CGFloat, index: Int, identity: TiebaRowDiff.Entry.Identity) -> CGFloat? {
@@ -158,7 +169,7 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     guard let page, page.indices.contains(index), page[index].identity == identity else { return nil }
     let typed = page.inputs[index]
     let model = TiebaSimpleRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
-    rows.insert(model, forKey: key)
+    retainModel(model, for: key)
     return model
   }
 

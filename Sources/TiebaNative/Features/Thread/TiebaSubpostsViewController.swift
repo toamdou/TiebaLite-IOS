@@ -642,7 +642,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let forumId = self.forumId
     let isUserRefresh = self.isUserRefresh
     cancelLoadTasks()
-    reloadTask = Task { @MainActor [weak self] in
+    reloadTask = TiebaLoadTrace.run("subposts", owner: self) { [weak self] in
       defer {
         if let self, generation == self.loadGeneration {
           self.isLoading = false
@@ -664,6 +664,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           UIAccessibility.post(notification: .announcement, argument: "刷新完成")
         }
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         let message = TiebaErrorCopy.message(for: error)
         if TiebaErrorAvailability.isPermanent(error) {
@@ -695,7 +696,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let forumId = self.forumId
     let targetPage = currentPage + 1
     loadMoreTask?.cancel()
-    loadMoreTask = Task { @MainActor [weak self] in
+    loadMoreTask = TiebaLoadTrace.run("subposts.more", owner: self) { [weak self] in
       var didFail = false
       defer {
         if let self, generation == self.loadGeneration {
@@ -718,6 +719,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         self.loadMoreAwaitingLand = true
         self.apply(page, replacing: false, generation: generation)
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, let self, generation == self.loadGeneration else { return }
         didFail = true
         self.pill.showResult(

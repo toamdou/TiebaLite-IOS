@@ -420,8 +420,16 @@ public final class TiebaFeedBitmapStore {
   ///
   /// 应在 UICollectionView 的 prefetchItemsAt（TiebaKindListView.prefetchItemsAt）旁边并行调用。
   /// job.epoch 必须是 0（纯预取、不发生取消，报告 §5.5）。
+  func applyMemoryBudget() {
+    let limit = effectiveBudget
+    while cachedTotalBytes > limit, let victim = prewarmHead ?? lruHead {
+      removeEntry(victim)
+      evictions += 1
+    }
+  }
+
   public func prewarm(_ job: TiebaFeedBitmapJob, traits: UITraitCollection, model: AnyObject) {
-    guard job.epoch == 0,
+    guard TiebaWorkBudget.allowsBitmap, job.epoch == 0,
       // 慢速跟手拖动期也允许小批量预烘（烘焙器自带可见 LIFO 绝对优先 + 高速甩动闸门），
       // 否则用户拇指拖动浏览时每一张新进入视口的卡片都必然缓存未命中，被迫在主线程现建 runs 并空窗 1–2 帧。
       // 同键去重：已在缓存 / 已在途的预热不再重复提交（列表预取回调会反复进来）。

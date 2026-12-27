@@ -96,7 +96,7 @@ extension TiebaForumViewController {
     let account = TiebaPageCache.currentAccountKey()
     let sequences = loadSeqs
     bootstrapTask?.cancel()
-    bootstrapTask = Task { @MainActor [weak self] in
+    bootstrapTask = TiebaLoadTrace.run("forum.bootstrap", owner: self) { [weak self] in
       if let cached = await TiebaForumBoardAPI.cachedBootstrap(forumName: forumName) {
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch,
           account == TiebaPageCache.currentAccountKey(), self.loadSeqs == sequences,

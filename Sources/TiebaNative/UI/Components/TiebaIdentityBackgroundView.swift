@@ -11,7 +11,7 @@ final class TiebaIdentityBackgroundView: UIView {
     switch UserDefaults.standard.string(forKey: "TiebaIdentityMaterial") {
     case "B": return false
     case "C": return true
-    default: return TiebaPreferenceSnapshot.bool("staticIdentityBlur", default: true)
+    default: return TiebaPreferenceSnapshot.bool("staticIdentityBlur", default: false)
     }
   }
   private let fade = CAGradientLayer()
@@ -71,6 +71,9 @@ final class TiebaIdentityBackgroundView: UIView {
 
   @objc private func refresh() {
     let live = !plain && !usesStatic
+    if window != nil {
+      TiebaPerformanceMetrics.shared.increment("background.variant." + (plain ? "A" : live ? "B" : "C"))
+    }
     if live != (material != nil) {
       display(nil)
       material?.removeFromSuperview()

@@ -18,6 +18,7 @@ import UIKit
 final class TiebaGIFPlayer {
   weak var imageView: UIImageView?
 
+  private var firstFrameStart: TimeInterval?
   private var source: AnimatedImageSource?
   private var options = AnimatedImagePlayer.Options()
   private var player: AnimatedImagePlayer?
@@ -96,6 +97,7 @@ final class TiebaGIFPlayer {
     self.recycle()
     guard data.starts(with: Self.gifMagic) else { return false }
 
+    firstFrameStart = ProcessInfo.processInfo.systemUptime
     self.imageView = imageView
     if let firstFrame, imageView.image == nil {
       imageView.image = firstFrame
@@ -197,6 +199,12 @@ final class TiebaGIFPlayer {
         !self.playbackBlocked, let imageView, imageView.window != nil
       else { return }
       imageView.image = image
+      if let start = self.firstFrameStart {
+        self.firstFrameStart = nil
+        TiebaPerformanceMetrics.shared.record("gif.firstFrame",
+          duration: ProcessInfo.processInfo.systemUptime - start,
+          dimensions: ["poolBytes": String(AnimatedImageFramePool.shared.totalCost)])
+      }
     }
     player.onFinish = { [weak self, weak player] in
       guard let self, self.generation == generation, let player, self.player === player else { return }

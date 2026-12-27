@@ -29,9 +29,16 @@ extension TiebaSQLite {
     database: String? = nil,
     _ body: @escaping @Sendable (OpaquePointer) throws -> T
   ) async throws -> T {
+    let queued = ProcessInfo.processInfo.systemUptime
     let name = database ?? primaryDatabaseName
     return try await withCheckedThrowingContinuation { continuation in
       ioQueue.async {
+        let started = ProcessInfo.processInfo.systemUptime
+        defer {
+          let end = ProcessInfo.processInfo.systemUptime
+          TiebaPerformanceMetrics.shared.record("sqlite.read.queue", duration: started - queued)
+          TiebaPerformanceMetrics.shared.record("sqlite.read.execute", duration: end - started)
+        }
         do {
           let result = try self.withConnectionLocked(name) { db in
             try body(db)
@@ -50,9 +57,16 @@ extension TiebaSQLite {
     database: String? = nil,
     _ body: @escaping @Sendable (OpaquePointer) throws -> T
   ) async throws -> T {
+    let queued = ProcessInfo.processInfo.systemUptime
     let name = database ?? primaryDatabaseName
     return try await withCheckedThrowingContinuation { continuation in
       ioQueue.async {
+        let started = ProcessInfo.processInfo.systemUptime
+        defer {
+          let end = ProcessInfo.processInfo.systemUptime
+          TiebaPerformanceMetrics.shared.record("sqlite.write.queue", duration: started - queued)
+          TiebaPerformanceMetrics.shared.record("sqlite.write.execute", duration: end - started)
+        }
         do {
           let result = try self.withTransactionLocked(name) { db in
             try body(db)
@@ -71,8 +85,15 @@ extension TiebaSQLite {
     database: String? = nil,
     _ body: @escaping @Sendable (OpaquePointer) throws -> Void
   ) {
+    let queued = ProcessInfo.processInfo.systemUptime
     let name = database ?? primaryDatabaseName
     ioQueue.async {
+      let started = ProcessInfo.processInfo.systemUptime
+      defer {
+        let end = ProcessInfo.processInfo.systemUptime
+        TiebaPerformanceMetrics.shared.record("sqlite.enqueue.queue", duration: started - queued)
+        TiebaPerformanceMetrics.shared.record("sqlite.enqueue.execute", duration: end - started)
+      }
       do {
         try self.withTransactionLocked(name) { db in
           try body(db)

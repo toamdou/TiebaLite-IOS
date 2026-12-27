@@ -5,6 +5,7 @@
 // 只看分类、计数与耗时；没有真实调用点时不会伪造任何指标。
 import Foundation
 import MetricKit
+import UIKit
 import os
 
 public enum TiebaPerformanceCategory: String, Sendable {
@@ -215,6 +216,63 @@ public final class TiebaMetricSubscriber: NSObject, MXMetricManagerSubscriber {
     for payload in payloads {
       metrics?.increment("mk.hangs", by: Double(payload.hangDiagnostics?.count ?? 0))
       metrics?.increment("mk.crashes", by: Double(payload.crashDiagnostics?.count ?? 0))
+    }
+  }
+}
+
+
+// 不携带账号、路由参数或请求内容。每个逻辑动作只允许一个终态。
+nonisolated final class TiebaLoadTrace: Sendable {
+  @TaskLocal static var current: TiebaLoadTrace?
+  let id = UUID().uuidString
+  private let route: String
+  private let start = ProcessInfo.processInfo.systemUptime
+  private let ended = TiebaMutex(false)
+  var active: Bool { ended.withLock { !$0 } }
+
+  init(_ route: String) {
+    self.route = route
+    mark("routeStart")
+  }
+
+  func mark(_ stage: String, fields: [String: String] = [:]) {
+    guard active else { return }
+    emit(stage, fields)
+  }
+
+  private func emit(_ stage: String, _ fields: [String: String]) {
+    var values = fields
+    values["action"] = id
+    values["route"] = route
+    TiebaPerformanceMetrics.shared.record("load." + stage,
+      duration: ProcessInfo.processInfo.systemUptime - start, dimensions: values)
+  }
+
+  func finish(_ result: String) {
+    let first = ended.withLock { done in
+      guard !done else { return false }
+      done = true
+      return true
+    }
+    if first { emit("end", ["result": result]) }
+  }
+
+  deinit { finish("cancelled") }
+
+  @MainActor private static let pending = NSMapTable<UIViewController, TiebaLoadTrace>.weakToStrongObjects()
+
+  @MainActor static func beginNavigation(_ controller: UIViewController, name: String) {
+    pending.setObject(TiebaLoadTrace(name), forKey: controller)
+  }
+
+  @MainActor static func run(_ route: String, owner: UIViewController, operation: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
+    let trace = pending.object(forKey: owner) ?? TiebaLoadTrace(route)
+    pending.removeObject(forKey: owner)
+    return Task { @MainActor in
+      await $current.withValue(trace) {
+        await operation()
+        if Task.isCancelled { trace.finish("cancelled") }
+      }
     }
   }
 }

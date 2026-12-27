@@ -11,28 +11,13 @@ import UIKit
 import os
 
 extension TiebaRowPageDriver {
-  // 驱动可能重放同一对闭包。每次 prepare 只创建局部值，锁内仅交接完整快照。
   func publishPostRows<Page: Sendable>(
     fresh: Bool, appendOnly: Bool,
     prepare: @escaping @Sendable (String, CGFloat) -> Page?,
     land: @escaping @MainActor (String, Page) -> Void
   ) {
-    let ready = OSAllocatedUnfairLock(initialState: Optional<(String, CGFloat, Page)>.none)
-    publishPrepared(fresh: fresh || pageKey.isEmpty, appendOnly: appendOnly && !pageKey.isEmpty) { key, width in
-      guard let page = prepare(key, width) else { return }
-      ready.withLock { value in
-        guard !Task.isCancelled else { return }
-        value = (key, width, page)
-      }
-    } land: { [weak self] key in
-      let result = ready.withLock { value in
-        defer { value = nil }
-        return value
-      }
-      guard let (preparedKey, width, page) = result,
-            preparedKey == key, width == self?.publishedWidth else { return }
-      land(key, page)
-    }
+    publishPrepared(fresh: fresh || pageKey.isEmpty, appendOnly: appendOnly && !pageKey.isEmpty,
+                    prepare: prepare, land: land)
   }
 }
 

@@ -88,7 +88,7 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
   // MARK: ImagePipelineDelegate
 
   public func dataLoader(for request: ImageRequest, pipeline: ImagePipeline) -> any DataLoading {
-    dataLoader
+    BudgetedImageLoader(loader: dataLoader, prefetch: request.priority <= .low)
   }
 
   /// 只改 URLRequest 的调度元数据，不改 ImageRequest/imageID/processors：
@@ -688,7 +688,7 @@ public enum TiebaNuke {
   public static let pipeline: ImagePipeline = {
     let dataLoader = sharedImageDataLoader
     let imageCache = ImageCache(
-      costLimit: memoryLimitBytes(forDiskBytes: defaultDiskLimitBytes),
+      costLimit: min(memoryLimitBytes(forDiskBytes: defaultDiskLimitBytes), TiebaPerformanceCenter.currentSnapshot().budget.staticImageBytes),
       countLimit: defaultMemoryCountLimit
     )
     let dataCache = try? DataCache(name: diskCacheName)
@@ -739,7 +739,7 @@ public enum TiebaNuke {
   }
   private static let prefetchers = TiebaMutex<[WeakPrefetcher]>([])
 
-  private static func stopSpeculativeLoads() {
+  static func stopSpeculativeLoads() {
     TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
     let active = prefetchers.withLock { $0.compactMap(\.value) }
     for prefetcher in active { prefetcher.stopPrefetching() }
@@ -1083,7 +1083,12 @@ public enum TiebaNuke {
       await gifProbeLimiter.release()
       return nil
     }
+    guard let lease = TiebaWorkBudget.acquire("probe") else {
+      await gifProbeLimiter.release()
+      return nil
+    }
     let result = await probeGIF(url)
+    lease.release()
     await gifProbeLimiter.release()
     return result
   }
@@ -1194,6 +1199,7 @@ public enum TiebaNuke {
     request.networkServiceType = .responsiveData
     request.timeoutInterval = probeTimeout
     request.setValue(referer, forHTTPHeaderField: "Referer")
+    TiebaPerformanceMetrics.shared.increment("probe.head")
     guard let reply = await probeReply(for: request) else { return nil }
     let contentType = reply.contentType
     if contentType.contains("image/gif") {
@@ -1210,6 +1216,8 @@ public enum TiebaNuke {
       recordGIFProbe(url, isGIF: false, expectedEpoch: epoch)
       return false
     }
+    guard !Task.isCancelled else { return nil }
+    TiebaPerformanceMetrics.shared.increment("probe.range")
     guard let isGIF = await sniffGIFMagic(url) else { return nil }
     recordGIFProbe(url, isGIF: isGIF, expectedEpoch: epoch)
     return isGIF
@@ -1402,7 +1410,8 @@ public enum TiebaNuke {
         if data.count >= byteCount { break }
       }
       // 读够前缀就取消本任务：让底层 URLSessionDataTask 立即停止下载（Range 被忽略时尤其重要）。
-      withUnsafeCurrentTask { task in task?.cancel() }
+      bytes.task.cancel()
+      TiebaPerformanceMetrics.shared.increment("probe.prefixBytes", by: Double(data.count))
       return data
     } catch {
       return nil
@@ -1490,7 +1499,7 @@ public enum TiebaNuke {
       }
     }
     if let imageCache = pipeline.configuration.imageCache as? ImageCache {
-      let limit = max(0, memoryBytes)
+      let limit = min(max(0, memoryBytes), TiebaPerformanceCenter.currentSnapshot().budget.staticImageBytes)
       // 去重：Nuke 的 `costLimit` setter 已内置同步 trim（`_trim()`），原先再显式
       // `trim(toCost:)` 会把同一轮清扫做两遍。这里只写上限。
       if Thread.isMainThread {
@@ -1607,7 +1616,57 @@ public enum TiebaNuke {
     }
     configuration.httpAdditionalHeaders = headers
 
-    return DataLoader(configuration: configuration)
+    let loader = DataLoader(configuration: configuration)
+    loader.delegate = TiebaTransferCollector("image")
+    return loader
   }
 
+}
+
+
+// 在 Nuke 真正发起网络读取时计费，内存和磁盘命中不占名额。
+private struct BudgetedImageLoader: DataLoading {
+  let loader: DataLoader
+  let prefetch: Bool
+
+  private final class Ticket: Nuke.Cancellable {
+    let lease: TiebaWorkBudget.Lease?
+    let task = TiebaMutex<(any Nuke.Cancellable)?>(nil)
+    private let finished = TiebaMutex(false)
+    init(_ lease: TiebaWorkBudget.Lease?) {
+      self.lease = lease
+      if lease == nil { TiebaWorkBudget.foreground(1) }
+    }
+    func finish() {
+      guard finished.withLock({ if $0 { return false }; $0 = true; return true }) else { return }
+      if let lease { lease.release() } else { TiebaWorkBudget.foreground(-1) }
+    }
+    func cancel() {
+      task.withLock { $0 }?.cancel()
+      finish()
+    }
+    deinit { finish() }
+  }
+
+  private struct Rejected: Nuke.Cancellable { func cancel() {} }
+
+  func loadData(with request: URLRequest,
+                didReceiveData: @escaping @Sendable (Data, URLResponse) -> Void,
+                completion: @escaping @Sendable (Error?) -> Void) -> any Nuke.Cancellable {
+    let lease = prefetch ? TiebaWorkBudget.acquire("image") : nil
+    if prefetch && lease == nil {
+      completion(URLError(.dataNotAllowed))
+      return Rejected()
+    }
+    let ticket = Ticket(lease)
+    let task = loader.loadData(with: request, didReceiveData: { data, response in
+      if prefetch { TiebaPerformanceMetrics.shared.increment("work.image.bytes", by: Double(data.count)) }
+      didReceiveData(data, response)
+    }, completion: { [ticket] error in
+      ticket.finish()
+      completion(error)
+    })
+    ticket.task.withLock { $0 = task }
+    return ticket
+  }
 }

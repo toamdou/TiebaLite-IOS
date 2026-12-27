@@ -125,49 +125,52 @@ final class TiebaNativeClient: Sendable {
     coalescingKey: String? = nil,
     retryRead: Bool = false
   ) async throws -> [String: Any] {
-    var headers = [
-      "User-Agent": "tieba/12.41.7.1",
-      "Accept-Language": "zh-CN,zh;q=0.9",
-      "Accept": "application/json",
-      "Charset": "UTF-8",
-      "Content-Type": "application/x-www-form-urlencoded"
-    ]
-    if let coalescingKey, !coalescingKey.isEmpty {
-      headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
-    }
-    var body = fields
-    if includeCommon {
-      body = TiebaBackgroundSnapshot.shared.commonParams().merging(body) { _, new in new }
-    }
-    if includeSign {
-      body["sign"] = TiebaSigner.signParams(body)
-    }
-    let encoded = TiebaRoutePath.formBody(body)
-    guard let data = encoded.data(using: .utf8), let url = URL(string: urlString) else {
-      throw TiebaClientError.invalidUrl
-    }
-
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.timeoutInterval = timeout
-    request.httpBody = data
-    apply(headers, to: &request)
-    request.setValue(buildCookieHeader(), forHTTPHeaderField: "Cookie")
-
-    let responseData: Data
-    if retryRead {
-      responseData = try await TiebaHttpClient.retryRead {
-        try await TiebaHttpClient.shared.sendData(request)
+    return try await TiebaHttpClient.withReadBudget(seconds: retryRead ? 35 : .infinity) {
+      var headers = [
+        "User-Agent": "tieba/12.41.7.1",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Accept": "application/json",
+        "Charset": "UTF-8",
+        "Content-Type": "application/x-www-form-urlencoded"
+      ]
+      if let coalescingKey, !coalescingKey.isEmpty {
+        headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
       }
-    } else {
-      responseData = try await TiebaHttpClient.shared.sendData(request)
+      var body = fields
+      if includeCommon {
+        body = TiebaBackgroundSnapshot.shared.commonParams().merging(body) { _, new in new }
+      }
+      if includeSign {
+        body["sign"] = TiebaSigner.signParams(body)
+      }
+      let encoded = TiebaRoutePath.formBody(body)
+      guard let data = encoded.data(using: .utf8), let url = URL(string: urlString) else {
+        throw TiebaClientError.invalidUrl
+      }
+
+      var request = URLRequest(url: url)
+      request.httpMethod = "POST"
+      request.timeoutInterval = timeout
+      request.httpBody = data
+      apply(headers, to: &request)
+      request.setValue(buildCookieHeader(), forHTTPHeaderField: "Cookie")
+
+      let responseData: Data
+      if retryRead {
+        responseData = try await TiebaHttpClient.retryRead {
+          try await TiebaHttpClient.shared.sendData(request)
+        }
+      } else {
+        responseData = try await TiebaHttpClient.shared.sendData(request)
+      }
+      if retryRead { try TiebaHttpClient.checkReadBudget() }
+      guard
+        let object = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
+      else {
+        throw TiebaClientError.invalidResponse
+      }
+      return object
     }
-    guard
-      let object = try JSONSerialization.jsonObject(with: responseData) as? [String: Any]
-    else {
-      throw TiebaClientError.invalidResponse
-    }
-    return object
   }
 
   /// 写接口专用 v12 proto 通道：与 TiebaForumAPI.protoPost 的请求头 / Cookie /

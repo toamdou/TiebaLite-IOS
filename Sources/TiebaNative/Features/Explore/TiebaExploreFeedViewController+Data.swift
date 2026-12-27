@@ -40,7 +40,7 @@ extension TiebaExploreFeedViewController {
     lastLoadError = nil
     // 刷新期间保留旧内容（stale-while-revalidate）；只有完全无内容时才显示骨架。
     if items.isEmpty { showState(.loading) }
-    reloadTask = Task { @MainActor [weak self] in
+    reloadTask = TiebaLoadTrace.run("explore", owner: self) { [weak self] in
       guard let self else { return }
       defer {
         if generation == self.loadGeneration {
@@ -81,6 +81,7 @@ extension TiebaExploreFeedViewController {
         }
         if self.isUserRefresh { TiebaSceneHaptics.fire("action-success") }
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, generation == self.loadGeneration else { return }
         self.cancelPendingTopAnchorRefresh()
         let message = TiebaErrorCopy.message(for: error)
@@ -112,7 +113,7 @@ extension TiebaExploreFeedViewController {
     paginationSeq += 1
     let seq = paginationSeq
     paginationTask?.cancel()
-    paginationTask = Task { @MainActor [weak self] in
+    paginationTask = TiebaLoadTrace.run("explore.more", owner: self) { [weak self] in
       guard let self else { return }
       var didFail = false
       defer {
@@ -169,6 +170,7 @@ extension TiebaExploreFeedViewController {
         self.loadMoreAwaitingLand = true
         self.publishFresh()
       } catch {
+        TiebaLoadTrace.current?.finish(Task.isCancelled ? "cancelled" : "failure")
         guard !Task.isCancelled, generation == self.loadGeneration, seq == self.paginationSeq
         else { return }
         didFail = true

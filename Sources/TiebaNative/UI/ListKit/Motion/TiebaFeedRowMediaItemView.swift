@@ -293,6 +293,7 @@ final class TiebaFeedRowMediaItemView: UIView {
   @objc private func probeAfterScroll(_ note: Notification) {
     guard let list = note.object as? UICollectionView, isDescendant(of: list) else { return }
     cancelProbe()
+    TiebaPerformanceMetrics.shared.increment("probe.settled")
     probeGIFBadge(waitForDwell: false)
   }
 
@@ -312,6 +313,7 @@ final class TiebaFeedRowMediaItemView: UIView {
       // 滚动中等待所属列表停稳，复用时取消监听。
       if waitForDwell { try? await Task.sleep(for: .milliseconds(300)) }
       guard !Task.isCancelled else { return }
+      if waitForDwell { TiebaPerformanceMetrics.shared.increment("probe.dwellWake") }
       if let self, let viewport = self.movingList {
         NotificationCenter.default.addObserver(self, selector: #selector(probeAfterScroll(_:)),
           name: .tiebaScrollDidSettle, object: viewport)

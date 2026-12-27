@@ -26,6 +26,35 @@ enum CoreLogicSelfCheckMain {
       check.equal(TiebaMediaDimensions.previewHeight(width: 390, aspect: 0, long: true, viewport: 500), 170)
       check.equal(TiebaMediaDimensions.previewHeight(width: 390, aspect: 2, long: false, viewport: 900), 195)
     }
+    suite.test("同键页面晚到任务无权覆盖已提交的快照") { check in
+      MainActor.assumeIsolated {
+        var page = 0
+        let old = TiebaPageBatch()
+        let new = TiebaPageBatch()
+        TiebaPageBatch.$current.withValue(old) { TiebaPageBatch.stage { page = 1 } }
+        TiebaPageBatch.$current.withValue(new) { TiebaPageBatch.stage { page = 2 } }
+        check.equal(page, 0)
+        new.commit(ifCurrent: true)
+        old.commit(ifCurrent: false)
+        old.commit(ifCurrent: true)
+        check.equal(page, 2)
+      }
+    }
+    suite.test("GIF 同地址同长度首尾相同但中间内容改变时缓存分离") { check in
+      var data = Data(repeating: 7, count: 128)
+      let key = TiebaAnimationResourceKey(identity: "gif", bytes: data)
+      let dict = [key: 1]
+      check.equal(dict[TiebaAnimationResourceKey(identity: "gif", bytes: data)], 1)
+      data[64] = 0
+      check.isNil(dict[TiebaAnimationResourceKey(identity: "gif", bytes: data)])
+    }
+    suite.test("共享预热名额响应前台积压和降档") { check in
+      check.equal(TiebaWorkAdmission.decide(blocked: true, reduced: false, visible: 0, active: 0), .policy)
+      check.equal(TiebaWorkAdmission.decide(blocked: false, reduced: false, visible: 2, active: 0), .foreground)
+      check.equal(TiebaWorkAdmission.decide(blocked: false, reduced: true, visible: 0, active: 1), .capacity)
+      check.equal(TiebaWorkAdmission.decide(blocked: false, reduced: false, visible: 0, active: 2), .admitted)
+      check.equal(TiebaWorkAdmission.decide(blocked: false, reduced: false, visible: 0, active: 3), .capacity)
+    }
     runMediaSize(suite)
     suite.test("通边图按目标屏幕像素和所选 CDN 版本判断") { check in
       func fits(_ width: Double, _ path: String = "photo.jpg", scale: Double = 3) -> Bool {

@@ -28,6 +28,7 @@ exports_files([
     "Core/TiebaThermalPolicy.swift",
     "Core/TiebaMemoryBudget.swift",
     "Core/TiebaMetricWindows.swift",
+    "Core/TiebaPerformanceGuards.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────

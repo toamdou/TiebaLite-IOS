@@ -24,6 +24,7 @@ swift_binary(
         "//Sources/TiebaNative:Core/TiebaThermalPolicy.swift",
         "//Sources/TiebaNative:Core/TiebaMemoryBudget.swift",
         "//Sources/TiebaNative:Core/TiebaMetricWindows.swift",
+        "//Sources/TiebaNative:Core/TiebaPerformanceGuards.swift",
     ],
     features = ["swift.enable_v6"],
 )
