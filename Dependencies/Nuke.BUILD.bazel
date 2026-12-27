@@ -1,0 +1,37 @@
+# Nuke 14.0.2, vendored from upstream tag 14.0.2 (MIT, see LICENSE).
+# Sources/Nuke/PrivacyInfo.xcprivacy is upstream's no-op manifest and is not embedded (the app has its own).
+load("@rules_swift//swift:swift_library.bzl", "swift_library")
+
+package(default_visibility = ["//visibility:public"])
+
+# Swift 6 language mode is required: Nuke 14's actor isolation is only checked there.
+# `package_name = "Nuke"` matches upstream's SwiftPM package identity: NukeUI exposes
+# `package func displayContainer(_:)` that NukeExtensions calls across the module boundary.
+swift_library(
+    name = "Nuke",
+    srcs = glob(["Sources/Nuke/**/*.swift"]),
+    features = ["swift.enable_v6"],
+    module_name = "Nuke",
+    package_name = "Nuke",
+)
+
+swift_library(
+    name = "NukeUI",
+    srcs = glob(["Sources/NukeUI/**/*.swift"]),
+    features = ["swift.enable_v6"],
+    module_name = "NukeUI",
+    package_name = "Nuke",
+    deps = [":Nuke"],
+)
+
+swift_library(
+    name = "NukeExtensions",
+    srcs = glob(["Sources/NukeExtensions/**/*.swift"]),
+    features = ["swift.enable_v6"],
+    module_name = "NukeExtensions",
+    package_name = "Nuke",
+    deps = [
+        ":Nuke",
+        ":NukeUI",
+    ],
+)

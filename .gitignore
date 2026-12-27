@@ -5,6 +5,7 @@ node_modules/
 # 构建与打包需要的那几段逻辑已内联进 BUILD.bazel 与 .github/workflows/build-ipa.yml，
 # 这里放本机自己的脚本不会再被同步上去。
 /Tools/
+/Tests/
 
 # 构建产物
 dist/

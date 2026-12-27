@@ -14,3 +14,19 @@ bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_apple", version = "5.5.0")
 bazel_dep(name = "rules_swift", version = "4.5.0")
 bazel_dep(name = "rules_xcodeproj", version = "4.1.0")
+
+vendor = use_repo_rule("//Dependencies:vendor.bzl", "vendor")
+vendor(name = "nuke", library = "Nuke", build_file = "//Dependencies:Nuke.BUILD.bazel")
+vendor(name = "swiftprotobuf", library = "SwiftProtobuf", build_file = "//Dependencies:SwiftProtobuf.BUILD.bazel")
+vendor(
+    name = "jxpagingview",
+    library = "JXPagingView",
+    build_file = "//Dependencies:JXPagingView.BUILD.bazel",
+    patches = ["//Dependencies:JXPagingView.patch"],
+)
+vendor(
+    name = "jxphotobrowser",
+    library = "JXPhotoBrowser",
+    build_file = "//Dependencies:JXPhotoBrowser.BUILD.bazel",
+    patches = ["//Dependencies:JXPhotoBrowser.patch"],
+)

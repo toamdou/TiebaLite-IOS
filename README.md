@@ -70,12 +70,15 @@ Sources/TiebaNative/        主模块（唯一 Swift module，按功能分区）
   UI/                         Chrome（顶栏/底栏）、通用控件、原生行列表、图片与查看器
   Features/                   按页面分：Home / Explore / Forum / Thread / Search
                               / Profile / Messages / Settings / Auth / Web
-Vendor/                     源码内嵌的第三方库（Nuke、JXPhotoBrowser、JXPagingView、SwiftProtobuf）
+Vendor/                     固定上游提交的 Git 子模块
+Dependencies/               Bazel 构建规则和两个 JX 库的独立补丁
 Signing/                    签名构建目标（描述文件不入库，CI 现场生成占位件）
 ```
 
 构建入口与标签：`bazel build //:App`，主模块 `//Sources/TiebaNative:TiebaNative`。
-回归测试：`./Tests/run-tests.sh`（Bazel 目标 `//Tests:core_logic_selfcheck`；使用仓内自研 `TiebaSelfCheck` 自检框架，不依赖 XCTest / Xcode 测试运行时）。
+首次克隆请用 `git clone --recurse-submodules`。已有仓库拉取更新后，先运行 `git submodule update --init` 同步锁定版本。GitHub 的源码 ZIP 不含子模块。
+
+Bazel 将 `Vendor/` 下的源码复制到独立构建目录，再应用 `Dependencies/` 下的补丁。升级子模块时，请核对补丁并将新的子模块指针与补丁一起提交。
 
 工具链基线（2026-12）：Bazel 10.0.0rc5（见 `.bazelversion`；Bazel 10 目前仅有 rc 预发布，正式版发布后更新该文件即可）、Xcode 27.x / Swift 6.4（Nuke 14 要求；CI 使用 `xcode-27` runner）。BCR 依赖与锁文件见 `MODULE.bazel` / `MODULE.bazel.lock`。
 

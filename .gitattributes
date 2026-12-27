@@ -3,3 +3,4 @@
 # 权威源在 protos_src 的 .proto；禁止手改本目录（改 schema 重新生成）。
 modules/tieba-native/ios/ProtoGenerated/** linguist-generated=true
 *.pb.swift linguist-generated=true
+Dependencies/*.patch text eol=lf -whitespace

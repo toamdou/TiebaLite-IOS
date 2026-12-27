@@ -42,7 +42,7 @@ swift_library(
     # 生成代码原先与宿主同模块、声明全是 internal（无访问修饰符）；跨 module 后统一补 public，
     # 等价于 protoc-gen-swift 的 --swift_opt=Visibility=Public。fileprivate 的内部存储类不动。
     module_name = "TiebaNativeProto",
-    deps = ["//Vendor/SwiftProtobuf"],
+    deps = ["@swiftprotobuf//:SwiftProtobuf"],
 )
 
 # ── App 代码 ────────────────────────────────────────────────────────────────
@@ -63,12 +63,12 @@ swift_library(
     deps = [
         ":Proto",
         # GIF 播放已改为原生 ImageIO（UI/Media/TiebaGIFPlayer.swift），Gifu 依赖已删除（2026-10-05）。
-        "//Vendor/JXPagingView",
-        "//Vendor/JXPhotoBrowser",
-        "//Vendor/Nuke",
-        "//Vendor/Nuke:NukeExtensions",
-        "//Vendor/Nuke:NukeUI",
-        "//Vendor/SwiftProtobuf",
+        "@jxpagingview//:JXPagingView",
+        "@jxphotobrowser//:JXPhotoBrowser",
+        "@nuke//:Nuke",
+        "@nuke//:NukeExtensions",
+        "@nuke//:NukeUI",
+        "@swiftprotobuf//:SwiftProtobuf",
         # 上游 移植的 Vendor 依赖已**全部移除**（2026-10-05）。
         # 依据：docs/uikit-migration/{17,18,19,20} 四份独立审计 + 逐对比。
         #   ① 该接线 1.6%（且已接线）；② 重复 61.7%；③ 无用 36.7%。

@@ -1,0 +1,12 @@
+[submodule "JXPagingView"]
+	path = Vendor/JXPagingView
+	url = https://github.com/pujiaxin33/JXPagingView.git
+[submodule "JXPhotoBrowser"]
+	path = Vendor/JXPhotoBrowser
+	url = https://github.com/JiongXing/PhotoBrowser.git
+[submodule "Nuke"]
+	path = Vendor/Nuke
+	url = https://github.com/kean/Nuke.git
+[submodule "SwiftProtobuf"]
+	path = Vendor/SwiftProtobuf
+	url = https://github.com/apple/swift-protobuf.git

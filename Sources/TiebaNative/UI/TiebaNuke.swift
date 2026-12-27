@@ -12,7 +12,7 @@
 //   - Nuke 12/13/14 都没有发布到 CocoaPods：trunk 最新只到 10.7.1
 //     （`pod spec cat Nuke` → 10.7.1；CDN all_pods_versions_3_d_e.txt 同）。
 //     12.x 起官方只提供 SwiftPM 与 GitHub Release 的 xcframework 附件。
-//     本仓走 Vendor/Nuke 源码 vendor + 本地 podspec（14.0.2，CocoaPods 路径已退役，实际用 Bazel）。
+//     Vendor/Nuke 子模块固定上游版本，Bazel 规则见 Dependencies/Nuke.BUILD.bazel。
 //   - Nuke 14 要求 Xcode 27+ / Swift 6.4 / iOS 16+。
 //   - 管线代理协议是嵌套的 `ImagePipeline.Delegate`；`willLoadData(for:urlRequest:pipeline:)`
 //     （async，默认实现原样返回）与 `dataLoader(for:pipeline:)` 保留，本文件仍用自定义

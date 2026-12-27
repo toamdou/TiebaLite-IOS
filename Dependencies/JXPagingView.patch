@@ -1,0 +1,395 @@
+diff --git a/Sources/JXPagingView/JXPagingListContainerView.swift b/Sources/JXPagingView/JXPagingListContainerView.swift
+index b2fe27d..fa28a9d 100644
+--- a/Sources/JXPagingView/JXPagingListContainerView.swift
++++ b/Sources/JXPagingView/JXPagingListContainerView.swift
+@@ -16,6 +16,7 @@ public enum JXPagingListContainerType {
+     case collectionView
+ }
+ 
++@MainActor
+ public protocol JXPagingViewListViewDelegate: NSObjectProtocol {
+     /// 如果列表是VC，就返回VC.view
+     /// 如果列表是View，就返回View自己
+@@ -53,6 +54,7 @@ public extension JXPagingViewListViewDelegate {
+     func listDidDisappear() {}
+ }
+ 
++@MainActor
+ public protocol JXPagingListContainerViewDataSource: NSObjectProtocol {
+     /// 返回list的数量
+     ///
+@@ -87,6 +89,7 @@ public extension JXPagingListContainerViewDataSource {
+     func scrollViewClass(in listContainerView: JXPagingListContainerView) -> AnyClass? { nil }
+ }
+ 
++@MainActor
+ protocol JXPagingListContainerViewDelegate: NSObjectProtocol {
+     func listContainerViewDidScroll(_ listContainerView: JXPagingListContainerView)
+     func listContainerViewWillBeginDragging(_ listContainerView: JXPagingListContainerView)
+@@ -321,6 +324,9 @@ open class JXPagingListContainerView: UIView {
+             containerVC.addChild(vc)
+         }
+         validListDict[index] = list
++        // 只有真正落位（listDidAppearAt）的列表才拥有状态栏点按回顶名额；
++        // 预创建/拖动中尚未落位的列表先关掉，避免同屏多个 scrollsToTop=true。
++        list.listScrollView().scrollsToTop = false
+         switch type {
+             case .scrollView:
+                 list.listView().frame = CGRect(x: CGFloat(index)*scrollView.bounds.size.width, y: 0, width: scrollView.bounds.size.width, height: scrollView.bounds.size.height)
+@@ -341,6 +347,7 @@ open class JXPagingListContainerView: UIView {
+         }
+         var existedList = validListDict[index]
+         if existedList != nil {
++            existedList?.listScrollView().scrollsToTop = false
+             existedList?.listWillAppear()
+             if let vc = existedList as? UIViewController {
+                 vc.beginAppearanceTransition(true, animated: false)
+@@ -358,6 +365,7 @@ open class JXPagingListContainerView: UIView {
+                 containerVC.addChild(vc)
+             }
+             validListDict[index] = list
++            list.listScrollView().scrollsToTop = false
+             if type == .scrollView {
+                 if list.listView().superview == nil {
+                     list.listView().frame = CGRect(x: CGFloat(index)*scrollView.bounds.size.width, y: 0, width: scrollView.bounds.size.width, height: scrollView.bounds.size.height)
+@@ -425,7 +433,9 @@ open class JXPagingListContainerView: UIView {
+     }
+ 
+     private func listDidAppearOrDisappear(scrollView: UIScrollView) {
+-        let currentIndexPercent = scrollView.contentOffset.x/scrollView.bounds.size.width
++        let pageWidth = scrollView.bounds.size.width
++        guard pageWidth > 0 else { return }
++        let currentIndexPercent = scrollView.contentOffset.x/pageWidth
+         if willAppearIndex != -1 || willDisappearIndex != -1 {
+             let disappearIndex = willDisappearIndex
+             let appearIndex = willAppearIndex
+@@ -481,8 +491,11 @@ extension JXPagingListContainerView: UICollectionViewDataSource, UICollectionVie
+         guard scrollView.isTracking || scrollView.isDragging else {
+             return
+         }
+-        let percent = scrollView.contentOffset.x/scrollView.bounds.size.width
+-        let maxCount = Int(round(scrollView.contentSize.width/scrollView.bounds.size.width))
++        let pageWidth = scrollView.bounds.size.width
++        guard pageWidth > 0 else { return }
++        let percent = scrollView.contentOffset.x/pageWidth
++        let maxCount = Int(round(scrollView.contentSize.width/pageWidth))
++        guard maxCount > 0 else { return }
+         var leftIndex = Int(floor(Double(percent)))
+         leftIndex = max(0, min(maxCount - 1, leftIndex))
+         let rightIndex = leftIndex + 1;
+diff --git a/Sources/JXPagingView/JXPagingMainTableView.swift b/Sources/JXPagingView/JXPagingMainTableView.swift
+index 6b8db17..4bb823f 100644
+--- a/Sources/JXPagingView/JXPagingMainTableView.swift
++++ b/Sources/JXPagingView/JXPagingMainTableView.swift
+@@ -8,6 +8,7 @@
+ 
+ import UIKit
+ 
++@MainActor
+ @objc public protocol JXPagingMainTableViewGestureDelegate {
+     //如果headerView（或其他地方）有水平滚动的scrollView，当其正在左右滑动的时候，就不能让列表上下滑动，所以有此代理方法进行对应处理
+     func mainTableViewGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool
+diff --git a/Sources/JXPagingView/JXPagingSmoothView.swift b/Sources/JXPagingView/JXPagingSmoothView.swift
+index c3acec1..ec3954f 100644
+--- a/Sources/JXPagingView/JXPagingSmoothView.swift
++++ b/Sources/JXPagingView/JXPagingSmoothView.swift
+@@ -8,6 +8,7 @@
+ 
+ import UIKit
+ 
++@MainActor
+ @objc public protocol JXPagingSmoothViewListViewDelegate {
+     /// 返回listView。如果是vc包裹的就是vc.view；如果是自定义view包裹的，就是自定义view自己。
+     func listView() -> UIView
+@@ -17,6 +18,7 @@ import UIKit
+     @objc optional func listDidDisappear()
+ }
+ 
++@MainActor
+ @objc
+ public protocol JXPagingSmoothViewDataSource {
+     /// 返回页面header的高度
+@@ -35,6 +37,7 @@ public protocol JXPagingSmoothViewDataSource {
+     func pagingView(_ pagingView: JXPagingSmoothView, initListAtIndex index: Int) -> JXPagingSmoothViewListViewDelegate
+ }
+ 
++@MainActor
+ @objc
+ public protocol JXPagingSmoothViewDelegate {
+     @objc optional func pagingSmoothViewDidScroll(_ scrollView: UIScrollView)
+@@ -62,9 +65,11 @@ open class JXPagingSmoothView: UIView {
+     var singleScrollView: UIScrollView?
+ 
+     deinit {
+-        listDict.values.forEach {
+-            $0.listScrollView().removeObserver(self, forKeyPath: "contentOffset")
+-            $0.listScrollView().removeObserver(self, forKeyPath: "contentSize")
++        MainActor.assumeIsolated {
++            listDict.values.forEach {
++                $0.listScrollView().removeObserver(self, forKeyPath: "contentOffset")
++                $0.listScrollView().removeObserver(self, forKeyPath: "contentSize")
++            }
+         }
+     }
+ 
+@@ -195,24 +200,31 @@ open class JXPagingSmoothView: UIView {
+ 
+     //MARK: - KVO
+ 
+-    open override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
+-        if keyPath == "contentOffset" {
+-            if let scrollView = object as? UIScrollView {
+-                listDidScroll(scrollView: scrollView)
+-            }
+-        }else if keyPath == "contentSize" {
+-            if let scrollView = object as? UIScrollView {
+-                let minContentSizeHeight = bounds.size.height - heightForPinHeader
+-                if minContentSizeHeight > scrollView.contentSize.height {
+-                    scrollView.contentSize = CGSize(width: scrollView.contentSize.width, height: minContentSizeHeight)
+-                    //新的scrollView第一次加载的时候重置contentOffset
+-                    if currentListScrollView != nil, scrollView != currentListScrollView! {
+-                        scrollView.contentOffset = CGPoint(x: 0, y: currentListInitializeContentOffsetY)
++    nonisolated open override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey : Any]?, context: UnsafeMutableRawPointer?) {
++        // KVO 回调对 UIKit 的 scrollView 只会在主线程到达；这里同步地在主 actor 上继续处理。
++        // nonisolated(unsafe) 仅用于把 ObjC KVO 的 non-Sendable 参数原样带进下面的同步主线程闭包。
++        nonisolated(unsafe) let object = object
++        nonisolated(unsafe) let change = change
++        nonisolated(unsafe) let context = context
++        MainActor.assumeIsolated {
++            if keyPath == "contentOffset" {
++                if let scrollView = object as? UIScrollView {
++                    listDidScroll(scrollView: scrollView)
++                }
++            }else if keyPath == "contentSize" {
++                if let scrollView = object as? UIScrollView {
++                    let minContentSizeHeight = bounds.size.height - heightForPinHeader
++                    if minContentSizeHeight > scrollView.contentSize.height {
++                        scrollView.contentSize = CGSize(width: scrollView.contentSize.width, height: minContentSizeHeight)
++                        //新的scrollView第一次加载的时候重置contentOffset
++                        if currentListScrollView != nil, scrollView != currentListScrollView! {
++                            scrollView.contentOffset = CGPoint(x: 0, y: currentListInitializeContentOffsetY)
++                        }
+                     }
+                 }
++            }else {
++                super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+             }
+-        }else {
+-            super.observeValue(forKeyPath: keyPath, of: object, change: change, context: context)
+         }
+     }
+ 
+diff --git a/Sources/JXPagingView/JXPagingView.swift b/Sources/JXPagingView/JXPagingView.swift
+index 09a76d7..7f8eea8 100644
+--- a/Sources/JXPagingView/JXPagingView.swift
++++ b/Sources/JXPagingView/JXPagingView.swift
+@@ -8,6 +8,7 @@
+ 
+ import UIKit
+ 
++@MainActor
+ public protocol JXPagingViewDelegate: NSObjectProtocol {
+     /// tableHeaderView的高度，因为内部需要比对判断，只能是整型数
+     func tableHeaderViewHeight(in pagingView: JXPagingView) -> Int
+@@ -85,6 +86,14 @@ open class JXPagingView: UIView {
+     public private(set) var validListDict = [Int:JXPagingViewListViewDelegate]()
+     /// 顶部固定sectionHeader的垂直偏移量。数值越大越往下沉。
+     public var pinSectionHeaderVerticalOffset: Int = 0
++    /// 页头折叠判定相对内容顶边的提前量（主表内容内缩/安全区顶部）。
++    /// 主表通过 contentInset.top 从导航栏下方起排且内容可滚到导航栏背后时，
++    /// 用它在「子列表首行落到安全区下方」处停住页头，而不是让首行顶到屏幕最顶被导航栏盖住。
++    public var mainTableHeaderCollapseInsetTop: CGFloat = 0
++    /// 子列表全屏出血：列表容器上探到屏幕顶，内容经 collectionView.contentInset.top
++    /// 让出吸顶栏 + 安全区；用于让列表内容从系统导航栏/吸顶栏背后滚过（系统滚动边缘材质）。
++    /// 开启后调用方负责给每个子列表设置顶部 contentInset（= 安全区顶 + 吸顶栏高）。
++    public var listExtendsUnderPinHeader: Bool = false
+     public var isListHorizontalScrollEnabled = true {
+         didSet {
+             listContainerView.scrollView.isScrollEnabled = isListHorizontalScrollEnabled
+@@ -137,12 +146,31 @@ open class JXPagingView: UIView {
+     override open func layoutSubviews() {
+         super.layoutSubviews()
+ 
+-        if mainTableView.frame != bounds {
+-            mainTableView.frame = bounds
++        guard mainTableView.frame != bounds else { return }
++        let oldSize = mainTableView.frame.size
++        let oldOffset = mainTableView.contentOffset
++        mainTableView.frame = bounds
++        if oldSize != bounds.size {
++            // 尺寸变化（旋转/分屏）：需要重算 cell 高度，但保留用户当前滚动锚点，
++            // 不把列表甩回顶部。
+             mainTableView.reloadData()
++            mainTableView.layoutIfNeeded()
++            mainTableView.contentOffset = clampedMainContentOffset(oldOffset)
++        } else {
++            mainTableView.setNeedsLayout()
+         }
+     }
+ 
++    /// 把 contentOffset 夹到当前 mainTableView 可达范围（含 adjustedContentInset）。
++    private func clampedMainContentOffset(_ offset: CGPoint) -> CGPoint {
++        let minY = -mainTableView.adjustedContentInset.top
++        let maxY = max(
++            minY,
++            mainTableView.contentSize.height - mainTableView.bounds.height + mainTableView.adjustedContentInset.bottom
++        )
++        return CGPoint(x: offset.x, y: min(max(offset.y, minY), maxY))
++    }
++
+     open func reloadData() {
+         currentList = nil
+         currentScrollingListView = nil
+@@ -170,12 +198,49 @@ open class JXPagingView: UIView {
+         if pinSectionHeaderVerticalOffset != 0 && mainTableView.contentOffset.y > CGFloat(pinSectionHeaderVerticalOffset) {
+             mainTableView.contentOffset = .zero
+         }
++        // 捕获在 pin 偏移重置之后：保留用户当前锚点，但尊重原有的“超 pin 归零”语义。
++        let oldOffset = mainTableView.contentOffset
+         mainTableView.reloadData()
+         listContainerView.reloadData()
++        mainTableView.layoutIfNeeded()
++        mainTableView.contentOffset = clampedMainContentOffset(oldOffset)
+     }
+ 
+     open func resizeTableHeaderViewHeight(animatable: Bool = false, duration: TimeInterval = 0.25, curve: UIView.AnimationCurve = .linear) {
+         guard let delegate = delegate else { return }
++        let oldHeight = tableHeaderContainerView.bounds.height
++        let oldOffset = mainTableView.contentOffset
++        let newHeight = CGFloat(delegate.tableHeaderViewHeight(in: self))
++
++        let collapse = CGFloat(pinSectionHeaderVerticalOffset) + mainTableHeaderCollapseInsetTop
++        let oldMax = max(0, oldHeight - collapse)
++        let newMax = max(0, newHeight - collapse)
++        let apply = { (forceLayout: Bool) in
++            var bounds = self.tableHeaderContainerView.bounds
++            bounds.size.height = newHeight
++            self.tableHeaderContainerView.frame = bounds
++            self.mainTableView.tableHeaderView = self.tableHeaderContainerView
++            if forceLayout {
++                self.mainTableView.setNeedsLayout()
++                self.mainTableView.layoutIfNeeded()
++            } else {
++                self.mainTableView.setNeedsLayout()
++            }
++            var target = oldOffset
++            // 页头已收拢时（停在旧 max offset）保持收拢态：同步到新 max，
++            // 关注/签到等页头高度变化不会把正文顶下去或拉出页头。
++            if oldHeight > 0, oldOffset.y >= oldMax - 0.5 {
++                target.y = newMax
++            }
++            let minY = -self.mainTableView.adjustedContentInset.top
++            let contentMax = self.mainTableView.contentSize.height - self.mainTableView.bounds.height + self.mainTableView.adjustedContentInset.bottom
++            let maxY = max(max(minY, newMax), contentMax.isFinite ? contentMax : minY)
++            target.y = min(max(target.y, minY), maxY)
++            if self.mainTableView.contentOffset != target {
++                self.mainTableView.contentOffset = target
++            }
++        }
++
+         if animatable {
+             var options: UIView.AnimationOptions = .curveLinear
+             switch curve {
+@@ -184,19 +249,13 @@ open class JXPagingView: UIView {
+             case .easeInOut: options = .curveEaseInOut
+             default: break
+             }
+-            var bounds = tableHeaderContainerView.bounds
+-            bounds.size.height = CGFloat(delegate.tableHeaderViewHeight(in: self))
+             UIView.animate(withDuration: duration, delay: 0, options: options, animations: {
+-                self.tableHeaderContainerView.frame = bounds
+-                self.mainTableView.tableHeaderView = self.tableHeaderContainerView
+-                self.mainTableView.setNeedsLayout()
+-                self.mainTableView.layoutIfNeeded()
++                apply(true)
+             }, completion: nil)
+-        }else {
+-            var bounds = tableHeaderContainerView.bounds
+-            bounds.size.height = CGFloat(delegate.tableHeaderViewHeight(in: self))
+-            tableHeaderContainerView.frame = bounds
+-            mainTableView.tableHeaderView = tableHeaderContainerView
++        } else {
++            // 非动画路径常由 VC 的 viewDidLayoutSubviews 调用：不在布局趟里同步
++            // layoutIfNeeded（避免重入），偏移直接按新旧 max 夹取后写回。
++            apply(false)
+         }
+     }
+ 
+@@ -270,9 +329,13 @@ open class JXPagingView: UIView {
+         return !(scrollView.contentInset.top != 0 && scrollView.contentInset.top != CGFloat(pinSectionHeaderVerticalOffset))
+     }
+ 
+-    func mainTableViewMaxContentOffsetY() -> CGFloat {
++    /// 主表页头折叠时的最大偏移（= 页头总高 − 固定栏偏移 − 顶部安全区内缩）。
++    public func mainTableViewMaxContentOffsetY() -> CGFloat {
+         guard let delegate = delegate else { return 0 }
+-        return CGFloat(delegate.tableHeaderViewHeight(in: self)) - CGFloat(pinSectionHeaderVerticalOffset)
++        let value = CGFloat(delegate.tableHeaderViewHeight(in: self))
++            - CGFloat(pinSectionHeaderVerticalOffset)
++            - mainTableHeaderCollapseInsetTop
++        return max(0, value)
+     }
+ 
+     func setMainTableViewToMaxContentOffsetY() {
+@@ -295,6 +358,14 @@ open class JXPagingView: UIView {
+         return CGFloat(delegate.heightForPinSectionHeader(in: self))
+     }
+ 
++    /// 吸顶栏高度因 Dynamic Type 改变后刷新 section header 尺寸，同时保留当前滚动锚点。
++    public func refreshPinSectionHeaderHeight() {
++        let oldOffset = mainTableView.contentOffset
++        mainTableView.reloadData()
++        mainTableView.layoutIfNeeded()
++        mainTableView.contentOffset = clampedMainContentOffset(oldOffset)
++    }
++
+     /// 外部传入的listView，当其内部的scrollView滚动时，需要调用该方法
+     func listViewDidScroll(scrollView: UIScrollView) {
+         currentScrollingListView = scrollView
+@@ -309,18 +380,43 @@ extension JXPagingView: UITableViewDataSource, UITableViewDelegate {
+     }
+ 
+     open func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
+-        return max(bounds.height - pinSectionHeaderHeight() - CGFloat(pinSectionHeaderVerticalOffset), 0)
++        // 全屏出血 + contentInset.top + 吸顶栏时，子列表顶边在安全区下方开始；
++        // rowHeight 必须扣掉安全区顶（mainTableHeaderCollapseInsetTop），否则列表底部
++        // 会额外伸出一截被屏幕裁掉，最后一行/页脚看不到。
++        return max(
++            bounds.height
++                - pinSectionHeaderHeight()
++                - CGFloat(pinSectionHeaderVerticalOffset)
++                - mainTableHeaderCollapseInsetTop,
++            0
++        )
+     }
+ 
+     open func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+         let cell = tableView.dequeueReusableCell(withIdentifier: cellIdentifier, for: indexPath)
+         cell.selectionStyle = .none
+         cell.backgroundColor = UIColor.clear
++        cell.clipsToBounds = false
++        cell.contentView.clipsToBounds = false
+         if listContainerView.superview != cell.contentView {
+             cell.contentView.addSubview(listContainerView)
+         }
+-        if listContainerView.frame != cell.bounds {
+-            listContainerView.frame = cell.bounds
++        let targetFrame: CGRect
++        if listExtendsUnderPinHeader {
++            let extend = CGFloat(pinSectionHeaderVerticalOffset)
++                + pinSectionHeaderHeight()
++                + mainTableHeaderCollapseInsetTop
++            targetFrame = CGRect(
++                x: 0,
++                y: -extend,
++                width: bounds.width,
++                height: bounds.height
++            )
++        } else {
++            targetFrame = cell.bounds
++        }
++        if listContainerView.frame != targetFrame {
++            listContainerView.frame = targetFrame
+         }
+         return cell
+     }
