@@ -1,11 +1,19 @@
 import CoreImage
 import UIKit
 
-/// 默认 B。启动参数 -TiebaIdentityMaterial C 切到静态副本，两个方案不叠加。
+/// 默认静态柔焦。调试参数 A / B / C 分别强制纯色、系统材质、静态柔焦。
 final class TiebaIdentityBackgroundView: UIView {
+  // A 仅显示页面底色，B 为默认系统材质，C 使用本地静态渲染。
+  private let plain = UserDefaults.standard.string(forKey: "TiebaIdentityMaterial") == "A"
   private let imageView = UIImageView()
-  private let material: UIVisualEffectView? = UserDefaults.standard.string(forKey: "TiebaIdentityMaterial") == "C"
-    ? nil : UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+  private var material: UIVisualEffectView?
+  private var usesStatic: Bool {
+    switch UserDefaults.standard.string(forKey: "TiebaIdentityMaterial") {
+    case "B": return false
+    case "C": return true
+    default: return TiebaPreferenceSnapshot.bool("staticIdentityBlur", default: true)
+    }
+  }
   private let fade = CAGradientLayer()
   private weak var avatar: TiebaForumAvatarView?
   private weak var source: UIImage?
@@ -13,6 +21,10 @@ final class TiebaIdentityBackgroundView: UIView {
   private var render: Task<Void, Never>?
   private var revision = 0
   private var requested: Recipe?
+  private var displayed: Recipe?
+  private var failed: Recipe?
+  private var retries = 0
+  private var recent: [Recipe] = []
   private var cache: [Recipe: UIImage] = [:]
   var surface = TiebaForumSurface.pageBackground { didSet { setNeedsLayout() } }
   var referenceHeight: CGFloat? { didSet { if oldValue != referenceHeight { setNeedsLayout() } } }
@@ -24,12 +36,13 @@ final class TiebaIdentityBackgroundView: UIView {
     clipsToBounds = true
     imageView.contentMode = .scaleAspectFill
     addSubview(imageView)
-    if let material { addSubview(material) }
     fade.locations = [0, 0.35, 1]
     layer.addSublayer(fade)
     NotificationCenter.default.addObserver(self, selector: #selector(refresh),
       name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
-    preferences = TiebaPreferenceChange.observe(keys: ["hideMedia", "imageLoadType"]) {
+    NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+      name: UIApplication.didBecomeActiveNotification, object: nil)
+    preferences = TiebaPreferenceChange.observe(keys: ["hideMedia", "imageLoadType", "staticIdentityBlur"]) {
       [weak self] in self?.refresh()
     }
     registerForTraitChanges([UITraitAccessibilityContrast.self, UITraitUserInterfaceStyle.self]) {
@@ -56,16 +69,41 @@ final class TiebaIdentityBackgroundView: UIView {
     refresh()
   }
 
-  @objc private func refresh() { display(avatar?.displayedImage) }
+  @objc private func refresh() {
+    let live = !plain && !usesStatic
+    if live != (material != nil) {
+      display(nil)
+      material?.removeFromSuperview()
+      material = nil
+      if live {
+        let effect = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterial))
+        material = effect
+        addSubview(effect)
+        layer.addSublayer(fade)
+      }
+    }
+    if window == nil {
+      render?.cancel()
+      requested = nil
+    } else if failed != nil && retries < 2 {
+      failed = nil
+      retries += 1
+    }
+    display(avatar?.displayedImage)
+  }
 
   private func display(_ image: UIImage?) {
-    let enabled = TiebaForumHeaderMetrics.allowsAvatar
+    let enabled = !plain && TiebaForumHeaderMetrics.allowsAvatar
       && !UIAccessibility.isReduceTransparencyEnabled && traitCollection.accessibilityContrast != .high
     let next = enabled ? image : nil
     if next == nil || source !== next {
       revision &+= 1
       render?.cancel()
       requested = nil
+      displayed = nil
+      failed = nil
+      retries = 0
+      recent.removeAll()
       cache.removeAll()
       imageView.image = nil
       source = next
@@ -95,19 +133,34 @@ final class TiebaIdentityBackgroundView: UIView {
     let ratio = bounds.width / max(referenceHeight ?? bounds.height, 1)
     let recipe = Recipe(revision: revision, aspect: max(1, Int((ratio * 32).rounded())), dark: dark)
     guard requested != recipe else { return }
-    requested = recipe
     render?.cancel()
+    requested = nil
+    guard displayed != recipe else { return }
+    displayed = nil
+    imageView.image = nil
+    guard failed != recipe else { return }
+    if failed != nil { failed = nil; retries = 0 }
     if let cached = cache[recipe] {
+      recent.removeAll { $0 == recipe }
+      recent.append(recipe)
+      displayed = recipe
       imageView.image = cached
       return
     }
+    requested = recipe
     let orientation = source.imageOrientation
     render = Task { [weak self] in
-      guard let output = await IdentityRenderer.shared.render(cg, orientation: orientation,
-        aspect: recipe.aspect, dark: recipe.dark), !Task.isCancelled,
-        let self, self.requested == recipe, self.source === self.avatar?.displayedImage else { return }
+      let output = await IdentityRenderer.shared.render(cg, orientation: orientation,
+        aspect: recipe.aspect, dark: recipe.dark)
+      guard !Task.isCancelled, let self, self.requested == recipe else { return }
+      self.requested = nil
+      guard self.window != nil, let source = self.source, source === self.avatar?.displayedImage else { return }
+      guard let output else { self.failed = recipe; return }
+      self.displayed = recipe
+      self.retries = 0
       let result = UIImage(cgImage: output)
-      if self.cache.count >= 4 { self.cache.removeAll() }
+      if self.recent.count >= 4 { self.cache.removeValue(forKey: self.recent.removeFirst()) }
+      self.recent.append(recipe)
       self.cache[recipe] = result
       self.imageView.image = result
     }

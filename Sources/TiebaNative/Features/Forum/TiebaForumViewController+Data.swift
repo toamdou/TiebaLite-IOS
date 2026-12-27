@@ -451,6 +451,8 @@ extension TiebaForumViewController {
     isFollowActionInFlight = false
     isSignActionInFlight = false
     confirmedSignDate = nil
+    membershipPending = true
+    needsSignVerification = false
     growthCheck?.cancel()
     growthCheck = nil
     checkedGrowthConflict = false
@@ -771,8 +773,10 @@ extension TiebaForumViewController {
   // MARK: - 列表头
 
   func acceptPageCard(_ incoming: TiebaForumCard) {
+    membershipPending = false
+    signDay = TiebaFollowedForums.today()
     var next = incoming
-    if let confirmedSignDate, Calendar.current.isDateInToday(confirmedSignDate),
+    if let confirmedSignDate, TiebaFollowedForums.isToday(confirmedSignDate),
        !incoming.isSignIn, let current = card, current.forumId == incoming.forumId {
       // 旧分区缓存可能晚于签到响应落地。
       next.isSignIn = true
@@ -816,6 +820,9 @@ extension TiebaForumViewController {
       "tab": currentTab,
       "loggedIn": isLoggedIn,
       "signing": isSignActionInFlight,
+      "following": isFollowActionInFlight,
+      "verifySign": needsSignVerification,
+      "membershipPending": membershipPending,
       "sortType": sortType,
       "hasClassifies": !classifies.isEmpty,
       // 分页就绪后由吸顶栏统一承载分段和当前分区的排序、分类。

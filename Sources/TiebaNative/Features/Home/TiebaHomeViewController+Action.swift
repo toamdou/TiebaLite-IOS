@@ -103,6 +103,7 @@ extension TiebaHomeViewController {
       !unfollowingIDs.contains(id), accountGeneration == service.accountGeneration,
       displayedForumsByID[id]?.isSign == false, !signingForumIDs.contains(id),
       let generation = service.beginSingle(id, uid: uid) else { return }
+    let signDay = TiebaFollowedForums.today()
     let verifyFirst = failedSingles.contains(id) || failedBatch.contains(id)
     signingForumIDs.insert(id)
     failedSingles.remove(id)
@@ -128,9 +129,13 @@ extension TiebaHomeViewController {
           }
         }
         let tbs = try await TiebaSession.requireTbs()
-        guard generation == service.accountGeneration, uid == TiebaUserAPI.uid, self?.isLoggedIn == true else { return }
+        guard signDay == TiebaFollowedForums.today(), generation == service.accountGeneration, uid == TiebaUserAPI.uid, self?.isLoggedIn == true else { return }
         let result = try await TiebaForumFeedAPI.sign(forumName: forum.forumName, tbs: tbs, forumId: id)
         guard generation == service.accountGeneration, uid == TiebaUserAPI.uid, let self, self.isLoggedIn else { return }
+        guard signDay == TiebaFollowedForums.today() else {
+          self.loadFollowedForums(force: true)
+          return
+        }
         guard result.isSuccess || result.errorCode == 1101 else {
           self.failedSingles.insert(id)
           guard self.viewIfLoaded?.window != nil else { return }

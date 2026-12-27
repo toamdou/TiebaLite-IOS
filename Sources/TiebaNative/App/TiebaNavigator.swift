@@ -467,10 +467,11 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       }
       if #available(iOS 18.0, *), let source, !TiebaReduceMotion.isEnabled,
         !UIAccessibility.prefersCrossFadeTransitions,
-        UserDefaults.standard.bool(forKey: "TiebaForumZoomExperiment"),
+        TiebaPreferenceSnapshot.bool("forumAvatarZoom", default: true),
         let avatar = source() as? TiebaForumAvatarView, avatar.displayedImage != nil {
         host.preferredTransition = .zoom { _ in
-          guard !TiebaReduceMotion.isEnabled, !UIAccessibility.prefersCrossFadeTransitions,
+          guard TiebaPreferenceSnapshot.bool("forumAvatarZoom", default: true),
+            !TiebaReduceMotion.isEnabled, !UIAccessibility.prefersCrossFadeTransitions,
             let current = source() as? TiebaForumAvatarView, current.displayedImage != nil else { return nil }
           return current
         }

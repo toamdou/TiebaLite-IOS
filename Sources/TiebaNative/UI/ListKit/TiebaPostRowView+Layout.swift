@@ -485,11 +485,16 @@ extension TiebaPostRowView {
       imageLoadRowKey = rowKey
       removeGifBadges()
     }
+    let oldWidth = imageScrollView.bounds.width
+    let previousPage = imageScrollView.isPagingEnabled && oldWidth > 0
+      ? (imageScrollView.contentOffset.x / oldWidth).rounded() : 0
+    imageScrollView.isPagingEnabled = plan.pagedImages
+    imageScrollView.scrollsToTop = false
     imageScrollView.frame = frame
     // Issue #5：网格模式下这块不再是"横向带"，而是一张固定格子表——必须关掉自身滚动，
     // 否则在 cell 里上下拖图会先被这个内嵌滚动视图吃掉手势（外层列表不动，
     // 用户以为卡住了）。横排保持可滑。
-    imageScrollView.isScrollEnabled = !plan.imagesGrid
+    imageScrollView.isScrollEnabled = !plan.imagesGrid && model.images.count > 1
     // 网格是不可滚的固定格子表：内容偏移必须归零，否则从横排切过来会带着
     // 上一次的偏移，看着像整块被裁掉一截。
     // （归零挪到帧循环之后：contentOffset 赋值会同步回调 scrollViewDidScroll，
@@ -560,6 +565,8 @@ extension TiebaPostRowView {
       if view.superview !== host { host.addSubview(view) }
       if plan.orderedBody { view.frame = view.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
       view.tag = index
+      let image = model.images[index]
+      view.contentMode = image.isLongPic || image.isTall ? .scaleAspectFill : .scaleAspectFit
       view.layer.cornerRadius = plan.edgeToEdgeImage ? 0 : TiebaPostRowLayout.imageRadius
       view.isAccessibilityElement = true
       view.accessibilityTraits = [.image, .button]
@@ -576,17 +583,26 @@ extension TiebaPostRowView {
       }
       view.alpha = model.preferences.isNight && model.preferences.imageDarkenWhenNight ? 0.6 : 1
     }
-    if plan.imagesGrid, imageScrollView.contentOffset != .zero {
+    if plan.imagesGrid || single, imageScrollView.contentOffset != .zero {
       imageScrollView.contentOffset = .zero
     }
     imageScrollView.contentSize = plan.imagesGrid
       ? CGSize(width: frame.width, height: frame.height)
       : CGSize(width: (plan.imageItemFrames.last?.maxX ?? frame.width), height: frame.height)
+    if plan.pagedImages, !plan.imageItemFrames.isEmpty {
+      let page = min(max(0, previousPage), CGFloat(plan.imageItemFrames.count - 1))
+      if !imageScrollView.isDragging && !imageScrollView.isDecelerating {
+        imageScrollView.contentOffset = CGPoint(x: page * frame.width, y: 0)
+      }
+      updateGalleryCounter()
+    }
     // 超出挂载上限时的 +N 角标（末图右下角）；固定父楼只挂 4 格，计数也按 4 格算。
-    if !plan.orderedBody, model.images.count > mountedCap, let lastFrame = plan.imageItemFrames.last {
+    if plan.pagedImages {
+      imageBadge.isHidden = false
+    } else if !plan.orderedBody, model.images.count > mountedCap, let lastFrame = plan.imageItemFrames.last {
       imageBadge.text = "+\(model.images.count - mountedCap)"
       imageBadge.isHidden = false
-      if imageBadge.superview == nil { imageScrollView.addSubview(imageBadge) }
+      if imageBadge.superview !== imageScrollView { imageScrollView.addSubview(imageBadge) }
       imageBadge.frame = CGRect(x: lastFrame.maxX - 40, y: lastFrame.maxY - 32, width: 32, height: 22)
       imageScrollView.bringSubviewToFront(imageBadge)
     } else {
@@ -915,8 +931,25 @@ extension TiebaPostRowView {
 }
 
 extension TiebaPostRowView: UIScrollViewDelegate {
+  private func updateGalleryCounter() {
+    guard let model, model.plan.pagedImages, let frame = model.plan.imagesFrame,
+      frame.width > 0, !model.plan.imageItemFrames.isEmpty else { return }
+    let last = model.plan.imageItemFrames.count
+    let page = min(last, max(1, Int((imageScrollView.contentOffset.x / frame.width).rounded()) + 1))
+    let text = page == last && model.images.count > last
+      ? "+\(model.images.count - last)" : "\(page) / \(model.images.count)"
+    if imageBadge.text == text, imageBadge.superview === self,
+      imageBadge.frame.maxX == frame.maxX - 12, imageBadge.frame.maxY == frame.maxY - 12 { return }
+    imageBadge.text = text
+    if imageBadge.superview !== self { addSubview(imageBadge) }
+    let width = max(54, imageBadge.intrinsicContentSize.width + 16)
+    imageBadge.frame = CGRect(x: frame.maxX - width - 12, y: frame.maxY - 36, width: width, height: 24)
+    bringSubviewToFront(imageBadge)
+  }
+
   func scrollViewDidScroll(_ scrollView: UIScrollView) {
     guard scrollView === imageScrollView else { return }
+    if scrollView.isPagingEnabled { updateGalleryCounter() }
     // 横滑把新格带进视口 → 续懒加载窗口（幂等，已发过的不再发）。
     extendImageLoadWindow(offsetX: scrollView.contentOffset.x)
   }

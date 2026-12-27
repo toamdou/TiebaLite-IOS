@@ -851,7 +851,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let parentPost = floorPost
     let authorId = threadAuthorId
     let forum = forumName
-    let preferences = TiebaPostPreferences.load()
+    let preferences = TiebaPostPreferences.load(displayScale: view.traitCollection.displayScale)
     let viewportHeight = view.safeAreaLayoutGuide.layoutFrame.height.rounded(.down)
     let blockFilter = TiebaPostBlockFilter.load()
     let palette = list.palette.base

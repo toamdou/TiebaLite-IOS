@@ -525,6 +525,11 @@ extension TiebaPostRowView {
     body.append(contentsOf: audioViews)
     if model.plan.orderedBody { body.append(contentsOf: imageViews) }
     else { body.append(imageScrollView) }
+    if model.plan.leadingMediaHeight > 0 {
+      let leading = body.filter { !$0.isHidden && !$0.frame.isEmpty && $0.frame.minY == 0 }
+      order.insert(contentsOf: leading, at: 0)
+      body.removeAll { $0.frame.minY == 0 }
+    }
     order += body.sorted {
       if $0.frame.minY == $1.frame.minY { return $0.frame.minX < $1.frame.minX }
       return $0.frame.minY < $1.frame.minY

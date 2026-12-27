@@ -147,17 +147,4 @@ extension TiebaThreadViewController {
       )
     }
   }
-
-  func saveFavoriteImages(threadId: String) {
-    let images = (mainPost?.images ?? [])
-      .map { $0.src.isEmpty ? $0.originSrc : $0.src }
-      .filter { !$0.isEmpty }
-      .prefix(6)
-    guard !images.isEmpty else { return }
-    TiebaVisitHistoryStore.saveFavoriteImages(tid: threadId, images: Array(images))
-  }
-
-  func removeFavoriteImages(threadId: String) {
-    TiebaVisitHistoryStore.removeFavoriteImages(tid: threadId)
-  }
 }

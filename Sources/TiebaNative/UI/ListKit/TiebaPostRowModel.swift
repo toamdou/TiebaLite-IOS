@@ -349,6 +349,8 @@ final class TiebaPostRowModel: @unchecked Sendable {
       blocks: build.blocks,
       subPostTexts: self.cachedSubTexts,
       showsBlockedTip: build.hasBlockedTip,
+      immersiveMedia: preferences.immersiveMedia,
+      selectedImageURL: self.images.count == 1 ? preferences.displayURL(for: self.images[0])?.absoluteString ?? "" : "",
       hairline: preferences.hairline,
       fontScale: Double(preferences.fontScaleClamped),
       images: self.images,

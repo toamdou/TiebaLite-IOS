@@ -87,7 +87,7 @@ extension TiebaHomeViewController: UICollectionViewDelegateFlowLayout {
       height = TiebaHomeListTitleCell.height
     } else {
       let name = TiebaSignCopy.forumDisplayName(displayedForumsByID[itemID]?.displayName ?? "")
-      height = TiebaHomeForumCell.height(name: name, width: width)
+      height = TiebaHomeForumCell.height(name: name, width: floor(width), category: traitCollection.preferredContentSizeCategory)
     }
     return CGSize(width: width.rounded(.down), height: ceil(height))
   }
@@ -126,7 +126,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
 
   var onSign: (() -> Void)?
   private var suppressRowHighlight = false
-  fileprivate let avatar = TiebaForumAvatarView(size: 48)
+  fileprivate let avatar = TiebaForumAvatarView(size: 44)
   private let nameLabel = UILabel()
   private let detailLabel = UILabel()
   private let levelLabel = UILabel()
@@ -135,12 +135,21 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   private(set) var forumID = ""
   private var signed = false
 
-  static func height(name: String, width: CGFloat) -> CGFloat {
-    let available = width - 32 - 48 - 12 - 8 - actionWidth
-    let textWidth = (name as NSString).size(withAttributes: [.font: TiebaHomeRowMetrics.rowNameFont]).width
-    let lines: CGFloat = ceil(textWidth) > floor(available) ? 2 : 1
-    return max(74, ceil(TiebaHomeRowMetrics.rowNameFont.lineHeight) * lines
-      + ceil(max(levelFont.lineHeight, TiebaHomeRowMetrics.rowMetaFont.lineHeight)) + 24)
+  private static func stacked(width: CGFloat, category: UIContentSizeCategory) -> Bool {
+    category.isAccessibilityCategory || width - 32 - 44 - 12 - 8 - actionWidth < 108
+  }
+
+  static func height(name: String, width: CGFloat, category: UIContentSizeCategory) -> CGFloat {
+    let stacked = stacked(width: width, category: category)
+    let available = max(1, width - 32 - 44 - 12 - (stacked ? 0 : 8 + actionWidth))
+    let font = TiebaHomeRowMetrics.rowNameFont
+    let measured = (name as NSString).boundingRect(
+      with: CGSize(width: available, height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil)
+    let nameHeight = category.isAccessibilityCategory ? ceil(measured.height)
+      : min(ceil(measured.height), 2 * ceil(font.lineHeight))
+    let detail = ceil(max(levelFont.lineHeight + 4, TiebaHomeRowMetrics.rowMetaFont.lineHeight))
+    return max(74, nameHeight + detail + 24) + (stacked ? 48 : 0)
   }
 
   // 为最长的进行中文案和指示器留位，签到变化时吧名不重新换行。
@@ -178,17 +187,22 @@ final class TiebaHomeForumCell: UICollectionViewCell {
   override func layoutSubviews() {
     super.layoutSubviews()
     let box = contentView.bounds.insetBy(dx: 16, dy: 0)
-    avatar.frame = CGRect(x: box.minX, y: box.midY - 24, width: 48, height: 48)
-    let buttonWidth = Self.actionWidth
-    signButton.frame = CGRect(x: box.maxX - buttonWidth, y: box.midY - 22, width: buttonWidth, height: 44)
+    let category = traitCollection.preferredContentSizeCategory
+    let stacked = Self.stacked(width: contentView.bounds.width, category: category)
+    let center = box.midY - (stacked ? 24 : 0)
+    avatar.frame = CGRect(x: box.minX, y: center - 22, width: 44, height: 44)
+    let buttonWidth = min(box.width, Self.actionWidth)
+    signButton.frame = CGRect(x: box.maxX - buttonWidth, y: stacked ? box.maxY - 48 : center - 22,
+      width: buttonWidth, height: 44)
     let start = avatar.frame.maxX + 12
-    let available = max(0, signButton.frame.minX - start - 8)
+    let available = max(0, (stacked ? box.maxX : signButton.frame.minX - 8) - start)
+    nameLabel.numberOfLines = category.isAccessibilityCategory ? 0 : 2
     let levelWidth = levelLabel.isHidden ? 0 : min(available, levelLabel.intrinsicContentSize.width + 12)
     let detailX = start + (levelWidth > 0 ? levelWidth + 6 : 0)
     let infoHeight = max(levelLabel.isHidden ? 0 : levelLabel.intrinsicContentSize.height + 4,
       detailLabel.isHidden ? 0 : detailLabel.intrinsicContentSize.height)
     let name = nameLabel.sizeThatFits(CGSize(width: available, height: box.height))
-    let y = floor(box.midY - (name.height + (infoHeight > 0 ? infoHeight + 4 : 0)) / 2)
+    let y = floor(center - (name.height + (infoHeight > 0 ? infoHeight + 4 : 0)) / 2)
     nameLabel.frame = CGRect(x: start, y: y, width: available, height: name.height)
     levelLabel.frame = CGRect(x: start, y: nameLabel.frame.maxY + 4, width: levelWidth, height: infoHeight)
     detailLabel.frame = CGRect(x: detailX, y: levelLabel.frame.minY,
@@ -225,7 +239,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     avatar.configure(url: TiebaSimpleRowParser.avatarURL(forum.avatar)?.absoluteString ?? "",
       initial: String(forum.displayName.prefix(1)))
     var spoken = [TiebaSignCopy.forumDisplayName(forum.displayName)]
-    if forum.memberCount > 0 { spoken.append("\(TiebaForumFormat.count(forum.memberCount))关注") }
+    if forum.memberCount > 0 { spoken.append("\(forum.memberCount)人关注") }
     if forum.levelId > 0 { spoken.append("等级\(forum.levelId)") }
     if !nickname.isEmpty { spoken.append(nickname) }
     accessibilityLabel = spoken.joined(separator: "，")

@@ -190,7 +190,7 @@ extension TiebaExploreFeedViewController {
         TiebaNavigator.shared.navigate(.forum(name: item.forumName))
         return
       }
-      guard !item.authorId.isEmpty else { return }
+      guard !item.authorId.isEmpty, item.authorId != "0" else { return }
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.user(uid: item.authorId))
     case "chip":

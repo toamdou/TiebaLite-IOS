@@ -5,15 +5,32 @@
 import UIKit
 
 extension TiebaPostRowPlan {
+  mutating func layoutLeadingMedia(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
+    let width = inputs.containerWidth
+    switch inputs.blocks.first {
+    case .image(0):
+      guard inputs.canLoadImages, !inputs.imagesHidden, let first = inputs.images.first,
+        !inputs.imagesGrid || inputs.images.count == 1 || orderedBody else { return }
+      edgeToEdgeImage = true
+      leadingMediaHeight = Self.inlineHeight(first, width: width, viewportHeight: inputs.viewportHeight)
+      let frame = CGRect(x: 0, y: 0, width: width, height: leadingMediaHeight)
+      imagesFrame = frame
+      let count = orderedBody ? 1 : min(inputs.images.count, TiebaPostRowLayout.maxImages)
+      pagedImages = count > 1
+      imageItemFrames = (0..<count).map { frame.offsetBy(dx: CGFloat($0) * width, dy: 0) }
+    case .video(let video):
+      guard inputs.videoPlaceholder == nil else { return }
+      leadingMediaHeight = min(max(width / CGFloat(max(video.aspect, 0.01)), 44), TiebaPostRowLayout.singleImageMaxHeight)
+      videos.append((CGRect(x: 0, y: 0, width: width, height: leadingMediaHeight), video))
+    default: return
+    }
+    state.y += leadingMediaHeight
+  }
+
   static func inlineHeight(_ image: TiebaThreadImage, width: CGFloat, viewportHeight: CGFloat) -> CGFloat {
-    guard image.width.isFinite, image.height.isFinite, image.width > 0, image.height > 0 else {
-      return min(220, ceil(width * 0.56))
-    }
-    if image.isTall || image.isLongPic {
-      let limit = TiebaPostRowLayout.longImageHeight
-      return viewportHeight > 0 ? min(limit, max(44, viewportHeight * 0.4)) : limit
-    }
-    return min(max(44, width / CGFloat(image.aspect)), TiebaPostRowLayout.singleImageMaxHeight)
+    let valid = image.width.isFinite && image.height.isFinite && image.width > 0 && image.height > 0
+    return CGFloat(TiebaMediaDimensions.previewHeight(width: Double(width),
+      aspect: valid ? image.aspect : 0, long: image.isLongPic || image.isTall, viewport: Double(viewportHeight)))
   }
 
   mutating func layoutOrderedBody(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
@@ -25,8 +42,12 @@ extension TiebaPostRowPlan {
     var remaining = contentMaxLines
     var previousImage = false
     var mediaCount = 0
-    var frames: [CGRect] = []
-    for block in inputs.blocks {
+    let full = inputs.immersiveMedia && state.role == .hero && inputs.canLoadImages && !inputs.imagesHidden
+    if full { edgeToEdgeImage = true }
+    let mediaX: CGFloat = full ? 0 : x
+    let mediaWidth = full ? inputs.containerWidth : width
+    var frames: [CGRect] = imageItemFrames
+    for block in inputs.blocks.dropFirst(leadingMediaHeight > 0 ? 1 : 0) {
       if collapsed {
         switch block {
         case .image, .audio, .video:
@@ -63,8 +84,8 @@ extension TiebaPostRowPlan {
         }
         state.y += previousImage ? 5 : state.gap
         let height: CGFloat = inputs.imagesHidden ? 44
-          : (collapsed ? 80 : Self.inlineHeight(inputs.images[index], width: width, viewportHeight: inputs.viewportHeight))
-        let frame = CGRect(x: x, y: state.y, width: width, height: height)
+          : (collapsed ? 80 : Self.inlineHeight(inputs.images[index], width: mediaWidth, viewportHeight: inputs.viewportHeight))
+        let frame = CGRect(x: mediaX, y: state.y, width: mediaWidth, height: height)
         if inputs.imagesHidden { imagePlaceholderFrames.append(frame) }
         else { frames.append(frame) }
         state.y = frame.maxY
@@ -94,7 +115,7 @@ extension TiebaPostRowPlan {
     }
     if let first = frames.first, let last = frames.last {
       imagesFrame = first.union(last)
-      imageItemFrames = frames.map { $0.offsetBy(dx: -x, dy: -first.minY) }
+      imageItemFrames = frames.map { $0.offsetBy(dx: -mediaX, dy: -first.minY) }
       imagesGrid = true // 固定坐标，禁用横向滚动。
     }
     layoutContextExpand(inputs, &state)
@@ -162,7 +183,9 @@ extension TiebaPostRowPlan {
         edgeToEdgeImage = state.role == .hero && inputs.canLoadImages
           && inputs.post.poll == nil && !image.isLongPic
           && image.width.isFinite && image.height.isFinite && image.height > 0
-          && image.width >= Double(inputs.containerWidth) && (0.8...2.2).contains(image.aspect)
+          && TiebaMediaDimensions.covers(width: image.width, points: Double(inputs.containerWidth),
+            scale: Double(1 / inputs.hairline), url: inputs.selectedImageURL)
+          && (0.8...2.2).contains(image.aspect)
           && wideHeight <= inputs.viewportHeight * 0.56 && inputs.containerWidth <= 680
           && ![image.src, image.bigSrc, image.originSrc].contains { $0.lowercased().contains(".gif") }
           && inputs.post.content.allSatisfy { segment in
@@ -172,12 +195,26 @@ extension TiebaPostRowPlan {
             default: return false
             }
           }
-        let height = edgeToEdgeImage ? wideHeight
+        if inputs.immersiveMedia && state.role == .hero && inputs.canLoadImages {
+          edgeToEdgeImage = true
+        }
+        let height = edgeToEdgeImage && inputs.immersiveMedia
+          ? Self.inlineHeight(image, width: inputs.containerWidth, viewportHeight: inputs.viewportHeight)
+          : edgeToEdgeImage ? wideHeight
           : Self.inlineHeight(image, width: contentW, viewportHeight: inputs.viewportHeight)
         let frame = CGRect(x: edgeToEdgeImage ? 0 : contentX, y: y,
                            width: edgeToEdgeImage ? inputs.containerWidth : contentW, height: max(height, 1))
         imagesFrame = frame
         imageItemFrames = [CGRect(origin: .zero, size: frame.size)]
+      } else if state.role == .hero && inputs.immersiveMedia && inputs.canLoadImages && !inputs.imagesGrid {
+        let width = inputs.containerWidth
+        let height = Self.inlineHeight(inputs.images[0], width: width, viewportHeight: inputs.viewportHeight)
+        pagedImages = true
+        edgeToEdgeImage = true
+        imagesFrame = CGRect(x: 0, y: y, width: width, height: height)
+        imageItemFrames = inputs.images.prefix(TiebaPostRowLayout.maxImages).indices.map {
+          CGRect(x: CGFloat($0) * width, y: 0, width: width, height: height)
+        }
       } else if inputs.imagesGrid {
         // Issue #5 网格：2 张并排；3–4 张四宫格（2 列）；5–6 张六宫格（3 列）；
         // 超过 6 张只排 6 格，第 6 格右下角挂 +N（角标由行视图画，这里只给几何）。

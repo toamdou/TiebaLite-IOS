@@ -97,6 +97,7 @@ extension TiebaForumViewController {
         header.bottomAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       ])
       stateHeader = header
+      header.onIntroChange = { [weak self] in self?.updateHeader() }
       header.onIdentityLayout = { [weak self, weak header] in
         guard let self else { return }
         _ = header?.updateIdentity(in: self.view)

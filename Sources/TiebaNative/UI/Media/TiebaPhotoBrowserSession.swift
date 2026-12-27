@@ -95,6 +95,10 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     self.onClose = onClose
     self.onPresented = onPresented
     super.init()
+    for name in [UIAccessibility.voiceOverStatusDidChangeNotification,
+      UIAccessibility.switchControlStatusDidChangeNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(readingModeChanged), name: name, object: nil)
+    }
   }
 
   // MARK: 启动 / 收尾
@@ -755,14 +759,24 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     if !interacting { scheduleChromeAutoHide() }
   }
 
+  private var needsPersistentTools: Bool {
+    UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+  }
+
+  @objc private func readingModeChanged() {
+    guard !didFinish else { return }
+    if needsPersistentTools { setChromeVisible(true) }
+    else { scheduleChromeAutoHide() }
+  }
+
   private func scheduleChromeAutoHide() {
     chromeAutoHideWorkItem?.cancel()
     guard hasAppeared, chromeVisible, !draggingToDismiss, !didFinish,
-          !UIAccessibility.isVoiceOverRunning else { return }
+          !needsPersistentTools else { return }
     let item = DispatchWorkItem { [weak self] in
       guard let self, self.hasAppeared, !self.didFinish, !self.draggingToDismiss,
             self.chromeVisible, self.currentCell?.gifPlaying != false,
-            !UIAccessibility.isVoiceOverRunning else { return }
+            !self.needsPersistentTools else { return }
       self.setChromeVisible(false)
     }
     chromeAutoHideWorkItem = item

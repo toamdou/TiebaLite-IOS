@@ -67,6 +67,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    NotificationCenter.default.addObserver(self, selector: #selector(detailFavoriteConfirmed(_:)),
+      name: TiebaFavoriteChanges.confirmed, object: nil)
     view.backgroundColor = TiebaListAppearance.pageBackground
     applyPalette()
     list.collectionView.panGestureRecognizer.addTarget(self, action: #selector(recordPan(_:)))
@@ -201,6 +203,15 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
 
   @objc private func dateChanged() {
     if !items.isEmpty { publish(fresh: false) }
+  }
+
+  @objc private func detailFavoriteConfirmed(_ note: Notification) {
+    if let id = note.object as? String, removed?.item.threadId == id {
+      removed = nil
+      undoBar.hide()
+    }
+    if viewIfLoaded?.window == nil { reloadOnReturn = true }
+    else { reload() }
   }
 
   @objc private func invalidated(_ note: Notification) {
@@ -877,6 +888,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
   private func uncollect(_ item: TiebaTypedFeedItem, batch: Bool = false) {
     let tid = item.threadId
     guard !tid.isEmpty, canRemove, let index = items.firstIndex(where: { $0.threadId == tid }) else { return }
+    guard TiebaFavoriteChanges.begin(tid, selected: false) else { return }
+    let epoch = TiebaSession.currentSessionEpoch
     let successor = items.dropFirst(index + 1).first?.threadId
     removed = nil
     undoBar.hide()
@@ -897,11 +910,19 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
           self.finishWrites()
         }
       }
+      var confirmed = false
+      defer {
+        if epoch == TiebaSession.currentSessionEpoch {
+          TiebaFavoriteChanges.finish(tid, selected: !confirmed, success: confirmed)
+        }
+      }
       // 连续取消收藏按滑动顺序串行发送。
       if let previous { await previous.value }
       guard !Task.isCancelled, viewer == TiebaBackgroundSnapshot.shared.uid, self?.sessionGeneration == session else { return }
       do {
+        guard epoch == TiebaSession.currentSessionEpoch else { return }
         try await TiebaProfileAPI.removeFavorite(tid: tid)
+        confirmed = true
         guard !Task.isCancelled, viewer == TiebaBackgroundSnapshot.shared.uid, let self, self.sessionGeneration == session else { return }
         TiebaVisitHistoryStore.removeFavoriteImages(tid: tid)
         guard generation == self.uncollectGeneration, self.viewIfLoaded?.window != nil else { return }
@@ -937,6 +958,8 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       undoBar.hide()
       return
     }
+    guard TiebaFavoriteChanges.begin(tid, selected: true) else { return }
+    let epoch = TiebaSession.currentSessionEpoch
     // 撤销优先于早一步发出的读请求，写入结束后再核对列表。
     if isLoading || isLoadingMore {
       loadSeq += 1
@@ -964,6 +987,12 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
     let postId = pending.item.firstPostId
     let safePostId = postId == tid ? "" : postId
     undoTask = Task { @MainActor [weak self] in
+      var confirmed = false
+      defer {
+        if epoch == TiebaSession.currentSessionEpoch {
+          TiebaFavoriteChanges.finish(tid, selected: confirmed, success: confirmed)
+        }
+      }
       defer {
         if let self, self.sessionGeneration == session {
           self.undoTask = nil
@@ -972,7 +1001,15 @@ final class TiebaThreadStoreViewController: UIViewController, TiebaNativeScreen 
       }
       guard !Task.isCancelled, viewer == TiebaBackgroundSnapshot.shared.uid, self?.sessionGeneration == session else { return }
       do {
-        try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: safePostId, store: true)
+        var pid = safePostId
+        if pid.isEmpty || pid == "0" {
+          pid = await TiebaThreadActionAPI.resolveThreadFirstPostId(threadId: tid) ?? ""
+        }
+        guard !Task.isCancelled, epoch == TiebaSession.currentSessionEpoch,
+          viewer == TiebaBackgroundSnapshot.shared.uid else { return }
+        guard !pid.isEmpty, pid != tid, pid != "0" else { throw TiebaForumAPIError.invalidResponse }
+        try await TiebaThreadActionAPI.setStore(threadId: tid, firstPostId: pid, store: true)
+        confirmed = true
         guard !Task.isCancelled, viewer == TiebaBackgroundSnapshot.shared.uid, self?.sessionGeneration == session else { return }
         // 取消收藏落定时本地图片快照已被删；恢复收藏成功后补回快照，
         // 否则返回收藏页列表封面会缺失（收藏页封面依赖本地快照）。

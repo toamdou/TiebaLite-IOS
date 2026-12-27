@@ -169,6 +169,9 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   private let titleColumn = UIStackView()
   private let buttonRow = UIStackView()
   private let introLabel = UILabel()
+  private let introToggle = UIButton(type: .system)
+  private var expandedIntro = false
+  var onIntroChange: (() -> Void)?
   private let membership = UIStackView()
   private let growthRow = UIStackView()
   private let levelBadge = TiebaForumTagView()
@@ -239,6 +242,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
       return cache.height
     }
     let contentWidth = Self.contentWidth(forHeaderWidth: width)
+    let introHeight = (introLabel.text as NSString?)?.boundingRect(
+      with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: introLabel.font as Any], context: nil).height ?? 0
+    introToggle.isHidden = introLabel.isHidden || introHeight <= ceil(introLabel.font.lineHeight * 2)
     let rankWidth = TiebaSimpleText.singleLineWidth(rank.text ?? "", font: rank.font)
     let scoreWidth = TiebaSimpleText.singleLineWidth(points.text ?? "", font: points.font)
     let badgeWidth = levelBadge.isHidden ? 0 : levelBadge.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width
@@ -331,6 +338,20 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     identity.spacing = 12
     root.addArrangedSubview(identity)
     root.addArrangedSubview(titleColumn)
+    introToggle.contentHorizontalAlignment = .leading
+    introToggle.titleLabel?.adjustsFontForContentSizeCategory = true
+    introToggle.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+    let introHeight = introToggle.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    introHeight.priority = .defaultHigh
+    introHeight.isActive = true
+    introToggle.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.expandedIntro.toggle()
+      self.heightCache = nil
+      self.onIntroChange?()
+      UIAccessibility.post(notification: .layoutChanged, argument: self.introToggle)
+    }, for: .touchUpInside)
+    root.addArrangedSubview(introToggle)
     membership.axis = .vertical
     membership.spacing = 6
     membership.isAccessibilityElement = true
@@ -515,9 +536,15 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
 
     metaLabel.isHidden = cardSpec.isEmpty
     let intro = TiebaSimpleRowParser.nonEmpty(cardSpec["intro"])
+    if intro != introLabel.text { expandedIntro = false }
     introLabel.text = intro
+    introLabel.numberOfLines = expandedIntro ? 0 : 2
+    introToggle.setTitle(expandedIntro ? "收起简介" : "展开简介", for: .normal)
     introLabel.isHidden = intro == nil || intro == forumName || intro == nameLabel.text
-    titleColumn.accessibilityLabel = [nameLabel.text, metaLabel.isHidden ? nil : metaLabel.text,
+    let members = TiebaNumericSafety.int(cardSpec["memberCount"])
+    let threads = TiebaNumericSafety.int(cardSpec["threadCount"])
+    let spokenCounts = "关注 \(members) 人，帖子 \(threads) 篇"
+    titleColumn.accessibilityLabel = [nameLabel.text, metaLabel.isHidden ? nil : spokenCounts,
       introLabel.isHidden ? nil : intro]
       .compactMap { $0 }.joined(separator: "，")
     let level = TiebaNumericSafety.int(cardSpec["levelId"])
@@ -538,8 +565,11 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     experience.isHidden = validScore == nil
     experience.progressTintColor = palette.base.primary
     experience.progress = validScore.map { min(Float($0) / Float(goal), 1) } ?? 0
-    followButton.isHidden = isLike
-    signButton.isHidden = !isLike
+    let pending = loggedIn && (cardSpec.isEmpty || spec["membershipPending"] as? Bool == true)
+    let following = spec["following"] as? Bool == true
+    followButton.isHidden = isLike || pending
+    followButton.isEnabled = !following
+    signButton.isHidden = !isLike || pending
     var followConfig = followButton.configuration
     followConfig?.title = "关注"
     followConfig?.image = UIImage(
@@ -557,15 +587,16 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     signConfig.contentInsets = followConfig?.contentInsets ?? .zero
     signConfig.titleTextAttributesTransformer = followConfig?.titleTextAttributesTransformer
     let signing = !isSigned && spec["signing"] as? Bool == true
-    signConfig.showsActivityIndicator = signing
-    signConfig.title = isSigned ? (contSignNum > 0 ? "已签到 · 连续\(contSignNum)天" : "已签到") : (signing ? "签到中" : "签到")
+    let verify = spec["verifySign"] as? Bool == true
+    signConfig.showsActivityIndicator = signing || following
+    signConfig.title = isSigned ? (contSignNum > 0 ? "已签到 · 连续\(contSignNum)天" : "已签到") : (signing ? "签到中" : (verify ? "核对签到" : "签到"))
     signConfig.image = UIImage(systemName: isSigned ? "checkmark.circle.fill" : "calendar")
     signConfig.imagePadding = 5
     signConfig.baseBackgroundColor = palette.base.primary
     signConfig.baseForegroundColor = isSigned ? palette.base.primary : TiebaChromeTheme.onTint(for: palette.base.primary)
     signButton.configuration = signConfig
-    signButton.isUserInteractionEnabled = !isSigned && !signing
-    signButton.isEnabled = !signing
+    signButton.isUserInteractionEnabled = !isSigned && !signing && !following
+    signButton.isEnabled = !signing && !following
     signButton.accessibilityTraits = isSigned ? .staticText : .button
     signButton.accessibilityLabel = signConfig.title
 
@@ -663,7 +694,7 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     nameLabel.font = TiebaSimpleText.font(size: 28, weight: .bold)
     introLabel.font = TiebaSimpleText.font(size: 14, weight: .regular)
-    introLabel.numberOfLines = 2
+    introLabel.numberOfLines = expandedIntro ? 0 : 2
     metaLabel.font = TiebaFont.tabular(TiebaSimpleText.font(size: 13, weight: .regular))
     nameLabel.numberOfLines = ax ? 0 : 2
     nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail

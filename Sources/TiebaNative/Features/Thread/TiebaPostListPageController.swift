@@ -135,7 +135,7 @@ class TiebaPostListPageController: UIViewController {
   /// 所有会影响帖子/楼中楼行模型或页面 chrome 的偏好键。
   static let preferenceKeys: [String] = [
     "hideMedia", "showIpLocation", "showLevelBadge", "showLevelTitle",
-    "showBothUsername", "hideBlockedContent", "imageGridLayout",
+    "showBothUsername", "hideBlockedContent", "imageGridLayout", "immersiveThreadMedia",
     "imageLoadType", "dataSaverMode", "blockVideo", "videoAutoplay",
     "imageDarkenWhenNight", "timestampStyle", "cardContentFlush",
     "threadShowForumName", "showShortcutInThread", "entranceAnimation",
@@ -206,6 +206,7 @@ class TiebaPostListPageController: UIViewController {
       TiebaPreferenceSnapshot.bool("showBothUsername", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.string("timestampStyle") ?? "relative",
       TiebaPreferenceSnapshot.bool("hideBlockedContent", default: false) ? "1" : "0",
+      TiebaPreferenceSnapshot.bool("immersiveThreadMedia", default: true) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("imageGridLayout", default: false) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("cardContentFlush", default: true) ? "1" : "0",
       TiebaPreferenceSnapshot.bool("threadShowForumName", default: true) ? "1" : "0",
@@ -402,8 +403,12 @@ class TiebaPostListPageController: UIViewController {
 
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
   /// 滚动收起期间保留栏高，避免列表滚动范围随方向反复变化。
+  final var leadingMediaHeight: CGFloat = 0
+
   func applyInsets() {
-    list.contentInsetTop = view.safeAreaInsets.top
+    // 横屏及极矮图片要给标题留出安全区。只有足够高的媒体才从系统栏下方延伸。
+    let top = view.safeAreaInsets.top
+    list.contentInsetTop = leadingMediaHeight >= top + 100 ? 0 : top
     let height = readingToolbarHeight
     list.contentInsetBottom = view.safeAreaInsets.bottom + height + TiebaDesignSystem.Space.ms
     let bottom = -(height + 24)

@@ -157,6 +157,21 @@ final class TiebaSignService {
   private var intervalTask: Task<Void, Never>?
   private var activeIsland: String?
   private var singles = Set<String>()
+  private var backgroundRun: UUID?
+
+  func reserveBackgroundSign(uid: String) -> UUID? {
+    syncAccount()
+    guard !uid.isEmpty, owner == uid, !isSigning, singles.isEmpty, backgroundRun == nil else { return nil }
+    let token = UUID()
+    backgroundRun = token
+    return token
+  }
+
+  func ownsBackgroundSign(_ token: UUID) -> Bool { backgroundRun == token }
+
+  func endBackgroundSign(_ token: UUID) {
+    if backgroundRun == token { backgroundRun = nil }
+  }
   private(set) var accountGeneration = 0
   private(set) var progressDay = ""
 
@@ -173,14 +188,18 @@ final class TiebaSignService {
   func syncAccount() {
     let snapshot = TiebaBackgroundSnapshot.shared
     let uid = snapshot.bduss.isEmpty ? "" : snapshot.uid
-    guard uid != owner else { return }
-    owner = uid
-    accountGeneration &+= 1
+    let expired = !progressDay.isEmpty && progressDay != TiebaFollowedForums.today()
+    guard uid != owner || expired else { return }
+    if uid != owner {
+      owner = uid
+      accountGeneration &+= 1
+      singles.removeAll()
+      backgroundRun = nil
+    }
     intervalTask?.cancel()
     intervalTask = nil
     run?.cancel()
     run = nil
-    singles.removeAll()
     cancelRequested = false
     isSigning = false
     progressDay = ""
@@ -206,7 +225,7 @@ final class TiebaSignService {
 
   func beginSingle(_ id: String, uid: String) -> Int? {
     syncAccount()
-    guard !isSigning, !uid.isEmpty, uid == owner, singles.insert(id).inserted else { return nil }
+    guard !isSigning, backgroundRun == nil, !uid.isEmpty, uid == owner, singles.insert(id).inserted else { return nil }
     return accountGeneration
   }
 
@@ -217,7 +236,7 @@ final class TiebaSignService {
   func start(presenter: UIViewController, retryIDs: Set<String>? = nil) {
     syncAccount()
     guard !isSigning else { return }
-    guard singles.isEmpty else {
+    guard singles.isEmpty, backgroundRun == nil else {
       TiebaAppHooks.showSignToast("单吧签到中，请稍后再试", success: false, on: presenter)
       return
     }
@@ -241,6 +260,7 @@ final class TiebaSignService {
     progressExp = 0
     notifyProgress()
     onStateChange?()
+    let signingDay = progressDay
     let signingUid = owner
     let generation = accountGeneration
 
@@ -252,10 +272,10 @@ final class TiebaSignService {
     run = Task { @MainActor in
       let current = { [self] in
         syncAccount()
-        return generation == accountGeneration && !Task.isCancelled
+        return generation == accountGeneration && signingDay == progressDay && !Task.isCancelled
       }
       guard current() else { return }
-      defer { if generation == accountGeneration { run = nil } }
+      defer { if generation == accountGeneration && signingDay == progressDay { run = nil } }
       var success = 0
       var fail = 0
       var exp = 0
@@ -535,18 +555,18 @@ final class TiebaSignService {
   private func signBatch(_ forums: [TiebaForumInfo]) async throws -> [SignOutcome] {
     let generation = accountGeneration
     let list = try await TiebaSignAPI.msign(forumIds: forums.map(\.forumId)) { [self] in
-      generation == accountGeneration && !cancelRequested
+      generation == accountGeneration && !cancelRequested && progressDay == TiebaFollowedForums.today()
     }
-    var requested = Set(forums.map(\.forumId))
+    var receipts = TiebaSignReceipts(forums.map(\.forumId))
     var outcomes: [SignOutcome] = []
     for item in list {
       var outcome = SignOutcome()
       outcome.forumId = Self.string(item["forum_id"] ?? item["forumId"])
-      guard let code = Int(Self.string(item["error_code"] ?? item["errorCode"])),
-        requested.remove(outcome.forumId) != nil else { continue }
+      guard let code = receipts.accept(id: outcome.forumId,
+        code: Self.string(item["error_code"] ?? item["errorCode"])) else { continue }
       outcome.reason = Self.string(item["error_msg"] ?? item["errorMsg"])
       outcome.signed = code == 0 || code == alreadySignedCode
-      outcome.exp = outcome.signed ? Self.int(item["exp"]) : 0
+      outcome.exp = code == 0 ? max(0, Self.int(item["exp"])) : 0
       if !outcome.forumId.isEmpty { outcomes.append(outcome) }
     }
     return outcomes
@@ -558,7 +578,7 @@ final class TiebaSignService {
     do { tbs = try await TiebaSession.requireTbs() }
     catch { throw TiebaSignAPI.SubmissionStopped(cause: error) }
     try Task.checkCancellation()
-    guard !cancelRequested, owner == TiebaBackgroundSnapshot.shared.uid, !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
+    guard progressDay == TiebaFollowedForums.today(), !cancelRequested, owner == TiebaBackgroundSnapshot.shared.uid, !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       throw TiebaSignAPI.SubmissionStopped()
     }
     let result: TiebaForumSignResult
@@ -572,7 +592,7 @@ final class TiebaSignService {
     outcome.forumId = forum.forumId
     outcome.signed = result.isSuccess || result.errorCode == alreadySignedCode
     outcome.reason = result.errorMessage
-    outcome.exp = result.exp
+    outcome.exp = result.isSuccess ? max(0, result.exp) : 0
     return outcome
   }
 

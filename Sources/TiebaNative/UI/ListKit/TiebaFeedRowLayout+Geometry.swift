@@ -70,6 +70,7 @@ extension TiebaFeedRowLayout {
     let width = columnWidth.isFinite && columnWidth > 0 ? columnWidth : 300
     let maximum: CGFloat = compact ? 120 : (recommendation ? mediaHeightMax : 300)
     let limit = readingHeight > 0 ? min(maximum, readingHeight * (recommendation ? 0.50 : 0.36)) : maximum
+    if media.isLong { return max(44, min(limit, 200)).rounded() }
     guard media.hasDimensions else { return max(44, min(width * 0.56, 220, limit)).rounded() }
     let cap = media.supportsLargePreview ? limit : min(limit, 180)
     return max(44, min(width / media.aspectRatio, cap)).rounded()

@@ -201,6 +201,10 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     )
     center.addObserver(self, selector: #selector(handleThermalStateChange),
       name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+    center.addObserver(self, selector: #selector(handleThermalStateChange),
+      name: UIAccessibility.videoAutoplayStatusDidChangeNotification, object: nil)
+    center.addObserver(self, selector: #selector(handleThermalStateChange),
+      name: .NSProcessInfoPowerStateDidChange, object: nil)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -293,7 +297,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
 
   private func scheduleAutoplayIfNeeded() {
     cancelPendingAutoplay()
-    guard autoplay, !userStarted, player == nil,
+    guard autoplay, UIAccessibility.isVideoAutoplayEnabled, !userStarted, player == nil,
           !TiebaReduceMotion.isEnabled,
           !ProcessInfo.processInfo.isLowPowerModeEnabled,
           TiebaNuke.allowsOpportunisticNetworkWork,
@@ -330,7 +334,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
 
   @objc private func handleThermalStateChange() {
     if TiebaPerformanceCenter.currentSnapshot().actions.videoAutoplay >= .restricted
-      || ProcessInfo.processInfo.isLowPowerModeEnabled || TiebaReduceMotion.isEnabled {
+      || !UIAccessibility.isVideoAutoplayEnabled || ProcessInfo.processInfo.isLowPowerModeEnabled || TiebaReduceMotion.isEnabled {
       cancelPendingAutoplay()
       if isPlaying, !userStarted { pause() }
     } else {

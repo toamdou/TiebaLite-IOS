@@ -453,7 +453,7 @@ extension TiebaForumViewController {
       return
     }
     guard let card else { return }
-    guard !isFollowActionInFlight, !isSignActionInFlight else { return }
+    guard !membershipPending, !isFollowActionInFlight, !isSignActionInFlight else { return }
     growthCheck?.cancel()
     isFollowActionInFlight = true
     let epoch = sessionEpoch
@@ -467,7 +467,10 @@ extension TiebaForumViewController {
     let cardTbs = card.tbs
     Task { @MainActor [weak self] in
       defer {
-        if let self, self.sessionEpoch == epoch { self.isFollowActionInFlight = false }
+        if let self, self.sessionEpoch == epoch {
+          self.isFollowActionInFlight = false
+          self.updateHeader()
+        }
       }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
@@ -478,6 +481,10 @@ extension TiebaForumViewController {
           try await TiebaForumFeedAPI.unlike(forumId: forumId, forumName: forumName, tbs: tbs)
           guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
           self.card?.isLike = false
+          self.card?.levelId = 0
+          self.card?.levelName = ""
+          self.card?.curScore = 0
+          self.card?.levelupScore = 0
           self.updateHeader()
           TiebaStatusPill.shared.show(message: "取消关注成功", style: .success)
         } else {
@@ -490,8 +497,9 @@ extension TiebaForumViewController {
           self.card?.isLike = true
           if let levelId = result.levelId, levelId > 0 { self.card?.levelId = levelId }
           if let levelName = result.levelName, !levelName.isEmpty { self.card?.levelName = levelName }
-          if let curScore = result.curScore { self.card?.curScore = curScore }
-          if let levelupScore = result.levelupScore { self.card?.levelupScore = levelupScore }
+          self.card?.curScore = result.curScore ?? 0
+          self.card?.levelupScore = result.curScore == nil ? 0 : (result.levelupScore ?? 0)
+          self.reconcileGrowth()
           if let memberSum = result.memberSum, memberSum > 0 { self.card?.memberCount = memberSum }
           self.updateHeader()
           let text = (result.memberSum ?? 0) > 0
@@ -500,6 +508,11 @@ extension TiebaForumViewController {
           TiebaStatusPill.shared.show(message: text, style: .success)
         }
         guard let self, self.sessionEpoch == epoch else { return }
+        let uid = TiebaUserAPI.uid
+        Task {
+          guard uid == TiebaUserAPI.uid else { return }
+          _ = try? await TiebaFollowedForums.fetchAll(force: true)
+        }
         TiebaSceneHaptics.fire("favorite")
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       } catch {
@@ -524,7 +537,16 @@ extension TiebaForumViewController {
       TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
       return
     }
-    guard card.isLike, !isFollowActionInFlight, !isSignActionInFlight else { return }
+    guard !membershipPending, card.isLike, !isFollowActionInFlight, !isSignActionInFlight else { return }
+    let service = TiebaSignService.shared
+    let uid = TiebaUserAPI.uid
+    let day = TiebaFollowedForums.today()
+    guard !card.forumId.isEmpty, card.forumId != "0",
+      let generation = service.beginSingle(card.forumId, uid: uid) else {
+      TiebaStatusPill.shared.show(message: "暂时无法签到，请稍后重试", style: .info)
+      return
+    }
+    let verify = needsSignVerification
     isSignActionInFlight = true
     updateHeader()
     let epoch = sessionEpoch
@@ -533,6 +555,7 @@ extension TiebaForumViewController {
     let cardTbs = card.tbs
     Task { @MainActor [weak self] in
       defer {
+        service.endSingle(forumId, generation: generation)
         if let self, self.sessionEpoch == epoch {
           self.isSignActionInFlight = false
           self.updateHeader()
@@ -542,14 +565,36 @@ extension TiebaForumViewController {
       let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
         guard self?.sessionEpoch == epoch, !Task.isCancelled else { return }
+        if verify {
+          let list = try await TiebaFollowedForums.fetchAll(force: true)
+          guard let self, self.sessionEpoch == epoch, generation == service.accountGeneration,
+            uid == TiebaUserAPI.uid, day == TiebaFollowedForums.today() else { return }
+          guard let entry = list.first(where: { $0.forumId == forumId }) else {
+            self.load(tab: self.currentTab, page: 1, forceNetwork: true)
+            return
+          }
+          if entry.isSign {
+            self.markSigned()
+            return
+          }
+          self.needsSignVerification = false
+        }
+        guard generation == service.accountGeneration, uid == TiebaUserAPI.uid,
+          day == TiebaFollowedForums.today(), !tbs.isEmpty else { throw CancellationError() }
         let result = try await TiebaForumFeedAPI.sign(
           forumName: forumName,
           tbs: tbs,
           forumId: forumId
         )
-        guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
+        guard generation == service.accountGeneration, uid == TiebaUserAPI.uid,
+          day == TiebaFollowedForums.today(), !Task.isCancelled else { return }
+        if result.isSuccess || result.errorCode == 1101 {
+          TiebaFollowedForums.markSigned([forumId], uid: uid)
+        }
+        guard let self, self.sessionEpoch == epoch, self.card?.forumId == forumId else { return }
         if result.isSuccess {
           self.markSigned()
+          guard self.viewIfLoaded?.window != nil else { return }
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(
             message: result.exp > 0 ? "签到成功，经验+\(result.exp)" : "签到成功",
@@ -557,6 +602,7 @@ extension TiebaForumViewController {
           )
         } else if result.errorCode == 1101 {
           self.markSigned()
+          guard self.viewIfLoaded?.window != nil else { return }
           TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         } else {
           TiebaSceneHaptics.fire("action-fail")
@@ -567,14 +613,18 @@ extension TiebaForumViewController {
         }
       } catch {
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
+        guard day == TiebaFollowedForums.today(), uid == TiebaUserAPI.uid else { return }
+        self.needsSignVerification = true
+        guard self.viewIfLoaded?.window != nil else { return }
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "签到失败，请稍后重试", style: .error)
+        TiebaStatusPill.shared.show(message: "签到结果未确认，请点按核对", style: .error)
       }
     }
   }
 
   /// 签到接口只给奖励增量，跨级后的目标与连续天数由新名片确认。
   func markSigned() {
+    needsSignVerification = false
     confirmedSignDate = Date()
     card?.isSignIn = true
     card?.contSignNum = 0

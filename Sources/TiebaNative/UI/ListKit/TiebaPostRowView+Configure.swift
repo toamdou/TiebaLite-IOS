@@ -545,58 +545,30 @@ extension TiebaPostRowView {
   }
 
   private func loadEmoticonsIfNeeded(model: TiebaPostRowModel) {
-    let missing = model.missingEmoticons
-    guard !missing.isEmpty else { return }
-    let key = model.pageKey
-    let index = model.index
-    let callbackGeneration = emojiCallbackGeneration
-    TiebaEmoticonCache.shared.load(missing) { [weak self] in
-      guard let self, self.model?.pageKey == key, self.model?.index == index,
-            self.emojiCallbackGeneration == callbackGeneration else { return }
-      // 一行有 N 个表情就回调 N 次：同一 runloop 内只排一次升级/重排（合并成一次），
-      // 避免每到一个表情就重贴正文 + 重排 TextNode（列表里最贵的一笔）。
-      guard !self.emojiUpgradeScheduled else { return }
-      self.emojiUpgradeScheduled = true
-      // 短去抖（30ms）：同一行多张表情陆续到达时合并成一次升级/重排，而不是每个回调一次。
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-        guard let self, self.emojiCallbackGeneration == callbackGeneration,
-              let current = self.model, current.pageKey == key, current.index == index else { return }
-        self.emojiUpgradeScheduled = false
-        self.upgradeEmojiTexts(for: current)
+    guard model.hasPendingEmoticons else { return }
+    var groups: [String: [TiebaEmoticonBitmap]] = [:]
+    for case let text? in [model.contentText] + model.subPostTexts {
+      text.enumerateAttribute(TiebaEmoticonBitmap.key, in: NSRange(location: 0, length: text.length)) {
+        value, _, _ in
+        guard let bitmap = value as? TiebaEmoticonBitmap, bitmap.image == nil else { return }
+        groups[bitmap.source, default: []].append(bitmap)
       }
     }
-  }
-
-  /// 表情图到达后的合并升级：正文按 assignedText 身份挡重复；楼中楼按节点当前
-  /// attributed 身份/相等性挡重复，未变的子楼不重贴也不重排。
-  private func upgradeEmojiTexts(for current: TiebaPostRowModel) {
-    let texts = current.upgradeTexts()
-    if current.plan.orderedBody {
-      if assignedText !== texts.text {
-        assignedText = texts.text
-        layoutParagraphs(current)
-        updateReadingOrder()
-      }
-    } else if self.assignedText !== texts.text {
-      self.assignedText = texts.text
-      self.textNode.attributedText = texts.text
-      // 表情是附件（尺寸由 run delegate 定），换图不改行高，但必须重排一次才会重画；
-      // 排好的 layout 回存模型，滚出再滚回/同页重配直接贴，不再同步重排。
-      if self.textNode.bounds.width > 0 {
-        _ = self.textNode.updateLayout(CGSize(width: self.textNode.bounds.width, height: .greatestFiniteMagnitude))
-        current.storeUpgradedContentLayout(self.textNode.cachedLayout)
-      }
-      self.installTextAccessibility()
-    }
-    for (idx, node) in subPostTextNodes.enumerated() where !node.isHidden {
-      let next = texts.subs.indices.contains(idx) ? texts.subs[idx] : nil
-      let currentText = node.attributedText
-      if currentText === next || (currentText == nil && next == nil) { continue }
-      if let currentText, let next, currentText.isEqual(to: next) { continue }
-      node.attributedText = next
-      if node.bounds.width > 0 {
-        _ = node.updateLayout(CGSize(width: node.bounds.width, height: .greatestFiniteMagnitude))
-        current.storeUpgradedSubPostLayout(node.cachedLayout, at: idx)
+    let generation = emojiCallbackGeneration
+    for (src, bitmaps) in groups {
+      TiebaEmoticonCache.shared.load(src) { [weak self, weak model] image in
+        for bitmap in bitmaps { bitmap.install(image) }
+        guard let self, let model, self.model === model, self.emojiCallbackGeneration == generation,
+          !self.emojiUpgradeScheduled else { return }
+        self.emojiUpgradeScheduled = true
+        // 同一帧到达的附件合并重绘，既有字形、选择范围与阅读位置不变。
+        DispatchQueue.main.async { [weak self] in
+          guard let self, self.emojiCallbackGeneration == generation else { return }
+          self.emojiUpgradeScheduled = false
+          if !self.textNode.isHidden { self.textNode.setNeedsDisplay() }
+          for part in self.paragraphViews { part.node.setNeedsDisplay() }
+          for node in self.subPostTextNodes where !node.isHidden { node.setNeedsDisplay() }
+        }
       }
     }
   }

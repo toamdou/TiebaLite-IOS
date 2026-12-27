@@ -265,7 +265,7 @@ extension TiebaThreadViewController {
     // 进帖转场的配对 id 在跨域之前算好（detached 块里不读 self）。
     let heroThreadId = threadId
     let toolbar = toolbarModel()
-    let preferences = TiebaPostPreferences.load()
+    let preferences = TiebaPostPreferences.load(displayScale: view.traitCollection.displayScale)
     let viewportHeight = view.safeAreaLayoutGuide.layoutFrame.height.rounded(.down)
     let blockFilter = TiebaPostBlockFilter.load()
     let palette = list.palette.base
@@ -426,6 +426,11 @@ extension TiebaThreadViewController {
       TiebaPostRowMetrics.shared.prepare(pageKey: key, models: box.models)
       TiebaKindRowPages.shared.publish(
         pageKey: key, kinds: Array(repeating: .post, count: box.models.count))
+      let height = box.models.first?.plan.leadingMediaHeight ?? 0
+      if height != self.leadingMediaHeight {
+        self.leadingMediaHeight = height
+        self.applyInsets()
+      }
       self.list.setPage(pageKey: key, identities: box.identities)
       restoreAnchor()
       if self.loadMoreAwaitingLand {

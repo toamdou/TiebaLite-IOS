@@ -46,8 +46,7 @@ extension TiebaFeedRowModel {
     // 旧快照曾把作者字段替换成吧名和吧标，不能将其当作用户资料。
     let rawAuthor = authorNameShow.isEmpty ? authorName : authorNameShow
     let useForum = scene.isExplore && !source.isEmpty
-    let author = scene.isExplore && (item.forumIdentity || rawAuthor.isEmpty)
-      ? (item.authorId.isEmpty || item.authorId == "0" ? "" : "UID \(item.authorId)") : rawAuthor
+    let author = scene.isExplore && item.forumIdentity ? "" : rawAuthor
     let displayName = scene.isExplore ? (useForum ? forumLabel : "吧名暂缺") : (author.isEmpty ? "吧友" : author)
 
     var handleText: String?
@@ -200,8 +199,8 @@ extension TiebaFeedRowModel {
     var metaParts: [String] = []
     if scene.isExplore {
       if !author.isEmpty { metaParts.append(author) }
-      if reply { metaParts.append("回复") }
-      else if item.isShareThread { metaParts.append("转发") }
+      if reply { metaParts.append(author.isEmpty ? "有新回复" : "回复") }
+      else if item.isShareThread { metaParts.append(author.isEmpty ? "有新转发" : "转发") }
       if let timeText { metaParts.append(timeText) }
     } else if searchStyle {
       // 搜索卡（连续阅读面）：元信息 = 吧名 · 时间（用户名在上一行主标题）。
@@ -536,7 +535,7 @@ extension TiebaFeedRowModel {
       metaAuthor: scene.isExplore ? author : "",
       metaAuthorWidth: scene.isExplore && !author.isEmpty
         ? TiebaRowText.singleLineWidth(author, font: fonts.time) : 0,
-      hasAuthorLink: !item.authorId.isEmpty && item.authorId != "0",
+      hasAuthorLink: !item.authorId.isEmpty && item.authorId != "0" && (!scene.isExplore || !author.isEmpty),
       forumName: forumName,
       forumAvatarURL: disableImages ? nil : forumAvatarURL,
       forumChipInitial: forumChipInitial,

@@ -93,15 +93,11 @@ enum TiebaFollowedForums {
 
   /// 签到状态的自然日（北京时间：服务端按它换日）。列表可以缓存 24h，但**勾号不能
   /// 跨天**——跨天读取时把 isSign 全部清零，靠服务端/重新签到再亮起来。
+  static func isToday(_ date: Date) -> Bool { dayKey(date) == today() }
   static func today() -> String { dayKey() }
 
-  private static let dayFormatter: DateFormatter = TiebaDateFormats.fixed(
-    "yyyy-MM-dd",
-    timeZone: TimeZone(identifier: "Asia/Shanghai") ?? .current
-  )
-
   private static func dayKey(_ date: Date = Date()) -> String {
-    dayFormatter.string(from: date)
+    TiebaSignReceipts.day(date)
   }
 
   /// 跨天读缓存：列表照用，签到位清零。
@@ -293,9 +289,10 @@ enum TiebaFollowedForums {
   /// invalidate + force，一次签到最多打出 20 个 forumGuide 请求）。
   static func currentSnapshot() -> [TiebaForumInfo]? {
     let uid = currentUid()
+    let today = dayKey()
     return lock.withLock {
       guard let entry = memory, entry.uid == uid else { return nil }
-      return entry.forums
+      return entry.day == today ? entry.forums : withoutSigns(entry.forums)
     }
   }
 

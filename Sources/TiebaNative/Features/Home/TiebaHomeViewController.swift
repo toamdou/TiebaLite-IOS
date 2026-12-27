@@ -156,6 +156,9 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
     // 偏好值与设置项仍然可读可写，不再让双列网格破坏连续阅读。
     isSingleColumn = TiebaPreferenceSnapshot.bool("forumListSingle", default: true)
     buildList()
+    for name in [UIApplication.didBecomeActiveNotification, UIApplication.significantTimeChangeNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(checkSignDay), name: name, object: nil)
+    }
     signObserver = TiebaSignService.shared.addProgressObserver { [weak self] in
       self?.applySignButton()
     }
@@ -259,10 +262,22 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   }
 
   /// 出现后的视觉重设（列表重载 / 登录态 / 签到按钮）：只在转场落定后调用。
+  @objc private func checkSignDay() {
+    guard viewIfLoaded?.window != nil, isLoggedIn, loadedDay != TiebaFollowedForums.today() else { return }
+    applyAppearanceRefresh()
+  }
+
   private func applyAppearanceRefresh() {
     applyLoginState()
     let dayChanged = TiebaFollowedForums.today() != loadedDay
-    if dayChanged { failedSingles.removeAll() }
+    if dayChanged {
+      TiebaSignService.shared.syncAccount()
+      failedSingles.removeAll()
+      failedBatch.removeAll()
+      batchSuccess.removeAll()
+      for index in forums.indices { forums[index].isSign = false }
+      if !forums.isEmpty { applyList() }
+    }
     loadFollowedForums(force: dayChanged)
     loadRecentForums()
     applySignButton()

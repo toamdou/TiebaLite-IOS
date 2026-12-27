@@ -41,7 +41,6 @@ enum TiebaPostRowLayout {
   static let imageRadius: CGFloat = TiebaDesignSystem.Radius.media
   static let stripHeight: CGFloat = 160
   static let stripSpacing: CGFloat = 6
-  static let longImageHeight: CGFloat = 300
   static let singleImageMaxHeight: CGFloat = 520
   static let maxImages = 9
   /// Issue #5 网格：最多排 6 格（2 张并排 / 四宫格 / 六宫格）。

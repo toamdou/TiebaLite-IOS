@@ -61,6 +61,7 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
     "imageLoadType", "dataSaverMode", "imageGridLayout",
     "imageWatermark", "imageWatermarkEnabled",
     "imageDarkenWhenNight", "videoAutoplay",
+    "immersiveThreadMedia", "forumAvatarZoom", "staticIdentityBlur",
   ]
 
   override var settingsScreenTitle: String? { "图片与媒体" }
@@ -73,6 +74,7 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
   private var watermarkGroup: TiebaSettingsChoiceGroupView?
   private var watermarkToggle: TiebaSettingsToggleRow?
   private var darkenToggle: TiebaSettingsToggleRow?
+  private var appearanceToggles: [String: TiebaSettingsToggleRow] = [:]
   private var autoplayToggle: TiebaSettingsToggleRow?
 
   override func viewDidLoad() {
@@ -198,7 +200,18 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
       card: TiebaSettingsCardView(rows: [autoplayToggle])
     )
 
-    return [layoutSection, loadSection, saverSection, watermarkSection, displaySection, videoSection]
+    let options = [
+      ("immersiveThreadMedia", "沉浸式帖子", "首楼图片通边展示，开头的图集可横滑。长图只显示预览，点开看完整图片。"),
+      ("forumAvatarZoom", "吧头像缩放转场", "从关注列表进吧时，从吧头像展开。开启减少动态效果时使用普通转场。"),
+      ("staticIdentityBlur", "静态柔焦背景", "用已加载的头像生成柔焦背景。关闭后使用系统材质。")
+    ]
+    let rows = options.map { id, title, detail in
+      let row = makeToggle(id: id, title: title, detail: detail, fallback: true)
+      appearanceToggles[id] = row
+      return row
+    }
+    let appearance = makeSettingsSection(title: "阅读与转场", footer: "多图网格和无图模式优先。", card: TiebaSettingsCardView(rows: rows))
+    return [layoutSection, appearance, loadSection, saverSection, watermarkSection, displaySection, videoSection]
   }
 
   private func makeChoiceGroup(
@@ -244,6 +257,9 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
   // MARK: - 刷新
 
   override func refreshSettingsValues() {
+    for (id, row) in appearanceToggles {
+      row.setOn(TiebaPreferences.bool(id, default: true), animated: false)
+    }
     loadGroup?.setSelected(TiebaImageSettingsCatalog.loadTypeValue(), animated: true)
     dataSaverGroup?.setSelected(TiebaImageSettingsCatalog.dataSaverValue(), animated: true)
     watermarkGroup?.setSelected(TiebaImageSettingsCatalog.watermarkValue(), animated: true)

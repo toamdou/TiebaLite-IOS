@@ -21,6 +21,7 @@ struct TiebaPostPreferences: Sendable {
   var imageLoadType = "smart_origin"
   /// Issue #5：多图改网格排布（2 张并排 / 四宫格 / 六宫格，超 6 张第 6 格挂 +N）。
   /// 只影响**帖子页/楼中楼**的多图块（列表卡片的横滑带另有自己的几何口径）。
+  var immersiveMedia = true
   var imagesGrid = false
   var dataSaverMode = "high"
   var isNight = false
@@ -31,7 +32,7 @@ struct TiebaPostPreferences: Sendable {
   var hairline: CGFloat = 1.0 / 3.0
 
   @MainActor
-  static func load() -> TiebaPostPreferences {
+  static func load(displayScale: CGFloat? = nil) -> TiebaPostPreferences {
     var prefs = TiebaPostPreferences()
     prefs.showIpLocation = TiebaPreferenceSnapshot.bool("showIpLocation", default: true)
     prefs.showLevelBadge = TiebaPreferenceSnapshot.bool("showLevelBadge", default: true)
@@ -47,11 +48,13 @@ struct TiebaPostPreferences: Sendable {
     prefs.imageDarkenWhenNight = TiebaPreferenceSnapshot.bool("imageDarkenWhenNight", default: false)
     prefs.imageLoadType = TiebaPreferenceSnapshot.string("imageLoadType") ?? "smart_origin"
     // Issue #5：网格开关是布尔偏好，落盘键 `imageGridLayout`。
+    prefs.immersiveMedia = TiebaPreferenceSnapshot.bool("immersiveThreadMedia", default: true)
     prefs.imagesGrid = TiebaPreferenceSnapshot.bool("imageGridLayout", default: false)
     prefs.dataSaverMode = TiebaPreferenceSnapshot.string("dataSaverMode") ?? "high"
     prefs.timestampStyle = TiebaPreferenceSnapshot.string("timestampStyle") ?? "relative"
     prefs.videoAutoplay = TiebaPreferenceSnapshot.bool("videoAutoplay", default: false)
-    prefs.hairline = 1 / max(UITraitCollection.current.displayScale, 1)
+    let scale = displayScale ?? UITraitCollection.current.displayScale
+    prefs.hairline = 1 / (scale >= 1 ? scale : 3)
     prefs.isNight = TiebaChromeTheme.current.dark
     return prefs
   }

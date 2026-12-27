@@ -72,62 +72,64 @@ extension TiebaThreadViewController {
     return (fromThread.isEmpty || fromThread == "0" || fromThread == threadId) ? "" : fromThread
   }
 
-  /// 收藏/取消：**乐观翻转 + 失败回滚**（书签立即变化，确认后才报告结果）。
-  /// 图片快照（收藏页缩略图 KV）仍在服务端确认后才写——那写的是本地缓存，
-  /// 失败时留在里面等于把"没收藏成功"的帖子塞进收藏页。
-  private func toggleCollect() {
-    guard requireLogin(), runOnce("collect") else { return }
-    let wasCollected = isCollected
-    let next = !wasCollected
-    collectionPending = true
-    applyCollectedState(next)
-    let targetThreadId = threadId
-    let knownFirstPostId = firstFloorPostId
-    let epoch = sessionEpoch
-    Task { @MainActor [weak self] in
-      defer { self?.finishOnce("collect", epoch: epoch) }
-      var targetFirstPostId = knownFirstPostId
-      if next && targetFirstPostId.isEmpty {
-        targetFirstPostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
-          threadId: targetThreadId,
-          known: ""
-        ) ?? ""
+  @objc func favoriteChanged(_ note: Notification) {
+    guard note.object as? String == threadId else { return }
+    syncFavoriteChange()
+  }
+
+  func syncFavoriteChange() {
+    guard let state = TiebaFavoriteChanges.state(threadId) else {
+      if collectionPending {
+        collectionPending = false
+        isCollected.toggle()
+        syncFloatingBar()
       }
-      guard let self, self.sessionEpoch == epoch else { return }
+      return
+    }
+    collectionPending = state.pending
+    isCollected = state.selected
+    syncFloatingBar()
+  }
+
+  private func toggleCollect() {
+    guard requireLogin(), !collectionPending else { return }
+    let previous = isCollected
+    let next = !previous
+    let id = threadId
+    let uid = TiebaSession.activeUid
+    let epoch = TiebaSession.currentSessionEpoch
+    guard TiebaFavoriteChanges.begin(id, selected: next) else { return }
+    let known = firstFloorPostId
+    let images = (mainPost?.images ?? []).map { $0.src.isEmpty ? $0.originSrc : $0.src }
+      .filter { !$0.isEmpty }.prefix(6)
+    // 离开详情不取消用户已经提交的操作。换号时连同补查首楼的旧结果一起作废。
+    Task { @MainActor [weak self] in
+      let current = { epoch == TiebaSession.currentSessionEpoch && uid == TiebaSession.activeUid }
       do {
-        guard !next || !targetFirstPostId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
-        try await TiebaThreadActionAPI.setStore(
-          threadId: targetThreadId,
-          firstPostId: targetFirstPostId,
-          store: next
-        )
-        guard self.sessionEpoch == epoch else { return }
-        if next {
-          self.saveFavoriteImages(threadId: targetThreadId)
-        } else {
-          self.removeFavoriteImages(threadId: targetThreadId)
+        guard current() else { return }
+        var pid = known
+        if next && pid.isEmpty {
+          pid = await TiebaThreadActionAPI.resolveThreadFirstPostId(threadId: id) ?? ""
         }
-        self.collectionPending = false
-        self.applyCollectedState(next)
-        guard self.hasAppeared else { return }
+        guard current() else { return }
+        guard !next || !pid.isEmpty else { throw TiebaForumAPIError.invalidResponse }
+        try await TiebaThreadActionAPI.setStore(threadId: id, firstPostId: pid, store: next)
+        guard current() else { return }
+        if !next { TiebaVisitHistoryStore.removeFavoriteImages(tid: id) }
+        else if !images.isEmpty { TiebaVisitHistoryStore.saveFavoriteImages(tid: id, images: Array(images)) }
+        TiebaFavoriteChanges.finish(id, selected: next, success: true, fromDetail: true)
+        guard self?.hasAppeared == true else { return }
         TiebaSceneHaptics.fire("favorite")
         TiebaStatusPill.shared.show(message: next ? "已收藏" : "已取消收藏", style: .success)
       } catch {
-        guard self.sessionEpoch == epoch else { return }
-        self.collectionPending = false
-        self.applyCollectedState(wasCollected)
-        guard self.hasAppeared else { return }
+        guard current() else { return }
+        TiebaFavoriteChanges.finish(id, selected: previous, success: false)
+        guard self?.hasAppeared == true else { return }
         let detail = TiebaErrorCopy.message(for: error)
-        let fallback = wasCollected ? "取消收藏失败" : "收藏失败"
+        let fallback = previous ? "取消收藏失败" : "收藏失败"
         TiebaStatusPill.shared.show(message: detail.isEmpty ? fallback : "\(fallback)，\(detail)", style: .error)
       }
     }
-  }
-
-  /// 收藏态落 UI（乐观写入与失败回滚**同一份**）：isCollected + 浮条星标。
-  private func applyCollectedState(_ value: Bool) {
-    isCollected = value
-    syncFloatingBar()
   }
 
   /// 浮条（底栏）三态落 UI：赞/踩数、已赞、已收藏。thread 尚未回来时按未赞/0 显示。
@@ -374,7 +376,18 @@ extension TiebaThreadViewController {
     let scroll = list.collectionView
     if let index = rowIndexById[post.id],
       let frame = scroll.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame {
-      subpostsReturnAnchor = (post.id, frame.minY - scroll.contentOffset.y - scroll.adjustedContentInset.top)
+      let offset = frame.minY - scroll.contentOffset.y - scroll.adjustedContentInset.top
+      let restore: @MainActor () -> Void
+      if let anchor = list.captureContentScrollAnchor() {
+        restore = anchorRestorer(anchor)
+      } else {
+        let id = post.id
+        restore = { [weak self] in
+          guard let self, let index = self.rowIndexById[id] else { return }
+          self.restoreReadingPosition(index: index, offset: offset)
+        }
+      }
+      subpostsReturnAnchor = (post.id, restore)
     }
     TiebaNavigator.shared.navigate(
       .subposts(

@@ -6,10 +6,6 @@ import UserNotifications
 /// successful state, never a failure.
 private let alreadySignedErrorCode = 1101
 
-// 与 commonParams 同款：固定 en_US_POSIX + Gregorian，签到"今天"判定
-// 不受地区/日历设置影响。
-private let autoSignDayFormatter: DateFormatter = TiebaDateFormats.fixed("yyyyMdd")
-
 /// 自动签到：BGProcessingTask 工作体、签到协调状态（day-scoped、uid 命名空间）、
 /// 签到提醒本地通知。
 extension TiebaBackgroundSync {
@@ -18,6 +14,8 @@ extension TiebaBackgroundSync {
     guard !snapshot.tbs.isEmpty, !snapshot.forumIds.isEmpty else { return }
     let uid = snapshot.uid
     let day = dayKey()
+    guard let token = await TiebaSignService.shared.reserveBackgroundSign(uid: uid) else { return }
+    defer { Task { @MainActor in TiebaSignService.shared.endBackgroundSign(token) } }
 
     // Coordination with the foreground sign channel:
     // 1. Forums a native auto-sign already completed today are persisted under
@@ -29,7 +27,10 @@ extension TiebaBackgroundSync {
     //    classified as "已签到" (successful state), NOT as failures, so the
     //    completion notification never misreports "失败 N".
     var targets = snapshot.forumIds
-    let alreadySignedToday = loadAutoSignSuccessIds(uid: snapshot.uid, day: day)
+    let foreground = TiebaFollowedForums.currentSnapshot()?.filter(\.isSign).map(\.forumId) ?? []
+    let alreadySignedToday = Set(loadAutoSignSuccessIds(uid: uid, day: day)).union(foreground)
+    var unique = Set<String>()
+    targets = targets.filter { !$0.isEmpty && $0 != "0" && unique.insert($0).inserted }
     if !alreadySignedToday.isEmpty {
       targets = targets.filter { !alreadySignedToday.contains($0) }
     }
@@ -37,9 +38,13 @@ extension TiebaBackgroundSync {
       return
     }
 
-    let list = try await TiebaSignAPI.msign(forumIds: targets)
+    guard !uid.isEmpty, snapshot.uid == uid else { return }
+    let list = try await TiebaSignAPI.msign(forumIds: targets) {
+      TiebaBackgroundSnapshot.shared.uid == uid && TiebaSignReceipts.day(Date(), compact: true) == day
+        && TiebaSignService.shared.ownsBackgroundSign(token)
+    }
     // 请求在途期间切号/登出：签到结果不能写进旧账号的协调状态/摘要/通知。
-    guard TiebaBackgroundSnapshot.shared.uid == uid else { return }
+    guard await TiebaSignService.shared.ownsBackgroundSign(token), TiebaBackgroundSnapshot.shared.uid == uid, day == dayKey() else { return }
 
     var success = 0
     var fail = 0
@@ -47,23 +52,26 @@ extension TiebaBackgroundSync {
     var exp = 0
     var successIds = Set(alreadySignedToday)
 
+    var receipts = TiebaSignReceipts(targets)
     for item in list {
-      let code = int(item["error_code"])
+      let id = string(item["forum_id"] ?? item["forumId"])
+      guard let code = receipts.accept(id: id, code: string(item["error_code"] ?? item["errorCode"])) else { continue }
       if code == alreadySignedErrorCode {
         alreadySigned += 1
-        recordSignSuccess(item["forum_id"], in: &successIds)
+        successIds.insert(id)
       } else if code == 0 {
         success += 1
-        exp += int(item["exp"])
-        recordSignSuccess(item["forum_id"], in: &successIds)
+        exp += max(0, int(item["exp"]))
+        successIds.insert(id)
       } else {
         fail += 1
       }
     }
 
-    saveAutoSignSuccessIds(uid: snapshot.uid, day: day, ids: Array(successIds))
+    TiebaFollowedForums.markSigned(Array(successIds), uid: uid)
+    saveAutoSignSuccessIds(uid: uid, day: day, ids: Array(successIds))
     saveLastAutoSignSummary(
-      uid: snapshot.uid,
+      uid: uid,
       day: day,
       success: success,
       fail: fail,
@@ -71,7 +79,11 @@ extension TiebaBackgroundSync {
       exp: exp
     )
 
-    if !list.isEmpty {
+    let pending = receipts.pending
+    if !pending.isEmpty {
+      sendNotification("部分签到结果未确认", "已确认签到 \(success + alreadySigned) 个吧，失败 \(fail) 个，待核对 \(pending.count) 个。",
+        identifier: "sign_complete", silent: TiebaPreferenceSnapshot.bool("signSilent", default: false))
+    } else if !list.isEmpty {
       // 文案与手动签到（灵动岛 / Toast / 通知 / 结果卡）同源：
       // msign 的 1101「已签到」与手动 signBatch 一样计入成功；成功/失败/经验
       // 的标题与正文统一由 TiebaSignOutcome.copy 投影，不再手写旧句式。
@@ -89,18 +101,13 @@ extension TiebaBackgroundSync {
     }
   }
 
-  private func recordSignSuccess(_ rawForumId: Any?, in ids: inout Set<String>) {
-    let forumId = string(rawForumId)
-    if !forumId.isEmpty { ids.insert(forumId) }
-  }
-
   // Auto-sign coordination state (day-scoped, uid-namespaced)
 
   // getLastAutoSignSummary / clearAutoSignSummary 已于 2026-08-25 删除：
   // 全仓零引用（旧实现侧从未接入，前台签到走自己的协调状态），保留
   // saveLastAutoSignSummary / clearBackgroundSnapshot 的写路径。
   private func dayKey(_ date: Date = Date()) -> String {
-    autoSignDayFormatter.string(from: date)
+    TiebaSignReceipts.day(date, compact: true)
   }
 
   private func loadAutoSignSuccessIds(uid: String, day: String) -> [String] {

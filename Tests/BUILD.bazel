@@ -8,6 +8,7 @@ swift_binary(
     name = "core_logic_selfcheck",
     srcs = [
         "TiebaSelfCheck.swift",
+        "//Sources/TiebaNative:Core/TiebaSignReceipts.swift",
         "//Sources/TiebaNative:Core/TiebaReadingPosition.swift",
         "CoreLogicTests.swift",
         "//Sources/TiebaNative:Core/TiebaURLQueryValue.swift",

@@ -39,6 +39,8 @@ struct TiebaPostRowPlanInputs {
   var blocks: [TiebaPostBlock] = []
   var subPostTexts: [NSAttributedString?]
   var showsBlockedTip: Bool
+  var immersiveMedia = false
+  var selectedImageURL: String = ""
   var hairline: CGFloat
   var fontScale: Double
   var images: [TiebaThreadImage]
@@ -100,6 +102,8 @@ struct TiebaPostRowPlan {
   var contentMaxLines: Int = 0
   var blockedTipFrame: CGRect?
   var edgeToEdgeImage = false
+  var leadingMediaHeight: CGFloat = 0
+  var pagedImages = false
   var imagesFrame: CGRect?
   var imageItemFrames: [CGRect] = []
   /// 本行多图块是否为网格（视图据此关掉横滑、按格挂图）。
@@ -160,8 +164,6 @@ struct TiebaPostRowPlan {
   init(_ inputs: TiebaPostRowPlanInputs) {
     self.init()
     var state = setupLayout(inputs)
-    layoutTitle(inputs, &state)
-    layoutHeaderActions(inputs, &state)
     // 单段文字 + 尾部图集继续使用横滑带或网格。跨段图片不能共用一个图集。
     orderedBody = inputs.blocks.dropFirst().contains {
       if case .text(let range) = $0, let source = inputs.contentText {
@@ -176,11 +178,18 @@ struct TiebaPostRowPlan {
       default: return false
       }
     }
+    // 标题只让位给位于正文开头的媒体，文字前缀、投票和隐藏占位不重排。
+    if state.role == .hero, inputs.immersiveMedia, !inputs.showsBlockedTip,
+      inputs.post.poll == nil, inputs.containerWidth > 0 {
+      layoutLeadingMedia(inputs, &state)
+    }
+    layoutTitle(inputs, &state)
+    layoutHeaderActions(inputs, &state)
     if orderedBody {
       layoutOrderedBody(inputs, &state)
     } else {
       layoutText(inputs, &state)
-      if contentLayout?.truncated != true { layoutInlineImages(inputs, &state) }
+      if leadingMediaHeight == 0, contentLayout?.truncated != true { layoutInlineImages(inputs, &state) }
       layoutContextExpand(inputs, &state)
     }
     layoutPollCard(inputs, &state)

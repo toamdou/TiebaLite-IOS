@@ -81,7 +81,7 @@ enum TiebaSession {
   /// 会话变更世代：refreshProfile 等跨 await 的资料回填在写回前复检，防止登出/切号
   /// 后迟到的旧资料回写已删除或已切换账号的元数据。
   private static let sessionEpoch = TiebaMutex<UInt64>(0)
-  private static var currentSessionEpoch: UInt64 { sessionEpoch.withLock { $0 } }
+  static var currentSessionEpoch: UInt64 { sessionEpoch.withLock { $0 } }
   private static func bumpSessionEpoch() { sessionEpoch.withLock { $0 &+= 1 } }
   /// 快照 uid 不一致时视为外部改动（如「清除全部数据」绕过本类型清 KV/快照），
   /// 自动失效重读，避免缓存给出过期 uid。

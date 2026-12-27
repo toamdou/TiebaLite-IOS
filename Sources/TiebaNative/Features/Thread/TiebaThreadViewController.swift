@@ -61,7 +61,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var lastPublishedIdentityCache: [String: TiebaPostIdentityCacheEntry] = [:]
   /// 上一轮发布的行 id（与 lastPublishedModels 同序）：纯追加判据直接比它，免去每次 map 整页 id。
   var lastPublishedPostIds: [String] = []
-  var subpostsReturnAnchor: (id: String, offset: CGFloat)?
+  var subpostsReturnAnchor: (id: String, restore: @MainActor () -> Void)?
   var lastPublishedWidth: CGFloat = 0
   var lastPublishedToolbar = ""
   /// 切排序/只看楼主成功后，下一次落地要把列表滚回回复顶部（而不是停在旧深滚动位）。
@@ -120,6 +120,9 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     super.viewDidLoad()
     applyPalette()
     installSharedSubviews()
+    NotificationCenter.default.addObserver(self, selector: #selector(favoriteChanged(_:)),
+      name: TiebaFavoriteChanges.changed, object: nil)
+    syncFavoriteChange()
     // 进帖直接显示骨架屏（需求）：不再用列表快照预渲染"已知主贴卡"。
     // knownSnapshot 仅保留给右上角吧名首帧展示（见 forumBarItems）。
     configureSharedList()
@@ -159,11 +162,18 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       subpostsReturnAnchor = nil
       if let index = rowIndexById[anchor.id] {
         list.collectionView.layoutIfNeeded()
-        restoreReadingPosition(index: index, offset: anchor.offset)
+        anchor.restore()
+        if UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning,
+          let cell = list.collectionView.cellForItem(at: IndexPath(item: index, section: 0)) {
+          UIAccessibility.post(notification: .layoutChanged, argument: cell)
+        }
+      } else {
+        TiebaStatusPill.shared.show(message: "原楼层已不在当前列表", style: .info)
       }
     }
     // 不再对已在推入转场中露出的列表/骨架重设透明度再淡入（那会在转场落点闪一下空白）。
     hasAppeared = true
+    syncFavoriteChange()
     // 浮条只在 chrome 层做轻量浮入，不动列表/骨架。
     floatingBar.playEntranceIfNeeded()
   }
@@ -179,6 +189,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   }
 
   override func sessionDidChange() {
+    leadingMediaHeight = 0
+    applyInsets()
     subpostsReturnAnchor = nil
     // 收藏态/赞踩/屏蔽等账号相关展示不能跨号沿用：清空当前内容与在途首屏发布，
     // 由 base 重新按新账号拉取（旧账号响应按代际丢弃）。

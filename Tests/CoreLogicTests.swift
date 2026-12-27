@@ -6,7 +6,35 @@ import Foundation
 enum CoreLogicSelfCheckMain {
   static func main() {
     let suite = TiebaSelfCheckSuite(name: "CoreLogic")
+    suite.test("北京时间跨日，前后台缓存沿用各自键格式") { check in
+      let midnight = Date(timeIntervalSince1970: 16 * 3600)
+      check.equal(TiebaSignReceipts.day(midnight.addingTimeInterval(-1)), "1970-01-01")
+      check.equal(TiebaSignReceipts.day(midnight), "1970-01-02")
+      check.equal(TiebaSignReceipts.day(midnight, compact: true), "1970102")
+    }
+    suite.test("签到缺失回执保留，未知吧及重复回执不计数") { check in
+      var receipts = TiebaSignReceipts(["1", "2", "3", "1", "0", ""])
+      check.isNil(receipts.accept(id: "2", code: ""))
+      check.isNil(receipts.accept(id: "4", code: "0"))
+      check.equal(receipts.accept(id: "1", code: "1101"), 1101)
+      check.isNil(receipts.accept(id: "1", code: "0"))
+      check.equal(receipts.accept(id: "3", code: "0"), 0)
+      check.equal(receipts.pending, Set(["2"]))
+    }
+    suite.test("长图仅限高预览，横图按宽高比显示") { check in
+      check.equal(TiebaMediaDimensions.previewHeight(width: 390, aspect: 0.1, long: false, viewport: 900), 260)
+      check.equal(TiebaMediaDimensions.previewHeight(width: 390, aspect: 0, long: true, viewport: 500), 170)
+      check.equal(TiebaMediaDimensions.previewHeight(width: 390, aspect: 2, long: false, viewport: 900), 195)
+    }
     runMediaSize(suite)
+    suite.test("通边图按目标屏幕像素和所选 CDN 版本判断") { check in
+      func fits(_ width: Double, _ path: String = "photo.jpg", scale: Double = 3) -> Bool {
+        TiebaMediaDimensions.covers(width: width, points: 390, scale: scale, url: "https://example.org/" + path)
+      }
+      check.expect(!fits(500) && !fits(780) && fits(1170))
+      check.expect(fits(780, scale: 2) && !fits(0) && !fits(.nan))
+      check.expect(!fits(1170, "a.jpg?w=640") && !fits(1170, "a.GIF?x=1"))
+    }
     runURLQueryValue(suite)
     runEmoji(suite)
     runTransliteration(suite)

@@ -160,7 +160,7 @@ extension TiebaForumViewController {
   }
 
   private func installBootstrap(_ snapshot: TiebaForumBoardBootstrap, terminalError: Error? = nil) {
-    if let card = snapshot.card { self.card = card }
+    if let card = snapshot.card { acceptPageCard(card) }
     if !snapshot.classifies.isEmpty { self.classifies = snapshot.classifies }
     installBoards(snapshot.boards, serverResolved: snapshot.serverResolved)
     // 先定首屏板块再装分页器：defaultSelectedIndex 与 currentTab 对齐，
@@ -278,6 +278,7 @@ extension TiebaForumViewController {
       headerWidthConstraint,
     ])
     pagingHeader = header
+    header.onIntroChange = { [weak self] in self?.updateHeader() }
     header.onIdentityLayout = { [weak self] in self?.updateCompactTitleVisibility() }
     pagingHeaderContainer = headerContainer
     pagingHeaderWidthConstraint = headerWidthConstraint

@@ -407,7 +407,7 @@ enum TiebaForumBoardAPI {
     var card = payload.card
     // 写接口凭据（tbs）不落缓存、不复用；跨天的签到态也不可信（否则会挡住今天签到）。
     card?.tbs = ""
-    let fetchedToday = Calendar.current.isDateInToday(
+    let fetchedToday = TiebaFollowedForums.isToday(
       Date(timeIntervalSince1970: Double(entry.fetchedAt) / 1000)
     )
     if !fetchedToday {

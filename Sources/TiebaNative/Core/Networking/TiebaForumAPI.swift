@@ -1180,7 +1180,7 @@ extension TiebaForumAPI {
       c.levelId = forum.userLevel > 0 ? Int(forum.userLevel) : 0
       c.levelName = forum.levelName.tiebaWithoutReplacementCharacters
         .trimmingCharacters(in: .whitespacesAndNewlines)
-      c.curScore = max(0, Int(forum.curScore))
+      c.curScore = Int(forum.curScore)
       c.levelupScore = max(0, Int(forum.levelupScore))
       c.tbs = payload.hasAnti
         ? payload.anti.tbs.trimmingCharacters(in: .whitespacesAndNewlines)

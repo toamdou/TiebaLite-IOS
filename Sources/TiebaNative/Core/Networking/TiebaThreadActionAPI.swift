@@ -150,7 +150,12 @@ enum TiebaThreadActionAPI {
   static func setStore(threadId: String, firstPostId: String, store: Bool) async throws {
     guard !threadId.isEmpty else { throw TiebaForumAPIError.invalidResponse }
     let snapshot = TiebaBackgroundSnapshot.shared
+    let epoch = TiebaSession.currentSessionEpoch
+    let uid = snapshot.uid
     let tbs = try await TiebaSession.requireTbs()
+    try Task.checkCancellation()
+    guard epoch == TiebaSession.currentSessionEpoch, !uid.isEmpty, uid == snapshot.uid,
+      uid == TiebaSession.activeUid else { throw CancellationError() }
     if store {
       // JSON 序列化避免 tid/pid 里的引号/反斜杠破坏 data 字段（防注入）。
       let items: [[String: Any]] = [[

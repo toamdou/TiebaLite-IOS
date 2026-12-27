@@ -279,6 +279,19 @@ final class TiebaExploreViewController: UIViewController, TiebaTabReselectable, 
 
   // MARK: - 分段切换与子页懒挂载
 
+  override var keyCommands: [UIKeyCommand]? {
+    let previous = UIKeyCommand(input: UIKeyCommand.inputLeftArrow, modifierFlags: [.command, .alternate],
+      action: #selector(previousSection))
+    previous.discoverabilityTitle = "上一个动态分区"
+    let next = UIKeyCommand(input: UIKeyCommand.inputRightArrow, modifierFlags: [.command, .alternate],
+      action: #selector(nextSection))
+    next.discoverabilityTitle = "下一个动态分区"
+    return (super.keyCommands ?? []) + [previous, next]
+  }
+
+  @objc private func previousSection() { scrollToPage(activeIndex - 1, animated: true) }
+  @objc private func nextSection() { scrollToPage(activeIndex + 1, animated: true) }
+
   private func scrollToPage(_ index: Int, animated: Bool) {
     guard segments.indices.contains(index), !pagerScrollView.isDragging else { return }
     // UIKit 的滚动动画逐帧更新真实偏移。反向点按和手势都从这一帧接手。

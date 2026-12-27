@@ -82,6 +82,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var likeTasks: [String: Task<Void, Never>] = [:]
   var isFollowActionInFlight = false
   var isSignActionInFlight = false
+  var needsSignVerification = false
+  var membershipPending = true
+  var signDay = TiebaFollowedForums.today()
   var confirmedSignDate: Date?
   var growthCheck: Task<Void, Never>?
   var checkedGrowthConflict = false
@@ -182,6 +185,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    for name in [UIApplication.didBecomeActiveNotification, UIApplication.significantTimeChangeNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(refreshSignDay), name: name, object: nil)
+    }
     view.backgroundColor = TiebaForumSurface.pageBackground
     applyPalette()
     contentSizeRegistration = registerForTraitChanges([
@@ -341,8 +347,21 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     isUserRefresh = false
   }
 
+  @objc private func refreshSignDay() {
+    let today = TiebaFollowedForums.today()
+    guard today != signDay else { return }
+    signDay = today
+    confirmedSignDate = nil
+    needsSignVerification = false
+    card?.isSignIn = false
+    card?.contSignNum = 0
+    updateHeader()
+    reconcileGrowth()
+  }
+
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
+    refreshSignDay()
     // 屏蔽词/拉黑用户、外观档或字号可能在本页离开期间被修改（设置页、用户主页）：
     // 版本变化时重推当前板块并刷新空态，保证屏上行与 cachedInputs 的索引/点击目标一致。
     let blockVersion = TiebaBlockStore.changeVersion
