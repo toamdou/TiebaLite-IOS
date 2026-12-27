@@ -1,7 +1,7 @@
 // 广场 / 广场吧 / 签到排行共用视觉组件。
 //
 // 统一口径（与 Explore 表面同一套语义色）：
-//   · 圆角只用 6 / 10 / 16（TiebaDesignSystem.Radius），头像为正圆；
+//   · 圆角按内容角色取值，头像为正圆；
 //   · 内容列 16pt 边距、iPad 封顶 700pt 居中（TiebaLayout.constrainColumn）；
 //   · 发丝线 alpha 0.10（亮）/ 0.14（暗），增强对比才抬到 0.22 / 0.30；
 //   · 品牌色只做选中下划线 / 关注主按钮 / 关注吧浅底 / 图标焦点；
@@ -24,7 +24,7 @@ enum TiebaSquarePalette {
   }
   static var primaryText: UIColor { TiebaHomeAccessibleColor.primaryText }
   static var secondaryText: UIColor { TiebaHomeAccessibleColor.secondaryText }
-  static var metaText: UIColor { TiebaAccessibleColors.metadata }
+  static var metaText: UIColor { TiebaChromeTheme.current.metadataLabel }
   static var brandFill: UIColor { TiebaHomeAccessibleColor.brand }
   static var brandText: UIColor { TiebaHomeAccessibleColor.brandForeground }
   static var onBrandText: UIColor { TiebaHomeAccessibleColor.onBrand }
@@ -197,7 +197,7 @@ enum TiebaSquareMotion {
 
 // MARK: - 基础控件
 
-/// 全圆角中性卡面：16 圆角 + 单层发丝描边（无阴影/无模糊）。
+/// 分组卡面在增强对比度时显示轮廓。
 final class TiebaSquareCardView: UIView {
   private var traitRegistration: UITraitChangeRegistration?
 
@@ -221,15 +221,14 @@ final class TiebaSquareCardView: UIView {
 
   func applyTheme() {
     backgroundColor = TiebaSquarePalette.surface
-    layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
-    layer.borderColor = TiebaSquarePalette.hairline.resolvedColor(with: traitCollection).cgColor
+    layer.borderWidth = traitCollection.accessibilityContrast == .high
+      ? 1 / max(traitCollection.displayScale, 1) : 0
+    layer.borderColor = TiebaChromeTheme.current.cardBorder.resolvedColor(with: traitCollection).cgColor
   }
 }
 
-/// 可点整行/整卡基类：按下轻度压暗；VoiceOver 激活直接触发 .touchUpInside。
+/// 可点整行/整卡基类：按下只改变底色；VoiceOver 激活直接触发 .touchUpInside。
 class TiebaSquareControl: UIControl {
-  var highlightAlpha: CGFloat = 0.62
-  var expandsHitAreaTo44 = false
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -243,21 +242,19 @@ class TiebaSquareControl: UIControl {
   override var isHighlighted: Bool {
     didSet {
       guard isHighlighted != oldValue else { return }
-      alpha = isHighlighted ? highlightAlpha : 1
+      backgroundColor = isHighlighted ? TiebaSquarePalette.selectedRowBackground : .clear
     }
   }
 
   override func accessibilityActivate() -> Bool {
+    guard isEnabled, !isHidden, isUserInteractionEnabled else { return false }
     sendActions(for: .touchUpInside)
     return true
   }
 
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    guard expandsHitAreaTo44 else { return super.point(inside: point, with: event) }
-    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-    let dx = max(44 - bounds.width, 0) / 2
-    let dy = max(44 - bounds.height, 0) / 2
-    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
+  // 行内独立操作是同级控件，展示用的栈和徽章不应截断整行触摸。
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    super.hitTest(point, with: event) == nil ? nil : self
   }
 }
 
@@ -282,10 +279,11 @@ enum TiebaSquareLabel {
   }
 }
 
-// MARK: - 轻量下划线 Tab 条
+// MARK: - 横滑分类条
 
 final class TiebaSquareTabButton: TiebaSquareControl {
   let titleLabel = UILabel()
+  private let marker = UIView()
   private let title: String
   private var normalFont: UIFont
   private var selectedFont: UIFont
@@ -297,18 +295,32 @@ final class TiebaSquareTabButton: TiebaSquareControl {
     self.selectedFont = TiebaSquareMetrics.tabSelectedFont
     super.init(frame: .zero)
     accessibilityLabel = a11yLabel
-    highlightAlpha = 1
     titleLabel.text = title
     titleLabel.font = normalFont
     titleLabel.textColor = TiebaSquarePalette.secondaryText
     titleLabel.textAlignment = .center
     titleLabel.isAccessibilityElement = false
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
+    marker.translatesAutoresizingMaskIntoConstraints = false
+    marker.layer.cornerRadius = 3
+    switch title {
+    case "游戏": marker.backgroundColor = .systemPurple
+    case "娱乐": marker.backgroundColor = .systemPink
+    case "生活": marker.backgroundColor = .systemGreen
+    case "数码": marker.backgroundColor = .systemBlue
+    case "综合": marker.backgroundColor = .systemOrange
+    case "服务中心": marker.backgroundColor = .systemTeal
+    default: marker.backgroundColor = .secondaryLabel
+    }
+    addSubview(marker)
     addSubview(titleLabel)
     NSLayoutConstraint.activate([
-      titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-      titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -1),
-      titleLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+      marker.widthAnchor.constraint(equalToConstant: 6),
+      marker.heightAnchor.constraint(equalToConstant: 6),
+      marker.centerYAnchor.constraint(equalTo: centerYAnchor),
+      marker.trailingAnchor.constraint(equalTo: titleLabel.leadingAnchor, constant: -5),
+      titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor, constant: 5.5),
+      titleLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
     ])
   }
 
@@ -329,17 +341,17 @@ final class TiebaSquareTabButton: TiebaSquareControl {
 
   var preferredWidth: CGFloat {
     let width = ceil((title as NSString).size(withAttributes: [.font: selectedFont]).width)
-    return max(44, width + TiebaDesignSystem.Space.l)
+    return max(44, width + 11 + TiebaDesignSystem.Space.l)
   }
 
   func applyStyle() {
     titleLabel.font = isSelectedTab ? selectedFont : normalFont
-    titleLabel.textColor = isSelectedTab ? TiebaSquarePalette.primaryText : TiebaSquarePalette.secondaryText
+    titleLabel.textColor = isSelectedTab ? TiebaSquarePalette.brandText : TiebaSquarePalette.secondaryText
     accessibilityTraits = isSelectedTab ? [.button, .selected] : .button
   }
 }
 
-/// 横向筛选 / 目录条：纯文字 + 品牌短下划线（无胶囊、无底材、无渐变），44pt 命中。
+/// 横向筛选 / 目录条：分类色标和选中底色，44pt 命中。
 /// 自身铺满宿主宽度，内容按 700pt 居中列对齐；超出可横向滚动，选中项自动滚入视野。
 final class TiebaSquareTabBar: UIView {
   struct Item {
@@ -381,7 +393,8 @@ final class TiebaSquareTabBar: UIView {
     ])
     indicator.isUserInteractionEnabled = false
     indicator.isAccessibilityElement = false
-    indicator.backgroundColor = TiebaSquarePalette.brandText
+    indicator.layer.cornerRadius = 9
+    indicator.layer.cornerCurve = .continuous
     scrollView.addSubview(indicator)
     for (index, item) in items.enumerated() {
       let button = TiebaSquareTabButton(title: item.title, accessibilityLabel: item.accessibilityLabel)
@@ -421,7 +434,7 @@ final class TiebaSquareTabBar: UIView {
   }
 
   func applyTheme() {
-    indicator.backgroundColor = TiebaSquarePalette.brandText
+    indicator.backgroundColor = TiebaSquarePalette.selectedRowBackground
     for (index, button) in buttons.enumerated() {
       button.setSelectedTab(index == selectedIndex)
       button.applyStyle()
@@ -465,8 +478,8 @@ final class TiebaSquareTabBar: UIView {
     scrollView.frame = bounds
     guard bounds.width > 0, bounds.height > 0 else { return }
     let columnInset = TiebaSquareLayout.columnInset(for: bounds.width, safeAreaInsets: safeAreaInsets)
-    let startX = columnInset - TiebaDesignSystem.Space.ms
-    let spacing = TiebaDesignSystem.Space.s
+    let startX = columnInset
+    let spacing: CGFloat = 4
     var x = startX
     for button in buttons {
       let width = button.preferredWidth
@@ -474,7 +487,7 @@ final class TiebaSquareTabBar: UIView {
       x += width + spacing
     }
     let lastEnd = buttons.last.map { $0.frame.maxX } ?? startX
-    let trailingMargin = max(columnInset - TiebaDesignSystem.Space.ms, 0)
+    let trailingMargin = columnInset
     scrollView.contentSize = CGSize(
       width: max(bounds.width, lastEnd + trailingMargin + TiebaDesignSystem.Space.s),
       height: bounds.height
@@ -486,16 +499,7 @@ final class TiebaSquareTabBar: UIView {
 
   private func indicatorFrame(for index: Int) -> CGRect {
     guard buttons.indices.contains(index) else { return .zero }
-    let button = buttons[index]
-    let textWidth = ceil(((button.titleLabel.text ?? "") as NSString).size(withAttributes: [.font: selectedFont]).width)
-    let width = min(max(24, textWidth), max(button.bounds.width - TiebaDesignSystem.Space.m, 24))
-    let height: CGFloat = 2
-    return CGRect(
-      x: button.frame.midX - width / 2,
-      y: max(bounds.height - 3, 0),
-      width: width,
-      height: height
-    )
+    return buttons[index].frame.insetBy(dx: 0, dy: 5)
   }
 
   private func applySelectionStyles() {
@@ -537,7 +541,9 @@ final class TiebaSquareTabBar: UIView {
 /// 小型统一关注按钮：关注 = 品牌实心（6pt 圆角）+ 白字；已关注 = 中性浅底 + 次级字。
 /// 视觉高 32pt，命中区扩展到 ≥44pt；状态与失败回滚由页面驱动。
 final class TiebaSquareFollowButton: UIControl {
+  private let fill = UIView()
   private let label = UILabel()
+  private var pending = false
   private var followed = false
   private var forumName = ""
   private var weight: UIFont.Weight = .semibold
@@ -546,8 +552,11 @@ final class TiebaSquareFollowButton: UIControl {
   override init(frame: CGRect) {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
-    layer.cornerRadius = TiebaDesignSystem.Radius.micro
-    layer.cornerCurve = .continuous
+    fill.translatesAutoresizingMaskIntoConstraints = false
+    fill.isUserInteractionEnabled = false
+    addSubview(fill)
+    fill.layer.cornerRadius = TiebaDesignSystem.Radius.micro
+    fill.layer.cornerCurve = .continuous
     clipsToBounds = true
     isAccessibilityElement = true
     accessibilityTraits = .button
@@ -555,16 +564,26 @@ final class TiebaSquareFollowButton: UIControl {
     label.textAlignment = .center
     label.adjustsFontForContentSizeCategory = true
     label.isAccessibilityElement = false
-    label.numberOfLines = 1
+    label.numberOfLines = 0
+    setContentCompressionResistancePriority(.required, for: .horizontal)
+    label.setContentCompressionResistancePriority(.required, for: .horizontal)
     addSubview(label)
     NSLayoutConstraint.activate([
       label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.ms),
       label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.ms),
-      label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-      label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+      fill.leadingAnchor.constraint(equalTo: leadingAnchor),
+      fill.trailingAnchor.constraint(equalTo: trailingAnchor),
+      fill.centerYAnchor.constraint(equalTo: centerYAnchor),
+      fill.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+      fill.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+      label.topAnchor.constraint(equalTo: fill.topAnchor, constant: 6),
+      label.bottomAnchor.constraint(equalTo: fill.bottomAnchor, constant: -6),
+      heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       widthAnchor.constraint(greaterThanOrEqualToConstant: 64),
     ])
+    let compact = heightAnchor.constraint(equalToConstant: 44)
+    compact.priority = .defaultLow
+    compact.isActive = true
     traitRegistration = registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
       (button: TiebaSquareFollowButton, _: UITraitCollection) in
       button.refreshFont()
@@ -579,25 +598,20 @@ final class TiebaSquareFollowButton: UIControl {
   override var isHighlighted: Bool {
     didSet {
       guard isHighlighted != oldValue else { return }
-      alpha = isHighlighted ? 0.7 : 1
+      fill.alpha = isHighlighted ? 0.78 : 1
     }
   }
 
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-    let dx = max(44 - bounds.width, 0) / 2
-    let dy = max(44 - bounds.height, 0) / 2
-    return bounds.insetBy(dx: -dx, dy: -dy).contains(point)
-  }
-
   override func accessibilityActivate() -> Bool {
+    guard isEnabled, !isHidden, isUserInteractionEnabled else { return false }
     sendActions(for: .touchUpInside)
     return true
   }
 
   var isFollowed: Bool { followed }
 
-  func setFollowed(_ followed: Bool, forumName: String) {
+  func setFollowed(_ followed: Bool, forumName: String, pending: Bool) {
+    self.pending = pending
     self.followed = followed
     self.forumName = forumName
     refreshFont()
@@ -615,138 +629,81 @@ final class TiebaSquareFollowButton: UIControl {
   }
 
   private func applyStyle() {
-    label.text = followed ? "已关注" : "关注"
+    label.text = pending ? (followed ? "关注中" : "取消中") : (followed ? "已关注" : "关注")
     label.textColor = followed ? TiebaSquarePalette.secondaryText : TiebaSquarePalette.onBrandText
-    backgroundColor = followed ? TiebaSquarePalette.insetSurface : TiebaSquarePalette.brandFill
-    accessibilityLabel = followed ? "已关注 \(forumName)" : "关注 \(forumName)"
-    accessibilityValue = followed ? "已关注" : "未关注"
-    accessibilityHint = followed ? "双击取消关注" : "双击关注"
-    accessibilityTraits = followed ? [.button, .selected] : .button
+    fill.backgroundColor = followed ? TiebaSquarePalette.insetSurface : TiebaSquarePalette.brandFill
+    accessibilityLabel = followed ? "取消关注 \(forumName)" : "关注 \(forumName)"
+    accessibilityValue = pending ? label.text : (followed ? "已关注" : "未关注")
+    accessibilityTraits = followed && !pending ? [.button, .selected] : .button
     invalidateIntrinsicContentSize()
   }
 }
 
 // MARK: - 搜索框（自绘，无 UISearchBar / 玻璃）
 
-final class TiebaSquareSearchBar: UIView, UITextFieldDelegate {
+final class TiebaSquareSearchBar: UIView {
   var onTextChange: ((String) -> Void)?
   var onReturn: ((String) -> Void)?
   var onCancel: (() -> Void)?
   var onEditingChanged: ((Bool) -> Void)?
 
-  private let fieldContainer = UIView()
-  private let iconView = UIImageView()
-  private let textField = UITextField()
-  private let clearButton = UIButton(type: .system)
+  private let searchInput = TiebaSearchInputView()
   private let cancelButton = UIButton(type: .system)
   private let stack = UIStackView()
-  private var clearButtonWidth: NSLayoutConstraint?
   private var isEditingField = false
-  private var traitRegistration: UITraitChangeRegistration?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
     backgroundColor = .clear
-    fieldContainer.translatesAutoresizingMaskIntoConstraints = false
-    fieldContainer.layer.cornerRadius = TiebaDesignSystem.Radius.media
-    fieldContainer.layer.cornerCurve = .continuous
-    fieldContainer.backgroundColor = TiebaSquarePalette.surface
-
-    iconView.translatesAutoresizingMaskIntoConstraints = false
-    iconView.image = UIImage(
-      systemName: "magnifyingglass",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
-    )
-    iconView.tintColor = TiebaSquarePalette.metaText
-    iconView.contentMode = .scaleAspectFit
-
-    textField.translatesAutoresizingMaskIntoConstraints = false
-    textField.borderStyle = .none
-    textField.backgroundColor = .clear
-    textField.textColor = .label
-    textField.tintColor = TiebaSquarePalette.brandText
-    textField.clearButtonMode = .never
-    textField.returnKeyType = .search
-    textField.enablesReturnKeyAutomatically = true
-    textField.autocapitalizationType = .none
-    textField.autocorrectionType = .no
-    textField.spellCheckingType = .no
-    textField.adjustsFontForContentSizeCategory = true
-    textField.accessibilityLabel = "搜索贴吧"
-    textField.delegate = self
-    textField.addTarget(self, action: #selector(handleEditingChanged), for: .editingChanged)
-
-    clearButton.translatesAutoresizingMaskIntoConstraints = false
-    clearButton.setImage(
-      UIImage(
-        systemName: "xmark.circle.fill",
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular)
-      ),
-      for: .normal
-    )
-    clearButton.tintColor = TiebaSquarePalette.metaText
-    clearButton.accessibilityLabel = "清除搜索内容"
-    clearButton.addTarget(self, action: #selector(handleClear), for: .touchUpInside)
-    clearButton.isHidden = true
 
     cancelButton.translatesAutoresizingMaskIntoConstraints = false
     cancelButton.titleLabel?.numberOfLines = 0
     cancelButton.setTitle("取消", for: .normal)
-    cancelButton.setTitleColor(TiebaSquarePalette.brandText, for: .normal)
     cancelButton.titleLabel?.adjustsFontForContentSizeCategory = true
     cancelButton.accessibilityLabel = "取消搜索"
     cancelButton.addTarget(self, action: #selector(handleCancel), for: .touchUpInside)
     cancelButton.isHidden = true
 
-    for view in [iconView, textField, clearButton] as [UIView] {
-      fieldContainer.addSubview(view)
+    searchInput.onTextChange = { [weak self] text in
+      guard let self else { return }
+      self.updateCancelVisibility()
+      self.onTextChange?(text)
     }
+    searchInput.onReturn = { [weak self] text in
+      self?.onReturn?(text)
+    }
+    searchInput.onClear = { [weak self] in
+      self?.updateCancelVisibility()
+    }
+    searchInput.onEditingChanged = { [weak self] editing in
+      guard let self else { return }
+      self.isEditingField = editing
+      self.updateCancelVisibility()
+      self.onEditingChanged?(editing)
+    }
+
     stack.axis = .horizontal
     stack.alignment = .center
     stack.spacing = TiebaDesignSystem.Space.s
     stack.translatesAutoresizingMaskIntoConstraints = false
     // 输入框吃满剩余宽度，取消按钮只保留自身文字宽度（不随大字号被拉宽或挤压输入框）。
-    fieldContainer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+    searchInput.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
     cancelButton.setContentHuggingPriority(.required, for: .horizontal)
-    stack.addArrangedSubview(fieldContainer)
+    stack.addArrangedSubview(searchInput)
     stack.addArrangedSubview(cancelButton)
     addSubview(stack)
 
-    let fieldHug = fieldContainer.heightAnchor.constraint(equalTo: textField.heightAnchor, constant: 16)
-    fieldHug.priority = UILayoutPriority(750)
-    let clearWidth = clearButton.widthAnchor.constraint(equalToConstant: 0)
-    clearButtonWidth = clearWidth
     NSLayoutConstraint.activate([
       stack.leadingAnchor.constraint(equalTo: leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor),
       stack.topAnchor.constraint(equalTo: topAnchor),
       stack.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-      fieldContainer.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      fieldHug,
-
-      iconView.leadingAnchor.constraint(equalTo: fieldContainer.leadingAnchor, constant: TiebaDesignSystem.Space.ms),
-      iconView.centerYAnchor.constraint(equalTo: fieldContainer.centerYAnchor),
-      iconView.widthAnchor.constraint(equalToConstant: 18),
-      iconView.heightAnchor.constraint(equalToConstant: 18),
-
-      textField.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: TiebaDesignSystem.Space.s),
-      textField.trailingAnchor.constraint(
-        equalTo: clearButton.leadingAnchor, constant: -TiebaDesignSystem.Space.ms),
-      textField.centerYAnchor.constraint(equalTo: fieldContainer.centerYAnchor),
-      textField.topAnchor.constraint(greaterThanOrEqualTo: fieldContainer.topAnchor, constant: TiebaDesignSystem.Space.s),
-      textField.bottomAnchor.constraint(lessThanOrEqualTo: fieldContainer.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
-
-      clearButton.trailingAnchor.constraint(equalTo: fieldContainer.trailingAnchor),
-      clearButton.centerYAnchor.constraint(equalTo: fieldContainer.centerYAnchor),
-      clearWidth,
-      clearButton.heightAnchor.constraint(equalToConstant: 44),
-
       cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
-    refreshFonts()
+    applyTheme()
     traitRegistration = registerForTraitChanges([
       UITraitUserInterfaceStyle.self,
       UITraitAccessibilityContrast.self,
@@ -754,95 +711,60 @@ final class TiebaSquareSearchBar: UIView, UITextFieldDelegate {
     ]) { (bar: TiebaSquareSearchBar, _: UITraitCollection) in
       bar.applyTheme()
     }
-    applyTheme()
   }
+
+  private var traitRegistration: UITraitChangeRegistration?
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  var text: String { textField.text ?? "" }
-  var isComposing: Bool { textField.markedTextRange != nil }
+  var text: String { searchInput.text }
+  var isComposing: Bool { searchInput.isComposing }
   var isEditing: Bool { isEditingField }
   var isCancelVisible: Bool { !cancelButton.isHidden }
 
   func setText(_ value: String, resign: Bool) {
-    textField.text = value
-    updateClearButton()
+    searchInput.setText(value)
     updateCancelVisibility()
-    if resign { textField.resignFirstResponder() }
+    if resign { searchInput.textField.resignFirstResponder() }
     setNeedsLayout()
   }
 
   func refreshFonts() {
-    let fieldFont = TiebaSquareMetrics.bodyFont
-    textField.font = fieldFont
-    textField.attributedPlaceholder = NSAttributedString(
-      string: "搜索贴吧",
-      attributes: [
-        .font: fieldFont,
-        .foregroundColor: TiebaSquarePalette.metaText,
-      ]
-    )
-    cancelButton.titleLabel?.font = TiebaSimpleText.font(size: TiebaDesignSystem.Typography.body, weight: .medium)
+    applySearchStyle()
+  }
+
+  func applyTheme() {
+    applySearchStyle()
+  }
+
+  private func applySearchStyle() {
+    let resolved = traitCollection
+    searchInput.apply(style: TiebaSearchInputStyle(
+      placeholder: "搜索贴吧",
+      font: TiebaSquareMetrics.bodyFont,
+      placeholderColor: TiebaSquarePalette.metaText,
+      textColor: TiebaSquarePalette.primaryText,
+      tintColor: TiebaSquarePalette.brandText,
+      boxBackgroundColor: TiebaSquarePalette.surface,
+      iconColor: TiebaSquarePalette.metaText,
+      clearColor: TiebaSquarePalette.metaText,
+      borderColor: TiebaSquarePalette.hairline,
+      borderWidth: 1 / max(resolved.displayScale, 1)
+    ))
+    cancelButton.titleLabel?.font = TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.body, weight: .medium)
+    cancelButton.setTitleColor(TiebaSquarePalette.brandText, for: .normal)
     invalidateIntrinsicContentSize()
     setNeedsLayout()
   }
 
-  func applyTheme() {
-    refreshFonts()
-    fieldContainer.backgroundColor = TiebaSquarePalette.surface
-    fieldContainer.layer.borderWidth = 1 / max(traitCollection.displayScale, 1)
-    fieldContainer.layer.borderColor = TiebaSquarePalette.hairline.resolvedColor(with: traitCollection).cgColor
-    cancelButton.setTitleColor(TiebaSquarePalette.brandText, for: .normal)
-    iconView.tintColor = TiebaSquarePalette.metaText
-    clearButton.tintColor = TiebaSquarePalette.metaText
-    textField.tintColor = TiebaSquarePalette.brandText
-    textField.textColor = TiebaSquarePalette.primaryText
-  }
-
-  private func updateClearButton() {
-    let empty = text.isEmpty
-    clearButton.isHidden = empty
-    clearButtonWidth?.constant = empty ? 0 : 44
-  }
-
   private func updateCancelVisibility() {
-    cancelButton.isHidden = !(isEditingField || !text.isEmpty)
-  }
-
-  @objc private func handleEditingChanged() {
-    updateClearButton()
-    updateCancelVisibility()
-    onTextChange?(textField.text ?? "")
-  }
-
-  @objc private func handleClear() {
-    textField.text = ""
-    updateClearButton()
-    updateCancelVisibility()
-    onTextChange?("")
-    // 键盘连续：保留第一响应者，光标仍在原输入框。
+    cancelButton.isHidden = !(isEditingField || !searchInput.text.isEmpty)
   }
 
   @objc private func handleCancel() {
     onCancel?()
-  }
-
-  func textFieldDidBeginEditing(_ textField: UITextField) {
-    isEditingField = true
-    updateCancelVisibility()
-    onEditingChanged?(true)
-  }
-
-  func textFieldDidEndEditing(_ textField: UITextField) {
-    isEditingField = false
-    updateCancelVisibility()
-    onEditingChanged?(false)
-  }
-
-  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-    onReturn?(textField.text ?? "")
-    return true
   }
 }
 
@@ -884,7 +806,6 @@ final class TiebaSquareFooterCell: UICollectionViewCell {
     loadingStack.addArrangedSubview(loadingLabel)
 
     retryControl.translatesAutoresizingMaskIntoConstraints = false
-    retryControl.highlightAlpha = 0.6
     retryControl.accessibilityLabel = "加载失败，点击重试"
     retryLabel.translatesAutoresizingMaskIntoConstraints = false
     retryLabel.text = "加载失败，点击重试"

@@ -54,7 +54,25 @@ final class TiebaHomeWelcomeView: UIView {
     content.spacing = TiebaDesignSystem.Space.m
     scrollView.addSubview(content)
 
-    titleLabel.text = "登录后管理你的关注贴吧"
+    let emblem = UIImageView(image: UIImage(named: "AboutIcon") ?? UIImage(named: "SplashScreenLogo"))
+    emblem.translatesAutoresizingMaskIntoConstraints = false
+    emblem.contentMode = .scaleAspectFit
+    emblem.layer.cornerCurve = .continuous
+    emblem.layer.cornerRadius = 16
+    emblem.clipsToBounds = true
+    let brand = UIView()
+    brand.addSubview(emblem)
+    NSLayoutConstraint.activate([
+      emblem.widthAnchor.constraint(equalToConstant: 68),
+      emblem.heightAnchor.constraint(equalToConstant: 68),
+      emblem.centerXAnchor.constraint(equalTo: brand.centerXAnchor),
+      emblem.topAnchor.constraint(equalTo: brand.topAnchor),
+      emblem.bottomAnchor.constraint(equalTo: brand.bottomAnchor),
+    ])
+    if emblem.image != nil { content.addArrangedSubview(brand) }
+    titleLabel.textAlignment = .center
+    detailLabel.textAlignment = .center
+    titleLabel.text = "登录后管理关注的贴吧"
     titleLabel.numberOfLines = 0
     titleLabel.lineBreakMode = .byWordWrapping
     titleLabel.accessibilityTraits = .header

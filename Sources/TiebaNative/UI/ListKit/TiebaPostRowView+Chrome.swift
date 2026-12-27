@@ -103,7 +103,7 @@ extension TiebaPostRowView {
       tiebaLoadGifImage(
         playURL,
         targetSize: target,
-        contentMode: .scaleAspectFill,
+        contentMode: .scaleAspectFit,
         frameBufferSize: 8,
         into: view,
         isStale: { [weak self, weak view] in
@@ -199,31 +199,57 @@ extension TiebaPostRowView {
     badge.isHidden = false
   }
 
-  func layoutMedia(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
-    if let video = model.video, let frame = plan.videoFrame {
-      if videoView == nil {
-        videoView = TiebaInlineVideoView()
-        addSubview(videoView!)
-      }
-      videoView?.isHidden = false
-      videoView?.frame = frame
-      videoView?.configure(video: video, preferences: model.preferences)
-      videoView?.applyPalette(model.palette)
-    } else if let videoView {
-      videoView.isHidden = true
-      videoView.stopPlayback()
+  func trimMedia(to plan: TiebaPostRowPlan) {
+    while videoViews.count > plan.videos.count {
+      let view = videoViews.removeLast()
+      view.prepareForReuse()
+      view.removeFromSuperview()
     }
-    if let audio = model.audio, let frame = plan.audioFrame {
-      if audioView == nil {
-        audioView = TiebaAudioPillView()
-        addSubview(audioView!)
+    while audioViews.count > plan.audios.count {
+      let view = audioViews.removeLast()
+      view.prepareForReuse()
+      view.removeFromSuperview()
+    }
+    while videoPlaceholderViews.count > plan.videoPlaceholderFrames.count {
+      videoPlaceholderViews.removeLast().removeFromSuperview()
+    }
+  }
+
+  func layoutMedia(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
+    trimMedia(to: plan)
+    for (index, block) in plan.videos.enumerated() {
+      if index == videoViews.count {
+        let view = TiebaInlineVideoView()
+        videoViews.append(view)
+        addSubview(view)
       }
-      audioView?.isHidden = false
-      audioView?.frame = frame
-      audioView?.configure(src: audio.src, duration: audio.duration, palette: model.palette)
-    } else if let audioView {
-      audioView.isHidden = true
-      audioView.stopPlayback()
+      let view = videoViews[index]
+      view.frame = block.frame
+      view.configure(video: block.video, preferences: model.preferences)
+      view.applyPalette(model.palette)
+    }
+    for (index, block) in plan.audios.enumerated() {
+      if index == audioViews.count {
+        let view = TiebaAudioPillView()
+        audioViews.append(view)
+        addSubview(view)
+      }
+      let view = audioViews[index]
+      view.frame = block.frame
+      view.configure(src: block.src, duration: block.duration, palette: model.palette)
+    }
+    guard let placeholder = model.videoPlaceholder else { return }
+    for (index, frame) in plan.videoPlaceholderFrames.enumerated() {
+      if index == videoPlaceholderViews.count {
+        let view = TiebaPostPlaceholderView()
+        videoPlaceholderViews.append(view)
+        addSubview(view)
+      }
+      let view = videoPlaceholderViews[index]
+      view.frame = frame
+      view.configure(icon: placeholder.icon, text: placeholder.text, palette: model.palette)
+      view.isAccessibilityElement = true
+      view.accessibilityLabel = placeholder.text
     }
   }
 }

@@ -14,9 +14,7 @@ final class TiebaSquarePageCache<Item> {
     var offsetY: CGFloat?
   }
 
-  private let maxEntries = 48
-  private var storage: [String: Entry] = [:]
-  private var order: [String] = []
+  private var cache = TiebaLRUCache<String, Entry>(maxEntries: 48)
   private var memoryWarningObserver: NSObjectProtocol?
 
   init() {
@@ -37,42 +35,26 @@ final class TiebaSquarePageCache<Item> {
   }
 
   func entry(for key: String) -> Entry? {
-    guard let entry = storage[key] else { return nil }
-    touch(key)
-    return entry
+    cache.value(forKey: key)
   }
 
   func store(_ entry: Entry, for key: String) {
-    storage[key] = entry
-    touch(key)
-    while storage.count > maxEntries, let oldest = order.first {
-      order.removeFirst()
-      storage.removeValue(forKey: oldest)
-    }
+    cache.insert(entry, forKey: key)
   }
 
   func updateOffset(_ offsetY: CGFloat, for key: String) {
-    guard var entry = storage[key] else { return }
-    entry.offsetY = offsetY
-    storage[key] = entry
+    _ = cache.updateExisting(forKey: key) { $0.offsetY = offsetY }
   }
 
   func removeAll() {
-    storage.removeAll()
-    order.removeAll()
+    cache.removeAll()
   }
 
   /// 删掉满足条件的条目（切号/登出后清掉其它账号缓存）。
   func removeEntries(where shouldRemove: (String) -> Bool) {
-    let removed = storage.keys.filter(shouldRemove)
-    for key in removed { storage.removeValue(forKey: key) }
-    order.removeAll(where: shouldRemove)
+    cache.removeEntries(where: shouldRemove)
   }
 
-  private func touch(_ key: String) {
-    if let index = order.firstIndex(of: key) { order.remove(at: index) }
-    order.append(key)
-  }
 }
 
 @MainActor

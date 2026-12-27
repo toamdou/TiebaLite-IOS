@@ -85,6 +85,7 @@ final class TiebaNetworkMonitor: @unchecked Sendable {
     if snapshot.isConstrained {
       timeout *= 1.5
     }
-    return min(timeout, max(maximum, 1))
+    // 剩余预算可能不足一秒，不能再向上取整。
+    return min(timeout, max(maximum, 0))
   }
 }

@@ -6,6 +6,12 @@ extension TiebaUserProfileViewController {
   // MARK: - 数据
 
   @objc func reload() {
+    if isBlocked {
+      clearProfilePresentation()
+      skeletonView.showBlocked { [weak self] in self?.toggleBlock() }
+      skeletonView.isHidden = false
+      return
+    }
     guard !isLoading else {
       pendingReload = true
       list.endRefreshing()
@@ -23,7 +29,7 @@ extension TiebaUserProfileViewController {
     if detail == nil { showState(.loading) }
     reloadTask?.cancel()
     reloadTask = Task { @MainActor [weak self] in
-      guard let self else { return }
+      guard let self, !Task.isCancelled, self.reloadSeq == seq else { return }
       defer {
         if seq == self.reloadSeq {
           self.isLoading = false
@@ -51,7 +57,8 @@ extension TiebaUserProfileViewController {
       }
       // 资料卡与第一页列表**并发**（原来 profile → userpost 串两个 RTT，首屏白等
       // 一个来回）。两边都回来后各走各的落地：列表落地在 loadList 里。
-      async let profileTask = TiebaProfileAPI.profile(uid: uid)
+      let preferCache = !isUserRefresh
+      async let profileTask = TiebaProfileAPI.profile(uid: uid, preferCache: preferCache)
       async let listTask: Void = loadList(reset: true)
       do {
         let result = try await profileTask
@@ -80,6 +87,9 @@ extension TiebaUserProfileViewController {
         if isUserRefresh { TiebaSceneHaptics.fire("toggle") }
       } catch {
         guard !Task.isCancelled, seq == self.reloadSeq else { return }
+        if TiebaErrorAvailability.isPermanent(error) || error is TiebaViewModelError {
+          clearProfilePresentation()
+        }
         if detail == nil {
           showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
@@ -94,8 +104,13 @@ extension TiebaUserProfileViewController {
 
   /// 列表加载（reset = 回第 1 页；否则追加下一页）。
   func loadList(reset: Bool) async {
+    guard !Task.isCancelled else { return }
     let seq = reset ? (loadSeq + 1) : loadSeq
-    if reset { loadSeq += 1 }
+    if reset {
+      loadSeq += 1
+      avatarRepublishWork?.cancel()
+      avatarRepublishWork = nil
+    }
     let tab = activeTab
     if reset {
       isLoadingMore = false
@@ -141,8 +156,9 @@ extension TiebaUserProfileViewController {
       hasMore = result.hasMore && (reset || !result.rows.isEmpty)
       // 吧头像补齐（userPost 不下发吧头像）：命中先写回行，未命中异步拉取后重推。
       if tab != "forums" {
-        fillCachedForumAvatars()
-        ensureForumAvatars(seq: seq, tab: tab)
+        let start = rows.count - result.rows.count
+        fillCachedForumAvatars(from: start)
+        ensureForumAvatars(seq: seq, tab: tab, from: start)
       }
       // 分页同页键重推（换页键会整页重测）；刷新/切 tab 才换页键。
       // 翻页成功也必须等后台测量真正 land 后才把 footer 从 .loading 收回并释放 isLoadingMore。
@@ -256,9 +272,9 @@ extension TiebaUserProfileViewController {
     "\(item.threadId)-\(item.firstPostId)"
   }
 
-  func ensureForumAvatars(seq: Int, tab: String) {
-    let entries: [(forumId: String, forumName: String)] = rows.compactMap { row in
-      guard case .feed(let input) = row else { return nil }
+  func ensureForumAvatars(seq: Int, tab: String, from start: Int) {
+    let entries: [(forumId: String, forumName: String)] = rows[start...].compactMap { row in
+      guard case .feed(let input) = row, input.item.forumAvatar.isEmpty else { return nil }
       return (forumId: input.item.forumId, forumName: input.item.forumName)
     }
     let pending = TiebaForumAvatarCache.entries(from: entries)
@@ -270,14 +286,19 @@ extension TiebaUserProfileViewController {
   }
 
   func scheduleAvatarRepublish(seq: Int, tab: String) {
-    avatarRepublishWork?.cancel()
+    avatarRepublishSeq = seq
+    avatarRepublishTab = tab
+    guard avatarRepublishWork == nil else { return }
     let work = DispatchWorkItem { [weak self] in
-      guard let self, self.loadSeq == seq, self.activeTab == tab, !self.rows.isEmpty
-      else { return }
+      guard let self else { return }
+      self.avatarRepublishWork = nil
+      let seq = self.avatarRepublishSeq
+      let tab = self.avatarRepublishTab
+      guard self.loadSeq == seq, self.activeTab == tab, self.rowsTab == tab,
+        self.fillCachedForumAvatars() else { return }
       // 头像回填是同一列表内容更新：保留页键（fresh: false）并锚定当前可见行，
       // 避免 0.35s 后整页 fresh 重发导致滚动位置跳回顶部。
       let anchor = self.captureListAnchor()
-      self.fillCachedForumAvatars()
       self.publish(fresh: false, onLanded: { [weak self] in
         guard let self else { return }
         DispatchQueue.main.async {
@@ -291,8 +312,10 @@ extension TiebaUserProfileViewController {
   }
 
   /// 头像补齐：只读内存命中（其他实现方异步 ensure 回填）；逐行不触发同步磁盘查询。
-  func fillCachedForumAvatars() {
-    for index in rows.indices {
+  @discardableResult
+  func fillCachedForumAvatars(from start: Int = 0) -> Bool {
+    var changed = false
+    for index in start..<rows.count {
       guard case .feed(var input) = rows[index],
         input.item.forumAvatar.isEmpty,
         let key = TiebaForumAvatarCache.key(forumId: input.item.forumId, forumName: input.item.forumName)
@@ -301,8 +324,10 @@ extension TiebaUserProfileViewController {
       if !avatar.isEmpty {
         input.item.forumAvatar = avatar
         rows[index] = .feed(input)
+        changed = true
       }
     }
+    return changed
   }
 
   func forumRow(_ forum: TiebaProfileForum, theme: TiebaTypedSimpleRowColors) -> TiebaTypedKindRow {
@@ -395,12 +420,14 @@ extension TiebaUserProfileViewController {
   }
 
   func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
+    let seq = loadSeq
+    let tab = activeTab
     list.horizontalInset = 0
     driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
     driver.publishTypedRows(
       fresh: fresh,
       onLanded: { [weak self] in
-        guard let self else { return }
+        guard let self, self.loadSeq == seq, self.activeTab == tab else { return }
         if self.loadMoreAwaitingLand {
           self.loadMoreAwaitingLand = false
           self.isLoadingMore = false

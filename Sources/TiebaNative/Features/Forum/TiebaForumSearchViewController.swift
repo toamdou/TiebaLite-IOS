@@ -10,23 +10,21 @@
 import UIKit
 
 /// 固定顶栏用字体：跟随 Dynamic Type 与应用字号，但封顶避免把 44pt 搜索框撑破裁字。
+@MainActor
 private func forumSearchChromeFont(
   size: CGFloat,
   weight: UIFont.Weight,
   maximum: CGFloat
 ) -> UIFont {
-  TiebaSimpleText.cappedFont(
-    size: size, weight: weight, maximumPointSize: maximum)
+  TiebaSearchFieldStyle.cappedFont(size: size, weight: weight, maximum: maximum)
 }
 
 final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
   // MARK: - 上下文栏内的搜索行
 
   private let searchRow = UIView()
-  private let searchFieldBox = UIView()
-  private let searchIcon = UIImageView()
-  private let searchField = UITextField()
-  private let clearButton = TiebaForumHitTargetButton(type: .system)
+  private let searchInput = TiebaSearchInputView()
+  private var searchField: UITextField { searchInput.textField }
   private let cancelButton = TiebaForumHitTargetButton(type: .system)
 
   // MARK: - 结果摘要行
@@ -56,6 +54,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
   private var hasSearched = false
   private var sortType = 1
   private var filterType = 2
+  private var pendingConditions: (sort: Int, filter: Int)?
   private var page = 1
   private var hasMore = false
   private var isLoading = false
@@ -108,11 +107,11 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
       TiebaTypography.followsBodyKey, TiebaTypography.legacyScaleKey,
+      "imageLoadType", "hideMedia", "imageGridLayout", "showBothUsername", "timestampStyle",
     ]) { [weak self] in
       guard let self, self.isViewLoaded else { return }
       self.handleContentSizeChange()
     }
-    setupSearchField()
     setupSummaryButtons()
     applyTheme()
     rebuildMenus()
@@ -176,40 +175,20 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
   // MARK: - 构建
 
   private func buildSearchRow() {
-    searchFieldBox.layer.cornerRadius = TiebaDesignSystem.Radius.media
-    searchFieldBox.layer.cornerCurve = .continuous
-    searchFieldBox.layer.masksToBounds = true
-    searchFieldBox.translatesAutoresizingMaskIntoConstraints = false
-    let boxTap = UITapGestureRecognizer(target: self, action: #selector(handleSearchBoxTap))
-    boxTap.cancelsTouchesInView = false
-    searchFieldBox.addGestureRecognizer(boxTap)
-
-    searchIcon.image = UIImage(
-      systemName: "magnifyingglass",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
-    searchIcon.contentMode = .center
-    searchIcon.isAccessibilityElement = false
-    searchIcon.translatesAutoresizingMaskIntoConstraints = false
-
-    searchField.translatesAutoresizingMaskIntoConstraints = false
-    searchField.backgroundColor = .clear
-    searchField.borderStyle = .none
-    searchField.clearButtonMode = .never
-    searchField.returnKeyType = .search
-    searchField.autocorrectionType = .no
-    searchField.autocapitalizationType = .none
-    searchField.placeholder = "搜索本吧帖子"
-    searchField.accessibilityLabel = "搜索本吧帖子"
-
-    clearButton.translatesAutoresizingMaskIntoConstraints = false
-    clearButton.isHidden = true
-    clearButton.addAction(UIAction { [weak self] _ in
+    searchInput.onTextChange = { [weak self] _ in
+      self?.handleSearchTextChange()
+    }
+    searchInput.onReturn = { [weak self] text in
+      self?.commit(text)
+    }
+    searchInput.onClear = { [weak self] in
       guard let self else { return }
       TiebaSceneHaptics.fire("press")
-      self.searchField.text = ""
-      self.handleSearchTextChange()
       self.searchField.becomeFirstResponder()
-    }, for: .touchUpInside)
+    }
+    searchInput.onEditingChanged = { [weak self] editing in
+      self?.handleSearchEditingChanged(editing)
+    }
 
     cancelButton.translatesAutoresizingMaskIntoConstraints = false
     cancelButton.addAction(UIAction { [weak self] _ in
@@ -221,48 +200,27 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
         TiebaNavigator.shared.goBack()
         return
       }
-      self.searchField.text = ""
+      self.searchInput.setText("")
       self.resetForClearedQuery()
       self.searchField.resignFirstResponder()
     }, for: .touchUpInside)
 
-    searchRow.addSubview(searchFieldBox)
+    searchRow.addSubview(searchInput)
     searchRow.addSubview(cancelButton)
-    searchFieldBox.addSubview(searchIcon)
-    searchFieldBox.addSubview(searchField)
-    searchFieldBox.addSubview(clearButton)
 
     NSLayoutConstraint.activate([
-      searchFieldBox.leadingAnchor.constraint(equalTo: searchRow.leadingAnchor),
-      searchFieldBox.topAnchor.constraint(equalTo: searchRow.topAnchor),
-      searchFieldBox.bottomAnchor.constraint(equalTo: searchRow.bottomAnchor),
-      searchFieldBox.heightAnchor.constraint(equalToConstant: 44),
+      searchInput.leadingAnchor.constraint(equalTo: searchRow.leadingAnchor),
+      searchInput.topAnchor.constraint(equalTo: searchRow.topAnchor),
+      searchInput.bottomAnchor.constraint(equalTo: searchRow.bottomAnchor),
+      searchInput.heightAnchor.constraint(equalToConstant: 44),
 
       cancelButton.leadingAnchor.constraint(
-        equalTo: searchFieldBox.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
+        equalTo: searchInput.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
       cancelButton.trailingAnchor.constraint(equalTo: searchRow.trailingAnchor),
       cancelButton.topAnchor.constraint(equalTo: searchRow.topAnchor),
       cancelButton.bottomAnchor.constraint(equalTo: searchRow.bottomAnchor),
       cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
       cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-
-      searchIcon.leadingAnchor.constraint(
-        equalTo: searchFieldBox.leadingAnchor, constant: TiebaDesignSystem.Space.ms),
-      searchIcon.centerYAnchor.constraint(equalTo: searchFieldBox.centerYAnchor),
-      searchIcon.widthAnchor.constraint(equalToConstant: 18),
-      searchIcon.heightAnchor.constraint(equalToConstant: 18),
-
-      searchField.leadingAnchor.constraint(
-        equalTo: searchIcon.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
-      searchField.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor),
-      searchField.centerYAnchor.constraint(equalTo: searchFieldBox.centerYAnchor),
-      searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
-
-      clearButton.trailingAnchor.constraint(
-        equalTo: searchFieldBox.trailingAnchor, constant: -TiebaDesignSystem.Space.xxs),
-      clearButton.centerYAnchor.constraint(equalTo: searchFieldBox.centerYAnchor),
-      clearButton.widthAnchor.constraint(equalToConstant: 44),
-      clearButton.heightAnchor.constraint(equalToConstant: 44),
     ])
   }
 
@@ -410,14 +368,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     rebuildMenus()
     updateSummaryChrome()
     guard hasSearched, !hits.isEmpty, !list.isHidden else { return }
-    driver.publishTypedRows(fresh: true) { [weak self] in self?.makeTypedRows() ?? [] }
-  }
-
-  private func setupSearchField() {
-    searchField.delegate = self
-    searchField.addAction(UIAction { [weak self] _ in
-      self?.handleSearchTextChange()
-    }, for: .editingChanged)
+    driver.publishTypedRows(fresh: false) { [weak self] in self?.makeTypedRows() ?? [] }
   }
 
   private func setupSummaryButtons() {
@@ -440,17 +391,21 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
 
   private func applySearchChrome() {
     let resolved = traitCollection
-    searchFieldBox.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    searchFieldBox.layer.borderWidth = TiebaDesignSystem.Surface.borderWidth(
-      displayScale: resolved.displayScale)
-    searchFieldBox.layer.borderColor = TiebaForumSubpageTone.fieldBorder
-      .resolvedColor(with: resolved).cgColor
-    searchIcon.tintColor = TiebaAccessibleColors.metadata
-    searchField.textColor = .label
-    searchField.tintColor = TiebaChromeTheme.current.tint
-    searchField.font = forumSearchChromeFont(
-      size: TiebaDesignSystem.Typography.body, weight: .regular, maximum: 22)
-    applyClearButtonConfiguration()
+    let scope = forumName.isEmpty ? "本吧" : "\(forumName)吧"
+    searchInput.apply(style: TiebaSearchInputStyle(
+      placeholder: "搜索\(scope)内帖子",
+      font: TiebaSearchFieldStyle.cappedFont(
+        size: TiebaDesignSystem.Typography.body, weight: .regular, maximum: 22),
+      placeholderColor: TiebaAccessibleColors.metadata,
+      textColor: .label,
+      tintColor: TiebaChromeTheme.current.tint,
+      boxBackgroundColor: .secondarySystemFill,
+      iconColor: TiebaAccessibleColors.metadata,
+      clearColor: TiebaAccessibleColors.metadata,
+      borderColor: TiebaForumSubpageTone.fieldBorder,
+      borderWidth: resolved.accessibilityContrast == .high
+        ? TiebaDesignSystem.Surface.borderWidth(displayScale: resolved.displayScale) : 0
+    ))
     var cancelConfig = UIButton.Configuration.plain()
     cancelConfig.title = "取消"
     cancelConfig.baseForegroundColor = TiebaChromeTheme.current.tint
@@ -459,7 +414,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     cancelConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
       incoming in
       var outgoing = incoming
-      outgoing.font = forumSearchChromeFont(
+      outgoing.font = TiebaSearchFieldStyle.cappedFont(
         size: TiebaDesignSystem.Typography.action, weight: .medium, maximum: 20)
       return outgoing
     }
@@ -469,26 +424,35 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
 
     summaryBar.backgroundColor = TiebaListAppearance.pageBackground
     summaryLabel.textColor = TiebaAccessibleColors.metadata
-    summaryLabel.font = forumSearchChromeFont(
+    summaryLabel.font = TiebaSearchFieldStyle.cappedFont(
       size: TiebaDesignSystem.Typography.footnote, weight: .regular, maximum: 18)
     summaryHairline.applyTheme()
     list.backgroundColor = TiebaListAppearance.pageBackground
   }
 
-  private func applyClearButtonConfiguration() {
-    var config = UIButton.Configuration.plain()
-    config.image = UIImage(
-      systemName: "xmark.circle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))
-    config.contentInsets = .zero
-    config.baseForegroundColor = TiebaAccessibleColors.metadata
-    clearButton.configuration = config
-    clearButton.accessibilityLabel = "清除搜索内容"
-  }
-
-  private func updateClearButton() {
-    let empty = (searchField.text ?? "").isEmpty
-    if clearButton.isHidden != empty { clearButton.isHidden = empty }
+  private func handleSearchEditingChanged(_ editing: Bool) {
+    if editing {
+      historyView.isHidden = false
+      list.isHidden = true
+      stateView.isHidden = true
+      applyHistory(history)
+      updateSummaryChrome()
+      return
+    }
+    guard !isCommitting else { return }
+    guard hasSearched else {
+      applyHistory(history)
+      return
+    }
+    searchInput.setText(keyword)
+    historyView.isHidden = true
+    if hits.isEmpty {
+      let state = committedState ?? makeEmptyState()
+      showState(state)
+    } else {
+      showList()
+    }
+    updateSummaryChrome()
   }
 
   // MARK: - 主题 / 生命周期
@@ -541,7 +505,10 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     sortButton.menu = UIMenu(title: "排序", children: sorts.map { option in
       UIAction(title: option.title, state: sortType == option.value ? .on : .off) {
         [weak self] _ in
-        guard let self, self.sortType != option.value else { return }
+        guard let self, !self.searchInput.isComposing, self.sortType != option.value else { return }
+        if self.hasSearched, self.pendingConditions == nil {
+          self.pendingConditions = (self.sortType, self.filterType)
+        }
         self.sortType = option.value
         self.rebuildMenus()
         self.updateSummaryChrome()
@@ -554,7 +521,10 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     filterButton.menu = UIMenu(title: "筛选", children: filters.map { option in
       UIAction(title: option.title, state: filterType == option.value ? .on : .off) {
         [weak self] _ in
-        guard let self, self.filterType != option.value else { return }
+        guard let self, !self.searchInput.isComposing, self.filterType != option.value else { return }
+        if self.hasSearched, self.pendingConditions == nil {
+          self.pendingConditions = (self.sortType, self.filterType)
+        }
         self.filterType = option.value
         self.rebuildMenus()
         self.updateSummaryChrome()
@@ -591,19 +561,23 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
   ) {
     var config = UIButton.Configuration.plain()
     config.title = title
+    config.background.backgroundColor = TiebaChromeTheme.current.tint.withAlphaComponent(0.12)
+    config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
+    config.cornerStyle = .capsule
     config.image = UIImage(
       systemName: "chevron.down",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
     config.imagePlacement = .trailing
     config.imagePadding = TiebaDesignSystem.Space.xxs
     config.contentInsets = NSDirectionalEdgeInsets(
-      top: 0, leading: TiebaDesignSystem.Space.xs, bottom: 0, trailing: 0)
-    config.baseForegroundColor = TiebaAccessibleColors.metadata
+      top: 0, leading: TiebaDesignSystem.Space.s, bottom: 0, trailing: TiebaDesignSystem.Space.s)
+    config.baseForegroundColor = .label
+    let titleFont = forumSearchChromeFont(
+      size: TiebaDesignSystem.Typography.footnote, weight: .medium, maximum: 18)
     config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
       incoming in
       var outgoing = incoming
-      outgoing.font = forumSearchChromeFont(
-        size: TiebaDesignSystem.Typography.footnote, weight: .medium, maximum: 18)
+      outgoing.font = titleFont
       return outgoing
     }
     button.configuration = config
@@ -614,14 +588,17 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
 
   private func updateSummaryChrome() {
     guard isViewLoaded else { return }
-    let show = hasSearched
+    let show = hasSearched && historyView.isHidden
     if summaryBar.isHidden == show { summaryBar.isHidden = !show }
-    let target: CGFloat = show ? 44 : 0
+    let target: CGFloat = show ? max(44, ceil(summaryLabel.font.lineHeight) + 12,
+      sortButton.intrinsicContentSize.height, filterButton.intrinsicContentSize.height) : 0
     if let constraint = summaryHeightConstraint, abs(constraint.constant - target) > 0.5 {
       constraint.constant = target
     }
     let countText: String
-    if let state = committedState, case .loading = state {
+    if pendingConditions != nil {
+      countText = "正在更新"
+    } else if let state = committedState, case .loading = state {
       countText = "正在搜索"
     } else if let state = committedState, case .error = state {
       countText = "搜索失败"
@@ -630,8 +607,8 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     } else {
       countText = "已显示 \(hits.count) 条"
     }
-    summaryLabel.text = "搜索“\(keyword)” · \(countText)"
-    updateClearButton()
+    summaryLabel.text = countText
+    summaryLabel.accessibilityLabel = "搜索“\(keyword)”，\(countText)"
   }
 
   // MARK: - 历史
@@ -688,7 +665,14 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
   }
 
   private func clearHistory() {
-    TiebaSceneHaptics.fire("destructive")
+    guard !history.isEmpty else { return }
+    TiebaDestructiveConfirm.present(title: "清空吧内搜索历史", message: "将删除本吧的所有搜索记录，操作无法撤销。",
+      confirmTitle: "清空", cancelTitle: "取消", from: self) { [weak self] in
+      self?.performClearHistory()
+    }
+  }
+
+  private func performClearHistory() {
     historyTask?.cancel()
     let forumId = self.forumId
     historyTask = Task { @MainActor [weak self] in
@@ -710,6 +694,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
 
   /// 清空输入/取消搜索：取消在途搜索并回到历史态，旧结果不再残留。
   private func resetForClearedQuery() {
+    restoreConditions()
     searchTask?.cancel()
     searchTask = nil
     requestSeq += 1
@@ -734,16 +719,26 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     applyHistory(history)
   }
 
+  private func restoreConditions() {
+    guard let previous = pendingConditions else { return }
+    pendingConditions = nil
+    sortType = previous.sort
+    filterType = previous.filter
+    rebuildMenus()
+  }
+
   private func commit(_ text: String) {
+    guard !searchInput.isComposing else { return }
+    restoreConditions()
     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else {
       // 纯空白提交等同于清空：回历史态，不能留着上一轮关键词的结果和搜索框空白。
-      searchField.text = ""
+      searchInput.setText("")
       resetForClearedQuery()
       searchField.resignFirstResponder()
       return
     }
-    searchField.text = trimmed
+    searchInput.setText(trimmed)
     if searchField.isFirstResponder {
       isCommitting = true
       searchField.resignFirstResponder()
@@ -755,7 +750,6 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     historyView.isHidden = true
     list.isHidden = true
     stateView.isHidden = true
-    updateClearButton()
     updateSummaryChrome()
     runSearch(reset: true)
     // 历史写盘（3 条写 + 重读）不在主线程同步跑；回来后只更内存副本。
@@ -793,8 +787,9 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     committedState = nil
     // 数据到手 ≠ 行能画：整页测量在后台跑，提前让位就是状态视图先消失、正文空白。
     list.revealWhenReady { [weak self] in
-      self?.stateView.isHidden = true
-      self?.list.isHidden = false
+      guard let self, self.historyView.isHidden, self.committedState == nil else { return }
+      self.stateView.isHidden = true
+      self.list.isHidden = false
     }
     updateSummaryChrome()
   }
@@ -836,7 +831,8 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
     let filterType = self.filterType
     let userInitiated = isUserRefresh
     // 下拉刷新失败不能把已有结果擦掉：有内容时保留旧结果，成功再整体替换。
-    let keepsExistingHits = reset && userInitiated && !hits.isEmpty
+    let changingConditions = pendingConditions != nil
+    let keepsExistingHits = reset && (userInitiated || changingConditions) && !hits.isEmpty
     isLoading = true
     if reset, !keepsExistingHits {
       hits = []
@@ -862,6 +858,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
           filterType: filterType
         )
         guard seq == self.requestSeq, !Task.isCancelled else { return }
+        self.pendingConditions = nil
         let visible = Self.filteredHits(result.hits)
         let merged: [TiebaSearchAPI.PostHit]
         if reset {
@@ -880,6 +877,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
           fresh: true,
           onLanded: { [weak self] in
             guard let self, seq == self.requestSeq else { return }
+            if changingConditions, reset, !self.hits.isEmpty { self.list.scrollToTop(animated: false) }
             if !reset {
               self.loadMoreAwaitingLand = false
               self.isLoading = false
@@ -920,14 +918,14 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
         }
       } catch {
         guard seq == self.requestSeq, !Task.isCancelled else { return }
+        self.restoreConditions()
         let message = TiebaErrorCopy.isOffline(error)
           ? "网络不可用，请检查连接后重试"
           : TiebaErrorCopy.message(for: error)
         if self.hits.isEmpty {
-          self.showState(.error(
-            message: message,
-            image: "exclamationmark.triangle"
-          ))
+          let state = TiebaState.error(message: message, image: "exclamationmark.triangle")
+          self.committedState = state
+          if self.historyView.isHidden { self.showState(state) }
         } else {
           // 翻页失败保留可点重试页脚；刷新失败保留旧结果不擦除，只复位页脚并提示。
           self.loadMoreAwaitingLand = false
@@ -983,47 +981,19 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
   // MARK: - 发布行
 
   private func makeTypedRows() -> [TiebaTypedKindRow] {
-    let colors = Self.neutralRowColors()
+    let options = TiebaTypedFeedRowOptions.current(
+      closeMenuOptions: [], imageContextMenu: false, cardContextMenu: false, hideActions: true)
     return hits.map { hit in
-      var row = hit.row
-      Self.styleResultRow(&row, colors: colors)
-      return .simple(row)
+      let row = hit.row
+      // 接口只保留相对时间文本，不能逆推时间戳。保留在摘要末尾。
+      let summary = [row.content, row.time].filter { !$0.isEmpty }.joined(separator: " · ")
+      let item = TiebaTypedFeedItem(
+        id: "\(hit.threadId):\(hit.postId)", threadId: hit.threadId, postId: hit.postId,
+        title: row.threadTitle, abstractText: summary, forumId: forumId, forumName: forumName,
+        authorName: row.name, authorPortrait: row.avatar)
+      return .feed(TiebaTypedFeedRowInput(
+        item: item, options: options, highlightQuery: keyword, searchCard: true, forumStyle: true))
     }
-  }
-
-  /// 搜索结果统一连续行：16pt 页面边距、行底 1px 发丝线、透明行底、无卡面/边框/大圆角。
-  private static func styleResultRow(
-    _ row: inout TiebaTypedSimpleRow,
-    colors: TiebaTypedSimpleRowColors
-  ) {
-    row.marginH = Double(TiebaDesignSystem.Space.m)
-    row.marginV = 0
-    row.marginBottom = 0
-    row.paddingH = 0
-    row.paddingV = Double(TiebaDesignSystem.Space.ms)
-    row.gap = Double(TiebaDesignSystem.Space.ms)
-    row.radius = 0
-    row.borderWidth = 0
-    row.avatarSize = 44
-    row.contentLines = 2
-    row.nameSize = Double(TiebaDesignSystem.Typography.title)
-    row.nameWeight = 600
-    row.nameLineHeight = 22
-    row.contentSize = Double(TiebaDesignSystem.Typography.body)
-    row.contentLineHeight = 22
-    row.threadTitleSize = Double(TiebaDesignSystem.Typography.footnote)
-    row.threadTitleLineHeight = 18
-    row.timeSize = Double(TiebaDesignSystem.Typography.meta)
-    row.timeLineHeight = 16
-    row.colors = colors
-  }
-
-  /// 透明行底（页面底统一透出）；文本/图标色沿用当前主题。
-  private static func neutralRowColors() -> TiebaTypedSimpleRowColors {
-    var colors = TiebaTypedSimpleRowColors.currentTheme()
-    colors.bg = "#00000000"
-    colors.borderColor = nil
-    return colors
   }
 
   // MARK: - 事件
@@ -1070,13 +1040,7 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
 
   // MARK: - 输入
 
-  @objc private func handleSearchBoxTap() {
-    guard !searchField.isFirstResponder else { return }
-    searchField.becomeFirstResponder()
-  }
-
   private func handleSearchTextChange() {
-    updateClearButton()
     let trimmed = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     // 清空输入 = 回到历史态；否则旧结果会挂在空搜索框下，且关键词仍可被重发。
     if trimmed.isEmpty, hasSearched || !keyword.isEmpty {
@@ -1088,38 +1052,5 @@ final class TiebaForumSearchViewController: TiebaForumSubpageViewController {
       applyHistory(history)
     }
     updateSummaryChrome()
-  }
-}
-
-// MARK: - UITextFieldDelegate
-
-extension TiebaForumSearchViewController: UITextFieldDelegate {
-  func textFieldDidBeginEditing(_ textField: UITextField) {
-    historyView.isHidden = false
-    list.isHidden = true
-    stateView.isHidden = true
-    applyHistory(history)
-    updateSummaryChrome()
-  }
-
-  func textFieldDidEndEditing(_ textField: UITextField) {
-    guard !isCommitting else { return }
-    guard hasSearched else {
-      applyHistory(history)
-      return
-    }
-    historyView.isHidden = true
-    if hits.isEmpty {
-      let state = committedState ?? makeEmptyState()
-      showState(state)
-    } else {
-      showList()
-    }
-    updateSummaryChrome()
-  }
-
-  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-    commit(textField.text ?? "")
-    return true
   }
 }

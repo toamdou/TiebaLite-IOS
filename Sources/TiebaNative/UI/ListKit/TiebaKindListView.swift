@@ -141,8 +141,7 @@ public final class TiebaKindListContentView: UIView {
     }
   }
 
-  /// 首屏入场动画开关（EntranceRow 的等价：首批页面里新建 cell 播级联动画，
-  /// 批次边界 = 首个布局趟的 willDisplay 走完，见 endEntranceBatch）。
+  /// 仅明确标记的冷加载首批允许同步淡入。
   public var entranceAnimationEnabled: Bool = true
 
   /// 页面底覆盖：nil = 默认沿用 `TiebaListAppearance`（向后兼容，行为不变）。
@@ -280,6 +279,29 @@ public final class TiebaKindListContentView: UIView {
   /// 否则那条路径会悄悄退回位置身份 —— 内容更新就又会走"全量重配"，把本改动的好处吃掉一半。
   var currentIdentities: [TiebaRowDiff.Entry.Identity] = []
 
+  /// 可见行缺模型登记键 =（页键, 内容身份）：不使用行下标，diffable 增删/裁剪后
+  /// 不会把旧下标误认成新行。`setPage` 同页身份全等会提前返回，因此必须在返回前
+  /// 按这份登记精确重配缺模型行（见 recoverMissingVisibleRowsIfNeeded）。
+  var nearbyModelTask: Task<Void, Never>?
+  let pinOwner = UUID()
+  var pinnedPage = ""
+  var dragGeneration: UInt64 = 0
+  var anchorSequence: UInt64 = 0
+  var restoredAnchorSequence: UInt64 = 0
+
+  struct MissingRowKey: Hashable {
+    let width: CGFloat
+    let pageKey: String
+    let identity: TiebaRowDiff.Entry.Identity
+  }
+
+  /// 当前可见/刚配置过但拿不到模型（或 apply 失败）的行。成功配置即移除；
+  /// 换页/裁剪后按当前快照身份集裁剪。
+  var missingVisibleRowKeys: Set<MissingRowKey> = []
+
+  /// 缺行恢复正在 apply 快照：防止重入（同步 onPageDataMissing → setPage）造成循环。
+  var isRecoveringMissingRows = false
+
   /// 上次让可见行按当前宽度重配时用的**行宽**（量化值）—— N2 的"宽度代次"。
   /// 行字典里没有容器宽度，换宽后整行指纹逐行不变，只能靠它把"宽度变了"和"内容没变"区分开。
   var lastReconfiguredWidth: CGFloat = 0
@@ -301,8 +323,6 @@ public final class TiebaKindListContentView: UIView {
   private var lastLaidOutSize: CGSize = .zero
   var entrancePending = false
   var entrancePlayed = false
-  /// 首个布局趟的清标志已排程（entrancePending 的边界判定，见 endEntranceBatch）。
-  var entranceClearScheduled = false
   /// 整页帧高缓存：key =（pageKey, itemWidth, 行数）。布局输入不变时（页脚/主题/
   /// contentInset 变化都会 invalidateLayout）复用，不再逐行查度量（每行 2 次锁）。
   ///
@@ -493,16 +513,9 @@ public final class TiebaKindListContentView: UIView {
       }
       cell.applyPalette(self.palette)
       let model = self.simpleModel(at: item.index)
-      // [精简] 模型按**内容身份**优先取（见 simpleModel）：本页的度量页索引被整页淘汰
-      // 也照样命中同一份测量 —— 走到这里的 nil 只剩「内容真的没测」，那才是重推能救的。
-      if model == nil, !self.pageKey.isEmpty {
-        self.notifyPageDataMissing()
-      }
       cell.apply(model: model)
+      self.recordBinding(item, cell: cell, success: model != nil)
       cell.applyShowsBottomHairline(self.showsSimpleRowHairlines)
-      if self.canPlayEntranceAnimation {
-        cell.playEntrance(index: item.index)
-      }
     }
 
   /// 信息流行 cell（TiebaFeedRowView；行内菜单回传 + 整卡点击上报）。
@@ -540,16 +553,12 @@ public final class TiebaKindListContentView: UIView {
       cell.applyPalette(self.palette.base)
       // [精简] 族内下标改从**自持页记录**取（subIndex(at:)）：共享存储的页记录被整页淘汰
       // 不再让这里退化成「取不到下标 → 空行 + 重推」。
-      if let sub = self.subIndex(at: item.index) {
-        let resolved = self.feedModel(at: item.index)
-        if !cell.apply(pageKey: item.pageKey, index: sub, preloadedModel: resolved) {
-          self.notifyPageDataMissing()
-        }
+      if let sub = self.subIndex(at: item.index), let resolved = self.feedModel(at: item.index) {
+        let bound = cell.apply(pageKey: item.pageKey, index: sub, preloadedModel: resolved)
+        self.recordBinding(item, cell: cell, success: bound)
       } else {
-        self.notifyPageDataMissing()
-      }
-      if self.canPlayEntranceAnimation {
-        cell.playEntrance(index: item.index)
+        cell.clearMissingRow()
+        self.recordBinding(item, cell: cell, success: false)
       }
     }
 
@@ -572,12 +581,7 @@ public final class TiebaKindListContentView: UIView {
       // 混合 kind 页里 subIndex != index，直查会让"cell 配置的模型"与"行高用的模型"
       // 不是同一行，而且两处各带缺页自愈判定会互相打架；当前只因 post 页一律以纯
       // .post 发布（subIndex == index）才没出事——那是隐含契约，不是保证。
-      if self.postModel(at: item.index) == nil {
-        self.notifyPageDataMissing()
-      }
-      if self.canPlayEntranceAnimation {
-        cell.playEntrance(index: item.index)
-      }
+      self.recordBinding(item, cell: cell, success: self.postModel(at: item.index) != nil)
     }
 
   // MARK: 初始化
@@ -586,7 +590,10 @@ public final class TiebaKindListContentView: UIView {
   private var appearanceObservation: TiebaPreferenceObservation?
   /// VoiceOver 开关通知句柄。
   /// deinit（nonisolated）要移除观察者；NSObjectProtocol 不可跨隔离传递。
-  private nonisolated(unsafe) var voiceOverStatusObserver: NSObjectProtocol?
+  private nonisolated(unsafe) var readingObservers: [NSObjectProtocol] = []
+  static var needsReadingElements: Bool {
+    UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning || UIAccessibility.isSpeakScreenEnabled
+  }
 
   public override init(frame: CGRect) {
     super.init(frame: frame)
@@ -621,15 +628,14 @@ public final class TiebaKindListContentView: UIView {
     appearanceObservation = TiebaPreferenceChange.observe(key: TiebaListAppearance.key) { [weak self] in
       self?.refreshVisibleRowsSurface()
     }
-    // VoiceOver 开关会让每行的无障碍停靠点拆分方式变化：此前每行各挂一条通知、
-    // 各自承担一次主队列回调；改为容器统一监听后只分发给在屏行，语义不变。
-    voiceOverStatusObserver = NotificationCenter.default.addObserver(
-      forName: UIAccessibility.voiceOverStatusDidChangeNotification,
-      object: nil,
-      queue: .main
-    ) { [weak self] _ in
-      // queue: .main 保证主线程执行；显式进入主 actor 调用隔离方法。
-      MainActor.assumeIsolated { self?.refreshVisibleRowsAccessibilityLayout() }
+    readingObservers = [
+      UIAccessibility.voiceOverStatusDidChangeNotification,
+      UIAccessibility.switchControlStatusDidChangeNotification,
+      UIAccessibility.speakScreenStatusDidChangeNotification
+    ].map { name in
+      NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.refreshVisibleRowsAccessibilityLayout() }
+      }
     }
   }
 
@@ -638,14 +644,17 @@ public final class TiebaKindListContentView: UIView {
   }
 
   deinit {
-    if let voiceOverStatusObserver {
-      NotificationCenter.default.removeObserver(voiceOverStatusObserver)
+    for observer in readingObservers {
+      NotificationCenter.default.removeObserver(observer)
     }
     prefetcher.stopPrefetching()
     // P2：延迟预取表随列表一起清掉，不把行下标残留在即将析构的 Set 里。
     deferredPrefetchIndexes.removeAll()
     // 销毁即交还保活位（否则 pin 表会留下永不再显示的页键，等于把 LRU 预算漏掉）。
-    TiebaRowPagePins.shared.unpin(pageKey)
+    nearbyModelTask?.cancel()
+    TiebaRowPagePins.shared.unpin(pinnedPage)
+    TiebaRowMetrics.shared.setPinnedIdentities([], width: 0, owner: pinOwner)
+    TiebaSimpleRowMetrics.shared.setPinnedIdentities([], width: 0, owner: pinOwner)
   }
 
   public override func layoutSubviews() {
@@ -674,6 +683,7 @@ public final class TiebaKindListContentView: UIView {
     // M-B ①：离窗时复位装饰闸门（甩动中被 push 的页面盖住时 delegate 会断流，
     // 不复位会把闸门停在「关」，别的页面刚打开时装饰动画也不播）。
     if !tiebaIsOnScreen {
+      interruptEntrance()
       TiebaMotionWiring.resetDecorationGate()
     }
     if tiebaIsOnScreen { hasBeenOnScreen = true }

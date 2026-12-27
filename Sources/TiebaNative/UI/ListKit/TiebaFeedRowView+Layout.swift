@@ -506,7 +506,13 @@ extension TiebaFeedRowView {
   /// 手势先问这里，命中则不放行——否则点菜单会同时进帖（菜单面板与帖子页
   /// 双跳）。操作栏三键不在此列：它们的按压反馈（UIControl 跟踪）不吞 touch，
   /// 动作语义仍走整卡点击的 region=action。
+  func retryButton(at index: Int) -> UIButton? {
+    if !singleMediaView.isHidden { return index == 0 ? singleMediaView.feedRetryButton : nil }
+    return stripItems.indices.contains(index) ? stripItems[index].feedRetryButton : nil
+  }
+
   public func ownsInteraction(atRowPoint point: CGPoint) -> Bool {
+    if let hit = mediaHit(atRowPoint: point), retryButton(at: hit.index) != nil { return true }
     guard !menuButton.isHidden else { return false }
     // 与按钮 point(inside:) 同一 hitFrame：命中区（44pt）让位的范围必须覆盖
     // 按钮真实可点范围，否则外扩圈内的点击会同时弹菜单又进帖。

@@ -1,24 +1,23 @@
 // TiebaPostRowPlan 分片 · 主贴卡内底部操作区（回复数 + 只看楼主 + 轻量排序菜单）。
-// 位于主贴 16pt 主卡内部、标题/正文/媒体之后；回复/父楼不排工具栏。
+// 主帖和讨论区之间留 10pt 分组底。
 
 import UIKit
 
 extension TiebaPostRowPlan {
-  /// 主贴卡内底部：细分隔线 + 「全部回复 · N」+ 只看楼主 / 排序两枚轻量胶囊。
+  /// 讨论标题与只看楼主、排序菜单。
   /// 几何全部在 contentX…contentW 内容列内，行高仍由 layoutCardFrame 收口。
   mutating func layoutToolbar(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     guard state.role == .hero, let toolbar = inputs.toolbar else { return }
     let contentX = state.contentX
     let contentW = state.contentW
     let isAX = state.isAX
-    let line = inputs.hairline
-    // 内容块之后：若上一块已留 gap 则沿用，否则补 12pt；分隔线贴合内容列左右缘。
+    let line: CGFloat = 10
     let gapBefore = max(state.gap, TiebaDesignSystem.Space.ms)
     let dividerY = state.y + gapBefore
     hairlineFrame = CGRect(
-      x: contentX,
+      x: 0,
       y: dividerY,
-      width: contentW,
+      width: inputs.containerWidth,
       height: line
     )
     let toolbarY = dividerY + line
@@ -34,22 +33,28 @@ extension TiebaPostRowPlan {
       TiebaSimpleText.singleLineWidth(sortTitle, font: pillFont) + 28
       + TiebaPostRowLayout.pillChevronWidth
     let seeLzWidth = TiebaSimpleText.singleLineWidth("只看楼主", font: pillFont) + 28
-    let pageLabel = toolbar.pageLabel ?? ""
-    let titleText = pageLabel.isEmpty
-      ? "全部回复 · \(toolbar.replyNum)"
-      : "全部回复 · \(toolbar.replyNum) · \(pageLabel)"
-    let titleWidth = TiebaSimpleText.singleLineWidth(titleText, font: replyCountFont)
-    let titleLines = max(
-      Int(ceil(titleWidth / max(availableWidth, 1))),
-      1
+    let title = NSMutableAttributedString(
+      string: "回复 \(TiebaForumFormat.count(toolbar.replyNum))", attributes: [.font: replyCountFont]
     )
+    // 翻页只刷新文案。按总页数的位数预留当前页宽度，跨十位时无需重测主帖。
+    if let page = toolbar.pageLabel, let slash = page.firstIndex(of: "/") {
+      let suffix = page[slash...]
+      let digits = suffix.filter { $0.isNumber }.count
+      let reserved = String(repeating: "8", count: digits)
+      title.append(NSAttributedString(
+        string: " · \(reserved)\(suffix)", attributes: [.font: TiebaPostRowLayout.metaFont]
+      ))
+    }
+    let titleWidth = ceil(title.size().width)
     let pillsWidth = seeLzWidth + 8 + sortWidth
     // 常规字号单行；只有 AX 或两枚胶囊 + 标题都放不下时才纵向排以免裁切。
-    let verticalToolbar = isAX || pillsWidth + 24 > availableWidth
+    let verticalToolbar = isAX || pillsWidth + titleWidth + 8 > availableWidth
     if verticalToolbar {
-      toolbarTextMaxLines = min(max(titleLines, 1), 2)
+      toolbarTextMaxLines = 0
       var cursorY = toolbarY + 2
-      let titleHeight = titleLineHeight * CGFloat(toolbarTextMaxLines)
+      let titleHeight = max(titleLineHeight, TiebaSimpleText.measureHeight(
+        title, width: availableWidth, maxLines: 0
+      ))
       toolbarTextFrame = CGRect(
         x: contentX,
         y: cursorY,
@@ -102,7 +107,7 @@ extension TiebaPostRowPlan {
     toolbarTextFrame = CGRect(
       x: contentX,
       y: toolbarY,
-      width: max(pillX - contentX - TiebaDesignSystem.Space.s, 0),
+      width: max(pillX - seeLzWidth - contentX - TiebaDesignSystem.Space.s, 0),
       height: toolbarHeight
     )
     toolbarFrame = CGRect(

@@ -29,8 +29,15 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   /// 关闭回调（见 TiebaPhotoBrowser.present）；触发一次即丢（会话随即释放）。
   private var onClose: (@MainActor @Sendable () -> Void)?
   private var sourceThumbnailView: TiebaPhotoSourceThumbnailView?
-  /// 安装时的替身几何：翻回初始页且宿主算不出当前矩形时恢复。
+  /// 仅供没有动态来源的首次进场使用。
   private var sourceThumbnailInitialFrame: CGRect?
+  // 行号会被复用。只允许返回打开时已确认的同一视图和位图，不持有列表资源。
+  private struct Source {
+    weak var view: UIImageView?
+    weak var image: UIImage?
+    weak var row: AnyObject?
+  }
+  private var sources: [Int: Source] = [:]
   /// 进场黑底（撤除见 removePresentBackdrop）。
   private var presentBackdrop: UIView?
 
@@ -43,6 +50,9 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private var chrome: TiebaPhotoBrowserChromeOverlay?
   private var indicator: JXPageIndicatorOverlay?
   private var chromeVisible = true
+  private var hasAppeared = false
+  private var draggingToDismiss = false
+  private var readingPositions: [Int: CGFloat] = [:]
   private var chromeAutoHideWorkItem: DispatchWorkItem?
   private var lastSafeAreaInsets: UIEdgeInsets = .zero
   private var didFinish = false
@@ -116,6 +126,16 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     browser.onSafeAreaInsetsDidChange = { [weak self] insets in self?.applySafeArea(insets) }
     browser.onDidAppear = { [weak self] in
       guard let self else { return }
+      self.hasAppeared = true
+      self.draggingToDismiss = false
+      // JX 的淡入/淡出会修改根视图 alpha，玻璃只在稳定的层级中挂载。
+      if let browser = self.browser, let chrome = self.chrome, chrome.superview == nil {
+        browser.addOverlay(chrome)
+        if let indicator = self.indicator, indicator.superview === browser.view {
+          browser.view.insertSubview(chrome, belowSubview: indicator)
+        }
+      }
+      self.updateChrome()
       self.removePresentBackdrop()
       self.prefetchNeighbors(of: self.browser?.pageIndex ?? self.initialIndex)
       // 展示完成回调只发一次（viewDidAppear 在转场动画结束后才到）。
@@ -126,34 +146,56 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     self.browser = browser
 
     installSourceThumbnail(hostView: hostView)
+    rememberVisibleSources(in: hostView)
     installPresentBackdrop(on: browser)
 
     let indicator = JXPageIndicatorOverlay()
     indicator.hidesForSinglePage = true
-    indicator.position = .bottom(padding: 28)
+    indicator.position = .bottom(padding: 56)
     // 页码点：白/低对比白（增强对比自动提高），不另占 VoiceOver 焦点——
     // 顶栏中心已聚合成「第 n 张，共 m 张 + 标题」的单一可访问单元，单元格图片本身
     // 也带页码标签，避免重复朗读。
     indicator.pageControl.currentPageIndicatorTintColor = TiebaMediaVisual.pageIndicatorCurrent
     indicator.pageControl.pageIndicatorTintColor = TiebaMediaVisual.pageIndicatorInactive
     indicator.pageControl.isAccessibilityElement = false
-    browser.addOverlay(indicator)
     self.indicator = indicator
 
     let chrome = TiebaPhotoBrowserChromeOverlay(title: contextTitle)
     chrome.onClose = { [weak self] in self?.browser?.dismissSelf() }
-    chrome.onAction = { [weak self] action in
-      guard let self else { return }
-      let index = self.browser?.pageIndex ?? self.initialIndex
-      guard self.items.indices.contains(index) else { return }
-      self.actions.perform(action: action, item: self.items[index])
+    chrome.onToggleGIF = { [weak self] in
+      guard let self, let browser = self.browser, let cell = self.currentCell,
+            cell.displayedIndex == browser.pageIndex, !self.draggingToDismiss,
+            !browser.collectionView.isDragging, !browser.collectionView.isDecelerating else { return }
+      cell.toggleGIF()
     }
-    browser.addOverlay(chrome)
+    chrome.onAction = { [weak self] action in
+      guard let self, self.hasAppeared, !self.draggingToDismiss, let browser = self.browser,
+            !browser.collectionView.isDragging, !browser.collectionView.isDecelerating else { return }
+      let index = browser.pageIndex
+      guard self.items.indices.contains(index), self.currentCell?.displayedIndex == index else { return }
+      if action == .viewOriginal {
+        self.showOriginal(at: index)
+        return
+      }
+      self.actions.perform(action: action, item: self.items[index]) { [weak self] in
+        self?.chrome?.shareAnchor
+      }
+    }
+    chrome.setVisible(false)
+    indicator.pageControl.isHidden = true
+    browser.onWillDisappear = { [weak self] in
+      guard let self else { return }
+      self.hasAppeared = false
+      self.updateChrome()
+      if let chrome = self.chrome { self.browser?.removeOverlay(chrome) }
+    }
+    browser.addOverlay(indicator)
     self.chrome = chrome
 
     let events = TiebaPhotoBrowserEventOverlay()
     events.onPageChanged = { [weak self] index in
       guard let self else { return }
+      self.updateGIFPlayback()
       self.scheduleChromeAutoHide()
       self.prefetchNeighbors(of: index)
     }
@@ -170,7 +212,8 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     browser.view.backgroundColor = TiebaMediaVisual.immersiveBackground
     // 模态覆盖统一在这里成对登记（查看器所有入口共用）：底层列表仍在 window 内，
     // 仅靠离屏/可见性判定拦不住，GIF/内联视频/语音会在 modality 打开期间继续跑。
-    TiebaGIFPauseGate.shared.pause(.modalOverlay)
+    TiebaGIFPauseGate.shared.pause(.photoBrowser)
+    TiebaAudioSession.cancelInterruptedPlayback()
     TiebaThreadMediaCoordinator.shared.setModalSuspended(true)
     browser.present(from: host)
     // 防御：宿主已在转场中/被别的 present 抢占时 UIKit 会丢弃本次展示，
@@ -207,7 +250,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     chromeAutoHideWorkItem = nil
     browser = nil
     // 与 start() 成对解除：模态关闭后底层 GIF/视频/语音恢复结算（Reason 集合幂等）。
-    TiebaGIFPauseGate.shared.resume(.modalOverlay)
+    TiebaGIFPauseGate.shared.resume(.photoBrowser)
     TiebaThreadMediaCoordinator.shared.setModalSuspended(false)
     // 关闭回调（宿主恢复打开期间暂停的状态）：与旧 onEvent 同时点、同线程（主）。
     let close = onClose
@@ -217,6 +260,45 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   }
 
   // MARK: 源缩略图桥
+
+  private static func rowModel(containing view: UIView) -> AnyObject? {
+    var ancestor = view.superview
+    while let current = ancestor {
+      if let feed = current as? TiebaFeedRowView { return feed.model }
+      if let post = current as? TiebaPostRowView { return post.model }
+      ancestor = current.superview
+    }
+    return nil
+  }
+
+  private func rememberVisibleSources(in host: UIView) {
+    guard sourceThumbnailView != nil, let sourceFrameProvider, let window = host.window else { return }
+    // 限定回查范围，长相册更远的页面普通退出。只遍历一次宿主层级。
+    var frames: [Int: CGRect] = [:]
+    for index in max(0, initialIndex - 8)...min(items.count - 1, initialIndex + 8) {
+      if let frame = sourceFrameProvider(index), !frame.isEmpty, window.bounds.contains(frame) {
+        frames[index] = frame
+      }
+    }
+    func visit(_ view: UIView) {
+      guard !frames.isEmpty, !view.isHidden, view.alpha > 0.01 else { return }
+      if let target = view as? UIImageView, let image = target.image {
+        let frame = target.convert(target.bounds, to: window)
+        if let index = frames.first(where: { Self.matches(frame, $0.value) })?.key,
+           let row = Self.rowModel(containing: target) {
+          sources[index] = Source(view: target, image: image, row: row)
+          frames[index] = nil
+        }
+      }
+      for child in view.subviews { visit(child) }
+    }
+    visit(host)
+  }
+
+  private static func matches(_ a: CGRect, _ b: CGRect) -> Bool {
+    abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2
+      && hypot(a.midX - b.midX, a.midY - b.midY) <= 2
+  }
 
   /// 建临时源缩略图：几何 + 垫图取自**被点那一格已加载的压缩图**（调用方点名，
   /// 权威源；横滑带格 / 单图 / 九宫格同一条路径）。它恒隐藏，只承担转场起止几何，
@@ -262,7 +344,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     thumbView.layer.cornerCurve = .continuous
     hostView.addSubview(thumbView)
     sourceThumbnailView = thumbView
-    // 初始页几何快照：翻回第一页/重算失败时恢复（不退回被点图的矩形）。
+    // 点击几何只在首次进场有效。
     sourceThumbnailInitialFrame = thumbView.frame
   }
 
@@ -303,37 +385,14 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     return CGSize(width: max(size.width, 1) * scale, height: max(size.height, 1) * scale)
   }
 
-  /// 转场源 = 被点图片视图的窗口 frame + 已解码图（免截屏、免下载）。  /// 矩形若是卡片/媒体容器（图片视图完整落在其中）→ 连几何一起收敛到图片视图；
-  /// 若是揭示移位后的目标位（图片视图与矩形只差一个纵向位移）→ 几何保留矩形
-  /// （退出飞回才落在已就位处），垫图仍换真图，避免把矩形里的文字截进去。
-  /// 都解析不到（未加载/非图片）→ (原矩形, 无图)，调用方矩形本身就是合法几何。
-  ///
-  /// ⚠️ 顺序是"同尺寸最近"优先、"完整落在矩形内"兜底：移位后的矩形容不下真图
-  /// （两者差一个纵向位移），而卡片里的吧头像/角标小图恰好完整落在矩形内——反过来
-  /// 先做 contained 就会拿吧头像当转场源（2026-09-15 用户报"点被屏幕底边裁掉的图，
-  /// 先弹出吧头像再显示真实图片"）。
+  /// 未提供位图时只接受与点击框重合的图，避免拿同尺寸邻图或卡片内头像垫底。
   private func transitionSource(in window: UIWindow) -> (frame: CGRect, image: UIImage?)? {
     guard let rect = transitionFrame, rect.width >= 2, rect.height >= 2,
           rect.width.isFinite, rect.height.isFinite else { return nil }
     if let near = TiebaPhotoBrowserSession.imageView(matching: rect, in: window) {
       return (rect, near.image)
     }
-    if let contained = TiebaPhotoBrowserSession.imageView(containedIn: rect, in: window) {
-      return (contained.convert(contained.bounds, to: nil), contained.image)
-    }
-    return (rect, nil)
-  }
-
-  /// 窗口层级里"完整落在 rect 内"的图片视图（有图、可见）：先要命中矩形中心
-  /// 的（容器矩形里可能有多格），再比面积（卡片里还有头像/角标小图标）。
-  private static func imageView(containedIn rect: CGRect, in window: UIWindow) -> UIImageView? {
-    let container = rect.insetBy(dx: -1, dy: -1)
-    let center = CGPoint(x: rect.midX, y: rect.midY)
-    return bestImageView(in: window) { _, frame in
-      guard container.contains(frame) else { return nil }
-      let area = frame.width * frame.height
-      return frame.contains(center) ? 1e12 + area : area
-    }
+    return nil
   }
 
   /// 与 rect 同尺寸、离 rect 中心最近的可见图片视图（尺寸差 ≤2pt）：揭示移位后
@@ -344,7 +403,8 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       guard abs(frame.width - rect.width) <= 2, abs(frame.height - rect.height) <= 2 else {
         return nil
       }
-      return -hypot(frame.midX - center.x, frame.midY - center.y)
+      let distance = hypot(frame.midX - center.x, frame.midY - center.y)
+      return distance <= 2 ? -distance : nil
     }
   }
 
@@ -428,7 +488,10 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   /// 不够：一次翻两页（双指/连点）就会撞上没预取的页，出现"白一帧再出图"。
   /// ±2 的代价是同时在途的降采样请求从 2 条涨到 4 条，仍在 Nuke 的并发上限内。
   private func prefetchNeighbors(of index: Int) {
-    guard let browser, items.count > 1 else {
+    guard let browser, items.count > 1,
+          TiebaPreferenceSnapshot.string("dataSaverMode") != "lite",
+          TiebaPreferenceSnapshot.string("imageLoadType") != "all_no",
+          !TiebaPreferenceSnapshot.bool("hideMedia", default: false) else {
       prefetcher.stopPrefetching()
       prefetchedRequests.removeAll(keepingCapacity: false)
       return
@@ -504,9 +567,20 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       for: indexPath
     )
     if let imageCell = cell as? TiebaPhotoBrowserImageCell {
-      imageCell.onSingleTap = { [weak self] in self?.toggleChrome() }
-      imageCell.onMenuAction = { [weak self] rawAction in
-        guard let self, self.items.indices.contains(index) else { return }
+      imageCell.onSingleTap = { [weak self, weak imageCell] in
+        guard let self, let imageCell, self.currentCell === imageCell,
+              imageCell.displayedIndex == index else { return }
+        self.toggleChrome()
+      }
+      imageCell.onGIFChanged = { [weak self, weak imageCell] in
+        guard let self, let imageCell, self.currentCell === imageCell else { return }
+        if imageCell.gifPlaying == false { self.setChromeVisible(true) }
+        else { self.updateGIFPlayback() }
+      }
+      imageCell.onMenuAction = { [weak self, weak imageCell] rawAction in
+        guard let self, let imageCell, self.currentCell === imageCell, imageCell.displayedIndex == index,
+              self.items.indices.contains(index), self.browser?.pageIndex == index,
+              !self.draggingToDismiss else { return }
         // Vendor 边界：cell 回传的是字符串，进业务层前收敛成枚举（未知值不再静默吞掉）。
         guard let action = TiebaPhotoBrowserAction(rawValue: rawAction) else {
           assertionFailure("未知的查看器动作：\(rawAction)")
@@ -517,9 +591,12 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
           self.showOriginal(at: index)
           return
         }
-        self.actions.perform(action: action, item: self.items[index])
+        self.actions.perform(action: action, item: self.items[index]) { [weak self] in
+          guard let self, self.browser?.pageIndex == index,
+                let cell = self.currentCell, cell.displayedIndex == index else { return nil }
+          return cell.imageView
+        }
       }
-      imageCell.onLoadFailed = { [weak self] in self?.actions.showTransientFailure("图片加载失败") }
       imageCell.onDismissInteractionChange = { [weak self] interacting in
         self?.handleDismissInteraction(interacting)
       }
@@ -540,10 +617,12 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
       totalCount: items.count,
       targetPixelSize: downsamplingPixelSize(for: browser),
       containerSize: browser.view.bounds.size,
+      readingPosition: readingPositions[index],
       // 初始页：把转场起手那张位图当首帧垫上（缩放动画结束时屏幕上就是它），
       // 落地那一帧与动画最后一帧同源，不会先黑一下再冒出来。其余页正常两级加载。
       seedImage: index == initialIndex ? sourceThumbnailView?.image : nil
     )
+    DispatchQueue.main.async { [weak self] in self?.updateGIFPlayback() }
   }
 
   /// 该页实际要展示的项：手动「查看原图」的页换成原图档（其余页原样）。切档后
@@ -558,6 +637,7 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private func showOriginal(at index: Int) {
     guard items.indices.contains(index), items[index].originUrl != nil,
           manualOriginalPages.insert(index).inserted else { return }
+    if let position = currentCell?.readingPosition { readingPositions[index] = position }
     browser?.reloadData()
   }
 
@@ -566,26 +646,59 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
     didEndDisplaying cell: JXPhotoBrowserAnyCell,
     at index: Int
   ) {
-    (cell as? TiebaPhotoBrowserImageCell)?.cancelLoading()
+    guard let cell = cell as? TiebaPhotoBrowserImageCell else { return }
+    if let position = cell.readingPosition { readingPositions[index] = position }
+    cell.cancelLoading()
+    updateGIFPlayback()
   }
 
-  /// Zoom 转场源视图：**转场当下**向宿主现算当前图的窗口矩形（翻页后 / 列表揭示
-  /// 移位后都认最新几何）；算不到、且是初始页才退回安装时快照。
-  ///
-  /// ⚠️ 初始页原来恒用安装时矩形：揭示移位（展示后 0.35s 滚列表）没落定、或期间
-  /// 列表又动过，大图就会飞回"原位置隔壁"再闪回真缩略图（真机实证）。
-  /// 其余页算不到 → nil，框架降级 Fade（绝不能退回被点图的矩形：那会飞回错误的图）。
+  /// 只有进场允许使用点击快照，退出必须重新定位当前图。
   func photoBrowser(_ browser: JXPhotoBrowserViewController, thumbnailViewAt index: Int) -> UIView? {
-    guard let thumbnail = sourceThumbnailView else { return nil }
-    if let container = thumbnail.superview,
-       let rect = sourceFrameProvider?(index),
+    guard !TiebaReduceMotion.isEnabled, index == browser.pageIndex,
+          let thumbnail = sourceThumbnailView else { return nil }
+    let bitmap: UIImage
+    if browser.isBeingPresented {
+      guard index == initialIndex, let image = thumbnail.image else { return nil }
+      bitmap = image
+    } else {
+      guard let cell = currentCell, cell.displayedIndex == index,
+            let image = cell.imageView.image, !cell.scrollView.isZooming,
+            cell.scrollView.zoomScale <= cell.scrollView.minimumZoomScale + 0.01,
+            !browser.collectionView.isDragging,
+            !browser.collectionView.isDecelerating else { return nil }
+      bitmap = image
+    }
+    guard items.indices.contains(index), let container = thumbnail.superview,
+          let window = container.window, window === browser.view.window || browser.isBeingPresented else { return nil }
+    let item = items[index]
+    func compatible(_ frame: CGRect) -> Bool {
+      guard container.bounds.contains(frame), window.bounds.contains(container.convert(frame, to: window)),
+            !item.isLongImage(in: browser.view.bounds.size) else { return false }
+      guard item.width > 0, item.height > 0 else { return false }
+      let aspect = item.width / item.height
+      let bitmapAspect = bitmap.size.width / max(bitmap.size.height, 1)
+      return (0.95...1.05).contains(bitmapAspect / aspect)
+        && (0.5...2).contains(aspect / (frame.width / frame.height))
+    }
+    if let rect = sourceFrameProvider?(index),
        rect.origin.x.isFinite, rect.origin.y.isFinite,
        rect.width.isFinite, rect.height.isFinite,
        rect.width >= 2, rect.height >= 2 {
-      thumbnail.frame = container.convert(rect, from: nil)
+      let frame = container.convert(rect, from: nil)
+      guard compatible(frame) else { return nil }
+      if !browser.isBeingPresented {
+        guard let source = sources[index], let view = source.view, let original = source.image,
+              let row = source.row, Self.rowModel(containing: view) === row,
+              view.window === window, view.isDescendant(of: container), view.image === original,
+              view.tiebaVisibleFractionInWindow >= 0.99,
+              Self.matches(view.convert(view.bounds, to: window), rect) else { return nil }
+      }
+      thumbnail.frame = frame
       return thumbnail
     }
-    guard index == initialIndex, let frame = sourceThumbnailInitialFrame else { return nil }
+    // 有动态来源但已离屏或复用时，不能缩回另一个帖子的旧坐标。
+    guard browser.isBeingPresented, sourceFrameProvider == nil, index == initialIndex, let frame = sourceThumbnailInitialFrame,
+      compatible(frame) else { return nil }
     thumbnail.frame = frame
     return thumbnail
   }
@@ -600,73 +713,56 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   // MARK: Chrome（顶栏）显隐
 
   private func toggleChrome() {
+    guard hasAppeared, !draggingToDismiss else { return }
     setChromeVisible(!chromeVisible)
+  }
+
+  private var currentCell: TiebaPhotoBrowserImageCell? {
+    browser?.visibleCell() as? TiebaPhotoBrowserImageCell
+  }
+
+  private func updateGIFPlayback() {
+    guard let browser else { return }
+    let current = currentCell
+    for case let cell as TiebaPhotoBrowserImageCell in browser.collectionView.visibleCells {
+      cell.setGIFActive(cell === current && cell.displayedIndex == browser.pageIndex
+        && hasAppeared && !draggingToDismiss && !didFinish)
+    }
+    chrome?.setGIFPlaying(current?.gifPlaying)
+    if items.indices.contains(browser.pageIndex) {
+      let item = displayItem(at: browser.pageIndex)
+      chrome?.setOriginalAvailable(item.canViewOriginal && item.originUrl != nil)
+    }
   }
 
   private func setChromeVisible(_ visible: Bool) {
     chromeVisible = visible
-    chrome?.setVisible(visible, animated: true)
-    setIndicatorAlpha(visible ? 1 : 0, animated: true)
-    // 旧查看器：单击切换后不排自动收起；手势结束后才排（见 handleDismissInteraction）。
-    if !visible {
-      chromeAutoHideWorkItem?.cancel()
-      chromeAutoHideWorkItem = nil
-    }
+    updateChrome()
   }
 
-  /// 页码点显隐：与顶栏同一条动作，可中断转场从当前状态续跑；
-  /// Reduce Motion 下直接落终态（不做淡入淡出）。
-  private func setIndicatorAlpha(_ target: CGFloat, animated: Bool) {
-    // UIView.animate 的动画闭包归主 actor；本类不是 @MainActor（delegate 是
-    // ObjC 协议，不能用 actor 隔离满足），但会话所有入口都在主线程——present
-    // 内部切主（见文件头）、JXPhotoBrowser delegate / 手势回调都在主线程。
-    // 与 ActionController.pill（:685）同一依据：assumeIsolated 只是把这条既有
-    // 契约显式化，同步执行，没有真正的跨域。
-    MainActor.assumeIsolated {
-      guard let indicator else { return }
-      guard animated, !TiebaReduceMotion.isEnabled else {
-        indicator.layer.removeAllAnimations()
-        indicator.alpha = target
-        return
-      }
-      // 与顶栏同一条动作：顶栏走可中断转场，页码点也要从当前状态续跑——否则连点时
-      // 每次从 0/1 重头来（用户口径「连点顿挫」）。
-      TiebaAnimation.animate(duration: 0.2, options: [.beginFromCurrentState]) {
-        indicator.alpha = target
-      }
-    }
+  private func updateChrome() {
+    chromeAutoHideWorkItem?.cancel()
+    chromeAutoHideWorkItem = nil
+    let visible = hasAppeared && chromeVisible && !draggingToDismiss && !didFinish
+    chrome?.setVisible(visible)
+    indicator?.pageControl.isHidden = !visible || items.count <= 1
+    updateGIFPlayback()
   }
 
   private func handleDismissInteraction(_ interacting: Bool) {
-    if interacting {
-      chromeAutoHideWorkItem?.cancel()
-      chromeAutoHideWorkItem = nil
-      chrome?.setVisible(false, animated: true)
-      // [按上游归位] 0.15 → TiebaAnimationDuration.fastFade（上游 0.15 档，值逐字不变）。
-      // 语义正好对得上："手指开始拖动 → 页码点让位"（Reduce Motion 直接终态）。
-      MainActor.assumeIsolated {
-        guard let indicator else { return }
-        guard !TiebaReduceMotion.isEnabled else {
-          indicator.layer.removeAllAnimations()
-          indicator.alpha = 0
-          return
-        }
-        TiebaAnimation.animate(duration: TiebaAnimationDuration.fastFade) {
-          indicator.alpha = 0
-        }
-      }
-      return
-    }
-    // 回弹（未达关闭阈值）：恢复用户设定的显隐态，并按旧查看器 2.6s 后自动收起。
-    chrome?.setVisible(chromeVisible, animated: true)
-    setIndicatorAlpha(chromeVisible ? 1 : 0, animated: true)
-    if chromeVisible { scheduleChromeAutoHide() }
+    draggingToDismiss = interacting
+    updateChrome()
+    if !interacting { scheduleChromeAutoHide() }
   }
 
   private func scheduleChromeAutoHide() {
     chromeAutoHideWorkItem?.cancel()
+    guard hasAppeared, chromeVisible, !draggingToDismiss, !didFinish,
+          !UIAccessibility.isVoiceOverRunning else { return }
     let item = DispatchWorkItem { [weak self] in
-      guard let self, self.chromeVisible else { return }
+      guard let self, self.hasAppeared, !self.didFinish, !self.draggingToDismiss,
+            self.chromeVisible, self.currentCell?.gifPlaying != false,
+            !UIAccessibility.isVoiceOverRunning else { return }
       self.setChromeVisible(false)
     }
     chromeAutoHideWorkItem = item
@@ -676,8 +772,8 @@ final class TiebaPhotoBrowserSession: NSObject, @preconcurrency JXPhotoBrowserDe
   private func applySafeArea(_ insets: UIEdgeInsets) {
     guard insets != lastSafeAreaInsets else { return }
     lastSafeAreaInsets = insets
-    // 页码点位置于安全区之上（旧底部缩略条 paddingBottom = max(insets.bottom,16)）。
-    indicator?.position = .bottom(padding: max(insets.bottom, 16) + 8)
+    // 页码点位于底部操作之上，长图集也不遮挡按钮。
+    indicator?.position = .bottom(padding: insets.bottom + 56)
     if let browser, let indicator {
       // position 变更走 reloadData 应用（JXPageIndicatorOverlay.swift:90-100）。
       indicator.reloadData(numberOfItems: items.count, pageIndex: browser.pageIndex)

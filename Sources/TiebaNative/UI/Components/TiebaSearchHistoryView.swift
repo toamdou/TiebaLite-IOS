@@ -12,8 +12,7 @@ final class TiebaSearchHistoryView: UIView {
   private static let sectionGap: CGFloat = TiebaDesignSystem.Space.l
   private static let historyRowMinHeight: CGFloat = 50
   private static let suggestionRowMinHeight: CGFloat = 44
-  /// 分割线相对列左缘内缩到文字起点（图标 18 + 间距 12）。
-  private static let separatorInset: CGFloat = 30
+  private static let separatorInset: CGFloat = 42
 
   var onSelect: ((String) -> Void)?
   var onDelete: ((String) -> Void)?
@@ -195,12 +194,7 @@ final class TiebaSearchHistoryView: UIView {
     if !keyword.isEmpty || !suggestions.isEmpty {
       content.addArrangedSubview(suggestionSection(suggestions, keyword: keyword))
     }
-    if history.isEmpty {
-      // 正在展示联想词/直接搜索时不叠「暂无搜索历史」的空白占位。
-      if keyword.isEmpty, suggestions.isEmpty {
-        content.addArrangedSubview(emptyState(text: emptyText))
-      }
-    } else {
+    if !history.isEmpty {
       content.addArrangedSubview(historySection(history))
     }
   }
@@ -257,7 +251,7 @@ final class TiebaSearchHistoryView: UIView {
       let row = makeRow(
         keyword: item.keyword,
         displayText: item.keyword,
-        iconName: "clock",
+        iconName: "clock.fill",
         time: TiebaTimeText.label(ms: item.timestamp),
         deletable: true,
         direct: false,
@@ -308,7 +302,7 @@ final class TiebaSearchHistoryView: UIView {
     holder.translatesAutoresizingMaskIntoConstraints = false
     let line = UIView()
     line.translatesAutoresizingMaskIntoConstraints = false
-    line.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
+    line.backgroundColor = .separator
     line.isUserInteractionEnabled = false
     holder.addSubview(line)
     NSLayoutConstraint.activate([
@@ -540,7 +534,11 @@ private final class TiebaSearchRowControl: UIControl {
       systemName: iconName,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
     )
-    iconView.tintColor = TiebaHomeAccessibleColor.tertiaryIcon
+    let tint: UIColor = isHistory ? .systemBlue : (direct ? .systemIndigo : .systemTeal)
+    iconView.tintColor = TiebaChromeTheme.accessibleForeground(from: tint, on: TiebaChromeTheme.current.pageBackground)
+    iconView.backgroundColor = tint.withAlphaComponent(0.12)
+    iconView.layer.cornerRadius = TiebaDesignSystem.Radius.icon
+    iconView.layer.cornerCurve = .continuous
     iconView.contentMode = .center
     iconView.isAccessibilityElement = false
 
@@ -564,8 +562,8 @@ private final class TiebaSearchRowControl: UIControl {
       preferredHeight,
       iconView.leadingAnchor.constraint(equalTo: leadingAnchor),
       iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-      iconView.widthAnchor.constraint(equalToConstant: 18),
-      iconView.heightAnchor.constraint(equalToConstant: 18),
+      iconView.widthAnchor.constraint(equalToConstant: 30),
+      iconView.heightAnchor.constraint(equalToConstant: 30),
 
       titleLabel.leadingAnchor.constraint(
         equalTo: iconView.trailingAnchor, constant: TiebaDesignSystem.Space.ms),

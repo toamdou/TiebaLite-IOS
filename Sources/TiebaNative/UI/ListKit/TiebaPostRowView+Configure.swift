@@ -12,17 +12,19 @@ import Nuke
 import NukeExtensions
 
 extension TiebaPostRowView {
+  private func styleHotBadge() {
+    hotLabel.textColor = TiebaHomeAccessibleColor.liked
+    hotLabel.backgroundColor = UIColor.systemPink.withAlphaComponent(0.11)
+    hotLabel.layer.cornerRadius = TiebaDesignSystem.Radius.badge
+    hotLabel.clipsToBounds = true
+  }
+
   // MARK: 配置
 
   func apply(pageKey: String, index: Int) {
     guard let model = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: index) else {
-      self.model = nil
-      appliedModel = nil
+      prepareForReuse()
       isHidden = true
-      emojiCallbackGeneration += 1
-      emojiUpgradeScheduled = false
-      cancelImageWorkForOffscreen()
-      imageLoadRowKey = ""
       return
     }
     isHidden = false
@@ -35,8 +37,12 @@ extension TiebaPostRowView {
     // 走 applyPalette 另一条路。换行/换模型/reuse 都会让 token 失配。
     if appliedModel === model { return }
     let oldRole = self.model?.plan.role
-    let rowChanged = self.model?.pageKey != model.pageKey || self.model?.index != model.index
+    let rowChanged = self.model?.post.id != model.post.id || self.model?.pageKey != model.pageKey || self.model?.index != model.index
     if rowChanged {
+      rowBlankMenu = nil
+      rowBlankMenuInteraction?.dismissMenu()
+      for view in videoViews { view.prepareForReuse() }
+      for view in audioViews { view.prepareForReuse() }
       // 换行：作废旧表情到达回调的合并代次，避免上一行的延迟升级贴到新行；
       // 同时清空上一行观察态，避免原地换模型把旧值当成"本行上一次"误播动画。
       emojiCallbackGeneration += 1
@@ -61,51 +67,18 @@ extension TiebaPostRowView {
       applyPalette(model.palette)
     }
     let plan = model.plan
-    // 主贴卡（hero 角色）的柔和 elevation 需要越过行边界一点点；回复/连续行严格裁切。
-    clipsToBounds = plan.role != .hero
-    let isCardRole = plan.role == .hero || plan.role == .context
-    cardView.isHidden = !isCardRole
-    cardView.frame = isCardRole ? plan.cardFrame : .zero
+    clipsToBounds = true
+    cardView.frame = plan.cardFrame
     applyPostRowSurface(for: plan.role)
     // 发丝线：回复行底 / 主贴卡内工具栏上方分隔线（alpha 0.08–0.14 中性细线）。
     hairlineView.isHidden = plan.hairlineFrame == nil
     if let hairlineFrame = plan.hairlineFrame {
       hairlineView.frame = hairlineFrame
-      hairlineView.backgroundColor = TiebaThreadReadingStyle.hairlineColor()
     }
-    // 楼中楼子回复轻关系竖线（仅 compactReply 非零帧）。
-    railView.isHidden = plan.railFrame == nil
-    if let railFrame = plan.railFrame {
-      railView.frame = railFrame
-      railView.backgroundColor = TiebaThreadReadingStyle.relationLineColor()
-    }
-    // 主贴元信息行（吧名 · 作者 · 时间）：位于标题之上，整行点按 → 作者主页。
-    heroMetaControl.isHidden = plan.heroMetaFrame == nil
-    heroMetaLabel.isHidden = plan.heroMetaFrame == nil
-    if let metaFrame = plan.heroMetaFrame {
-      heroMetaControl.frame = metaFrame
-      heroMetaLabel.frame = heroMetaControl.bounds
-      heroMetaLabel.numberOfLines = plan.heroMetaMaxLines
-      heroMetaLabel.lineBreakMode = plan.heroMetaMaxLines == 0
-        ? .byWordWrapping
-        : .byTruncatingTail
-      heroMetaLabel.attributedText = TiebaPostRowLayout.heroMetaAttributed(
-        forumName: model.forumName,
-        nameText: model.nameText,
-        metaText: model.metaText,
-        nameColor: model.palette.text,
-        metaColor: TiebaAccessibleColors.metadata,
-        maxWidth: plan.heroMetaFrame?.width
-      )
-      heroMetaControl.accessibilityLabel = TiebaPostRowLayout.heroMetaPlainText(
-        forumName: model.forumName,
-        nameText: model.nameText,
-        metaText: model.metaText
-      )
-      heroMetaControl.accessibilityTraits = .button
-    } else {
-      heroMetaLabel.attributedText = nil
-      heroMetaControl.accessibilityLabel = nil
+    heroMetaControl.isHidden = plan.role != .hero
+    if plan.role == .hero {
+      heroMetaControl.frame = plan.nameFrame.union(plan.metaFrame)
+      heroMetaControl.accessibilityLabel = model.nameText
     }
     // E6 父楼「展开全文」：5 行放不下时才出现，右侧对齐。
     // 没有接 onExpandContext 的宿主（例如帖子页/未接线的父楼）不显示按钮，避免出现点了没反应的死按钮。
@@ -114,10 +87,11 @@ extension TiebaPostRowView {
       contextExpandButton.frame = expandFrame
       contextExpandButton.setTitleColor(model.palette.primary, for: .normal)
       contextExpandButton.titleLabel?.font = TiebaPostRowLayout.actionFont
-      contextExpandButton.accessibilityLabel = "展开全文"
-      contextExpandButton.accessibilityHint = "展开被截断的父楼正文"
+      let title = model.contextExpanded ? "收起全文" : "展开全文"
+      contextExpandButton.setTitle(title, for: .normal)
+      contextExpandButton.accessibilityLabel = title
+      contextExpandButton.accessibilityHint = model.contextExpanded ? "恢复父楼摘要" : "展开被截断的父楼正文"
     }
-    let isHotReply = plan.role == .reply && model.isLz == false && model.post.agreeNum >= 20
     avatarControl.frame = plan.avatarFrame
     titleLabel.isHidden = plan.titleFrame == nil
     if let titleFrame = plan.titleFrame {
@@ -127,21 +101,19 @@ extension TiebaPostRowView {
       // 每次 apply 现场重建 paragraph + attributed 串。
       titleLabel.attributedText = model.titleText
       titleLabel.textColor = model.palette.text
-      // VoiceOver 读完整标题（视觉上标题最多 3 行截断）。
       titleLabel.accessibilityLabel = model.titleText?.string
     } else {
       titleLabel.attributedText = nil
       titleLabel.accessibilityLabel = nil
     }
-    // 长按空白处菜单（复制内容/分享链接）只服务回复与父楼；hero 不需要。
-    if plan.role == .reply || plan.role == .context {
-      installRowBlankLongPress()
-    }
+    // 无标题、纯媒体主帖也需要复制正文入口。
+    installRowBlankLongPress()
     configureAvatar(model: model, frame: plan.avatarFrame)
     let voiceOver = UIAccessibility.isVoiceOverRunning
     avatarControl.isAccessibilityElement = voiceOver
     avatarControl.accessibilityLabel = voiceOver ? "查看\(model.nameText)的头像" : nil
     avatarControl.accessibilityTraits = .button
+    nameLabel.isAccessibilityElement = plan.role != .hero
     nameLabel.frame = plan.nameFrame
     nameLabel.isHidden = plan.nameFrame.width <= 0 || plan.nameFrame.height <= 0
     nameLabel.font = plan.role == .hero
@@ -191,26 +163,24 @@ extension TiebaPostRowView {
       // 上一版统一成中性灰 chip 是把「颜色系统」误用到了语义色上：等级色不是主题色，
       // 它本身就是信息（一眼分辨老吧友/新号），不能跟着主题走。
       let levelTint = model.levelColor ?? model.palette.text
-      // 轻量标签：只保留等级色文字，不再为每个小元素叠独立底色/圆角描边。
-      levelLabel.textColor = levelTint
-      levelLabel.backgroundColor = .clear
+      levelLabel.textColor = UIColor { traits in
+        TiebaChromeTheme.accessibleForeground(from: levelTint, on: .secondarySystemBackground, traits: traits)
+      }
+      levelLabel.backgroundColor = levelTint.withAlphaComponent(0.10)
+      levelLabel.layer.cornerRadius = TiebaDesignSystem.Radius.badge
+      levelLabel.clipsToBounds = true
       levelLabel.layer.borderWidth = 0
       levelLabel.layer.borderColor = UIColor.clear.cgColor
     }
     lzLabel.isHidden = plan.lzFrame == nil
     if let frame = plan.lzFrame {
       lzLabel.frame = frame
-      lzLabel.textColor = model.palette.primary
-      lzLabel.backgroundColor = .clear
-      lzLabel.layer.borderWidth = 0
-      lzLabel.layer.borderColor = UIColor.clear.cgColor
     }
     floorLabel.isHidden = plan.floorFrame == nil
     if let frame = plan.floorFrame {
       floorLabel.frame = frame
-      // E4：楼层号去灰底胶囊，改成纯文本「#3」+ 等宽数字 12pt；颜色 tertiaryLabel。
       floorLabel.text = "#\(model.post.floor)"
-      floorLabel.textColor = .tertiaryLabel
+      floorLabel.textColor = TiebaAccessibleColors.metadata
       floorLabel.backgroundColor = .clear
       floorLabel.layer.borderWidth = 0
       floorLabel.layer.borderColor = nil
@@ -220,8 +190,7 @@ extension TiebaPostRowView {
     hotLabel.isHidden = plan.hotFrame == nil
     if let frame = plan.hotFrame {
       hotLabel.frame = frame
-      hotLabel.textColor = TiebaAccessibleColors.metadata
-      hotLabel.backgroundColor = .clear
+      styleHotBadge()
       hotLabel.layer.borderWidth = 0
       hotLabel.layer.borderColor = UIColor.clear.cgColor
       hotLabel.accessibilityLabel = "高赞回复"
@@ -237,9 +206,7 @@ extension TiebaPostRowView {
       lastLikeSymbolName = likeSymbol
       likeIcon.image = TiebaSymbols.image(likeSymbol, pointSize: 18, weight: .regular)
     }
-    // 高赞回复用主色而非更淡的 tertiary 提示"这条值得先读"，只在未点赞时生效。
-    let quietActionColor = isHotReply ? model.palette.primary : TiebaAccessibleColors.icon
-    likeIcon.tintColor = model.post.isAgree ? model.palette.liked : quietActionColor
+    likeIcon.tintColor = model.post.isAgree ? model.palette.liked : TiebaAccessibleColors.icon
     likeControl.frame = plan.likeFrame
     likeLabel.isHidden = !showsLike || plan.likeCountFrame == nil
     if let frame = plan.likeCountFrame {
@@ -252,7 +219,7 @@ extension TiebaPostRowView {
       likeControl.isAccessibilityElement = true
       likeControl.accessibilityLabel = model.post.isAgree ? "取消点赞" : "点赞"
       likeControl.accessibilityHint = model.post.isAgree ? "双击取消点赞" : "双击点赞"
-      likeControl.accessibilityValue = model.likeText.isEmpty ? nil : model.likeText
+      likeControl.accessibilityValue = String(model.post.agreeNum)
       likeControl.accessibilityTraits = model.post.isAgree ? [.button, .selected] : .button
     }
     let showsMenu = plan.menuFrame != .zero
@@ -280,6 +247,7 @@ extension TiebaPostRowView {
       }
     }
 
+    if rowChanged || !plan.orderedBody { clearParagraphs() }
     textNode.isHidden = plan.textFrame == nil
     if let frame = plan.textFrame {
       textNode.frame = frame
@@ -325,14 +293,14 @@ extension TiebaPostRowView {
 
     layoutImages(model: model, plan: plan)
     layoutMedia(model: model, plan: plan)
-    videoPlaceholderView.isHidden = plan.videoPlaceholderFrame == nil
-    if let frame = plan.videoPlaceholderFrame, let placeholder = model.videoPlaceholder {
-      videoPlaceholderView.frame = frame
-      videoPlaceholderView.configure(icon: placeholder.icon, text: placeholder.text, palette: model.palette)
+    if plan.orderedBody {
+      assignedText = model.contentText
+      layoutParagraphs(model)
     }
     layoutSubPosts(model: model, plan: plan)
     layoutPoll(model: model, plan: plan)
     layoutToolbar(model: model, plan: plan)
+    updateReadingOrder()
     loadEmoticonsIfNeeded(model: model)
   }
 
@@ -355,28 +323,9 @@ extension TiebaPostRowView {
     imageBadge.textColor = .white
     // 与 buildSubviews 里的规范值同源（黑 55%；改前这里是 45%，会把新规范覆盖回旧值）。
     imageBadge.backgroundColor = UIColor.black.withAlphaComponent(0.55)
-    // 楼中楼预览是引用关系（左侧细线 + 文字），不再是浅底圆角第二张卡。
-    subPostsBox.backgroundColor = .clear
-    subPostsBox.layer.cornerRadius = 0
-    subPostsBox.layer.borderWidth = 0
-    subPostsBox.layer.borderColor = UIColor.clear.cgColor
-    subPostsRail.backgroundColor = TiebaThreadReadingStyle.relationLineColor()
-    railView.backgroundColor = TiebaThreadReadingStyle.relationLineColor()
-    hairlineView.backgroundColor = TiebaThreadReadingStyle.hairlineColor()
-    if let model, model.plan.heroMetaFrame != nil {
-      heroMetaLabel.attributedText = TiebaPostRowLayout.heroMetaAttributed(
-        forumName: model.forumName,
-        nameText: model.nameText,
-        metaText: model.metaText,
-        nameColor: palette.text,
-        metaColor: TiebaAccessibleColors.metadata,
-        maxWidth: model.plan.heroMetaFrame?.width
-      )
-    }
-    floorLabel.textColor = .tertiaryLabel
+    floorLabel.textColor = TiebaAccessibleColors.metadata
     floorLabel.backgroundColor = .clear
-    hotLabel.textColor = TiebaAccessibleColors.metadata
-    hotLabel.backgroundColor = .clear
+    styleHotBadge()
     applyPostRowSurface(for: model?.plan.role ?? .reply)
     applyFlatSurface()
     // 楼中楼正文颜色同样烘在 attributed 里（palette.text），与主贴正文一致。
@@ -391,15 +340,13 @@ extension TiebaPostRowView {
       sortButton.tintColor = palette.primary
     }
     updateToolbarPills(observeState: false)
-    videoView?.applyPalette(palette)
-    audioView?.applyPalette(palette)
+    for view in videoViews { view.applyPalette(palette) }
+    for view in audioViews { view.applyPalette(palette) }
     if let model {
       layoutPoll(model: model, plan: model.plan)
     }
   }
 
-  /// 帖子详情/楼中楼固定走卡片行（不受全局外观档影响）：行自身恒透明，
-  /// 页面分组底从卡片间隙透出（由页面容器铺 grouped background）。
   func applyFlatSurface() {
     isOpaque = false
     backgroundColor = .clear
@@ -417,22 +364,11 @@ extension TiebaPostRowView {
     voiceOverStatusDidChange()
   }
 
-  /// 主卡表面（hero / context）：elevated surface + 16 连续圆角 + 1 物理像素细边框；
-  /// 无阴影/渐变/玻璃。reply 为页面背景连续行：清空卡面，只保留发丝线/关系线。
-  /// 主题切换时由 applyPalette / refreshFlatSurface 重新解析。
   func applyPostRowSurface(for role: TiebaPostRowPlan.Role) {
-    if role == .reply {
-      cardView.backgroundColor = .clear
-      cardView.layer.cornerRadius = 0
-      cardView.layer.borderWidth = 0
-      cardView.layer.borderColor = nil
-      cardView.layer.shadowOpacity = 0
-      cardView.layer.shadowRadius = 0
-      cardView.layer.shadowOffset = .zero
-      cardView.layer.shadowPath = nil
-    } else {
-      TiebaDesignSystem.Surface.applyCard(to: cardView)
-    }
+    cardView.backgroundColor = palette.card
+    hairlineView.backgroundColor = role == .hero
+      ? TiebaChromeTheme.current.groupedBackground
+      : TiebaThreadReadingStyle.hairlineColor()
   }
 
   func prepareForReuse() {
@@ -450,6 +386,8 @@ extension TiebaPostRowView {
     // 复用复位契约（TiebaEntrance 文件头）：只清自持状态、不清 layer 上的在途入场动画，
     // 首屏入场未播完就滚动时，from 值（opacity 0 / y+12）会压住复用后的新楼层。
     TiebaEntrance.cancel(on: self)
+    accessibilityElements = nil
+    clearParagraphs()
     model = nil
     appliedModel = nil
     observedIsAgree = nil
@@ -477,11 +415,7 @@ extension TiebaPostRowView {
     TiebaMotionWiring.resetPressFeedback(subPostsBox)
     floorLabel.isHidden = true
     hotLabel.isHidden = true
-    railView.isHidden = true
     heroMetaControl.isHidden = true
-    heroMetaLabel.attributedText = nil
-    heroMetaControl.accessibilityLabel = nil
-    subPostsRail.isHidden = true
     cardView.layer.shadowOpacity = 0
     cardView.layer.shadowPath = nil
     imageScrollView.contentOffset = .zero
@@ -513,12 +447,7 @@ extension TiebaPostRowView {
     }
     for view in imagePlaceholderViews { view.isHidden = true }
     for node in subPostTextNodes { node.attributedText = nil }
-    videoView?.prepareForReuse()
-    audioView?.prepareForReuse()
-    videoView?.removeFromSuperview()
-    audioView?.removeFromSuperview()
-    videoView = nil
-    audioView = nil
+    trimMedia(to: TiebaPostRowPlan())
     imageBadge.isHidden = true
     // E7：清空 GIF 角标字典（旧版只 isHidden，复用 N 张图后字典里堆满已换行的角标 label）。
     removeGifBadges()
@@ -642,7 +571,13 @@ extension TiebaPostRowView {
   /// attributed 身份/相等性挡重复，未变的子楼不重贴也不重排。
   private func upgradeEmojiTexts(for current: TiebaPostRowModel) {
     let texts = current.upgradeTexts()
-    if self.assignedText !== texts.text {
+    if current.plan.orderedBody {
+      if assignedText !== texts.text {
+        assignedText = texts.text
+        layoutParagraphs(current)
+        updateReadingOrder()
+      }
+    } else if self.assignedText !== texts.text {
       self.assignedText = texts.text
       self.textNode.attributedText = texts.text
       // 表情是附件（尺寸由 run delegate 定），换图不改行高，但必须重排一次才会重画；

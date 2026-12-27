@@ -75,12 +75,13 @@ extension TiebaHotListViewController {
 
   func openThread(_ index: Int) {
     guard threads.indices.contains(index) else { return }
-    let id = threads[index].item.id
+    let target = threads[index].item.resolvedThreadTarget()
+    let id = target.threadId
     guard !id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     // 只读上下文桥：让 Thread 页可展示「来自热榜 · 第N名」（不改路由/协议）。
-    TiebaReadingContextStore.record(.hotRank(rank: index + 1), forThreadId: id)
-    TiebaNavigator.shared.navigate(.thread(id: id))
+    TiebaReadingContextStore.record(.hotRank(rank: threads[index].rank), forThreadId: id)
+    TiebaNavigator.shared.navigate(.thread(id: id, postId: target.replyPostId))
   }
 
   func openForum(_ index: Int) {
@@ -118,10 +119,8 @@ extension TiebaHotListViewController {
 
   func shareThread(_ id: String) {
     guard let index = hotIndex(ofThread: id) else { return }
-    TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(id)"
-    let title = threads[index].item.title
-    TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self)
+    guard let text = threads[index].item.exploreShareText else { return }
+    TiebaShareSheet.present(text: text, from: self)
   }
 
   func copyPostContent(_ id: String) {
@@ -267,10 +266,7 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
       for: indexPath
     )
     // 页脚三态（与 KindList 同口径）：无内容整块收起；刷新失败留一颗可点的重试药丸。
-    let footerState: TiebaKindFooterState = threads.isEmpty ? .hidden : self.footerState
-    (footer as? TiebaHotFooterView)?.configure(state: footerState) { [weak self] in
-      self?.reload()
-    }
+    if let hotFooter = footer as? TiebaHotFooterView { configureFooter(hotFooter) }
     return footer
   }
 
@@ -292,7 +288,8 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
     // 换 tab，下标会指到别人 —— 下面所有动作一律按 id 现查（hotIndex(ofThread:)）。
     let threadId = threads[indexPath.item].item.id
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
-      guard let self, self.hotIndex(ofThread: threadId) != nil else { return nil }
+      guard let self, let index = self.hotIndex(ofThread: threadId) else { return nil }
+      let item = self.threads[index].item
       let author = UIAction(title: "查看作者", image: UIImage(systemName: "person.crop.circle")) { _ in
         self.openAuthor(ofThread: threadId)
       }
@@ -314,7 +311,15 @@ extension TiebaHotListViewController: UICollectionViewDataSource, UICollectionVi
       ) { _ in
         self.blockAuthor(ofThread: threadId)
       }
-      return UIMenu(children: [author, forum, share, copy, dislike, block])
+      let hasAuthor = !item.authorId.isEmpty && item.authorId != "0"
+      var actions: [UIMenuElement] = []
+      if hasAuthor { actions.append(author) }
+      if !item.forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { actions.append(forum) }
+      if item.exploreShareText != nil { actions.append(share) }
+      if !item.plainTextForCopy.isEmpty { actions.append(copy) }
+      actions.append(dislike)
+      if hasAuthor { actions.append(block) }
+      return UIMenu(children: actions)
     }
   }
 }

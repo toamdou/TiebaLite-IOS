@@ -134,8 +134,7 @@ final class TiebaFeedRowMediaItemView: UIView {
   func prepareForReuse() {
     configuredInputs = nil
     gifProbeGeneration += 1
-    gifProbeTask?.cancel()
-    gifProbeTask = nil
+    cancelProbe()
     placeholderGeneration += 1
     setPlaceholderLoading(false)
     cancelRequest(for: imageView)
@@ -242,8 +241,7 @@ final class TiebaFeedRowMediaItemView: UIView {
     if !longBadge.isHidden { longBadge.sizeToFit() }
     // 换内容先作废旧探测（即使新内容不需要探测，也不能让迟到 HEAD 回贴角标）。
     gifProbeGeneration += 1
-    gifProbeTask?.cancel()
-    gifProbeTask = nil
+    cancelProbe()
     // GIF 角标：HEAD 探测零流量判定；探测目标是动图档（src_pic），命中即亮标。
     // 卡片只标不播——播放入口在进帖行与大图查看器（见 TiebaNuke「GIF 三档」注）。
     if !isVideoPoster {
@@ -286,7 +284,19 @@ final class TiebaFeedRowMediaItemView: UIView {
   /// 候选为空 → 一次都不探测 → 角标永远不亮。原图档在 GIF 时与动图档同字节（线上 25/25）。
   private var gifProbeCandidates: [URL?] = []
 
-  private func probeGIFBadge() {
+  private func cancelProbe() {
+    NotificationCenter.default.removeObserver(self, name: .tiebaScrollDidSettle, object: nil)
+    gifProbeTask?.cancel()
+    gifProbeTask = nil
+  }
+
+  @objc private func probeAfterScroll(_ note: Notification) {
+    guard let list = note.object as? UICollectionView, isDescendant(of: list) else { return }
+    cancelProbe()
+    probeGIFBadge(waitForDwell: false)
+  }
+
+  private func probeGIFBadge(waitForDwell: Bool = true) {
     let candidates = gifProbeCandidates
     guard candidates.contains(where: { $0 != nil }) else { return }
     gifProbeGeneration += 1
@@ -299,15 +309,13 @@ final class TiebaFeedRowMediaItemView: UIView {
         }
       }
       // dwell ~300ms：高速划过的卡片在复用时 generation 已变，直接跳过零开销；
-      // 滚动中继续让位（最多再等 ~600ms），只有停稳且真正在屏的卡才发 HEAD。
-      try? await Task.sleep(for: .milliseconds(300))
+      // 滚动中等待所属列表停稳，复用时取消监听。
+      if waitForDwell { try? await Task.sleep(for: .milliseconds(300)) }
       guard !Task.isCancelled else { return }
-      var scrollWaits = 0
-      while scrollWaits < 3 {
-        guard let self, !Task.isCancelled else { return }
-        if !TiebaFeedScrollGate.shared.isScrolling(in: self) { break }
-        try? await Task.sleep(for: .milliseconds(200))
-        scrollWaits += 1
+      if let self, let viewport = self.movingList {
+        NotificationCenter.default.addObserver(self, selector: #selector(probeAfterScroll(_:)),
+          name: .tiebaScrollDidSettle, object: viewport)
+        return
       }
       guard let self, !Task.isCancelled, self.gifProbeGeneration == generation,
             self.window != nil, self.tiebaIsVisibleInWindow else { return }
@@ -322,6 +330,15 @@ final class TiebaFeedRowMediaItemView: UIView {
     gifProbeTask = task
   }
 
+  private var movingList: UICollectionView? {
+    var node = superview
+    while let view = node {
+      if let list = view as? UICollectionView, list.isDragging || list.isDecelerating { return list }
+      node = view.superview
+    }
+    return nil
+  }
+
   func load(url: URL?, maxPixel: CGFloat) {
     guard let url else {
       setPlaceholderLoading(false)
@@ -329,7 +346,7 @@ final class TiebaFeedRowMediaItemView: UIView {
       return
     }
     let generation = beginPlaceholderLoading()
-    tiebaLoadRowImage(url: url, maxPixel: maxPixel, into: imageView) { [weak self] loaded in
+    tiebaLoadRowImage(url: url, maxPixel: maxPixel, into: imageView, isFeedMedia: true) { [weak self] loaded in
       self?.finishPlaceholderLoading(generation: generation, loaded: loaded)
     }
   }

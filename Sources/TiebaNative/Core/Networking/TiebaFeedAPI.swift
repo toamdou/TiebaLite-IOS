@@ -210,6 +210,7 @@ enum TiebaFeedAPI {
   private static let snapshotMaxItems = 25
 
   private struct TypedSnapshot: Codable, Sendable {
+    var layoutVersion: Int?
     let ts: Double
     let items: [TiebaTypedFeedItem]
   }
@@ -229,14 +230,22 @@ enum TiebaFeedAPI {
     // 下界防未来时间戳/时钟回拨：ts 晚于当前时间（负数 age）同样视为不可信。
     let age = TiebaMonotonicTime.now * 1000 - snapshot.ts
     guard age >= 0, age <= snapshotMaxAge * 1000 else { return [] }
-    let visible = snapshot.items.filter { !$0.id.isEmpty }
-    let imageURLs = firstImageURLs(in: visible, limit: 6)
-    if !imageURLs.isEmpty {
-      Task.detached(priority: .utility) {
-        TiebaNuke.prefetchFirstImageData(urls: imageURLs)
+    var items = snapshot.items.filter { !$0.id.isEmpty }
+    // 旧快照曾用 300 补齐任一维度，也可能把吧名写进作者字段。
+    if snapshot.layoutVersion != 1 {
+      for i in items.indices {
+        for j in items[i].mediaList.indices {
+          items[i].mediaList[j].width = 0
+          items[i].mediaList[j].height = 0
+        }
+        if items[i].forumIdentity {
+          items[i].authorName = ""
+          items[i].authorNameShow = ""
+          items[i].authorPortrait = ""
+        }
       }
     }
-    return visible
+    return TiebaFeedFilter.visible(items, filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true))
   }
 
   /// 写强类型 Codable 快照：切片、编码、首图预取与写盘全在后台 utility 队列完成（主线程 0ms）。
@@ -247,13 +256,18 @@ enum TiebaFeedAPI {
     let key = snapshotKey(segment: segment, uid: TiebaBackgroundSnapshot.shared.uid)
     let legacyKey = snapshotKey
     Task.detached(priority: .utility) {
-      let snapshot = TypedSnapshot(ts: nowMs, items: slice)
+      let snapshot = TypedSnapshot(layoutVersion: 1, ts: nowMs, items: slice)
       guard let data = try? JSONEncoder().encode(snapshot),
         let text = String(data: data, encoding: .utf8)
       else { return }
-      let firstImageURLs = Self.firstImageURLs(in: slice, limit: 6)
       try? TiebaKvStore.shared.set(key: key, value: text)
       try? TiebaKvStore.shared.remove(key: legacyKey)
+      guard key == Self.snapshotKey(segment: segment, uid: TiebaBackgroundSnapshot.shared.uid),
+        !TiebaPreferenceSnapshot.bool("hideMedia", default: false),
+        TiebaPreferenceSnapshot.string("imageLoadType") != "all_no",
+        TiebaPreferenceSnapshot.string("dataSaverMode") != "lite" else { return }
+      let visible = TiebaFeedFilter.visible(slice, filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true))
+      let firstImageURLs = Self.firstImageURLs(in: visible, limit: 6)
       TiebaNuke.prefetchFirstImageData(urls: firstImageURLs)
     }
   }

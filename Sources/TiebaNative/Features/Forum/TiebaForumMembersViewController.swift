@@ -41,7 +41,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
   // 顶部固定区：分段 + 摘要行（真实数量 + 紧凑菜单）
   private let topChrome = UIView()
   private let topColumnGuide = UILayoutGuide()
-  private let segmented = TiebaForumUnderlineSegmentedControl(titles: ["成员", "等级排行"])
+  private let segmented = TiebaForumBoardsBarView()
   private let summaryRow = UIView()
   private let summaryLabel = UILabel()
   private let menuButton = TiebaForumHitTargetButton(type: .system)
@@ -72,6 +72,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
   private var rankState: LoadState = .loading
   private var rankPage = 1
   private var rankHasMore = false
+  private var rankPageFailed = false
   private var rankLoadedOnce = false
   private var loadingRank = false
   private var membersTask: Task<Void, Never>?
@@ -173,6 +174,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
     topChrome.translatesAutoresizingMaskIntoConstraints = false
     topChrome.addLayoutGuide(topColumnGuide)
 
+    segmented.setBoards(["成员", "等级排行"])
     segmented.onSelect = { [weak self] index in
       self?.handleSegmentSelect(index)
     }
@@ -181,8 +183,9 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
 
     summaryRow.translatesAutoresizingMaskIntoConstraints = false
     summaryLabel.translatesAutoresizingMaskIntoConstraints = false
-    summaryLabel.numberOfLines = 0
-    summaryLabel.lineBreakMode = .byWordWrapping
+    summaryLabel.numberOfLines = 2
+    summaryLabel.adjustsFontForContentSizeCategory = true
+    summaryLabel.lineBreakMode = .byTruncatingTail
     summaryLabel.textColor = TiebaAccessibleColors.metadata
     summaryLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -251,7 +254,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
   }
 
   private func applyTopChromeTypography() {
-    segmented.refreshTypography()
+    segmented.refreshForContentSizeChange()
     summaryLabel.font = TiebaForumSubpageTone.tabular(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.footnote, weight: .regular))
     applyMenuButtonConfiguration()
@@ -305,13 +308,13 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
     if rank, rankHasMore {
       actions.append(
         UIAction(
-          title: "加载更多",
+          title: rankPageFailed ? "重试加载" : "加载更多",
           image: UIImage(systemName: "arrow.down.circle"),
           attributes: loading ? .disabled : []
         ) { [weak self] _ in
           guard let self else { return }
           TiebaSceneHaptics.fire("press")
-          self.loadMore()
+          self.loadMore(manual: true)
         }
       )
     }
@@ -353,6 +356,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
     rankItems = []
     rankPage = 1
     rankHasMore = false
+    rankPageFailed = false
     rankLoadedOnce = false
     membersState = .loading
     rankState = .loading
@@ -370,10 +374,15 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
     collectionView.backgroundColor = .clear
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
-    segmented.applyTheme()
+    segmented.applyColors(chip: .clear, onChip: TiebaChromeTheme.current.unselectedControl,
+                          accent: TiebaChromeTheme.current.tint)
     summaryLabel.textColor = TiebaAccessibleColors.metadata
     topHairline.applyTheme()
     applyMenuButtonConfiguration()
+  }
+
+  override func refreshMediaVisibility() {
+    collectionView.reloadData()
   }
 
   override func screenThemeDidChange() {
@@ -407,7 +416,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
       (view as? MemberGroupHeaderView)?.refreshAppearance()
     }
     for view in collectionView.visibleSupplementaryViews(ofKind: Self.footerKind) {
-      (view as? RankFooterView)?.configure(hasMore: rankHasMore, loading: loadingRank)
+      (view as? RankFooterView)?.configure(hasMore: rankHasMore, loading: loadingRank, failed: rankPageFailed)
     }
   }
 
@@ -623,6 +632,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
           ? Array(items.prefix(Self.maxRankItems))
           : Array((self.rankItems + items).prefix(Self.maxRankItems))
         self.rankPage = page
+        self.rankPageFailed = false
         self.rankHasMore = !items.isEmpty && self.rankItems.count < Self.maxRankItems
         self.rankState = self.rankItems.isEmpty ? .empty : .content
       } catch {
@@ -631,6 +641,7 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
         if self.rankItems.isEmpty {
           self.rankState = .error(self.message(for: error))
         } else {
+          if !refresh { self.rankPageFailed = true }
           TiebaStatusPill.shared.show(message: self.message(for: error), style: .error)
         }
       }
@@ -650,7 +661,8 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
     }
   }
 
-  private func loadMore() {
+  private func loadMore(manual: Bool = false) {
+    guard currentSegment == .rank, manual || !rankPageFailed else { return }
     guard rankHasMore, !loadingRank, rankItems.count < Self.maxRankItems else { return }
     loadRank(page: rankPage + 1)
   }
@@ -685,7 +697,6 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
 
   private func handleSegmentSelect(_ index: Int) {
     guard let segment = Segment(rawValue: index) else { return }
-    TiebaSceneHaptics.fire("toggle")
     // 段切换是另一份内容：不归位会把上一段的深滚动偏移带进来（先见排行底部/中段）。
     collectionView.setContentOffset(
       CGPoint(x: 0, y: -collectionView.adjustedContentInset.top),
@@ -798,8 +809,13 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
     let kindsChanged = lastAppliedSectionKinds != kinds
     lastAppliedSectionKinds = kinds
     sectionKinds = kinds
+    // 标识符只有位置，刷新后同位置的姓名、角色和经验也可能改变。
+    if !kindsChanged, currentSegment == .members || (!loadingRank && rankPage == 1) {
+      let visible = collectionView.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+      snapshot.reconfigureItems(visible.filter { snapshot.indexOfItem($0) != nil })
+    }
     dataSource.apply(snapshot, animatingDifferences: false)
-    rankFooterView?.configure(hasMore: rankHasMore, loading: loadingRank)
+    rankFooterView?.configure(hasMore: rankHasMore, loading: loadingRank, failed: rankPageFailed)
     // P2-11：段切换/分组结构变化才失效布局；同形状数据刷新交给 diffable 增量更新，
     // 不再每次 applySnapshot 都让所有自撑 cell 重测高度。
     if kindsChanged {
@@ -827,7 +843,8 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
           withReuseIdentifier: MemberRowCell.reuseIdentifier,
           for: indexPath
         ) as? MemberRowCell
-        cell?.configure(member: self.groups[group].members[index])
+        let source = self.groups[group]
+        cell?.configure(member: source.members[index], groupTitle: Self.groupTitle(source.type))
         return cell
       case .rank(let index):
         guard index < self.rankItems.count else { return nil }
@@ -861,8 +878,8 @@ final class TiebaForumMembersViewController: TiebaForumSubpageViewController {
           withReuseIdentifier: RankFooterView.reuseIdentifier,
           for: indexPath
         ) as? RankFooterView
-        view?.onLoadMore = { [weak self] in self?.loadMore() }
-        view?.configure(hasMore: self.rankHasMore, loading: self.loadingRank)
+        view?.onLoadMore = { [weak self] in self?.loadMore(manual: true) }
+        view?.configure(hasMore: self.rankHasMore, loading: self.loadingRank, failed: self.rankPageFailed)
         self.rankFooterView = view
         return view
       default:
@@ -1055,6 +1072,7 @@ final class MemberCardCell: UICollectionViewCell {
   static let reuseIdentifier = "members-card"
 
   private let card = TiebaForumCardView()
+  private let topRow = UIStackView()
   private let badge = TiebaForumTagView()
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
@@ -1082,7 +1100,8 @@ final class MemberCardCell: UICollectionViewCell {
     textStack.axis = .vertical
     textStack.spacing = TiebaDesignSystem.Space.xxs
     textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    let topRow = UIStackView(arrangedSubviews: [badge, textStack])
+    topRow.addArrangedSubview(badge)
+    topRow.addArrangedSubview(textStack)
     topRow.axis = .horizontal
     topRow.alignment = .center
     topRow.spacing = TiebaDesignSystem.Space.ms
@@ -1095,7 +1114,8 @@ final class MemberCardCell: UICollectionViewCell {
     stack.spacing = TiebaDesignSystem.Space.ms
     stack.translatesAutoresizingMaskIntoConstraints = false
     card.addSubview(stack)
-
+    let progressHeight = progress.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.xs)
+    progressHeight.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
       card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
       card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
@@ -1105,7 +1125,7 @@ final class MemberCardCell: UICollectionViewCell {
       stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
       stack.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
       stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
-      progress.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.xs),
+      progressHeight,
     ])
     isAccessibilityElement = true
     refreshAppearance()
@@ -1125,11 +1145,11 @@ final class MemberCardCell: UICollectionViewCell {
 
   private func applyTheme() {
     card.applyTheme()
-    badge.labelColor = TiebaAccessibleColors.metadata
+    badge.kind = .level
     badge.applyTheme()
     titleLabel.textColor = .label
     subtitleLabel.textColor = TiebaAccessibleColors.metadata
-    progress.progressTintColor = TiebaAccessibleColors.metadata
+    progress.progressTintColor = TiebaChromeTheme.current.tint
     progress.trackTintColor = UIColor.separator.withAlphaComponent(0.24)
   }
 
@@ -1143,6 +1163,9 @@ final class MemberCardCell: UICollectionViewCell {
   ) -> UICollectionViewLayoutAttributes {
     let width = layoutAttributes.size.width
     guard width > 0 else { return super.preferredLayoutAttributesFitting(layoutAttributes) }
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory || width < 300
+    topRow.axis = stacked ? .vertical : .horizontal
+    topRow.alignment = stacked ? .leading : .center
     let height = memberCachedHeight(prefix: "card", width: width, fingerprint: heightFingerprint)
     layoutAttributes.size = CGSize(width: width, height: height)
     return layoutAttributes
@@ -1152,22 +1175,21 @@ final class MemberCardCell: UICollectionViewCell {
     guard let info else { return }
     heightFingerprint = "\(info.userLevel)|\(info.levelName)|\(info.curScore)|\(info.levelupScore)|\(forumName)"
     refreshAppearance()
-    badge.text = "Lv.\(info.userLevel)"
+    badge.text = info.userLevel > 0 ? "Lv.\(info.userLevel)" : nil
     let forumLabel = forumName.isEmpty ? "本吧" : "\(forumName)吧"
     titleLabel.text = "我在\(forumLabel)"
-    var subtitle = info.levelName.isEmpty ? " " : info.levelName
-    if info.levelupScore > 0 {
-      subtitle += "  ·  \(info.curScore)/\(info.levelupScore)"
-    }
-    subtitleLabel.text = subtitle
-    let showsProgress = info.levelupScore > 0
+    let showsProgress = info.levelupScore > 0 && info.curScore >= 0 && info.curScore <= info.levelupScore
+    let parts = [info.levelName, showsProgress ? "\(info.curScore)/\(info.levelupScore)" : ""]
+      .filter { !$0.isEmpty }
+    subtitleLabel.text = parts.joined(separator: " · ")
+    subtitleLabel.isHidden = parts.isEmpty
     progress.isHidden = !showsProgress
-    progress.setProgress(Float(info.progress), animated: false)
+    progress.setProgress(showsProgress ? Float(info.curScore) / Float(info.levelupScore) : 0, animated: false)
     isAccessibilityElement = true
     accessibilityLabel = "我在\(forumLabel)"
-    var valueParts: [String] = ["Lv.\(info.userLevel)"]
+    var valueParts: [String] = [badge.text].compactMap { $0 }
     if !info.levelName.isEmpty { valueParts.append(info.levelName) }
-    if info.levelupScore > 0 {
+    if showsProgress {
       valueParts.append("\(info.curScore)/\(info.levelupScore)")
     }
     accessibilityValue = valueParts.joined(separator: "，")
@@ -1258,7 +1280,6 @@ final class MemberRowCell: UICollectionViewCell {
       size: TiebaDesignSystem.Typography.body, weight: .semibold)
     levelTag.setFont(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.caption, weight: .medium))
-    levelTag.labelColor = TiebaAccessibleColors.metadata
     levelTag.applyTheme()
     levelNameLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.footnote, weight: .regular)
@@ -1274,36 +1295,46 @@ final class MemberRowCell: UICollectionViewCell {
   ) -> UICollectionViewLayoutAttributes {
     let width = layoutAttributes.size.width
     guard width > 0 else { return super.preferredLayoutAttributesFitting(layoutAttributes) }
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      || (!levelTag.isHidden && !levelNameLabel.isHidden && width < 340)
+    metaRow.axis = stacked ? .vertical : .horizontal
+    metaRow.alignment = stacked ? .leading : .center
     let height = memberCachedHeight(prefix: "memberRow", width: width, fingerprint: heightFingerprint)
     layoutAttributes.size = CGSize(width: width, height: height)
     return layoutAttributes
   }
 
-  func configure(member: TiebaForumAPI.TiebaForumMembers.Member) {
+  func configure(member: TiebaForumAPI.TiebaForumMembers.Member, groupTitle: String) {
     let displayName = member.displayName
-    heightFingerprint = "\(displayName)|\(member.userLevel)|\(member.levelName)"
+    heightFingerprint = "\(displayName)|\(member.userLevel)|\(member.levelName)|\(groupTitle)"
     // proto portrait 是裸 id（非 http）：走全仓归一化口径（对完整 URL 幂等）。
     let avatarURL = TiebaSimpleRowParser.avatarURL(member.portrait)?.absoluteString ?? ""
-    avatar.configure(url: avatarURL, initial: displayName)
+    avatar.configure(url: TiebaForumHeaderMetrics.allowsAvatar ? avatarURL : "", initial: displayName)
     nameLabel.text = displayName
     let hasLevel = member.userLevel > 0
     let trimmedLevelName = member.levelName.trimmingCharacters(in: .whitespacesAndNewlines)
     let levelText = hasLevel ? "Lv.\(member.userLevel)" : ""
-    let showsTag = hasLevel
-    let showsName = !trimmedLevelName.isEmpty && trimmedLevelName != levelText
-    levelTag.text = showsTag ? levelText : nil
+    let management = groupTitle == "吧务管理团队" || groupTitle.contains("吧主")
+    let tag = management ? (groupTitle == "吧务管理团队" ? "吧务" : groupTitle) : levelText
+    let showsTag = !tag.isEmpty
+    let details = [management ? levelText : "", trimmedLevelName == levelText ? "" : trimmedLevelName]
+      .filter { !$0.isEmpty && $0 != tag }.joined(separator: " · ")
+    let showsName = !details.isEmpty
+    levelTag.kind = management ? .role : .level
+    levelTag.text = showsTag ? tag : nil
     levelTag.isHidden = !showsTag
-    levelNameLabel.text = showsName ? trimmedLevelName : ""
+    levelNameLabel.text = details
     levelNameLabel.isHidden = !showsName
     metaRow.isHidden = !showsTag && !showsName
     refreshAppearance()
     isAccessibilityElement = true
     accessibilityLabel = displayName
-    let spokenLevel = [showsTag ? levelText : "", showsName ? trimmedLevelName : ""]
+    let spokenLevel = [tag, details]
       .filter { !$0.isEmpty }
       .joined(separator: "，")
     accessibilityValue = spokenLevel.isEmpty ? nil : spokenLevel
     accessibilityTraits = member.userId.isEmpty ? .staticText : .button
+    accessibilityHint = member.userId.isEmpty ? nil : "打开个人主页"
   }
 }
 
@@ -1315,6 +1346,7 @@ final class RankRowCell: UICollectionViewCell {
 
   private static let avatarSize: CGFloat = 44
   private let rankLabel = UILabel()
+  private let details = UIStackView()
   private let avatar = TiebaForumAvatarView(size: RankRowCell.avatarSize)
   private let nameLabel = UILabel()
   private let crownView = UIImageView()
@@ -1349,7 +1381,7 @@ final class RankRowCell: UICollectionViewCell {
     crownView.contentMode = .scaleAspectFit
     crownView.tintColor = TiebaAccessibleColors.metadata
     crownView.setContentHuggingPriority(.required, for: .horizontal)
-    crownView.setContentCompressionResistancePriority(.required, for: .horizontal)
+    crownView.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     crownView.accessibilityElementsHidden = true
 
     levelTag.setContentHuggingPriority(.required, for: .horizontal)
@@ -1370,15 +1402,18 @@ final class RankRowCell: UICollectionViewCell {
     rowStack.spacing = TiebaDesignSystem.Space.ms
     rowStack.addArrangedSubview(rankLabel)
     rowStack.addArrangedSubview(avatar)
-    rowStack.addArrangedSubview(textStack)
-    rowStack.addArrangedSubview(levelTag)
+    details.addArrangedSubview(textStack)
+    details.addArrangedSubview(levelTag)
+    details.spacing = TiebaDesignSystem.Space.s
+    details.alignment = .center
+    rowStack.addArrangedSubview(details)
     rowStack.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(rowStack)
     separator.translatesAutoresizingMaskIntoConstraints = false
     contentView.addSubview(separator)
     NSLayoutConstraint.activate([
       rankLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: TiebaDesignSystem.Space.xl),
-      crownView.widthAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.ms),
+      crownView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaDesignSystem.Space.ms),
       crownView.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.ms),
       rowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
       rowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
@@ -1413,7 +1448,7 @@ final class RankRowCell: UICollectionViewCell {
     nameLabel.textColor = .label
     subtitleLabel.textColor = TiebaAccessibleColors.metadata
     crownView.tintColor = TiebaAccessibleColors.metadata
-    levelTag.labelColor = TiebaAccessibleColors.metadata
+    levelTag.kind = .level
     levelTag.applyTheme()
     separator.applyTheme()
   }
@@ -1423,6 +1458,11 @@ final class RankRowCell: UICollectionViewCell {
   ) -> UICollectionViewLayoutAttributes {
     let width = layoutAttributes.size.width
     guard width > 0 else { return super.preferredLayoutAttributesFitting(layoutAttributes) }
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      || width - max(rankLabel.intrinsicContentSize.width, 32) - Self.avatarSize
+        - levelTag.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize).width < 190
+    details.axis = stacked ? .vertical : .horizontal
+    details.alignment = stacked ? .leading : .center
     let height = memberCachedHeight(prefix: "rank", width: width, fingerprint: heightFingerprint)
     layoutAttributes.size = CGSize(width: width, height: height)
     return layoutAttributes
@@ -1445,7 +1485,7 @@ final class RankRowCell: UICollectionViewCell {
     isAccessibilityElement = true
     accessibilityLabel = "第\(rank)名 \(displayName)"
     var valueParts: [String] = []
-    if !expText.isEmpty { valueParts.append(expText) }
+    if !expText.isEmpty { valueParts.append("贡献值 \(user.exp)") }
     if hasLevel { valueParts.append("Lv.\(user.level)") }
     if user.isVip { valueParts.append("VIP") }
     accessibilityValue = valueParts.isEmpty ? nil : valueParts.joined(separator: "，")
@@ -1460,6 +1500,7 @@ final class MemberGroupHeaderView: UICollectionReusableView {
   static let reuseIdentifier = "members-header"
 
   private let titleLabel = UILabel()
+  private let headerSpacer = UIView()
   private let countTag = TiebaForumTagView()
   private let rowStack = UIStackView()
 
@@ -1477,7 +1518,7 @@ final class MemberGroupHeaderView: UICollectionReusableView {
     rowStack.alignment = .center
     rowStack.spacing = TiebaDesignSystem.Space.s
     rowStack.addArrangedSubview(titleLabel)
-    rowStack.addArrangedSubview(UIView())
+    rowStack.addArrangedSubview(headerSpacer)
     rowStack.addArrangedSubview(countTag)
     rowStack.accessibilityElementsHidden = true
     rowStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1501,6 +1542,10 @@ final class MemberGroupHeaderView: UICollectionReusableView {
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body, weight: .semibold)
     titleLabel.textColor = .label
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    headerSpacer.isHidden = stacked
+    rowStack.axis = stacked ? .vertical : .horizontal
+    rowStack.alignment = stacked ? .leading : .center
     countTag.setFont(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.caption, weight: .medium))
     countTag.labelColor = TiebaAccessibleColors.metadata
@@ -1520,7 +1565,32 @@ final class MemberGroupHeaderView: UICollectionReusableView {
 /// 排行页脚：加载中 / 加载更多（可点）/ 没有更多了（原 LoadMoreFooter 三态）。
 final class RankFooterView: UICollectionReusableView {
   static let reuseIdentifier = "members-footer"
+  private let content = TiebaForumLoadFooter(frame: .zero)
+  var onLoadMore: (() -> Void)? {
+    didSet { content.onLoadMore = onLoadMore }
+  }
 
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    content.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(content)
+    NSLayoutConstraint.activate([
+      content.leadingAnchor.constraint(equalTo: leadingAnchor),
+      content.trailingAnchor.constraint(equalTo: trailingAnchor),
+      content.topAnchor.constraint(equalTo: topAnchor),
+      content.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(hasMore: Bool, loading: Bool, failed: Bool) {
+    content.configure(hasMore: hasMore, loading: loading, failed: failed)
+  }
+}
+
+final class TiebaForumLoadFooter: UIView {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private let button = TiebaForumHitTargetButton(type: .system)
   var onLoadMore: (() -> Void)?
@@ -1540,6 +1610,7 @@ final class RankFooterView: UICollectionReusableView {
     addSubview(stack)
     NSLayoutConstraint.activate([
       stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+      stack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
       stack.centerYAnchor.constraint(equalTo: centerYAnchor),
       stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: TiebaDesignSystem.Space.s),
       stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.s),
@@ -1550,7 +1621,7 @@ final class RankFooterView: UICollectionReusableView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  func configure(hasMore: Bool, loading: Bool) {
+  func configure(hasMore: Bool, loading: Bool, failed: Bool) {
     spinner.color = TiebaChromeTheme.current.tint
     var config = UIButton.Configuration.plain()
     config.baseForegroundColor = TiebaAccessibleColors.metadata
@@ -1559,7 +1630,7 @@ final class RankFooterView: UICollectionReusableView {
       spinner.startAnimating()
       button.isEnabled = false
     } else if hasMore {
-      config.title = "加载更多"
+      config.title = failed ? "加载失败，点按重试" : "加载更多"
       config.baseForegroundColor = TiebaChromeTheme.current.tint
       spinner.stopAnimating()
       button.isEnabled = true

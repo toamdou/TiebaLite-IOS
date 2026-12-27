@@ -1,7 +1,6 @@
-// 搜索页（重构版）：自建顶部容器（返回 + 40–44pt 搜索输入框 + 清除/取消 + 页面内
-// 「帖子 / 贴吧 / 用户」分段），不再使用系统 UISearchController / scope bar / 导航栏排序。
+// 全局搜索由导航宿主承载，分类独占一行，避免窄屏挤压中文输入。
 // 结果列表：帖子走连续阅读面（复用 TiebaFeedRow*），贴吧/用户走统一连续行；
-// 历史/联想为覆盖层（连续淡入，保留结果列表状态与滚动位置）；摘要行展示关键词与
+// 历史/联想为覆盖层（连续淡入，保留结果列表状态与滚动位置）；摘要行展示
 // 已加载数量，排序仅在帖子分类放在摘要行右侧。分页/预取/取消/缺页自愈沿用原逻辑。
 import UIKit
 
@@ -37,27 +36,15 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     }
   }
 
-  // MARK: - 自绘顶部（系统导航栏隐藏）
+  var screenTitle: String? { "全局搜索" }
+  var screenSearchController: UISearchController? { searchController }
+  var screenHidesSearchBarWhenScrolling: Bool { false }
 
-  /// 不要标题：搜索词在输入框里；整条系统导航栏隐藏，页面自绘顶部容器。
-  var screenTitle: String? { "" }
-  var screenPrefersNavigationBarHidden: Bool { true }
+  let searchController = UISearchController(searchResultsController: nil)
+  var searchField: UISearchTextField { searchController.searchBar.searchTextField }
+  let scopeControl = UISegmentedControl(items: Tab.allCases.map(\.title))
 
-  // 顶部容器：返回按钮 + 搜索输入框（固定高度 40–44、统一背景、10pt 圆角、清除/取消位置固定）
-  // + 页面内一级分段 帖子 / 贴吧 / 用户（品牌色文字 + 短指示器）。
-  let topChrome = UIView()
-  let topColumnGuide = UILayoutGuide()
-  let backButton = UIButton(type: .system)
-  let searchFieldBox = UIView()
-  let searchIcon = UIImageView()
-  let searchField = UITextField()
-  let clearButton = UIButton(type: .system)
-  let cancelButton = UIButton(type: .system)
-  let scopeControl = TiebaExploreSegmentedControl(titles: Tab.allCases.map(\.title))
-  let topHairline = UIView()
-  var searchFieldBoxHeightConstraint: NSLayoutConstraint?
-
-  // 结果摘要行：搜索“关键词” + 已显示 N 条；排序（仅帖子）放右侧。
+  // 搜索词留在系统输入框，摘要行展示已加载数量与帖子排序。
   let summaryBar = UIView()
   let summaryColumnGuide = UILayoutGuide()
   let summaryLabel = UILabel()
@@ -67,6 +54,8 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   var summaryHeightConstraint: NSLayoutConstraint?
 
   let historyView = TiebaSearchHistoryView()
+  let queryPrompt = UILabel()
+  var returnAfterSearchDismissal = false
   let list = TiebaKindListContentView()
   let stateView = TiebaStateContentView()
   let skeletonView = TiebaSearchSkeletonView()
@@ -82,6 +71,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   var historyFoldedCache: [String: String] = [:]
   var expandedIds: Set<String> = []
   var likeMirror: [String: Bool] = [:]
+  private var searchOwner = TiebaSession.activeUid
   var likeGeneration: [String: Int] = [:]
   var likeTasks: [String: Task<Void, Never>] = [:]
   var keyword = ""
@@ -118,6 +108,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   /// 当前关键词已出结果的 tab：切回已搜 tab 直接显示自己的桶，未搜 tab 才发请求并进加载态。
   var searchedTabs: Set<Tab> = []
   var order = 5
+  var pendingSortRollback: Int?
   var page = 1
   /// 贴 tab 还有下一页吗。只由贴桶写；吧/人两桶不分页。
   var hasMore = false
@@ -166,6 +157,10 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       controller.handleContentSizeChange()
     }
     lastPreferenceSignature = preferenceSignature()
+    searchOwner = TiebaSession.activeUid
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(searchSessionChanged(_:)), name: TiebaSession.didChangeNotification, object: nil
+    )
     NotificationCenter.default.addObserver(
       self,
       selector: #selector(handleAppDidEnterBackground),
@@ -173,7 +168,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       object: nil
     )
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+      "hideMedia", "imageLoadType", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
       TiebaListAppearance.key,
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     ]) { [weak self] in
@@ -190,20 +185,19 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func setupSearchField() {
-    searchField.delegate = self
-    searchField.placeholder = "搜索帖子、贴吧或用户"
-    searchField.accessibilityLabel = "搜索帖子、贴吧和用户"
-    searchField.accessibilityHint = "输入关键词后搜索，可切换帖子、贴吧、用户分类"
-    searchField.returnKeyType = .search
-    searchField.autocorrectionType = .no
-    searchField.autocapitalizationType = .none
-    searchField.spellCheckingType = .no
-    searchField.clearButtonMode = .never
-    searchField.enablesReturnKeyAutomatically = true
-    searchField.adjustsFontSizeToFitWidth = true
-    searchField.minimumFontSize = 12
-    searchField.addTarget(
-      self, action: #selector(handleSearchFieldEditingChanged), for: .editingChanged)
+    parent?.definesPresentationContext = true
+    searchController.obscuresBackgroundDuringPresentation = false
+    searchController.hidesNavigationBarDuringPresentation = false
+    searchController.delegate = self
+    searchController.searchBar.delegate = self
+    searchController.searchBar.placeholder = "全站搜索帖子、贴吧或用户"
+    TiebaSearchFieldStyle.configureSystemSearchField(
+      searchField,
+      placeholder: "全站搜索帖子、贴吧或用户",
+      accessibilityLabel: "搜索帖子、贴吧和用户",
+      accessibilityHint: "输入关键词后搜索，可切换帖子、贴吧、用户分类",
+      tint: TiebaChromeTheme.current.tint
+    )
   }
 
   private func setupHistoryCallbacks() {
@@ -240,6 +234,16 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     for task in likeTasks.values { task.cancel() }
   }
 
+  @objc private func searchSessionChanged(_ notification: Notification) {
+    guard searchOwner != TiebaSession.activeUid else { return }
+    searchOwner = TiebaSession.activeUid
+    for task in likeTasks.values { task.cancel() }
+    likeTasks.removeAll()
+    likeMirror.removeAll()
+    // 保留各 ID 的代际，旧任务的 defer 不能移除新账号的任务。
+    clearSearchQuery()
+  }
+
   @objc private func handleAppDidEnterBackground() {
     // 后台取消投机联想/下一页预取；用户已提交的搜索任务保持不动。
     suggestTask?.cancel()
@@ -262,7 +266,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
       didAutoFocusSearchBar = true
       DispatchQueue.main.async { [weak self] in
         guard let self, self.view.window != nil, !self.hasSearched else { return }
-        self.searchField.becomeFirstResponder()
+        self.searchController.isActive = true
       }
     }
   }
@@ -300,8 +304,7 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
     cancelUIDMatch()
     historyTask?.cancel()
     historyTask = nil
-    for task in likeTasks.values { task.cancel() }
-    likeTasks.removeAll()
+    // 进帖、打开查看器时保留已接受的写入，回包仍按账号和帖子校验。
   }
 
   override func viewDidLayoutSubviews() {

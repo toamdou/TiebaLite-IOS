@@ -12,14 +12,27 @@ import UIKit
 
 @MainActor
 enum TiebaContentUnavailable {
-  /// 错误态唯一入口：三角 + "加载失败" + 说明 + 重试。
+  static func failurePresentation(for message: String) -> (symbol: String, title: String) {
+    if ["帖子已被删除", "帖子已删除", "该帖不存在", "回复已被删除", "内容已删除"].contains(where: message.contains) {
+      return ("doc.badge.minus", "内容已不可用")
+    }
+    if message == TiebaErrorCopy.offlineMessage || message.contains("无网络") {
+      return ("wifi.slash", "网络未连接")
+    }
+    if ["无权", "没有权限", "权限不足", "仅限吧务"].contains(where: { message.contains($0) }) {
+      return ("lock.fill", "访问受限")
+    }
+    return ("exclamationmark.triangle", "加载失败")
+  }
+
   static func error(
     _ message: String,
     onRetry: @escaping () -> Void
   ) -> UIContentUnavailableConfiguration {
     var config = UIContentUnavailableConfiguration.empty()
-    config.image = UIImage(systemName: "exclamationmark.triangle")
-    config.text = "加载失败"
+    let failure = failurePresentation(for: message)
+    config.image = TiebaSymbols.stateImage(failure.symbol)
+    config.text = failure.title
     config.secondaryText = message
     var button = UIButton.Configuration.filled()
     button.title = "重试"
@@ -46,7 +59,7 @@ enum TiebaContentUnavailable {
     onButton: (() -> Void)? = nil
   ) -> UIContentUnavailableConfiguration {
     var config = UIContentUnavailableConfiguration.empty()
-    config.image = UIImage(systemName: image)
+    config.image = image.isEmpty ? nil : TiebaSymbols.stateImage(image)
     config.text = text
     config.secondaryText = secondaryText
     if let buttonTitle {
@@ -125,8 +138,9 @@ extension TiebaStateContentView {
         : []
     case .error(let message):
       showsSpinner = false
-      imageName = "exclamationmark.triangle"
-      text = "加载失败"
+      let failure = TiebaContentUnavailable.failurePresentation(for: message)
+      imageName = failure.symbol
+      text = failure.title
       secondaryText = message
       buttons = [
         TiebaStateButton(raw: ["id": "retry", "title": "重试", "style": "borderedProminent", "capsule": true])
@@ -141,8 +155,12 @@ enum TiebaChromePalette {
   /// 列表色板 = 默认语义色 + 导航壳主色（primary/chip/onChip 三键，与底栏强调色一致）。
   static func listPalette() -> TiebaSimpleRowPalette {
     var palette = TiebaSimpleRowPalette.default
-    let tint = TiebaChromeTheme.current.tint
-    palette.base.primary = tint
+    let theme = TiebaChromeTheme.current
+    palette.base.primary = theme.tint
+    palette.base.card = TiebaListAppearance.cardSurface
+    palette.groupFill = theme.nestedSurface
+    palette.surfaceSecondary = theme.nestedSurface
+    palette.base.isNight = theme.dark
     return palette
   }
 }

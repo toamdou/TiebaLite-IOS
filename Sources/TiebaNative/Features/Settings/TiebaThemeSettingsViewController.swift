@@ -71,6 +71,23 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
   private var lightGrid: TiebaThemePaletteGridView?
   private var darkGrid: TiebaThemePaletteGridView?
   private var customColorRow: TiebaSettingsColorRow?
+  private var colorDraft: (base: String, hex: String)?
+
+  override var keyCommands: [UIKeyCommand]? {
+    guard colorDraft != nil, presentedViewController == nil else { return super.keyCommands }
+    return [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(discardColor))]
+  }
+
+  @objc private func discardColor() {
+    guard presentedViewController == nil else { return }
+    customColorRow?.cancelColor()
+  }
+
+  override func accessibilityPerformEscape() -> Bool {
+    guard colorDraft != nil, presentedViewController == nil else { return super.accessibilityPerformEscape() }
+    discardColor()
+    return true
+  }
   private var customPrimarySection: UIView?
   private var toolbarCard: TiebaSettingsCardView?
   private var toolbarRow: TiebaSettingsToggleRow?
@@ -117,7 +134,7 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     previewView = preview
     let previewSection = makeSettingsSection(
       title: "实时预览",
-      footer: "示例使用当前主题的页面背景、卡片表面、文字、选中态、主按钮与成功 / 危险状态；切换下方选项即时更新。",
+      footer: nil,
       card: preview
     )
 
@@ -164,7 +181,7 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     paletteStack.addArrangedSubview(darkGrid)
     let paletteSection = makeSettingsSection(
       title: "主题色板",
-      footer: "「默认」= 初始内置配色；选任一具体主题后选中态、主按钮与强调色统一跟随主色。分组卡片、底栏与顶栏使用系统材质，不随主题变化。深色端可选「纯黑」（AMOLED）。",
+      footer: "浅色和深色可分别选色。跟随系统时，应用会自动切换到对应的配色。",
       card: paletteStack
     )
 
@@ -172,10 +189,17 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     let colorRow = TiebaSettingsColorRow()
     colorRow.configure(
       title: "自定义主色",
-      detail: "仅「自定义」主题生效；暗色端自动提亮以保证可读对比",
+      detail: "选色后可预览，点“应用主色”保存，取消可恢复原色。",
       hex: customPrimary
     )
     colorRow.onColorChange = { [weak self] hex in self?.handleColor(hex) }
+    colorRow.onColorPreview = { [weak self] hex in
+      let saved = TiebaThemeCatalog.sanitizedCustomPrimary(
+        TiebaPreferences.string("customPrimaryColor", default: TiebaThemePalette.defaultCustomPrimary))
+      self?.colorDraft = hex == saved ? nil : (saved, hex)
+      self?.previewColors(hex, lightTheme: TiebaThemeCatalog.currentThemeValue(dark: false),
+                          darkTheme: TiebaThemeCatalog.currentThemeValue(dark: true))
+    }
     customColorRow = colorRow
     let colorCard = TiebaSettingsCardView(rows: [colorRow])
     let customSection = makeSettingsSection(
@@ -267,6 +291,17 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     refreshDisplayedValues()
   }
 
+  private func previewColors(_ hex: String, lightTheme: String, darkTheme: String) {
+    previewView?.draftPrimary = colorDraft?.hex
+    let light = TiebaThemeMiniStyle(isDark: false, themeName: lightTheme, customPrimary: hex)
+    let dark = TiebaThemeMiniStyle(isDark: true, themeName: darkTheme, customPrimary: hex)
+    for card in [lightModeCard, darkModeCard, systemModeCard].compactMap({ $0 }) {
+      card.configurePreview(light: light, dark: dark)
+    }
+    lightGrid?.updateCustomPrimary(hex)
+    darkGrid?.updateCustomPrimary(hex)
+  }
+
   private func refreshDisplayedValues() {
     let lightTheme = TiebaThemeCatalog.currentThemeValue(dark: false)
     let darkTheme = TiebaThemeCatalog.currentThemeValue(dark: true)
@@ -283,21 +318,13 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     darkModeCard?.setSelected(mode == .dark, animated: true)
     systemModeCard?.setSelected(mode == .system, animated: true)
 
-    let lightStyle = TiebaThemeMiniStyle(
-      isDark: false, themeName: lightTheme, customPrimary: customPrimary)
-    let darkStyle = TiebaThemeMiniStyle(
-      isDark: true, themeName: darkTheme, customPrimary: customPrimary)
-    for card in [lightModeCard, darkModeCard, systemModeCard].compactMap({ $0 }) {
-      card.configurePreview(light: lightStyle, dark: darkStyle)
-    }
-
-    lightGrid?.updateCustomPrimary(customPrimary)
-    darkGrid?.updateCustomPrimary(customPrimary)
+    let showsCustom = lightTheme == "custom" || darkTheme == "custom"
+    if !showsCustom || colorDraft?.base != customPrimary { colorDraft = nil }
+    previewColors(colorDraft?.hex ?? customPrimary, lightTheme: lightTheme, darkTheme: darkTheme)
     lightGrid?.setSelected(lightTheme, animated: true)
     darkGrid?.setSelected(darkTheme, animated: true)
 
-    let showsCustom = lightTheme == "custom" || darkTheme == "custom"
-    customColorRow?.setColor(customPrimary)
+    customColorRow?.setColor(customPrimary, preview: colorDraft?.hex)
     if let customPrimarySection {
       TiebaSettingsReveal.setHidden(
         customPrimarySection, hidden: !showsCustom, in: contentStack, animated: true)
@@ -317,7 +344,6 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
   private func selectMode(_ target: TiebaThemeModeCard.Mode) {
     let current = currentMode
     guard target != current else { return }
-    TiebaSceneHaptics.fire("toggle")
     isBatchUpdating = true
     var changed = false
     var ok = true
@@ -335,7 +361,11 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     case .system:
       if writeBool("followSystemDarkMode", true) { changed = true } else { ok = false }
     }
+    if !ok, changed, current == .system {
+      writeBool("followSystemDarkMode", true)
+    }
     isBatchUpdating = false
+    if ok { TiebaSceneHaptics.fire("toggle") }
     refreshDisplayedValues()
     if changed { applyChrome() }
   }
@@ -346,11 +376,11 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
     let key = isDark ? "darkTheme" : "lightTheme"
     let current = TiebaPreferences.string(key, allowed: table.map(\.value), default: "default")
     guard value != current else { return }
-    TiebaSceneHaptics.fire("toggle")
     guard writeString(key, value) else {
       refreshDisplayedValues()
       return
     }
+    TiebaSceneHaptics.fire("toggle")
     applyChrome()
   }
 
@@ -367,6 +397,7 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
 
   /// 系统取色器回调恒为 #RRGGBB；归一为大写后落库（坏值静默丢弃）。
   private func handleColor(_ value: String) {
+    colorDraft = nil
     guard let upper = TiebaThemeCatalog.normalizedCustomPrimary(value) else {
       refreshDisplayedValues()
       return
@@ -375,6 +406,7 @@ final class TiebaThemeSettingsViewController: TiebaSettingsPageController {
       refreshDisplayedValues()
       return
     }
+    refreshDisplayedValues()
     applyChrome()
   }
 

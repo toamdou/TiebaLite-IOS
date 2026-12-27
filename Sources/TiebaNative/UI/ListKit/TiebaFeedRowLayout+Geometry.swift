@@ -24,6 +24,7 @@ extension TiebaFeedRowLayout {
     let lineHeights: LineHeights
     /// 是否吧页连续流样式（默认 false；下列几何字段默认值与原全局常量逐值一致）。
     let forumStyle: Bool
+    let scene: TiebaFeedScene
     let cardMarginH: CGFloat
     let cardMarginV: CGFloat
     let cardPaddingX: CGFloat
@@ -64,28 +65,17 @@ extension TiebaFeedRowLayout {
     return CTLineGetBoundsWithOptions(line, [.useGlyphPathBounds]).midY
   }
 
-  /// 单图高度：round(clamp(W_c × h/w, 1, mediaHeightMax))（旧实现 heightOf）。
-  /// 对非有限/非正/异常宽高比做防御性钳制，保证永远返回有限值且正常图片结果不变。
-  static func singleMediaHeight(for media: TiebaFeedRowMedia, columnWidth: CGFloat) -> CGFloat {
-    let width: CGFloat
-    if columnWidth.isFinite, columnWidth > 0 {
-      width = min(max(columnWidth, 1), 100_000)
-    } else {
-      width = 300
-    }
-    let ratio: CGFloat
-    if media.width.isFinite, media.height.isFinite, media.width > 0, media.height > 0 {
-      let raw = CGFloat(media.height / media.width)
-      ratio = raw.isFinite && raw > 0 ? min(max(raw, 0.01), 100) : 1
-    } else {
-      ratio = 1
-    }
-    let rawHeight = width * ratio
-    let height = rawHeight.isFinite ? rawHeight : mediaFallbackHeight
-    return min(max(height, 1), mediaHeightMax).rounded()
+  static func singleMediaHeight(for media: TiebaFeedRowMedia, columnWidth: CGFloat,
+    recommendation: Bool = false, compact: Bool = false, readingHeight: CGFloat = 0) -> CGFloat {
+    let width = columnWidth.isFinite && columnWidth > 0 ? columnWidth : 300
+    let maximum: CGFloat = compact ? 120 : (recommendation ? mediaHeightMax : 300)
+    let limit = readingHeight > 0 ? min(maximum, readingHeight * (recommendation ? 0.50 : 0.36)) : maximum
+    guard media.hasDimensions else { return max(44, min(width * 0.56, 220, limit)).rounded() }
+    let cap = media.supportsLargePreview ? limit : min(limit, 180)
+    return max(44, min(width / media.aspectRatio, cap)).rounded()
   }
 
-  /// 多图带行高：round(clamp(min(W_c / rᵢ), 160, 300))（MultiImageStrip）。
+  /// 多图带在固定高度范围内保留下一张的浏览线索。
   /// 媒体宽高比异常（NaN/∞/<=0）回落到 1，最终高度恒有限。
   static func stripHeight(for media: [TiebaFeedRowMedia], columnWidth: CGFloat) -> CGFloat {
     let width: CGFloat
@@ -116,9 +106,9 @@ extension TiebaFeedRowLayout {
     columnWidth: CGFloat
   ) -> (columns: Int, rows: Int, side: CGFloat, height: CGFloat) {
     let cells = min(max(count, 1), TiebaPostRowLayout.gridMaxCells)
-    let columns = cells <= 2 ? cells : (cells <= 4 ? 2 : 3)
+    let columns = cells <= 2 ? cells : (cells == 4 ? 2 : 3)
     let rows = (cells + columns - 1) / columns
-    let spacing = TiebaPostRowLayout.gridSpacing
+    let spacing = stripGap
     let width = columnWidth > 0 ? columnWidth : 300
     let side = max((width - CGFloat(columns - 1) * spacing) / CGFloat(columns), 1)
     let height = max(CGFloat(rows) * side + CGFloat(max(rows - 1, 0)) * spacing, 1)

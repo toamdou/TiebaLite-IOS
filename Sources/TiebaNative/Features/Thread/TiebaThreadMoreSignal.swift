@@ -12,6 +12,7 @@ final class TiebaThreadMoreSignal {
     /// 排序档位选择（热门/正序/倒序直接选一档，不再循环）。
     case selectSort(TiebaThreadSort)
     case jump
+    case copyLink
     case share
   }
 

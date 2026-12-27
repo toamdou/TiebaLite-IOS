@@ -315,21 +315,57 @@ final class TiebaMessageNameControl: UIControl {
   }
 }
 
+/// 回复、提及和赞共用一层引用面。无原文时让栈视图把整块收起。
+private final class TiebaMessageQuoteView: UIView {
+  private let label = UILabel()
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    layer.cornerRadius = TiebaMessageStyle.quoteRadius
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
+    label.translatesAutoresizingMaskIntoConstraints = false
+    label.numberOfLines = 2
+    label.lineBreakMode = .byTruncatingTail
+    addSubview(label)
+    let horizontal = TiebaMessageStyle.quotePaddingH
+    let vertical = TiebaMessageStyle.quotePaddingV
+    let bottom = label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -vertical)
+    bottom.priority = UILayoutPriority(999)
+    NSLayoutConstraint.activate([
+      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontal),
+      label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontal),
+      label.topAnchor.constraint(equalTo: topAnchor, constant: vertical),
+      bottom,
+    ])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  func configure(_ text: String) {
+    let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    label.text = content
+    label.font = TiebaMessageStyle.quoteFont
+    label.textColor = TiebaMessageStyle.textSecondary
+    backgroundColor = TiebaMessageStyle.nestedSurface
+    isHidden = content.isEmpty
+  }
+}
+
 // MARK: - 回复 / 提到通知行
 
 @MainActor
 final class TiebaMessageNotificationCell: TiebaMessageCardCell {
   static let reuseIdentifier = "TiebaMessageNotificationCell"
 
-  private let unreadTintView = UIView()
   private let avatarView = TiebaMessageAvatarView()
   private let unreadDot = UIView()
   private let headerRow = UIView()
   private let nameControl = TiebaMessageNameControl()
   private let timeLabel = UILabel()
   private let bodyLabel = UILabel()
-  private let quoteContainer = UIView()
-  private let quoteLabel = UILabel()
+  private let quoteContainer = TiebaMessageQuoteView()
   private let textStack = UIStackView()
 
   var onUserTap: (() -> Void)?
@@ -348,17 +384,6 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
   }
 
   private func setUpContent() {
-    unreadTintView.translatesAutoresizingMaskIntoConstraints = false
-    unreadTintView.isHidden = true
-    unreadTintView.isUserInteractionEnabled = false
-    cardView.insertSubview(unreadTintView, at: 0)
-    NSLayoutConstraint.activate([
-      unreadTintView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
-      unreadTintView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
-      unreadTintView.topAnchor.constraint(equalTo: cardView.topAnchor),
-      unreadTintView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor),
-    ])
-
     avatarView.translatesAutoresizingMaskIntoConstraints = false
     avatarView.addTarget(self, action: #selector(avatarTapped), for: .touchUpInside)
     cardView.addSubview(avatarView)
@@ -400,26 +425,6 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
     bodyLabel.lineBreakMode = .byTruncatingTail
     bodyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-    quoteContainer.translatesAutoresizingMaskIntoConstraints = false
-    quoteContainer.layer.cornerRadius = TiebaMessageStyle.quoteRadius
-    quoteContainer.layer.cornerCurve = .continuous
-    quoteContainer.clipsToBounds = true
-    quoteLabel.translatesAutoresizingMaskIntoConstraints = false
-    quoteLabel.numberOfLines = 2
-    quoteLabel.lineBreakMode = .byTruncatingTail
-    quoteLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-    quoteContainer.addSubview(quoteLabel)
-    NSLayoutConstraint.activate([
-      quoteLabel.leadingAnchor.constraint(
-        equalTo: quoteContainer.leadingAnchor, constant: TiebaMessageStyle.quotePaddingH),
-      quoteLabel.trailingAnchor.constraint(
-        equalTo: quoteContainer.trailingAnchor, constant: -TiebaMessageStyle.quotePaddingH),
-      quoteLabel.topAnchor.constraint(
-        equalTo: quoteContainer.topAnchor, constant: TiebaMessageStyle.quotePaddingV),
-      quoteLabel.bottomAnchor.constraint(
-        equalTo: quoteContainer.bottomAnchor, constant: -TiebaMessageStyle.quotePaddingV),
-    ])
-
     textStack.axis = .vertical
     textStack.alignment = .fill
     textStack.spacing = TiebaMessageStyle.blockGap
@@ -458,6 +463,7 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
   func configure(
     item: TiebaMessageItem,
     category: TiebaMessageTab,
+    mentionNames: [String],
     isFirst: Bool,
     isLast: Bool,
     columnInset: CGFloat
@@ -474,9 +480,9 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
     let nameColor = unread
       ? TiebaMessageStyle.textPrimary
       : TiebaMessageStyle.textReadPrimary
-    let actionColor = unread
-      ? TiebaMessageStyle.textEmphasized
-      : TiebaMessageStyle.textSecondary
+    let actionColor = category == .at
+      ? TiebaMessageStyle.accent
+      : (unread ? TiebaMessageStyle.textEmphasized : TiebaMessageStyle.textSecondary)
 
     let attributed = NSMutableAttributedString()
     attributed.append(
@@ -502,25 +508,20 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
     timeLabel.isHidden = time.isEmpty
 
     let displayContent = item.content.isEmpty ? "…" : item.content
-    bodyLabel.text = displayContent
-    bodyLabel.font = TiebaMessageStyle.bodyFont
-    bodyLabel.textColor = unread
-      ? TiebaMessageStyle.textEmphasized
-      : TiebaMessageStyle.textSecondary
-
-    if item.threadTitle.isEmpty {
-      quoteContainer.isHidden = true
-      quoteLabel.text = nil
-    } else {
-      quoteContainer.isHidden = false
-      quoteContainer.backgroundColor = TiebaMessageStyle.nestedSurface
-      quoteLabel.text = "原帖：\(item.threadTitle)"
-      quoteLabel.font = TiebaMessageStyle.quoteFont
-      quoteLabel.textColor = TiebaMessageStyle.textSecondary
+    let body = NSMutableAttributedString(string: displayContent, attributes: [
+      .font: TiebaMessageStyle.bodyFont,
+      .foregroundColor: unread ? TiebaMessageStyle.textEmphasized : TiebaMessageStyle.textSecondary,
+    ])
+    for name in mentionNames {
+      for range in displayContent.ranges(of: "@" + name) {
+        body.addAttribute(.foregroundColor, value: TiebaMessageStyle.accent,
+                          range: NSRange(range, in: displayContent))
+      }
     }
+    bodyLabel.attributedText = body
+    let title = item.threadTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    quoteContainer.configure(title.isEmpty ? "" : "原帖：\(title)")
 
-    unreadTintView.isHidden = !unread
-    unreadTintView.backgroundColor = TiebaMessageStyle.unreadRowTint
     unreadDot.isHidden = !unread
     unreadDot.backgroundColor = TiebaMessageStyle.accent
 
@@ -547,7 +548,8 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
     }
     if !time.isEmpty { parts.append(time) }
     accessibilityLabel = parts.joined(separator: "，")
-    if item.fromUserId.isEmpty {
+    accessibilityHint = item.threadId.isEmpty || item.threadId == "0" ? "原帖已不可用" : (item.postId.isEmpty || item.postId == "0" ? "打开原帖" : "打开相关楼层")
+    if item.fromUserId.isEmpty || item.fromUserId == "0" {
       accessibilityCustomActions = nil
     } else {
       accessibilityCustomActions = [
@@ -567,12 +569,9 @@ final class TiebaMessageNotificationCell: TiebaMessageCardCell {
     onThreadTap = nil
     accessibilityCustomActions = nil
     accessibilityLabel = nil
-    unreadTintView.isHidden = true
     unreadDot.isHidden = true
     timeLabel.text = nil
     bodyLabel.text = nil
-    quoteLabel.text = nil
-    quoteContainer.isHidden = true
   }
 
   @objc private func avatarTapped() {
@@ -594,8 +593,8 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
 
   private let avatarView = TiebaMessageAvatarView()
   private let headerLabel = UILabel()
-  private let quoteContainer = UIView()
-  private let quoteLabel = UILabel()
+  private let timeLabel = UILabel()
+  private let quoteContainer = TiebaMessageQuoteView()
   private let metaLabel = UILabel()
   private let textStack = UIStackView()
 
@@ -623,26 +622,6 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
     headerLabel.lineBreakMode = .byWordWrapping
     headerLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-    quoteContainer.translatesAutoresizingMaskIntoConstraints = false
-    quoteContainer.layer.cornerRadius = TiebaMessageStyle.quoteRadius
-    quoteContainer.layer.cornerCurve = .continuous
-    quoteContainer.clipsToBounds = true
-    quoteLabel.translatesAutoresizingMaskIntoConstraints = false
-    quoteLabel.numberOfLines = 2
-    quoteLabel.lineBreakMode = .byTruncatingTail
-    quoteLabel.setContentCompressionResistancePriority(.required, for: .vertical)
-    quoteContainer.addSubview(quoteLabel)
-    NSLayoutConstraint.activate([
-      quoteLabel.leadingAnchor.constraint(
-        equalTo: quoteContainer.leadingAnchor, constant: TiebaMessageStyle.quotePaddingH),
-      quoteLabel.trailingAnchor.constraint(
-        equalTo: quoteContainer.trailingAnchor, constant: -TiebaMessageStyle.quotePaddingH),
-      quoteLabel.topAnchor.constraint(
-        equalTo: quoteContainer.topAnchor, constant: TiebaMessageStyle.quotePaddingV),
-      quoteLabel.bottomAnchor.constraint(
-        equalTo: quoteContainer.bottomAnchor, constant: -TiebaMessageStyle.quotePaddingV),
-    ])
-
     metaLabel.numberOfLines = 0
     metaLabel.lineBreakMode = .byWordWrapping
     metaLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -651,7 +630,12 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
     textStack.alignment = .fill
     textStack.spacing = TiebaMessageStyle.blockGap
     textStack.translatesAutoresizingMaskIntoConstraints = false
-    textStack.addArrangedSubview(headerLabel)
+    timeLabel.setContentHuggingPriority(.required, for: .horizontal)
+    timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    let header = UIStackView(arrangedSubviews: [headerLabel, timeLabel])
+    header.alignment = .firstBaseline
+    header.spacing = TiebaDesignSystem.Space.s
+    textStack.addArrangedSubview(header)
     textStack.addArrangedSubview(quoteContainer)
     textStack.addArrangedSubview(metaLabel)
     cardView.addSubview(textStack)
@@ -720,14 +704,15 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
     headerLabel.attributedText = attributed
 
     let displayContent = item.postText.isEmpty ? item.threadTitle : item.postText
-    let quoteContent = displayContent.isEmpty ? "…" : displayContent
-    quoteContainer.backgroundColor = TiebaMessageStyle.nestedSurface
-    quoteLabel.text = "“\(quoteContent)”"
-    quoteLabel.font = TiebaMessageStyle.quoteFont
-    quoteLabel.textColor = TiebaMessageStyle.textPrimary
-
+    quoteContainer.configure(displayContent)
+    let time = TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000)
+    timeLabel.text = time
+    timeLabel.isHidden = time.isEmpty
+    timeLabel.font = TiebaMessageStyle.timeFont
+    timeLabel.textColor = TiebaMessageStyle.textTertiary
     let metaText = Self.metaText(for: item)
     metaLabel.text = metaText
+    metaLabel.isHidden = metaText.isEmpty
     metaLabel.font = TiebaMessageStyle.metaFont
     metaLabel.textColor = TiebaMessageStyle.textTertiary
 
@@ -735,7 +720,8 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
       url: item.avatarURL,
       initial: String(displayName.prefix(1))
     )
-    updateAccessibility(item: item, displayName: displayName, displayContent: quoteContent, metaText: metaText)
+    updateAccessibility(item: item, displayName: displayName, displayContent: displayContent,
+                        metaText: [metaText, time].filter { !$0.isEmpty }.joined(separator: "，"))
   }
 
   private func updateAccessibility(
@@ -744,9 +730,10 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
     displayContent: String,
     metaText: String
   ) {
-    accessibilityLabel =
-      "\(displayName)，赞了你的\(item.objectType.title)，\(displayContent)，\(metaText)"
-    if item.userUid.isEmpty {
+    accessibilityLabel = [displayName, "赞了你的\(item.objectType.title)", displayContent, metaText]
+      .filter { !$0.isEmpty }.joined(separator: "，")
+    accessibilityHint = item.threadId > 0 ? (item.postId > 0 ? "打开相关楼层" : "打开原帖") : "原帖已不可用"
+    if item.userUid.isEmpty || item.userUid == "0" {
       accessibilityCustomActions = nil
     } else {
       accessibilityCustomActions = [
@@ -767,7 +754,6 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
     accessibilityCustomActions = nil
     accessibilityLabel = nil
     headerLabel.attributedText = nil
-    quoteLabel.text = nil
     metaLabel.text = nil
   }
 
@@ -785,23 +771,12 @@ final class TiebaMessageAgreeCell: TiebaMessageCardCell {
     let pointSize = max(12, round(fontSize * 0.8))
     let configuration = UIImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
     return UIImage(systemName: "hand.thumbsup.fill", withConfiguration: configuration)?
-      .withTintColor(TiebaMessageStyle.accent, renderingMode: .alwaysOriginal)
+      .withTintColor(TiebaHomeAccessibleColor.liked, renderingMode: .alwaysOriginal)
   }
 
-  /// 现有 subtitle 拼接逻辑原样保留，末尾追加时间（metaFont 为等宽数字）。
   private static func metaText(for item: TiebaMessageExtraAPI.AgreeItem) -> String {
-    let hasPostText = !item.postText.isEmpty
-    let subtitle: String
-    if hasPostText, !item.threadTitle.isEmpty, !item.forumName.isEmpty {
-      subtitle = "【\(item.objectType.title)】\(item.forumName)吧 · \(item.threadTitle)"
-    } else if hasPostText, !item.threadTitle.isEmpty {
-      subtitle = "【\(item.objectType.title)】\(item.threadTitle)"
-    } else if !item.forumName.isEmpty {
-      subtitle = "【\(item.objectType.title)】\(item.forumName)吧"
-    } else {
-      subtitle = "【\(item.objectType.title)】"
-    }
-    let time = TiebaTimeText.label(ms: item.createTime.timeIntervalSince1970 * 1000)
-    return time.isEmpty ? subtitle : "\(subtitle) · \(time)"
+    let forum = item.forumName.isEmpty ? "" : "\(item.forumName)吧"
+    let title = item.postText.isEmpty ? "" : item.threadTitle
+    return [forum, title].filter { !$0.isEmpty }.joined(separator: " · ")
   }
 }

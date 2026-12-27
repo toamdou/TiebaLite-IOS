@@ -8,7 +8,7 @@ import UIKit
 /// 现有动作映射（全部来自 `TiebaThreadMoreSignal.Action`，不丢/不加）：
 ///   · 浏览：只看楼主（.seeLz）、跳转页码（.jump）
 ///   · 排序：热门 / 正序 / 倒序（.selectSort，当前档勾选）
-///   · 分享：分享（.share）
+///   · 常用：复制链接、分享
 /// 旧实现里 `canDelete` 仅随路由兼容传入，只读客户端从未生成编辑/删除/反馈入口；
 /// 因此「内容管理 / 内容反馈」分组没有真实动作可映射，不造假项（canDelete 保留构造参数）。
 ///
@@ -41,8 +41,8 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
     view.backgroundColor = TiebaSheetChrome.surfaceColor
 
     let chrome = TiebaSheetChromeView(
-      title: "帖子更多",
-      subtitle: "调整浏览方式或分享本帖",
+      title: "更多操作",
+      subtitle: "",
       cancelTitle: "取消"
     )
     chrome.translatesAutoresizingMaskIntoConstraints = false
@@ -56,16 +56,26 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
     ])
     self.chrome = chrome
 
+    chrome.addSection(title: "常用", rows: [
+      TiebaSheetActionRow(configuration: TiebaSheetRowConfiguration(
+        title: "复制链接", iconName: "link"
+      )) { [weak self] in self?.handleRowPress("copyLink") },
+      TiebaSheetActionRow(configuration: TiebaSheetRowConfiguration(
+        title: "分享", iconName: "square.and.arrow.up"
+      )) { [weak self] in self?.handleRowPress("share") },
+    ])
     let browsing: [TiebaSheetActionRow] = [
       TiebaSheetActionRow(
         configuration: TiebaSheetRowConfiguration(
-          title: seeLz ? "只看楼主（开启）" : "只看楼主",
-          iconName: seeLz ? "person.fill" : "person"
+          title: "只看楼主",
+          iconName: seeLz ? "person.fill" : "person",
+          showsCheckmark: true,
+          isSelected: seeLz
         )
       ) { [weak self] in self?.handleRowPress("seeLz") },
       TiebaSheetActionRow(
         configuration: TiebaSheetRowConfiguration(
-          title: "跳转页码",
+          title: "跳页",
           iconName: "arrow.right.to.line"
         )
       ) { [weak self] in self?.handleRowPress("jump") },
@@ -83,16 +93,6 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
       ) { [weak self] in self?.handleSortPick(option) }
     }
     chrome.addSection(title: "排序", rows: sortRows)
-
-    let actions: [TiebaSheetActionRow] = [
-      TiebaSheetActionRow(
-        configuration: TiebaSheetRowConfiguration(
-          title: "分享",
-          iconName: "square.and.arrow.up"
-        )
-      ) { [weak self] in self?.handleRowPress("share") },
-    ]
-    chrome.addSection(title: "分享", rows: actions)
 
     // 初始 0.3 档较低，底部再留一点安全区，让固定取消栏离 sheet 圆角有余量。
     additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.s
@@ -121,21 +121,20 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
     switch id {
     case "seeLz": action = .seeLz
     case "jump": action = .jump
+    case "copyLink": action = .copyLink
     case "share": action = .share
     default: return
     }
     isDismissing = true
-    TiebaSceneHaptics.fire("press")
     pendingAction = action
     dismissSheet()
   }
 
-  /// 排序档位选择。选中的就是当前档也照旧投递，由帖子页按「同档不重载」处理。
+  /// 仅在选择变化时投递，触觉由接收页在接受操作后统一处理。
   private func handleSortPick(_ option: TiebaThreadSort) {
     guard !isDismissing, pendingAction == nil else { return }
     isDismissing = true
-    TiebaSceneHaptics.fire("press")
-    pendingAction = .selectSort(option)
+    if option != sort { pendingAction = .selectSort(option) }
     dismissSheet()
   }
 

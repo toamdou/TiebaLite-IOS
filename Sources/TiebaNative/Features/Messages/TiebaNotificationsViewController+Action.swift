@@ -9,7 +9,6 @@ extension TiebaNotificationsViewController {
 
   func handleSegmentSelect(_ index: Int) {
     guard index >= 0, index < pages.count else { return }
-    TiebaSceneHaptics.fire("segment")
     requestShow(index)
   }
 
@@ -17,7 +16,8 @@ extension TiebaNotificationsViewController {
   func requestShow(_ index: Int) {
     guard index >= 0, index < pages.count else { return }
     guard !structureTransitionInFlight else {
-      if index != activeIndex { pendingShowIndex = index }
+      pendingShowIndex = index
+      selectSegment(activeIndex, animated: false)
       return
     }
     performShow(index)
@@ -37,7 +37,8 @@ extension TiebaNotificationsViewController {
     selectSegment(index, animated: true)
     let previous = activeIndex
     activeIndex = index
-    guard TiebaUserAPI.isLoggedIn else { return }
+    guard TiebaUserAPI.isLoggedIn, let loadedAccountUID, !loadedAccountUID.isEmpty,
+      loadedAccountUID == TiebaMessageCaches.currentUID() else { return }
     let next = pages[index]
     // 深链初始分段 / 切号重建后的页面：先确保 viewDidLoad 已装配再触发 load。
     next.loadViewIfNeeded()
@@ -49,8 +50,9 @@ extension TiebaNotificationsViewController {
         [next] as [UIViewController],
         direction: index >= previous ? .forward : .reverse,
         animated: current != nil && !TiebaReduceMotion.isEnabled
-      ) { [weak self] _ in
-        self?.finishStructureTransition()
+      ) { [weak self, weak next] _ in
+        guard let self, let next, self.pages.indices.contains(index), self.pages[index] === next else { return }
+        self.finishStructureTransition()
       }
       current = next
     }

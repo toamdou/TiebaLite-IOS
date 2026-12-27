@@ -12,12 +12,30 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
   private var switchTask: Task<Void, Never>?
   private var removeTask: Task<Void, Never>?
   private var logoutTask: Task<Void, Never>?
+  private var busy: Bool { isSwitching || removeTask != nil || logoutTask != nil }
+
+  private func setBusyMessage(_ message: String?) {
+    stack.isUserInteractionEnabled = message == nil
+    stack.accessibilityElementsHidden = message != nil
+    navigationItem.prompt = message
+    (parent as? TiebaRouteHostViewController)?.navigationItem.prompt = message
+    if let message { UIAccessibility.post(notification: .announcement, argument: message) }
+  }
+
+  private func reportFailure(_ error: Error) {
+    tiebaReload()
+    guard viewIfLoaded?.window != nil, presentedViewController == nil else { return }
+    TiebaSceneHaptics.fire("action-fail")
+    let alert = UIAlertController(title: "账号操作未完成", message: TiebaErrorCopy.message(for: error), preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "好", style: .cancel))
+    present(alert, animated: true)
+  }
   private var appearanceObservation: TiebaPreferenceObservation?
   private var traitRegistration: UITraitChangeRegistration?
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.m
     buildLayout()
     tiebaReload()
@@ -119,7 +137,7 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
 
   private func tiebaReload() {
     guard isViewLoaded else { return }
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     accounts = TiebaSession.accounts()
     currentUid = TiebaSession.activeUid
     let current = accounts.first(where: { $0.uid == currentUid })
@@ -322,17 +340,17 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
       rows.bottomAnchor.constraint(equalTo: card.bottomAnchor),
     ])
 
-    var items: [(title: String, icon: String, action: () -> Void)] = []
+    var items: [(title: String, icon: TiebaMenuIcon, action: () -> Void)] = []
     if loggedIn {
       items.append((
-        "编辑个人资料", "person.crop.circle.badge.checkmark",
+        "编辑个人资料", .editProfile,
         {
           TiebaSceneHaptics.fire("press")
           TiebaNavigator.shared.navigate(.editProfile)
         }
       ))
       items.append((
-        "切换账号", "arrow.left.arrow.right",
+        "切换账号", .switchAccount,
         { [weak self] in
           TiebaSceneHaptics.fire("press")
           self?.presentSwitchAccountPicker()
@@ -340,7 +358,7 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
       ))
     }
     items.append((
-      "添加账号", "person.badge.plus",
+      "添加账号", .addAccount,
       {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.login)
@@ -351,7 +369,7 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
       row.configure(
         title: item.title,
         icon: item.icon,
-        showsChevron: true,
+        showsChevron: item.icon != .switchAccount,
         showsSeparator: index < items.count - 1
       )
       row.onTap = item.action
@@ -377,7 +395,7 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
     let row = TiebaProfileRowControl()
     row.configure(
       title: "退出当前账号",
-      icon: "rectangle.portrait.and.arrow.right",
+      icon: .logout,
       showsChevron: false,
       destructive: true,
       showsSeparator: false
@@ -392,22 +410,24 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 动作
 
   private func switchAccount(_ account: TiebaAccount) {
-    guard account.uid != currentUid, !isSwitching else { return }
+    guard account.uid != currentUid, !busy else { return }
     isSwitching = true
-    switchTask?.cancel()
+    setBusyMessage("正在切换账号…")
     switchTask = Task { @MainActor [weak self] in
       defer {
         self?.isSwitching = false
         self?.switchTask = nil
+        self?.setBusyMessage(nil)
       }
       do {
         try await TiebaSession.switchAccount(uid: account.uid)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, TiebaSession.activeUid == account.uid, self?.viewIfLoaded?.window != nil else { return }
         TiebaSceneHaptics.fire("action-success")
+        UIAccessibility.post(notification: .announcement, argument: "已切换到\(account.displayName)")
       } catch {
         guard !Task.isCancelled else { return }
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+        self?.reportFailure(error)
+        return
       }
       guard !Task.isCancelled else { return }
       self?.tiebaReload()
@@ -415,6 +435,7 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func presentSwitchAccountPicker() {
+    let owner = currentUid
     let others = accounts.filter { $0.uid != currentUid }
     guard !others.isEmpty else {
       TiebaStatusPill.shared.show(message: "暂无可切换的其他账号", style: .info)
@@ -430,29 +451,37 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
       selectedId: currentUid,
       from: self
     ) { [weak self] id in
-      guard let self, let account = self.accounts.first(where: { $0.uid == id }) else { return }
+      guard let self, TiebaSession.activeUid == owner,
+        let account = self.accounts.first(where: { $0.uid == id }) else { return }
       self.switchAccount(account)
     }
   }
 
   private func presentRemoveAlert(_ account: TiebaAccount) {
+    let owner = currentUid
     let isCurrent = account.uid == currentUid
     TiebaDestructiveConfirm.present(
       title: "移除账号",
       message: isCurrent
-        ? "这是当前登录的账号，移除后将退出登录。"
+        ? "移除当前账号「\(account.displayName)」后将退出登录。"
         : "确定要移除账号「\(account.displayName)」吗？",
       confirmTitle: "移除",
       from: self
     ) { [weak self] in
+      guard TiebaSession.activeUid == owner else { return }
       self?.remove(account, isCurrent: isCurrent)
     }
   }
 
   private func remove(_ account: TiebaAccount, isCurrent: Bool) {
-    TiebaSceneHaptics.fire("destructive")
-    removeTask?.cancel()
+    guard !busy, (account.uid == TiebaSession.activeUid) == isCurrent else { return }
+    setBusyMessage("正在移除账号…")
     removeTask = Task { @MainActor [weak self] in
+      defer {
+        self?.removeTask = nil
+        self?.setBusyMessage(nil)
+      }
+      guard !Task.isCancelled, (account.uid == TiebaSession.activeUid) == isCurrent else { return }
       if isCurrent {
         do {
           _ = try await TiebaSession.logout()
@@ -460,8 +489,8 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
           TiebaSceneHaptics.fire("action-success")
         } catch {
           guard !Task.isCancelled else { return }
-          TiebaSceneHaptics.fire("action-fail")
-          TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+          self?.reportFailure(error)
+          return
         }
       } else {
         TiebaSession.deleteAccount(uid: account.uid)
@@ -470,33 +499,42 @@ final class TiebaAccountViewController: UIViewController, TiebaNativeScreen {
       }
       guard !Task.isCancelled else { return }
       self?.tiebaReload()
+      UIAccessibility.post(notification: .announcement, argument: "已移除账号\(account.displayName)")
     }
   }
 
   private func presentLogoutConfirm() {
+    let owner = currentUid
     TiebaDestructiveConfirm.present(
       title: "退出登录",
       message: "确定要退出当前账号吗？",
       confirmTitle: "退出",
       from: self
     ) { [weak self] in
+      guard TiebaSession.activeUid == owner else { return }
       self?.performLogout()
     }
   }
 
   private func performLogout() {
-    guard logoutTask == nil else { return }
+    guard !busy else { return }
+    setBusyMessage("正在退出账号…")
+    let owner = currentUid
     logoutTask = Task { @MainActor [weak self] in
-      defer { self?.logoutTask = nil }
+      defer {
+        self?.logoutTask = nil
+        self?.setBusyMessage(nil)
+      }
+      guard !Task.isCancelled, owner == TiebaSession.activeUid else { return }
       do {
         _ = try await TiebaSession.logout()
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self?.viewIfLoaded?.window != nil else { return }
         TiebaSceneHaptics.fire("action-success")
+        UIAccessibility.post(notification: .announcement, argument: "已退出登录")
         _ = TiebaNavigator.shared.goBack()
       } catch {
         guard !Task.isCancelled else { return }
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
+        self?.reportFailure(error)
       }
     }
   }
@@ -576,7 +614,7 @@ private final class TiebaAccountRowView: UIView {
       ? TiebaChromeTheme.current.tintForeground(on: TiebaChromeTheme.current.surface(.primary))
       : TiebaSelectionTone.tertiaryText
     trailingIcon.image = UIImage(
-      systemName: isCurrent ? "checkmark" : "chevron.right",
+      systemName: isCurrent ? "checkmark.circle.fill" : "arrow.left.arrow.right",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
     trailingIcon.isUserInteractionEnabled = false
     contentControl.addSubview(trailingIcon)
@@ -598,6 +636,7 @@ private final class TiebaAccountRowView: UIView {
       return out
     }
     removeButton.configuration = config
+    removeButton.isPointerInteractionEnabled = true
     removeButton.translatesAutoresizingMaskIntoConstraints = false
     removeButton.accessibilityLabel = "移除\(displayName)的账号"
     removeButton.addTarget(self, action: #selector(handleRemove), for: .touchUpInside)
@@ -642,6 +681,7 @@ private final class TiebaAccountRowView: UIView {
         equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.xs),
       removeButton.centerYAnchor.constraint(equalTo: centerYAnchor),
       removeButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      removeButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
       separator.leadingAnchor.constraint(
         equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m + 44 + TiebaDesignSystem.Space.ms),
@@ -651,7 +691,7 @@ private final class TiebaAccountRowView: UIView {
 
     contentControl.isAccessibilityElement = true
     if isCurrent {
-      contentControl.accessibilityTraits = .staticText
+      contentControl.accessibilityTraits = [.staticText, .selected]
       contentControl.accessibilityLabel = "当前账号 \(displayName)"
       contentControl.accessibilityValue = "当前使用中"
     } else {
@@ -666,12 +706,10 @@ private final class TiebaAccountRowView: UIView {
 
   @objc private func handleSelect() {
     guard !isCurrent else { return }
-    TiebaSceneHaptics.fire("press")
     onSelect?()
   }
 
   @objc private func handleRemove() {
-    TiebaSceneHaptics.fire("press")
     onRemove?()
   }
 }

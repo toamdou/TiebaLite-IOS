@@ -123,8 +123,13 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
 
     let loadSection = makeSettingsSection(
       title: "图片加载",
-      footer: "图片加载方式决定列表与帖子里的图源；省流量模式只在点开查看大图时影响请求的图源。",
-      card: TiebaSettingsCardView(rows: [loadGroup, dataSaverGroup])
+      footer: "适用于列表和帖子中的图片。",
+      card: TiebaSettingsCardView(rows: [loadGroup])
+    )
+    let saverSection = makeSettingsSection(
+      title: "省流量",
+      footer: "仅影响点开大图时的流量消耗。",
+      card: TiebaSettingsCardView(rows: [dataSaverGroup])
     )
 
     let layoutSelector = TiebaImageLayoutSelectorView()
@@ -189,11 +194,11 @@ final class TiebaImageSettingsViewController: TiebaSettingsPageController {
     self.autoplayToggle = autoplayToggle
     let videoSection = makeSettingsSection(
       title: "视频",
-      footer: "自动播放：帖内视频滚入视野即静音开播，滚出视野自动收起（滚回重播）；关闭后点按播放。WiFi 档需网络状态模块，暂不提供。",
+      footer: "使用蜂窝网络时也会自动播放，可能增加流量消耗。",
       card: TiebaSettingsCardView(rows: [autoplayToggle])
     )
 
-    return [loadSection, layoutSection, watermarkSection, displaySection, videoSection]
+    return [layoutSection, loadSection, saverSection, watermarkSection, displaySection, videoSection]
   }
 
   private func makeChoiceGroup(

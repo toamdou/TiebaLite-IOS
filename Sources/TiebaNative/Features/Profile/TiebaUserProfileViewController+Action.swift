@@ -10,6 +10,9 @@ extension TiebaUserProfileViewController {
     refreshMoreMenuIfNeeded(notifyHost: false)
     guard let item = cachedMoreBarItem else { return [] }
     item.tintColor = TiebaChromeTheme.current.navTint
+    if isOwn, TiebaUserAPI.isLoggedIn {
+      return [item, editProfileItem]
+    }
     return [item]
   }
 
@@ -110,6 +113,8 @@ extension TiebaUserProfileViewController {
     guard let detail else { return }
     let model = TiebaUserProfileDetailsViewController.Model(
       displayName: detail.displayName,
+      portrait: detail.portrait,
+      intro: detail.intro,
       uidText: detail.uidText,
       ipLocation: detail.ipLocation,
       showIp: TiebaPreferenceSnapshot.bool("showIpLocation", default: true),
@@ -132,7 +137,6 @@ extension TiebaUserProfileViewController {
     if let sheet = controller.sheetPresentationController {
       sheet.detents = [.medium(), .large()]
       sheet.prefersGrabberVisible = true
-      sheet.preferredCornerRadius = TiebaDesignSystem.Radius.sheet
     }
     present(controller, animated: true)
   }
@@ -190,7 +194,7 @@ extension TiebaUserProfileViewController {
   }
 
   func openAvatarPreview(_ payload: [String: Any]) {
-    guard let detail, !detail.portrait.isEmpty,
+    guard TiebaProfileCardView.allowsPortrait, let detail, !detail.portrait.isEmpty,
       let url = TiebaSimpleRowParser.avatarURL(detail.portrait)
     else { return }
     TiebaSceneHaptics.fire("press")
@@ -257,6 +261,7 @@ extension TiebaUserProfileViewController {
 
   /// 出栈/关闭：取消在途首屏、翻页、点赞与头像重推，避免离屏后仍写 UI/持有页面。
   func cancelInFlightWork() {
+    loadSeq += 1
     reloadSeq += 1
     reloadTask?.cancel()
     reloadTask = nil
@@ -455,13 +460,25 @@ extension TiebaUserProfileViewController {
 
   // MARK: - 动作
 
-  func toggleFollow() {
-    guard let detail else { return }
+  func toggleFollow(confirmed: Bool = false) {
+    guard let detail, !isOwn, !detail.portrait.isEmpty else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
     guard followTask == nil else { return }
+    if isFollowing && !confirmed {
+      let viewer = TiebaBackgroundSnapshot.shared.uid
+      TiebaDestructiveConfirm.present(
+        title: "取消关注", message: "确定取消关注这位用户吗？",
+        confirmTitle: "取消关注", from: self
+      ) { [weak self] in
+        guard let self, self.isFollowing, self.detail?.uid == detail.uid,
+          viewer == TiebaBackgroundSnapshot.shared.uid else { return }
+        self.toggleFollow(confirmed: true)
+      }
+      return
+    }
     let portrait = detail.portrait
     let next = !isFollowing
     isFollowing = next
@@ -489,19 +506,20 @@ extension TiebaUserProfileViewController {
   }
 
   func toggleBlock() {
-    guard let detail else { return }
+    guard detail != nil || isBlocked else { return }
     guard blockTask == nil else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       TiebaNavigator.shared.navigate(.login)
       return
     }
     let next = !isBlocked
-    let displayName = detail.displayName
+    let displayName = detail?.displayName ?? uid
     let targetUid = uid
     blockTask = Task { @MainActor [weak self] in
       defer { self?.blockTask = nil }
       do {
         try await TiebaProfileAPI.setBlack(uid: targetUid, black: next)
+        guard !Task.isCancelled else { return }
         if next {
           try? TiebaBlockStore.add(user: TiebaBlockedUser(
             id: String(Int(Date().timeIntervalSince1970 * 1000)),
@@ -513,7 +531,7 @@ extension TiebaUserProfileViewController {
         }
         guard let self, !Task.isCancelled else { return }
         self.isBlocked = next
-        self.syncHeader()
+        self.reload()
         TiebaSceneHaptics.fire(next ? "action-success" : "toggle")
         TiebaStatusPill.shared.show(message: next ? "已拉黑该用户" : "已取消拉黑", style: .success)
       } catch {

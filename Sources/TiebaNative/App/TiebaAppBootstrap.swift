@@ -77,9 +77,10 @@ public final class TiebaAppBootstrap {
     started = true
     self.window = window
 
-    // 顶栏 chrome / chrome 触觉的安装（swizzle 钩子，必须早于首帧）。
+    // 首帧前登记导航栏外观和滚动关联。
     TiebaChrome.installNavBarChromeHooks()
-    TiebaChrome.installChromeHapticsHooks()
+    TiebaChrome.markChromeDirty()
+    TiebaChrome.scheduleChromeTick()
 
     // 首帧前只留零 I/O 的挂载：trait 观察、启动图、内存告警观察。
     // [P1 冷启 I/O] 持久化会话读（Keychain IPC）、偏好点查（首次读会触发 SQLite
@@ -88,6 +89,8 @@ public final class TiebaAppBootstrap {
     // 自带 1.5s 延迟）与 selectTab 仍在同一跳里先于深链落地，不会被顶掉。
     observeTraitChanges(on: window)
     startSplash()
+    TiebaPerformanceCenter.shared.start()
+    TiebaPerformanceMetrics.shared.installMetricSubscriber()
     installMemoryWarningObserver()
     observeLegacyImportFinish()
     observePreferenceChanges()
@@ -107,6 +110,7 @@ public final class TiebaAppBootstrap {
         await TiebaNavigator.shared.migrateLegacyTabOrderIfNeeded()
         // 主题/偏好：SQLite 点查（此时库已预热，不再触发开库）。必须早于深链压栈。
         self.applyBootPreferences()
+        TiebaSplashController.shared.hide()
         #if DEBUG
         // 无头验证入口（DEBUG 专用；release 不包含环境变量门控的自动化代码）。
         self.applyLaunchRouteIfNeeded()
@@ -157,6 +161,7 @@ public final class TiebaAppBootstrap {
   /// ⚠️ 这里**只做准备、不刷新数据**：列表的新数据一律由用户显式动作拉
   /// （下拉刷新 / 底栏重选 / 错误页重试），别在 scene 回调里长刷新路径。
   public func sceneDidBecomeActive() {
+    TiebaPerformanceCenter.shared.setBackground(false)
     if TiebaPreferences.bool("hapticFeedback", default: true) { TiebaSceneHaptics.warmUp() }
     // 系统分享面板的首次构建要等系统查分享扩展（见 TiebaShareSheet.prewarm）：
     // 回前台先付掉，别让它落在用户点分享那一刻。延迟 1s = 让前台转场先跑完
@@ -170,6 +175,7 @@ public final class TiebaAppBootstrap {
 
   /// 进后台：触觉引擎销毁省电。
   public func sceneDidEnterBackground() {
+    TiebaPerformanceCenter.shared.setBackground(true)
     TiebaSceneHaptics.shutdown()
   }
 
@@ -237,18 +243,26 @@ public final class TiebaAppBootstrap {
   private nonisolated static func applyCacheLimits() {
     let mb = max(0, TiebaPreferences.number("cacheMaxSizeMb", default: 400))
     let bytes = Int(mb * 1024 * 1024)
+    let budget = TiebaMemoryBudget.compute(
+      physicalMemoryBytes: Int(ProcessInfo.processInfo.physicalMemory),
+      processorCount: max(ProcessInfo.processInfo.activeProcessorCount, 1),
+      thermal: .nominal,
+      lowPowerMode: ProcessInfo.processInfo.isLowPowerModeEnabled
+    )
     TiebaNuke.setCacheLimits(
       diskBytes: bytes,
-      memoryBytes: TiebaNuke.memoryLimitBytes(forDiskBytes: bytes)
+      memoryBytes: min(TiebaNuke.memoryLimitBytes(forDiskBytes: bytes), budget.staticImageBytes)
     )
   }
 
-  /// 启动图：原生挂载（幂等）后延一帧淡出。旧实现在启动流程开始时 prevent、
-  /// 首帧 hide；这里 prevent 更早，hide 让出一次主队列（makeKeyAndVisible 已返回）。
+  /// 首选在主题和默认页就绪时淡出。存储响应慢时仍按原启动时长放行。
   private func startSplash() {
     TiebaSplashController.shared.setOptions(fade: true, durationMs: 280)
     TiebaSplashController.shared.preventAutoHide()
-    Task { @MainActor in TiebaSplashController.shared.hide() }
+    Task { @MainActor in
+      try? await Task.sleep(for: .milliseconds(280))
+      TiebaSplashController.shared.hide()
+    }
   }
 
   private func observeTraitChanges(on window: UIWindow) {
@@ -271,6 +285,7 @@ public final class TiebaAppBootstrap {
     NotificationCenter.default.addObserver(
       forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main
     ) { _ in
+      TiebaPerformanceCenter.shared.noteMemoryWarning()
       // 内存告警只清 Nuke 内存层（已解码位图 + GIF 探测字典），不动 400MB 磁盘原图
       // 缓存；手动「清理缓存」仍走 clearCaches()。见 TiebaNuke.clearMemoryCache 说明。
       TiebaNuke.clearMemoryCache()

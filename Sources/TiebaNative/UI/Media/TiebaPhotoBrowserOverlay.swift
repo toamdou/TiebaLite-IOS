@@ -11,43 +11,35 @@ final class TiebaPhotoSourceThumbnailView: UIImageView {}
 
 // MARK: - 顶栏 chrome overlay（关闭 + 页码/标题 + 保存/分享）
 
-/// 查看器顶栏（旧实现 topBar / topBarButton）：单层深色半透明条 +
-/// 左侧 40pt 关闭钮（xmark 22 bold、按压 0.55 透明度）+
-/// 中间 "n/N" 16pt semibold 与 13pt 上下文标题 + 右侧保存/分享 40pt 按钮。
+/// 顶部关闭、页码和标题，底部保存与分享。仅按钮接收触摸。
 /// 动作（save/share）由 session 转给原生 ActionController 执行。
-/// 2026-12：顶栏与按钮统一中性面 + 固定 6pt 圆角，不再叠系统玻璃材质/阴影。
+/// iOS 26 起由系统提供玻璃按钮和按压反馈。
 final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   var onClose: (() -> Void)?
+  var onToggleGIF: (() -> Void)?
+  private let gifButton = UIButton(type: .custom)
+  private let originalButton = UIButton(type: .custom)
   /// 顶栏动作：与长按菜单同一套枚举（单一事实来源）。
   var onAction: ((TiebaPhotoBrowserAction) -> Void)?
 
-  private static let buttonSize: CGFloat = 40
+  private static let buttonSize: CGFloat = 44
   private static let horizontalPadding: CGFloat = 16
-  private static let bottomPadding: CGFloat = 8
   private static let minimumTopPadding: CGFloat = 30
 
-  /// 顶栏底：单层深色半透明面（2026-12 规范移除系统玻璃材质）。
-  /// 顶栏恒深色（查看器黑底），保证白字/白图标可读。
-  private let topBackdrop = UIView()
+  private let topShade = CAGradientLayer()
+  private let bottomShade = CAGradientLayer()
   /// 顶栏按钮的普通宿主容器（无材质，只负责几何锚点）。
   private let buttonHost = UIView()
-  private let closeButton = TiebaPhotoBrowserCircleButton(type: .custom)
-  /// C3：iPad 指针交互实例必须被**强引用**（UIPointerInteraction.delegate 是 weak），故留一个属性。
-  private var closePointer: TiebaPointerInteraction?
-  /// 保存 / 分享各自的圆形指针高亮（同 closePointer 的强引用理由）。
-  private var actionPointers: [TiebaPointerInteraction] = []
-  /// 保存 / 分享：各自一枚 40pt 小控件按钮（中性面 + 6pt 圆角，无玻璃材质）。
-  /// 反馈口径全部保留：按下即时 0.55 + 松开 0.2s 回弹（TiebaPhotoBrowserCircleButton）、
-  /// 指针高亮（actionPointers）、入场凝聚（playEntrance，见 setVisible）。
-  private let saveButton = TiebaPhotoBrowserCircleButton(type: .custom)
-  private let shareButton = TiebaPhotoBrowserCircleButton(type: .custom)
+  private let closeButton = UIButton(type: .custom)
+  private let saveButton = UIButton(type: .custom)
+  private let shareButton = UIButton(type: .custom)
+  var shareAnchor: UIView { shareButton }
   private let counterLabel = UILabel()
   private let titleLabel = UILabel()
   /// 中间「页码 + 标题」列（持有它才能把这一行聚合成一个可访问单元，见 updateCounter）。
   private let centerStack = UIStackView()
   private let title: String?
   private var totalItems = 0
-  private var heightConstraint: NSLayoutConstraint?
   private var topPaddingConstraint: NSLayoutConstraint?
   /// 左右安全区（iPhone 横屏刘海/灵动岛、iPad 分屏）：随安全区更新，避免按钮落进刘海区。
   private var closeLeadingConstraint: NSLayoutConstraint?
@@ -68,10 +60,13 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   private func build() {
     backgroundColor = .clear
 
-    topBackdrop.backgroundColor = TiebaMediaVisual.overlaySurface
-    topBackdrop.isUserInteractionEnabled = false
-    topBackdrop.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(topBackdrop)
+    for shade in [topShade, bottomShade] {
+      shade.colors = [0.82, 0.58, 0.0].map { UIColor.black.withAlphaComponent(CGFloat($0)).cgColor }
+      shade.locations = [0, 0.55, 1]
+      layer.addSublayer(shade)
+    }
+    bottomShade.startPoint = CGPoint(x: 0.5, y: 1)
+    bottomShade.endPoint = CGPoint(x: 0.5, y: 0)
 
     buttonHost.translatesAutoresizingMaskIntoConstraints = false
     addSubview(buttonHost)
@@ -84,11 +79,19 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
 
     configureButton(closeButton, symbol: "xmark", weight: .bold, label: "关闭图片查看器")
     closeButton.addTarget(self, action: #selector(handleClose), for: .touchUpInside)
-    // 保存 / 分享 = 两枚各自独立的小控件按钮（同一个 configureButton，无玻璃材质）。
     configureButton(saveButton, symbol: "square.and.arrow.down", weight: .medium, label: "保存到相册")
     saveButton.addTarget(self, action: #selector(handleSave), for: .touchUpInside)
     configureButton(shareButton, symbol: "square.and.arrow.up", weight: .medium, label: "分享图片")
     shareButton.addTarget(self, action: #selector(handleShare), for: .touchUpInside)
+    configureButton(gifButton, symbol: "play.fill", weight: .medium, label: "播放动图")
+    gifButton.isHidden = true
+    gifButton.addAction(UIAction { [weak self] _ in self?.onToggleGIF?() }, for: .touchUpInside)
+    configureButton(originalButton, symbol: nil, weight: .medium, label: "查看原图")
+    originalButton.configuration?.title = "原图"
+    originalButton.titleLabel?.adjustsFontSizeToFitWidth = true
+    originalButton.titleLabel?.minimumScaleFactor = 0.6
+    originalButton.isHidden = true
+    originalButton.addAction(UIAction { [weak self] _ in self?.onAction?(.viewOriginal) }, for: .touchUpInside)
 
     counterLabel.textColor = TiebaMediaVisual.glyph
     // 页码 = 数字：等宽 tabular + Dynamic Type（与列表数字同一口径）。
@@ -121,17 +124,11 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
 
     let centerLeading = centerStack.leadingAnchor.constraint(
       greaterThanOrEqualTo: leadingAnchor, constant: 96)
-    // 右边界 = 两颗圆钮的占位宽（16 + 40 + 8 + 40 = 104；旧胶囊是 16 + 80 = 96），
-    // 否则长标题会钻到分享钮底下。
     let centerTrailing = centerStack.trailingAnchor.constraint(
       lessThanOrEqualTo: trailingAnchor, constant: -104)
     centerLeadingConstraint = centerLeading
     centerTrailingConstraint = centerTrailing
     NSLayoutConstraint.activate([
-      topBackdrop.topAnchor.constraint(equalTo: topAnchor),
-      topBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
-      topBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
-      topBackdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
       centerStack.centerXAnchor.constraint(equalTo: centerXAnchor),
       centerStack.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor),
       centerLeading,
@@ -140,56 +137,36 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   }
 
   private func configureButton(
-    _ button: TiebaPhotoBrowserCircleButton,
-    symbol: String,
+    _ button: UIButton,
+    symbol: String?,
     weight: UIImage.SymbolWeight,
     label: String
   ) {
     button.translatesAutoresizingMaskIntoConstraints = false
     button.tintColor = TiebaMediaVisual.glyph
-    let image = UIImage(
-      systemName: symbol,
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: weight)
-    )
-    // 小控件统一单层中性深色实面 + 6pt 圆角（无玻璃材质/无阴影；白前景高对比）。
-    var config = UIButton.Configuration.filled()
+    let image = symbol.flatMap {
+      UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: weight))
+    }
+    var config: UIButton.Configuration
+    if #available(iOS 26.0, *) {
+      button.overrideUserInterfaceStyle = .dark
+      config = .glass()
+    } else {
+      config = .filled()
+      config.baseBackgroundColor = TiebaMediaVisual.controlSurface
+    }
+    config.cornerStyle = .capsule
     config.image = image
     config.baseForegroundColor = TiebaMediaVisual.glyph
-    config.baseBackgroundColor = TiebaMediaVisual.controlSurface
-    config.cornerStyle = .fixed
-    config.background.cornerRadius = TiebaMediaVisual.controlRadius
     config.contentInsets = .zero
     button.configuration = config
     button.accessibilityLabel = label
-    // M-B：按压液态反馈（只动 layer.transform；高速滚动期 TiebaMotionWiring 直接落终值，
-    // Reduce Motion 由 TiebaLiquidAnimation 内部兜底）。
-    button.addTarget(self, action: #selector(handleButtonPressDown(_:)), for: [.touchDown, .touchDragEnter])
-    button.addTarget(
-      self,
-      action: #selector(handleButtonPressUp(_:)),
-      for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
-    )
+    button.isPointerInteractionEnabled = true
     buttonHost.addSubview(button)
     NSLayoutConstraint.activate([
       button.widthAnchor.constraint(equalToConstant: Self.buttonSize),
       button.heightAnchor.constraint(equalToConstant: Self.buttonSize),
     ])
-  }
-
-  @objc private func handleButtonPressDown(_ control: UIControl) {
-    TiebaLiquidAnimation.press(
-      control,
-      isPressed: true,
-      animated: TiebaMotionWiring.isPressFeedbackAnimated
-    )
-  }
-
-  @objc private func handleButtonPressUp(_ control: UIControl) {
-    TiebaLiquidAnimation.press(
-      control,
-      isPressed: false,
-      animated: TiebaMotionWiring.isPressFeedbackAnimated
-    )
   }
 
   // MARK: JXPhotoBrowserOverlay
@@ -200,9 +177,13 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     let top = topAnchor.constraint(equalTo: container.topAnchor)
     let leading = leadingAnchor.constraint(equalTo: container.leadingAnchor)
     let trailing = trailingAnchor.constraint(equalTo: container.trailingAnchor)
-    let height = heightAnchor.constraint(equalToConstant: 78)
-    NSLayoutConstraint.activate([top, leading, trailing, height])
-    heightConstraint = height
+    NSLayoutConstraint.activate([top, leading, trailing, bottomAnchor.constraint(equalTo: container.bottomAnchor)])
+
+    // 取消退出或从全屏分享返回时只重建与外部容器的约束。
+    if topPaddingConstraint != nil {
+      updateMetrics()
+      return
+    }
 
     let closeLeading = closeButton.leadingAnchor.constraint(
       equalTo: buttonHost.leadingAnchor,
@@ -212,22 +193,19 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     closeLeading.isActive = true
     topPaddingConstraint = closeButton.topAnchor.constraint(equalTo: buttonHost.topAnchor, constant: Self.minimumTopPadding)
     topPaddingConstraint?.isActive = true
-    // 保存 / 分享各自贴右排开（右→左：保存、分享），8pt 缝；尺寸 40×40、6pt 圆角。
     let saveTrailing = saveButton.trailingAnchor.constraint(
       equalTo: buttonHost.trailingAnchor,
       constant: -Self.horizontalPadding
     )
     saveTrailingConstraint = saveTrailing
     saveTrailing.isActive = true
-    saveButton.topAnchor.constraint(equalTo: closeButton.topAnchor).isActive = true
-    shareButton.trailingAnchor.constraint(equalTo: saveButton.leadingAnchor, constant: -8).isActive = true
-    shareButton.topAnchor.constraint(equalTo: closeButton.topAnchor).isActive = true
-    // C3：三枚圆钮各一枚圆形指针高亮（强引用见 closePointer / actionPointers 的声明）。
-    closePointer = TiebaPointerInteraction(view: closeButton, style: .circle(nil))
-    actionPointers = [saveButton, shareButton].map {
-      TiebaPointerInteraction(view: $0, style: .circle(nil))
-    }
-
+    originalButton.trailingAnchor.constraint(equalTo: saveButton.trailingAnchor).isActive = true
+    originalButton.centerYAnchor.constraint(equalTo: closeButton.centerYAnchor).isActive = true
+    saveButton.bottomAnchor.constraint(equalTo: safeAreaLayoutGuide.bottomAnchor, constant: -8).isActive = true
+    shareButton.leadingAnchor.constraint(equalTo: closeButton.leadingAnchor).isActive = true
+    shareButton.bottomAnchor.constraint(equalTo: saveButton.bottomAnchor).isActive = true
+    gifButton.centerXAnchor.constraint(equalTo: buttonHost.centerXAnchor).isActive = true
+    gifButton.centerYAnchor.constraint(equalTo: saveButton.centerYAnchor).isActive = true
     updateMetrics()
   }
 
@@ -244,6 +222,17 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
   override func layoutSubviews() {
     super.layoutSubviews()
     updateMetrics()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    topShade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(centerStack.frame.maxY, closeButton.frame.maxY) + 44)
+    let bottomHeight = safeAreaInsets.bottom + 124
+    bottomShade.frame = CGRect(x: 0, y: bounds.height - bottomHeight, width: bounds.width, height: bottomHeight)
+    CATransaction.commit()
+  }
+
+  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+    let hit = super.hitTest(point, with: event)
+    return hit === self || hit === buttonHost ? nil : hit
   }
 
   override func safeAreaInsetsDidChange() {
@@ -258,11 +247,10 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
     let insets = superview?.safeAreaInsets ?? safeAreaInsets
     let top = max(insets.top, Self.minimumTopPadding)
     topPaddingConstraint?.constant = top
-    heightConstraint?.constant = top + Self.buttonSize + Self.bottomPadding
     closeLeadingConstraint?.constant = insets.left + Self.horizontalPadding
     saveTrailingConstraint?.constant = -(insets.right + Self.horizontalPadding)
-    centerLeadingConstraint?.constant = insets.left + 96
-    centerTrailingConstraint?.constant = -(insets.right + 104)
+    centerLeadingConstraint?.constant = insets.left + 64
+    centerTrailingConstraint?.constant = -(insets.right + 64)
   }
 
   private func updateCounter(pageIndex: Int) {
@@ -287,123 +275,33 @@ final class TiebaPhotoBrowserChromeOverlay: UIView, JXPhotoBrowserOverlay {
 
   // MARK: 显隐 / 动作
 
-  /// chrome 显隐：系统 UIView 动画淡入/淡出（原 ControlledTransition 已删除，改用系统原生）。
-  /// 时长与曲线与旧值同形：0.2s + easeInOut。`beginFromCurrentState` 保证连点时从当前呈现值
-  /// 续跑，不会跳回 0/1 再重播；`allowUserInteraction` 让动画期间仍可点按。
-  func setVisible(_ visible: Bool, animated: Bool) {
-    isUserInteractionEnabled = visible
-    // 隐藏的 chrome 不再被 VoiceOver 聚焦（只读图片本体/页码聚合标签）。
+  func setOriginalAvailable(_ available: Bool) {
+    originalButton.isHidden = !available
+  }
+
+  func setGIFPlaying(_ playing: Bool?) {
+    gifButton.isHidden = playing == nil
+    guard let playing else { return }
+    gifButton.configuration?.image = UIImage(systemName: playing ? "pause.fill" : "play.fill")
+    gifButton.accessibilityLabel = playing ? "暂停动图" : "播放动图"
+  }
+
+  // 玻璃及其祖先保持不透明。显隐、命中与辅助焦点同步切换。
+  func setVisible(_ visible: Bool) {
+    isHidden = !visible
     accessibilityElementsHidden = !visible
-    if !visible {
-      // 收起立即撤掉按钮入场动画，避免隐藏视图上继续空转 CA 关键帧。
-      layer.removeAllAnimations()
-    }
-    // C5（按报告给的 scale + alpha 近似，**不引私有 CAFilter**）：保存/分享两枚按钮从"略小 +
-    // 透明"凝聚出来，几何与材质各有各的节奏（B1 的烘焙关键帧；逐字搬自原分组件的 playEntrance，
-    // 分组形态退回两枚独立按钮后节奏参数不能跟着丢）。关闭钮照旧不参与（与改前一致）。
-    if visible {
-      saveButton.playEntrance(staggerIndex: 0)
-      shareButton.playEntrance(staggerIndex: 1)
-    }
-    let target: CGFloat = visible ? 1 : 0
-    guard animated, !TiebaReduceMotion.isEnabled else {
-      layer.removeAllAnimations()
-      alpha = target
-      return
-    }
-    UIView.animate(
-      withDuration: TiebaAnimationDuration.tapFeedback,
-      delay: 0,
-      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut],
-      animations: { self.alpha = target },
-      completion: nil
-    )
   }
 
   @objc private func handleClose() {
-    TiebaSceneHaptics.fire("press")
     onClose?()
   }
 
   @objc private func handleSave() {
-    TiebaSceneHaptics.fire("press")
     onAction?(.save)
   }
 
   @objc private func handleShare() {
-    TiebaSceneHaptics.fire("press")
     onAction?(.share)
-  }
-}
-
-/// 圆形按钮：按压 0.55 透明度（旧实现 topBarButtonPressed，旧查看器
-/// 顶栏按钮无高光，仅按压微降不透明度）。
-/// 顶栏三枚圆钮（关闭 / 保存 / 分享）共用本类 ⇒ 形态与反馈只有一份实现。
-final class TiebaPhotoBrowserCircleButton: UIButton {
-  /// C2：按下**即时**、松开才走 0.2s 缓出（报告 ToolbarNode.swift:83-119 的六行配方）。
-  /// 两个细节都不能省：
-  ///   · 按下先 removeAnimation("opacity") —— 上一次松开的回弹还在跑时，动画会把 alpha 拉回去，
-  ///     表现就是"按了不变暗"；
-  ///   · 松开用 animateAlpha(0.55 → 1, 0.2) 而不是直接赋值 —— 快速点击时按下已经即时可见，
-  ///     松开这一下是"回弹"的情绪，两者不对称才是跟手的关键。
-  /// 按压档位 0.55 保持本仓原值（旧实现 topBarButtonPressed），只改时序。
-  override var isHighlighted: Bool {
-    didSet {
-      if isHighlighted {
-        layer.removeAnimation(forKey: "opacity")
-        alpha = 0.55
-      } else {
-        alpha = 1.0
-        guard !TiebaReduceMotion.isEnabled else {
-          layer.removeAnimation(forKey: "opacity")
-          return
-        }
-        layer.animateAlpha(from: 0.55, to: 1.0, duration: TiebaAnimationDuration.tapFeedback)
-      }
-    }
-  }
-
-  /// 视觉 40pt，命中区扩到 44pt（与 TiebaUpdateDialogButton 同一口径）。
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return false }
-    let inset = max((44 - min(bounds.width, bounds.height)) / 2, 0)
-    return bounds.insetBy(dx: -inset, dy: -inset).contains(point)
-  }
-
-  /// 入场动画键（重播前先摘掉在途的一段）。
-  private static let entranceKey = "tieba.glassControl.entrance"
-  /// 进场关键帧数组静态缓存（缓动烘进采样点；每次播放只建动画对象）。
-  private static let entranceOpacityValues = TiebaBakedKeyframes.numbers(
-    from: 0.0, to: 1.0, count: 12, easing: .easeOutStrong)
-  private static let entranceScaleValues = TiebaBakedKeyframes.numbers(
-    from: 0.92, to: 1.0, count: 12, easing: .easeOut)
-
-  /// C5：入场"凝聚"（scale 0.92 → 1 与透明度各走各的节奏）。
-  ///
-  /// 逐字搬自原分组胶囊组件的 `playEntrance()`（用户要求退回"每个按钮各自圆形"后，
-  /// 那个组件连同它的入场一起消失 —— 节奏参数按"只改分组形态"的口径原样保留）：
-  /// 缓动**烘进关键帧数组**、播放端一律 .linear（B1 的做法，上游 LensTransitionContainer
-  /// .swift:961-1015 同款），于是同一条时间轴上材质先到位、几何后落定。
-  /// - parameter staggerIndex: 级联序号（原组内每颗 +0.03s）。
-  func playEntrance(staggerIndex: Int) {
-    let key = Self.entranceKey
-    guard !TiebaReduceMotion.isEnabled else {
-      layer.removeAnimation(forKey: key)
-      return
-    }
-    let group = CAAnimationGroup()
-    let opacityAnimation = CAKeyframeAnimation(keyPath: "opacity")
-    opacityAnimation.values = Self.entranceOpacityValues
-    let scaleAnimation = CAKeyframeAnimation(keyPath: "transform.scale")
-    scaleAnimation.values = Self.entranceScaleValues
-    group.animations = [opacityAnimation, scaleAnimation]
-    group.duration = TiebaAnimationDuration.overlayAppear
-    group.beginTime = CACurrentMediaTime() + 0.03 * Double(staggerIndex)
-    group.fillMode = .backwards
-    group.timingFunction = CAMediaTimingFunction(name: .linear)
-    TiebaAnimationFrameRate.align(group, to: self)
-    layer.removeAnimation(forKey: key)
-    layer.add(group, forKey: key)
   }
 }
 

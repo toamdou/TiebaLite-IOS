@@ -4,22 +4,12 @@
 // 只用中性表面、发丝线、品牌小面积点缀；无图片背景、无装饰渐变、无重阴影。
 import UIKit
 
-extension TiebaSettingsStyle {
-  /// 图片/内容缩略里的中性占位块。
-  static var previewPlaceholder: UIColor {
-    UIColor { traits in
-      let alpha: CGFloat = traits.accessibilityContrast == .high
-        ? (traits.userInterfaceStyle == .dark ? 0.34 : 0.26)
-        : (traits.userInterfaceStyle == .dark ? 0.22 : 0.14)
-      let base: UIColor = traits.userInterfaceStyle == .dark ? .white : .black
-      return base.withAlphaComponent(alpha)
-    }
-  }
-}
-
-// MARK: - 主题实时预览（页面背景 / 卡片 / 文字 / 主按钮 / 选中态 / 成功与危险）
+// MARK: - 主题实时预览
 
 final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
+  var draftPrimary: String? {
+    didSet { if oldValue != draftPrimary { applySettingsAppearance() } }
+  }
   private let innerCard = UIView()
   private let titleLabel = UILabel()
   private let bodyLabel = UILabel()
@@ -28,11 +18,8 @@ final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
   private let selectedRow = UIView()
   private let selectedLabel = UILabel()
   private let selectedCheck = UIImageView()
-  private let primaryButton = UIView()
-  private let primaryLabel = UILabel()
-  private let statusRow = UIStackView()
-  private let successLabel = UILabel()
-  private let dangerLabel = UILabel()
+  private let sourceLabel = UILabel()
+  private let avatar = UIImageView(image: UIImage(systemName: "camera.circle.fill"))
   private let contentStack = UIStackView()
 
   override init(frame: CGRect) {
@@ -40,27 +27,32 @@ final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
     translatesAutoresizingMaskIntoConstraints = false
     layer.cornerRadius = TiebaDesignSystem.Radius.card
     layer.cornerCurve = .continuous
-    layer.borderWidth = TiebaDesignSystem.Surface.hairline
     clipsToBounds = true
 
     innerCard.translatesAutoresizingMaskIntoConstraints = false
     innerCard.layer.cornerRadius = TiebaDesignSystem.Radius.card
     innerCard.layer.cornerCurve = .continuous
-    innerCard.layer.borderWidth = TiebaDesignSystem.Surface.hairline
-
-    titleLabel.text = "示例页面"
+    sourceLabel.text = "摄影吧 · 山间来信"
+    sourceLabel.font = TiebaSettingsStyle.font(14, .semibold)
+    sourceLabel.numberOfLines = 0
+    avatar.contentMode = .scaleAspectFit
+    avatar.widthAnchor.constraint(equalToConstant: 28).isActive = true
+    avatar.heightAnchor.constraint(equalToConstant: 28).isActive = true
+    let source = UIStackView(arrangedSubviews: [avatar, sourceLabel])
+    source.alignment = .center
+    source.spacing = TiebaDesignSystem.Space.s
+    titleLabel.text = "在山顶等到了一场日出"
     titleLabel.font = TiebaSettingsStyle.previewTitleFont()
     titleLabel.numberOfLines = 0
-    bodyLabel.text = "正文示例：帖子标题、正文与评论在当前主题下的显示效果。"
+    bodyLabel.text = "六点刚过，第一束光越过山脊，整片云海都变成了金色。"
     bodyLabel.font = TiebaSettingsStyle.previewBodyFont()
     bodyLabel.numberOfLines = 0
-    metaLabel.text = "12 分钟前 · 来自 iPhone 客户端"
+    metaLabel.text = "12 分钟前 · 36 赞 · 8 回复"
     metaLabel.font = TiebaSettingsStyle.previewMetaFont()
     metaLabel.numberOfLines = 0
 
     selectedRow.layer.cornerRadius = TiebaDesignSystem.Radius.media
     selectedRow.layer.cornerCurve = .continuous
-    selectedLabel.text = "已选中"
     selectedLabel.font = TiebaSettingsStyle.font(15, .medium)
     selectedLabel.numberOfLines = 0
     selectedLabel.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
@@ -88,49 +80,16 @@ final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
       selectedRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
 
-    primaryButton.layer.cornerRadius = TiebaDesignSystem.Radius.media
-    primaryButton.layer.cornerCurve = .continuous
-    primaryLabel.text = "主要操作"
-    primaryLabel.font = TiebaSettingsStyle.previewActionFont()
-    primaryLabel.textAlignment = .center
-    primaryLabel.numberOfLines = 0
-    primaryLabel.translatesAutoresizingMaskIntoConstraints = false
-    primaryButton.addSubview(primaryLabel)
-    NSLayoutConstraint.activate([
-      primaryLabel.leadingAnchor.constraint(
-        equalTo: primaryButton.leadingAnchor, constant: TiebaDesignSystem.Space.ms),
-      primaryLabel.trailingAnchor.constraint(
-        equalTo: primaryButton.trailingAnchor, constant: -TiebaDesignSystem.Space.ms),
-      primaryLabel.topAnchor.constraint(
-        equalTo: primaryButton.topAnchor, constant: TiebaDesignSystem.Space.ms),
-      primaryLabel.bottomAnchor.constraint(
-        equalTo: primaryButton.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
-      primaryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-    ])
-
-    successLabel.text = "操作成功"
-    successLabel.font = TiebaSettingsStyle.font(13, .semibold)
-    successLabel.numberOfLines = 0
-    dangerLabel.text = "删除内容"
-    dangerLabel.font = TiebaSettingsStyle.font(13, .semibold)
-    dangerLabel.numberOfLines = 0
-    statusRow.axis = .horizontal
-    statusRow.spacing = TiebaDesignSystem.Space.m
-    statusRow.alignment = .leading
-    statusRow.addArrangedSubview(successLabel)
-    statusRow.addArrangedSubview(dangerLabel)
-
     contentStack.axis = .vertical
     contentStack.spacing = TiebaDesignSystem.Space.s
     contentStack.alignment = .fill
     contentStack.translatesAutoresizingMaskIntoConstraints = false
+    contentStack.addArrangedSubview(source)
     contentStack.addArrangedSubview(titleLabel)
     contentStack.addArrangedSubview(bodyLabel)
     contentStack.addArrangedSubview(metaLabel)
     contentStack.addArrangedSubview(divider)
     contentStack.addArrangedSubview(selectedRow)
-    contentStack.addArrangedSubview(primaryButton)
-    contentStack.addArrangedSubview(statusRow)
     innerCard.addSubview(contentStack)
 
     addSubview(innerCard)
@@ -154,12 +113,12 @@ final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
         equalTo: innerCard.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
     ])
 
-    for label in [titleLabel, bodyLabel, metaLabel, selectedLabel, primaryLabel, successLabel, dangerLabel] {
+    for label in [titleLabel, bodyLabel, metaLabel, selectedLabel, sourceLabel] {
       label.isAccessibilityElement = false
     }
     selectedCheck.isAccessibilityElement = false
     isAccessibilityElement = true
-    accessibilityLabel = "主题预览：包含页面背景、卡片表面、标题、正文、元信息、主按钮、选中项、成功与危险状态示例"
+    accessibilityLabel = "信息流与设置行预览"
     accessibilityTraits = .staticText
 
     applySettingsAppearance()
@@ -168,19 +127,23 @@ final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    statusRow.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-      ? .vertical : .horizontal
-  }
-
   func applySettingsAppearance() {
-    let theme = TiebaChromeTheme.current
-    let traits = traitCollection
+    var theme = TiebaChromeTheme.current
+    let previewsDraft = TiebaThemeCatalog.currentThemeValue(dark: theme.dark) == "custom"
+    if previewsDraft, let draftPrimary, let tint = TiebaFormColor.hex(draftPrimary) {
+      theme.tint = tint
+    }
     backgroundColor = theme.groupedBackground
-    layer.borderColor = TiebaSettingsStyle.cardBorder.resolvedColor(with: traits).cgColor
     innerCard.backgroundColor = theme.surface(.primary)
-    innerCard.layer.borderColor = TiebaSettingsStyle.cardBorder.resolvedColor(with: traits).cgColor
+    avatar.tintColor = theme.tint
+    sourceLabel.textColor = theme.labelColor
+    let mode = theme.dark ? "深色" : "浅色"
+    let follow = TiebaPreferences.bool("followSystemDarkMode", default: true)
+    selectedLabel.text = (follow ? "跟随系统 · " : "") + mode + " · " + TiebaThemeCatalog.currentThemeLabel(dark: theme.dark)
+    if previewsDraft, let draftPrimary {
+      selectedLabel.text = (selectedLabel.text ?? "") + " · \(draftPrimary)（未应用）"
+    }
+    accessibilityValue = selectedLabel.text
     titleLabel.textColor = theme.labelColor
     bodyLabel.textColor = theme.labelColor
     metaLabel.textColor = theme.metadataLabel
@@ -188,10 +151,6 @@ final class TiebaThemePreviewView: UIView, TiebaSettingsThemed {
     selectedRow.backgroundColor = theme.selectedBackground
     selectedLabel.textColor = theme.selectedForeground
     selectedCheck.tintColor = theme.selectedForeground
-    primaryButton.backgroundColor = theme.tint
-    primaryLabel.textColor = theme.onTint
-    successLabel.textColor = TiebaSettingsStyle.success
-    dangerLabel.textColor = TiebaSettingsStyle.danger
   }
 }
 
@@ -206,7 +165,7 @@ struct TiebaThemeMiniStyle: Equatable {
 final class TiebaMiniPagePreviewView: UIView {
   private let cardView = UIView()
   private let glyphLabel = UILabel()
-  private let lineView = UIView()
+  private let lineView = UILabel()
   private let accentView = UIView()
   private var currentStyle: TiebaThemeMiniStyle?
 
@@ -224,13 +183,15 @@ final class TiebaMiniPagePreviewView: UIView {
     cardView.layer.cornerCurve = .continuous
     addSubview(cardView)
 
-    glyphLabel.text = "Aa"
-    glyphLabel.font = TiebaSettingsStyle.font(11, .semibold)
+    glyphLabel.text = "摄影吧"
+    glyphLabel.font = .systemFont(ofSize: 9, weight: .semibold)
+    glyphLabel.adjustsFontSizeToFitWidth = true
     glyphLabel.translatesAutoresizingMaskIntoConstraints = false
     cardView.addSubview(glyphLabel)
 
-    lineView.layer.cornerRadius = TiebaDesignSystem.Radius.micro
-    lineView.layer.cornerCurve = .continuous
+    lineView.text = "山顶日出"
+    lineView.font = .systemFont(ofSize: 8)
+    lineView.adjustsFontSizeToFitWidth = true
     lineView.translatesAutoresizingMaskIntoConstraints = false
     cardView.addSubview(lineView)
 
@@ -256,14 +217,14 @@ final class TiebaMiniPagePreviewView: UIView {
       lineView.leadingAnchor.constraint(equalTo: glyphLabel.leadingAnchor),
       lineView.topAnchor.constraint(
         equalTo: glyphLabel.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
-      lineView.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.xs),
-      lineView.widthAnchor.constraint(equalTo: cardView.widthAnchor, multiplier: 0.42),
+      glyphLabel.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -4),
+      lineView.trailingAnchor.constraint(equalTo: glyphLabel.trailingAnchor),
 
       accentView.trailingAnchor.constraint(
         equalTo: cardView.trailingAnchor, constant: -TiebaDesignSystem.Space.xs),
       accentView.bottomAnchor.constraint(
         equalTo: cardView.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
-      accentView.widthAnchor.constraint(equalToConstant: 22),
+      accentView.widthAnchor.constraint(equalTo: cardView.widthAnchor, multiplier: 0.42),
       accentView.heightAnchor.constraint(equalToConstant: 8),
     ])
   }
@@ -289,9 +250,7 @@ final class TiebaMiniPagePreviewView: UIView {
     glyphLabel.textColor = style.isDark
       ? UIColor(red: 0.95, green: 0.95, blue: 0.96, alpha: 1)
       : UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1)
-    lineView.backgroundColor = style.isDark
-      ? UIColor(white: 0.60, alpha: 1)
-      : UIColor(white: 0.76, alpha: 1)
+    lineView.textColor = style.isDark ? UIColor(white: 0.8, alpha: 1) : .darkGray
     accentView.backgroundColor = accent
     layer.borderColor = TiebaSettingsStyle.cardBorder
       .resolvedColor(with: traitCollection).cgColor
@@ -600,7 +559,7 @@ final class TiebaThemePaletteCard: UIControl, TiebaSettingsThemed {
         equalTo: topAnchor, constant: TiebaDesignSystem.Space.s),
       rootStack.bottomAnchor.constraint(
         equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.s),
-      preview.heightAnchor.constraint(equalToConstant: 40),
+      preview.heightAnchor.constraint(equalToConstant: 58),
       heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
     ])
 
@@ -765,7 +724,11 @@ enum TiebaImageLayoutKind {
 }
 
 final class TiebaImageLayoutThumbnailView: UIView, TiebaSettingsThemed {
-  private var currentKind: TiebaImageLayoutKind?
+  private static let samples: [(String, UIColor)] = [
+    ("sun.max.fill", .systemOrange), ("mountain.2.fill", .systemIndigo),
+    ("water.waves", .systemBlue), ("leaf.fill", .systemGreen),
+    ("cloud.fill", .systemCyan), ("moon.stars.fill", .systemPurple),
+  ]
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -783,9 +746,7 @@ final class TiebaImageLayoutThumbnailView: UIView, TiebaSettingsThemed {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func apply(kind: TiebaImageLayoutKind) {
-    currentKind = kind
     subviews.forEach { $0.removeFromSuperview() }
-    let cellColor = TiebaSettingsStyle.previewPlaceholder
     switch kind {
     case .strip:
       let stack = UIStackView()
@@ -793,15 +754,15 @@ final class TiebaImageLayoutThumbnailView: UIView, TiebaSettingsThemed {
       stack.spacing = 4
       stack.distribution = .fillEqually
       stack.translatesAutoresizingMaskIntoConstraints = false
-      for _ in 0..<3 {
-        stack.addArrangedSubview(Self.makeCell(color: cellColor))
+      for sample in Self.samples {
+        stack.addArrangedSubview(Self.makeCell(sample))
       }
       addSubview(stack)
       NSLayoutConstraint.activate([
         stack.leadingAnchor.constraint(
           equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.s),
-        stack.trailingAnchor.constraint(
-          equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.s),
+        // 与列表横排一样，露出下一张图片的一部分。
+        stack.widthAnchor.constraint(equalTo: widthAnchor, multiplier: 1.65),
         stack.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.s),
         stack.bottomAnchor.constraint(
           equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.s),
@@ -814,9 +775,8 @@ final class TiebaImageLayoutThumbnailView: UIView, TiebaSettingsThemed {
         row.spacing = 4
         row.distribution = .fillEqually
       }
-      for _ in 0..<3 {
-        row1.addArrangedSubview(Self.makeCell(color: cellColor))
-        row2.addArrangedSubview(Self.makeCell(color: cellColor))
+      for (index, sample) in Self.samples.enumerated() {
+        (index < 3 ? row1 : row2).addArrangedSubview(Self.makeCell(sample))
       }
       let stack = UIStackView(arrangedSubviews: [row1, row2])
       stack.axis = .vertical
@@ -846,13 +806,17 @@ final class TiebaImageLayoutThumbnailView: UIView, TiebaSettingsThemed {
     backgroundColor = TiebaSettingsStyle.insetBackground
     layer.borderColor = TiebaSettingsStyle.cardBorder
       .resolvedColor(with: traitCollection).cgColor
-    if let currentKind { apply(kind: currentKind) }
   }
 
-  private static func makeCell(color: UIColor) -> UIView {
-    let view = UIView()
+  private static func makeCell(_ sample: (String, UIColor)) -> UIView {
+    let view = UIImageView(image: UIImage(systemName: sample.0))
+    view.contentMode = .center
+    view.preferredSymbolConfiguration = .init(pointSize: 14, weight: .medium)
+    view.tintColor = sample.1
+    view.clipsToBounds = true
+    view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     view.translatesAutoresizingMaskIntoConstraints = false
-    view.backgroundColor = color
+    view.backgroundColor = sample.1.withAlphaComponent(0.18)
     view.layer.cornerRadius = TiebaDesignSystem.Radius.micro
     view.layer.cornerCurve = .continuous
     return view
@@ -884,7 +848,7 @@ final class TiebaImageLayoutOptionCard: UIControl, TiebaSettingsThemed {
 
     preview.translatesAutoresizingMaskIntoConstraints = false
     preview.apply(kind: isGrid ? .grid : .strip)
-    preview.heightAnchor.constraint(equalToConstant: 64).isActive = true
+    preview.heightAnchor.constraint(equalToConstant: 84).isActive = true
 
     titleLabel.text = title
     titleLabel.font = TiebaSettingsStyle.font(14, .medium)

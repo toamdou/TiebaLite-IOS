@@ -1,0 +1,63 @@
+﻿编号,操作,预期,代码检查入口,初始状态,设备和系统,版本,偏好和环境,对照条件,完成路径,取消路径,异常及性能实测,结论
+P0-01,纯文字短问，标题等于摘要,列表不重复，详情保留真实正文，无图片空洞,Sources/TiebaNative/UI/ListKit/TiebaFeedRowModel+Typed.swift,待运行验证,,,,,,,,未验收 · 标题去重与真实正文
+P0-02,无标题、超长标题、emoji 与版本号混排,无伪造标题，详情完整换行，旁白顺序正确,Sources/TiebaNative/UI/ListKit/TiebaFeedRowModel+Typed.swift,待运行验证,,,,,,,,未验收 · 无标题换行、混排和旁白
+P0-03,横向照片与 4∶5 竖图,比例正确，列表不裁主体，进帖与全屏身份一致,Sources/TiebaNative/UI/ListKit/TiebaFeedRowLayout+Geometry.swift,待运行验证,,,,,,,,未验收 · 横竖图比例与详情对应
+P0-04,设置截图顶部带错误码，底部有操作说明,两端都能看清，控件未盖住关键区域,Sources/TiebaNative/UI/Media/TiebaPhotoBrowserSession.swift,待运行验证,,,,,,,,未验收 · 截图两端及安全区
+P0-05,1∶5 聊天长图与横向全景,可辨认长图入口，进入后能从头看，横图无拉伸,Sources/TiebaNative/UI/Media/TiebaPhotoBrowserTypes.swift,待运行验证,,,,,,,,未验收 · 长图起点与全景缩放
+P0-06,步骤一、图一、步骤二、图二,视觉、旁白、复制和查看器都保留对应关系,Sources/TiebaNative/UI/ListKit/TiebaPostRowPlan+Inline.swift,待运行验证,,,,,,,,未验收 · 分段测量、复制、旁白和查看器图序
+P0-07,同一图片链接出现两次，中间有说明,原文两次都保留；作为首图渲染时不产生第三张,Sources/TiebaNative/UI/ListKit/TiebaPostRowText.swift,待运行验证,,,,,,,,未验收 · 重复原图与首图去重
+P0-08,连续 2、3、4、5、6、9、12 张图片，分别设置横排和网格,顺序稳定，隐藏数正确，能访问最后一张，明确偏好有效,Sources/TiebaNative/UI/ListKit/TiebaFeedRowLayout+Geometry.swift,待运行验证,,,,,,,,未验收 · 横排、网格与末张访问
+P0-09,首图失效、第三图无效、点第四图,查看器准确打开对应有效图片，关闭返回正确位置,Sources/TiebaNative/Features/Thread/TiebaPostListPageController.swift,待运行验证,,,,,,,,未验收 · 失效图片过滤与返回锚点
+P0-10,缺宽、缺高、双缺、真实 300 方图、旧缓存,未确认的尺寸不触发强封面，图片迟到不挤走正文,Sources/TiebaNative/Core/TiebaMediaDimensions.swift,待运行验证,,,,,,,,未验收 · 无尺寸及旧缓存首屏稳定性
+P0-11,隐藏媒体、禁图、夜间压暗、省流与原图切换,对应档位、生效时机和占位符合设置，无额外取色下载,Sources/TiebaNative/UI/ListKit/TiebaKindListView+Prefetch.swift,待运行验证,,,,,,,,未验收 · 禁图、省流、压暗和原图切换
+P0-12,本人回复与原帖图片、原帖删除、来源屏蔽,优先本人内容，来源失效后无图文残留，点击目标准确,Sources/TiebaNative/Core/Networking/TiebaFeedAPI+Filter.swift,待运行验证,,,,,,,,未验收 · 来源删除、屏蔽与缺作者的旧缓存
+P0-13,主帖文字、投票、视频、语音与链接组合,所有功能可达，播放遵守设置，不重复播放,Sources/TiebaNative/UI/ListKit/TiebaPostRowPlan+Inline.swift,待运行验证,,,,,,,,未验收 · 混排播放与投票刷新
+P0-14,从消息直达中间楼、从历史恢复、回首楼,目标不被工具栏遮挡，迟到数据不跳回顶部,Sources/TiebaNative/Features/Thread/TiebaThreadViewController.swift,待运行验证,,,,,,,,未验收 · 历史和消息定位及工具栏避让
+P0-15,楼中楼父楼很长，展开、上滑、返回和回复,摘要交接连续，回复目标正确，键盘未挡住输入,Sources/TiebaNative/Features/Thread/TiebaSubpostsViewController.swift,待运行验证,,,,,,,,未验收 · 父楼交接与本地回复草稿，缺少回复提交接口
+P0-16,动态横滑一半取消、连点四区、从帖子返回,不出现常驻动态标题，选中态和内容一致，各自位置保留,Sources/TiebaNative/Features/Explore/TiebaExploreViewController.swift,待运行验证,,,,,,,,未验收 · 横滑取消、连续切换和返回位置
+P0-17,吧头首屏、上滑一半、吸顶、下拉,没有重复身份、纯色断层、突然跳位或悬浮按钮不可读,Sources/TiebaNative/UI/ListKit/TiebaForumHeaderView.swift,待运行验证,,,,,,,,未验收 · 吧名交接、背景与悬浮按钮
+P0-18,未登录、未关注、已关注未签、已签、等级数据缺失,不显示旧账号状态，不编经验和天数，按钮各自可辨,Sources/TiebaNative/Features/Forum/TiebaForumViewController+Action.swift,待运行验证,,,,,,,,未验收 · 关注签到互斥、缺失数据和账号隔离
+P0-19,签到进行中、网络失败、批量签到与切换账号,防重复提交，失败可恢复，旧请求无法更新新账号,Sources/TiebaNative/Core/Networking/TiebaSignService.swift,待运行验证,,,,,,,,未验收 · 弱网重试与换号中断
+P0-20,最窄支持窗口、最大辅助字号、旁白、增强对比和降低透明度,标题完整，按钮不叠，色彩之外有文字与符号，焦点无重复,Sources/TiebaNative/Core/TiebaDesignSystem.swift,待运行验证,,,,,,,,未验收 · 最窄窗口、最大字号和辅助功能
+P0-21,图片滚到顶部、底部和末条回复，切换明暗,归属和按钮可见，最后一楼可以完全读到,Sources/TiebaNative/Features/Thread/TiebaReadingToolbar.swift,待运行验证,,,,,,,,未验收 · 末楼滚出工具栏与明暗切换
+P0-22,下拉刷新或切排序时旧图片请求才完成,头像、背景、计数和图片不串行，滚动位置按新任务确定,Sources/TiebaNative/UI/Components/TiebaForumCommon.swift,待运行验证,,,,,,,,未验收 · 刷新排序后旧回调隔离
+P1-01,关注列表长吧名、无等级、无头衔、已签,内容居中正确，签到和进入吧互不误触，长按仍可达,Sources/TiebaNative/Features/Home/TiebaHomeViewController+Part.swift,待运行验证,,,,,,,,未验收 · 关注行的长按与签到热区
+P1-02,iPad 分屏、横屏、窗口拖动、调整字号,正文不无限拉宽，选中帖子和段落位置可恢复,Sources/TiebaNative/UI/ListKit/TiebaRowPageDriver.swift,待运行验证,,,,,,,,未验收 · 旋转分屏后的段落锚点
+P1-03,搜索、收藏、历史和失效来源,命中词可读，时间与来源明确，可处理失效项,Sources/TiebaNative/Features/Profile/TiebaHistoryViewController.swift,待运行验证,,,,,,,,未验收 · 历史与失效收藏的撤销恢复
+P1-04,个人主页、设置、消息、登录出错,入口层级清晰，错误可恢复，无重复登录入口,Sources/TiebaNative/Features/Profile/TiebaProfileUI.swift,待运行验证,,,,,,,,未验收 · 资料编辑、登录及消息错误恢复，私信传输受限
+P1-05,热榜、广场、无图片及数据不足,模块按真实数据收起，不虚构排名趋势与推荐理由,Sources/TiebaNative/Features/Explore/TiebaHotListComponents.swift,待运行验证,,,,,,,,未验收 · 缺失排名、重复页与数据不足
+P1-06,发布图文草稿，取消上传，再恢复,图文次序不变，失败项可单独处理,Sources/TiebaNative/Features/Thread/TiebaLocalDraftEditor.swift,本地草稿已接入，缺少服务端发布链路,,,,,,,,未验收 · 仅有本地图文草稿，缺少发帖、回复和附件上传、取消及单项重试接口
+E-01,顶边封面试验与对照图,作品主体、顶部控件与署名都清楚，否则关闭该版,Tests/DesignReview.html,未开放，缺少作品标记与对照证据,,,,,,,,未验收 · 仅合成样稿，客户端关闭，缺少作品标记和遮挡实测
+E-02,吧标或媒体共享转场，源视图离屏、取消手势、减少动态效果,返回到正确对象或自然退回标准转场，无错位和残影,Sources/TiebaNative/App/TiebaNavigator.swift,实验默认关闭,,,,,,,,未验收 · Zoom 默认关闭，需验证离屏和手势取消
+E-03,纯黑、纯白、高饱和头像和缓存缺失,色彩不妨碍身份文字，降级后不留多余空间,Sources/TiebaNative/UI/Components/TiebaIdentityBackgroundView.swift,静态柔焦可选，待对照,,,,,,,,未验收 · 需对照默认材质与 -TiebaIdentityMaterial C
+M01,吧头在 −12、−6、0、6、12pt 慢拖停顿,身份可辨，无可感知空档、双强标题和重复读屏,Sources/TiebaNative/UI/ListKit/TiebaForumHeaderView.swift,待运行验证,,,,,,,,未验收 · 交接阈值慢拖和唯一焦点
+M02,全白、全黑、高饱和与密集截图经过上下工具,前景可读，正文可滚出遮挡，系统边缘无第二层硬线,Sources/TiebaNative/Features/Thread/TiebaReadingToolbar.swift,待运行验证,,,,,,,,未验收 · 极端底色下工具栏可读性
+M03,登录资料页与其他标签连续切换,柔焦不闪、无上一账号头像残留，返回后 alpha 和位置正确,Sources/TiebaNative/App/TiebaNavigationShell.swift,待运行验证,,,,,,,,未验收 · 切换标签后的账号与材质恢复
+M04,页面打开时切换降低透明度、增强对比、深浅色,装饰层按条件退出与恢复，控件可点，没有残留空区,Sources/TiebaNative/UI/Components/TiebaIdentityBackgroundView.swift,待运行验证,,,,,,,,未验收 · 运行中切换对比度与透明度
+M05,吧标从缓存命中、网络迟到、加载失败、切吧后旧图返回,不串色，不从旧图泄露身份，不改正文高度,Sources/TiebaNative/UI/Components/TiebaIdentityBackgroundView.swift,待运行验证,,,,,,,,未验收 · 迟到头像与缓存缺失
+M06,横竖窗口、分屏和安全区改变,背景无透明黑边、拉伸断层、标题错位,Sources/TiebaNative/UI/Components/TiebaIdentityBackgroundView.swift,待运行验证,,,,,,,,未验收 · 窗口变化与背景覆盖范围
+C01,按签到后移出按钮，改为滚动,清除高亮，不签到、不跳吧、不报成功,Sources/TiebaNative/Features/Home/TiebaHomeViewController+Part.swift,待运行验证,,,,,,,,未验收 · 触摸移出与滚动取消
+C02,收藏在慢网下成功、失败、未登录与快速重复,已接受动作与真正成功语义分明，失败能恢复，忽略操作不奖励,Sources/TiebaNative/Features/Thread/TiebaThreadViewController+Action.swift,待运行验证,,,,,,,,未验收 · 服务端确认、慢网回滚与单次触觉
+C03,点赞跨计数位数与重复点击,无错楼、计数不负、邻近控件不跳位，输入不重复,Sources/TiebaNative/Features/Explore/TiebaExploreFeedViewController+Action.swift,待运行验证,,,,,,,,未验收 · 重复卡片同步和计数宽度
+C04,批量签到含失败项并重试,进度与成功数区分，已完成项不重复提交，无连续触觉轰炸,Sources/TiebaNative/Core/Networking/TiebaSignService.swift,待运行验证,,,,,,,,未验收 · 部分失败重试、未执行和未确认区分
+C05,设定字号、开关与主题色，随后取消或失败,示例与最终状态一致，整行不双触发，旁白读出当前值,Sources/TiebaNative/Features/Settings/TiebaSettingsRows.swift,待运行验证,,,,,,,,未验收 · 主题取消、字号示例与开关回退
+C06,中文组合输入、清空、切范围、结果乱序,不提前搜索组合词，迟到结果不改变新查询,Sources/TiebaNative/UI/Components/TiebaSearchInputView.swift,待运行验证,,,,,,,,未验收 · 中文输入与乱序响应
+C07,长按链接、图像、文本与普通行,各自只出现一个相关菜单，关闭不触发第二个动作,Sources/TiebaNative/UI/ListKit/TiebaPostRowView+Action.swift,待运行验证,,,,,,,,未验收 · 长按菜单互斥
+C08,打开弹层后拖到一半取消，再使用大字号和键盘,值、焦点、操作按钮、安全区正确，取消可达,Sources/TiebaNative/UI/Overlay/TiebaSheetChrome.swift,待运行验证,,,,,,,,未验收 · 弹层中断、键盘与焦点恢复
+C09,有缓存、离线、首次空数据和翻页失败,状态准确无重复转圈，旧内容可用，局部失败局部处理,Sources/TiebaNative/UI/ListKit/TiebaStateContentView.swift,待运行验证,,,,,,,,未验收 · 缓存、冷载和局部重试
+C10,投票、音视频、倍速与 GIF 离屏复用,进度不串行，音频唯一，动态媒体依偏好停止,Sources/TiebaNative/UI/ListKit/TiebaPostRowView+Layout.swift,待运行验证,,,,,,,,未验收 · 倍速复用、音频互斥、投票与 GIF 停止
+A01,冷进列表、立刻甩动、快速返回,无迟到的级联入场，行可立即点击，骨架停止,Sources/TiebaNative/UI/Components/TiebaEntrance.swift,待运行验证,,,,,,,,未验收 · 冷载甩动与骨架退出
+A02,点动态分区后反向拖动，连续点三个分区,只有最后落页可交互。指示、旁白、内容和滚动源一致,Sources/TiebaNative/Features/Explore/TiebaExploreViewController.swift,待运行验证,,,,,,,,未验收 · 反向拖动后的落页与滚动源
+A03,帖子与楼中楼父楼展开再收起,阅读位置稳定，摘要不闪动，展开入口语义正确,Sources/TiebaNative/Features/Thread/TiebaSubpostsViewController.swift,待运行验证,,,,,,,,未验收 · 父楼展开收起的阅读位置
+A04,动画中启用减少动态效果、偏好交叉淡化或低功耗,不遗留隐藏按钮、透明行、循环扫光或不可点区域,Sources/TiebaNative/UI/Motion/TiebaReduceMotion.swift,待运行验证,,,,,,,,未验收 · 运行中更改运动与功耗设置
+A05,成功提示紧接错误，前一提示计时结束,后一提示不会提前消失，操作性错误仍能找到,Sources/TiebaNative/UI/Components/TiebaStatusPill.swift,待运行验证,,,,,,,,未验收 · 提示计时器交错
+A06,同一操作在关闭触觉、轻触感和自定义触感下执行,用户偏好有效，无额外业务重复反馈，静音时结果仍可见,Sources/TiebaNative/Core/TiebaSceneHaptics.swift,待运行验证,,,,,,,,未验收 · 触觉关闭与自定义档位
+T01,返回手势在约 10%、50%、90% 反向或取消,两个页面状态、系统栏、手势和事件接收者正确,Sources/TiebaNative/UI/Chrome/TiebaInteractivePopGuard.swift,待运行验证,,,,,,,,未验收 · 多进度取消返回
+T02,刚进入详情立即返回，再取消返回,不重复请求关键写操作，不清草稿、不遗失列表锚点,Sources/TiebaNative/Features/Thread/TiebaThreadViewController.swift,待运行验证,,,,,,,,未验收 · 快速进退与收藏请求去重
+T03,图片翻到另一张后关闭，源列表已滚动或重排,返回当前图或普通退出，不会落到另一帖,Sources/TiebaNative/UI/Media/TiebaPhotoBrowserSession.swift,待运行验证,,,,,,,,未验收 · 翻页后原图离屏的回退
+T04,竖长图、方形缩略图、全景图转场,构图连续，无第二张闪现，未加载原图有可用回退,Sources/TiebaNative/UI/Media/TiebaPhotoBrowserSession.swift,待运行验证,,,,,,,,未验收 · 长图与全景转场构图
+T05,查看器双击、长按、缩放、拖动关闭中断,一次操作一个结果，工具层与图片同进同退,Sources/TiebaNative/UI/Media/TiebaPhotoBrowserOverlay.swift,待运行验证,,,,,,,,未验收 · 缩放、关闭中断与玻璃恢复
+T06,横向图带在首张、中间、末张和带内边距时尝试返回,不抢滑、不锁死，总有显式返回路径,Sources/TiebaNative/UI/Chrome/TiebaInteractivePopGuard.swift,待运行验证,,,,,,,,未验收 · 横滑首末边界及显式返回
+T07,消息定位、媒体迟到、楼层被删、页面旋转,手动滚动后不再自动抢位置，失效有解释,Sources/TiebaNative/Features/Thread/TiebaThreadViewController.swift,待运行验证,,,,,,,,未验收 · 用户滚动后取消迟到定位
+T08,iPad 弹出菜单、外接键盘、指针、分栏变化,来源锚点正确、当前选择可见、键盘可退出、当前帖子保持,Sources/TiebaNative/UI/Media/TiebaShareSheet.swift,待运行验证,,,,,,,,未验收 · 分栏、弹窗锚点、指针和外接键盘
+T09,读屏与开关控制浏览全部高频任务,关键操作均有非手势入口、无重复焦点、无被遮住的操作、无失效引用泄露,Sources/TiebaNative/UI/ListKit/TiebaFeedRowView+Accessibility.swift,待运行验证,,,,,,,,未验收 · 旁白和开关控制的完整任务路径

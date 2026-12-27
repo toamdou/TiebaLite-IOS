@@ -3,12 +3,13 @@
 //
 // 视觉口径（2026-12 视觉方案）：
 //   · 中性页面底 + 轻量榜单列表：无大面积色块、无重卡片、无玻璃胶囊、无装饰渐变；
-//   · 排名列固定宽度、01/02/03 等宽数字，前三名只用单一品牌色轻微强调，不做金银铜多色；
+//   · 等宽排名列，前三名用红、橙、琥珀色数字章；
 //   · 行标题 17 semibold 最多 2 行（AX 档放开换行）；标题下 meta 仅展示真实字段
 //     「吧名 · 热度 X」（hotNum 缺省时回退真实 replyNum →「回复 X」），不编造参与人数；
 //   · 热门话题横向条与分类下划线栏保留横向滚动、AX 不截断、高度缓存与局部刷新；
 //   · 骨架按「页头 + 榜单行」结构绘制，与真实行同列（≤700 居中）并带顶部 inset。
 import UIKit
+import NukeExtensions
 
 // MARK: - 几何 / 字号 / 色板
 
@@ -115,7 +116,9 @@ enum TiebaHotMetrics {
     if thread.hotNum > 0, thread.hotNum.isFinite {
       return "热度 \(TiebaForumFormat.count(thread.hotNum))"
     }
-    return "回复 \(TiebaForumFormat.count(thread.item.replyNum))"
+    let replies = thread.item.replyNum
+    guard replies.isFinite, replies > 0 else { return "" }
+    return "回复 \(TiebaForumFormat.count(replies))"
   }
 
   /// 排名展示：固定两位（01/02/03…），三位数原样。
@@ -146,6 +149,8 @@ final class TiebaHotListCell: UICollectionViewCell {
   private let rowStack = UIStackView()
   private let bodyStack = UIStackView()
   private let metaRow = UIStackView()
+  private let thumbnail = UIImageView()
+  private var thumbnailURL: URL?
   private var separatorHeight: NSLayoutConstraint?
   private var currentRank = 1
   private var currentForumName = ""
@@ -164,9 +169,12 @@ final class TiebaHotListCell: UICollectionViewCell {
     contentView.backgroundColor = .clear
     backgroundColor = .clear
 
-    rankLabel.textAlignment = .left
+    rankLabel.textAlignment = .center
+    rankLabel.layer.cornerRadius = TiebaDesignSystem.Radius.micro
+    rankLabel.layer.cornerCurve = .continuous
+    rankLabel.clipsToBounds = true
     rankLabel.adjustsFontForContentSizeCategory = true
-    rankLabel.setContentHuggingPriority(.required, for: .horizontal)
+    rankLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
     rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     titleLabel.adjustsFontForContentSizeCategory = true
@@ -208,6 +216,14 @@ final class TiebaHotListCell: UICollectionViewCell {
     rowStack.spacing = TiebaHotMetrics.rankColumnGap
     rowStack.addArrangedSubview(rankLabel)
     rowStack.addArrangedSubview(bodyStack)
+    thumbnail.contentMode = .scaleAspectFit
+    thumbnail.clipsToBounds = true
+    thumbnail.layer.cornerRadius = 10
+    thumbnail.isAccessibilityElement = false
+    rowStack.addArrangedSubview(thumbnail)
+    let thumbnailWidth = thumbnail.widthAnchor.constraint(equalToConstant: 56)
+    thumbnailWidth.priority = UILayoutPriority(999)
+    NSLayoutConstraint.activate([thumbnailWidth, thumbnail.heightAnchor.constraint(equalTo: thumbnail.widthAnchor)])
 
     for view in [rowStack, separator] as [UIView] {
       view.translatesAutoresizingMaskIntoConstraints = false
@@ -216,6 +232,9 @@ final class TiebaHotListCell: UICollectionViewCell {
     let separatorH = separator.heightAnchor.constraint(
       equalToConstant: 1 / max(traitCollection.displayScale, 1))
     separatorHeight = separatorH
+    let metaHeight = metaRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    metaHeight.priority = UILayoutPriority(999)
+    metaHeight.isActive = true
     let rankMinWidth = rankLabel.widthAnchor.constraint(
       greaterThanOrEqualToConstant: TiebaHotMetrics.rankColumnWidth)
     NSLayoutConstraint.activate([
@@ -227,8 +246,9 @@ final class TiebaHotListCell: UICollectionViewCell {
         equalTo: contentView.topAnchor, constant: TiebaHotMetrics.rowVerticalPadding),
       rowStack.bottomAnchor.constraint(
         equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
-      metaRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+
       rankMinWidth,
+      rankLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
       separator.leadingAnchor.constraint(
         equalTo: contentView.leadingAnchor, constant: TiebaHotMetrics.horizontalPadding),
       separator.trailingAnchor.constraint(
@@ -258,6 +278,7 @@ final class TiebaHotListCell: UICollectionViewCell {
   func configure(
     rank: Int,
     thread: TiebaFeedAPI.Hot.Thread,
+    availableWidth: CGFloat,
     position: TiebaHotRowPosition
   ) {
     let fonts = TiebaHotMetrics.fonts
@@ -267,13 +288,20 @@ final class TiebaHotListCell: UICollectionViewCell {
     let item = thread.item
     currentRank = rank
     currentThreadId = item.id
-    currentForumName = item.forumName
+    currentForumName = item.forumName.trimmingCharacters(in: .whitespacesAndNewlines)
     let rankText = TiebaHotMetrics.rankText(rank)
     let heatText = TiebaHotMetrics.heatText(thread: thread)
     rankLabel.text = rankText
-    titleLabel.text = item.title
-    forumLink.titleLabel.text = item.forumName
+    let headline = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    titleLabel.text = headline.isEmpty ? item.abstractText : headline
+    configureThumbnail(item, width: availableWidth)
+    let forum = currentForumName.isEmpty || currentForumName.hasSuffix("吧")
+      ? currentForumName : currentForumName + "吧"
+    forumLink.titleLabel.text = forum
+    forumLink.isHidden = forum.isEmpty
     heatLabel.text = heatText
+    heatLabel.isHidden = heatText.isEmpty
+    metaRow.isHidden = forum.isEmpty && heatText.isEmpty
     dotLabel.font = fonts.meta
     forumLink.applyFont(
       fonts.metaEmphasis,
@@ -284,16 +312,54 @@ final class TiebaHotListCell: UICollectionViewCell {
     applyAppearance()
     applyFonts()
 
-    heightCacheBaseKey = "\(rankText)|\(item.title)|\(item.forumName)|\(heatText)"
+    heightCacheBaseKey = "\(rankText)|\(titleLabel.text ?? "")|\(forum)|\(heatText)|\(thumbnail.isHidden)"
 
     var spoken: [String] = []
     if rank > 0 { spoken.append("第\(rank)名") }
-    if !item.title.isEmpty { spoken.append(item.title) }
-    if !item.forumName.isEmpty { spoken.append("\(item.forumName)吧") }
-    spoken.append(heatText)
+    if let title = titleLabel.text, !title.isEmpty { spoken.append(title) }
+    if !forum.isEmpty { spoken.append(forum) }
+    if !heatText.isEmpty { spoken.append(heatText) }
     accessibilityLabel = spoken.joined(separator: "，")
     accessibilityHint = "打开帖子"
     updateAccessibilityActions()
+  }
+
+  private func configureThumbnail(_ item: TiebaTypedFeedItem, width: CGFloat) {
+    let options = TiebaTypedFeedRowOptions.current()
+    let textWidth = width - 2 * TiebaHotMetrics.horizontalPadding - TiebaHotMetrics.rankColumnWidth
+      - 2 * TiebaHotMetrics.rankColumnGap - 56
+    guard (1...3).contains(currentRank), textWidth >= 210,
+          !traitCollection.preferredContentSizeCategory.isAccessibilityCategory,
+          !options.hideMedia, !options.disableImages, !item.isDeleted, !item.isShareThread,
+          item.resolvedThreadTarget().replyPostId == nil, !item.isVideo,
+          item.mediaList.count == 1, let media = item.mediaList.first, !media.isLongPic,
+          let url = TiebaRowDict.sanitizedURL(media.smallSrc.isEmpty ? media.src : media.smallSrc)
+    else {
+      clearThumbnail()
+      return
+    }
+    thumbnail.alpha = TiebaChromeTheme.current.dark && TiebaPreferenceSnapshot.bool("imageDarkenWhenNight", default: false) ? 0.6 : 1
+    guard thumbnailURL != url else { return }
+    clearThumbnail()
+    thumbnailURL = url
+    thumbnail.isHidden = false
+    loadImage(
+      with: TiebaNuke.secureURL(url),
+      options: TiebaNuke.options(maxPixel: 56 * traitCollection.displayScale, mode: .fit),
+      into: thumbnail
+    ) { [weak self] result in
+      guard let self, self.thumbnailURL == url, case .failure = result else { return }
+      self.thumbnail.isHidden = true
+      self.heightCacheBaseKey += "|failed"
+      self.setNeedsLayout()
+    }
+  }
+
+  private func clearThumbnail() {
+    cancelRequest(for: thumbnail)
+    thumbnailURL = nil
+    thumbnail.image = nil
+    thumbnail.isHidden = true
   }
 
   /// 主题 / 字号 / 外观档变化：只重配在屏复用行，不整表 reloadData。
@@ -325,9 +391,14 @@ final class TiebaHotListCell: UICollectionViewCell {
 
   private func applyAppearance() {
     let palette = TiebaHotMetrics.palette
-    rankLabel.textColor = currentRank > 0 && currentRank <= 3
-      ? TiebaExploreSurface.brandForeground
-      : palette.textTertiary
+    let badge: UIColor? = switch currentRank {
+    case 1: .systemRed
+    case 2: .systemOrange
+    case 3: UIColor(red: 0.93, green: 0.67, blue: 0.08, alpha: 1)
+    default: nil
+    }
+    rankLabel.backgroundColor = badge?.withAlphaComponent(traitCollection.accessibilityContrast == .high ? 0.4 : 0.22)
+    rankLabel.textColor = badge == nil ? palette.textSecondary : .label
     titleLabel.textColor = palette.text
     dotLabel.textColor = palette.textTertiary
     heatLabel.textColor = palette.textTertiary
@@ -347,7 +418,7 @@ final class TiebaHotListCell: UICollectionViewCell {
     metaRow.axis = ax ? .vertical : .horizontal
     metaRow.alignment = ax ? .fill : .center
     metaRow.spacing = TiebaDesignSystem.Space.xs
-    dotLabel.isHidden = ax || currentForumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    dotLabel.isHidden = ax || currentForumName.isEmpty || heatLabel.isHidden
     forumLink.applyLayout(accessibilityLayout: ax)
   }
 
@@ -358,7 +429,7 @@ final class TiebaHotListCell: UICollectionViewCell {
       return
     }
     accessibilityCustomActions = [
-      UIAccessibilityCustomAction(name: "进入\(trimmed)吧") { [weak self] _ in
+      UIAccessibilityCustomAction(name: "进入\(forumLink.titleLabel.text ?? trimmed)") { [weak self] _ in
         guard let self, self.onOpenForum != nil else { return false }
         self.onOpenForum?()
         return true
@@ -368,6 +439,7 @@ final class TiebaHotListCell: UICollectionViewCell {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    clearThumbnail()
     TiebaEntrance.cancel(on: self)
     titleLabel.text = nil
     rankLabel.text = nil
@@ -556,6 +628,14 @@ final class TiebaHotHeaderView: UICollectionReusableView {
       bottom: TiebaDesignSystem.Space.s,
       right: TiebaDesignSystem.Space.m
     )
+    let flame = UIImageView(image: UIImage(systemName: "flame.fill"))
+    flame.tintColor = .systemRed
+    flame.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .headline)
+    flame.adjustsImageSizeForAccessibilityContentSizeCategory = true
+    flame.isAccessibilityElement = false
+    flame.setContentHuggingPriority(.required, for: .horizontal)
+    titleBar.addArrangedSubview(flame)
+    titleLabel.accessibilityTraits.insert(.header)
     titleBar.addArrangedSubview(titleLabel)
     let titleSpacer = UIView()
     titleSpacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
@@ -568,6 +648,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     topicsTitle.lineBreakMode = .byWordWrapping
 
     topicScroll.translatesAutoresizingMaskIntoConstraints = false
+    topicScroll.scrollsToTop = false
     topicScroll.showsHorizontalScrollIndicator = false
     topicScroll.showsVerticalScrollIndicator = false
     topicScroll.alwaysBounceHorizontal = true
@@ -710,7 +791,11 @@ final class TiebaHotHeaderView: UICollectionReusableView {
     topicRow.spacing = TiebaHotMetrics.topicChipGap
     setLoading(configuredReloading)
 
-    let visibleTopics = Array(configuredTopics.prefix(8))
+    var seenTopics = Set<String>()
+    let visibleTopics = Array(configuredTopics.filter {
+      !$0.id.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        && seenTopics.insert($0.id).inserted
+    }.prefix(8))
     topicsContainer.isHidden = visibleTopics.isEmpty
     let topicNames = visibleTopics.map(\.name)
     if rebuildChips || topicNames != topicEntries.map(\.topic.name) {
@@ -753,7 +838,7 @@ final class TiebaHotHeaderView: UICollectionReusableView {
         guard seen.insert(tab.code).inserted else { continue }
         items.append(TiebaUnderlineTabItem(id: tab.code, title: tab.name))
       }
-      desired = items
+      desired = items.count > 1 ? items : []
     }
     tabsContainer.isHidden = desired.isEmpty
     tabBar.setItems(desired, selectedId: configuredActiveTab)

@@ -83,6 +83,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     }
   }
   private var loginProcessed = false
+  private var activeNavigation: WKNavigation?
   private var timeoutTask: Task<Void, Never>?
   /// 提取阶段任务（等 Cookie + 激活）：页面关闭时取消，避免挂起等待泄漏。
   private var loginTask: Task<Void, Never>?
@@ -229,14 +230,14 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       self.webView.alpha = visible ? 1 : 0
       self.landingView.alpha = visible ? 0 : 1
     }
-    guard animated, !TiebaReduceMotion.isEnabled, view.window != nil else {
+    guard animated, TiebaReduceMotion.allowsDecorations, view.window != nil else {
+      webView.layer.removeAnimation(forKey: "opacity")
+      landingView.layer.removeAnimation(forKey: "opacity")
       settle()
       return
     }
     webView.isHidden = false
     landingView.isHidden = false
-    webView.alpha = visible ? 0 : 1
-    landingView.alpha = visible ? 1 : 0
     TiebaAnimation.animate(
       duration: TiebaAnimationDuration.tapFeedback,
       options: [.beginFromCurrentState, .allowUserInteraction],
@@ -280,7 +281,9 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
       case .intro, .success, .error, .idle: return
       case .loading, .extracting: break
       }
-      self.phase = .error("登录超时，请在页面中完成百度账号登录后重试")
+      self.activeNavigation = nil
+      self.webView.stopLoading()
+      self.phase = .error("登录超时，请重新加载登录页")
       TiebaSceneHaptics.fire("action-fail")
       // 超时是终态：把还在等 Cookie 的提取任务一并停掉（先放行等待者再取消）。
       self.cancelLoginTask()
@@ -295,13 +298,13 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func handleNavigation(_ rawURL: String) {
+    guard phase == .loading || phase == .idle else { return }
     let url = rawURL
     if !loginProcessed, isLoginRedirect(url) {
       loginProcessed = true
       // 提取阶段重启 60s 安全网（不再在进入提取时取消：等 Cookie 必须可被兜住）。
       startTimeout()
       phase = .extracting
-      TiebaSceneHaptics.fire("press")
       cancelLoginTask()
       loginTask = Task { @MainActor in await processLogin() }
     }
@@ -458,7 +461,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     loginProcessed = false
     phase = .loading
     startTimeout()
-    webView.load(URLRequest(url: Self.loginURL))
+    activeNavigation = webView.load(URLRequest(url: Self.loginURL))
     Self.syncSharedCookiesToWebKit(webView: webView)
   }
 
@@ -471,7 +474,7 @@ final class TiebaLoginViewController: UIViewController, TiebaNativeScreen {
     startTimeout()
     // 首载失败（离线进页等连接级失败）时 WKWebView 没有已提交导航，reload() 什么都不做、
     // 也不发导航回调——页面停在加载状态直到超时。登录页单一用途，显式重载同一 URL。
-    webView.load(URLRequest(url: Self.loginURL))
+    activeNavigation = webView.load(URLRequest(url: Self.loginURL))
   }
 
   private func handleClose() {
@@ -538,6 +541,8 @@ extension TiebaLoginViewController: WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    if case .error = phase { return }
+    activeNavigation = navigation
     handleNavigation(webView.url?.absoluteString ?? "")
   }
 
@@ -545,11 +550,13 @@ extension TiebaLoginViewController: WKNavigationDelegate {
   /// 走查 D14-1）并显示 WebView；若提交的已是回跳贴吧地址，handleNavigation 会先切
   /// .extracting，这里不再改动。
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    guard activeNavigation === navigation else { return }
     handleNavigation(webView.url?.absoluteString ?? "")
     if phase == .loading { phase = .idle }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard activeNavigation === navigation else { return }
     handleNavigation(webView.url?.absoluteString ?? "")
     if phase == .loading { phase = .idle }
   }
@@ -559,6 +566,7 @@ extension TiebaLoginViewController: WKNavigationDelegate {
     didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
+    guard activeNavigation === navigation else { return }
     let nsError = error as NSError
     if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
     if nsError.domain == "WebKitErrorDomain", nsError.code == 101 || nsError.code == 102 { return }
@@ -567,7 +575,8 @@ extension TiebaLoginViewController: WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-    guard !loginProcessed else { return }
+    guard activeNavigation === navigation, !loginProcessed else { return }
+    if (error as? URLError)?.code == .cancelled { return }
     phase = .error("页面加载失败，请检查网络连接后重试")
   }
 }

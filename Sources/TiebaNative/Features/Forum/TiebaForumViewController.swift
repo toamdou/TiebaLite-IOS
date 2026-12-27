@@ -31,7 +31,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var fabTrailingConstraint: NSLayoutConstraint?
 
   // ── 数据（原 forumStore 的分桶，按 tab 各一份）──
-  var card: TiebaForumCard?
+  var cardRevision: UInt64 = 0
+  var card: TiebaForumCard? {
+    didSet { cardRevision &+= 1 }
+  }
   var buckets: [[TiebaTypedFeedItem]] = [[], [], []]
   var pages = [1, 1, 1]
   var hasMores = [true, true, true]
@@ -43,8 +46,10 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var boardsResolved = false
   /// 板块分段栏：JXPagingView 的吸顶 section header，滚到页头收拢后停在安全区下方。
   let boardsBar = TiebaForumBoardsBarView(frame: .zero)
-  /// 吸顶板块栏的全宽宿主（透明列背景由宿主铺页面底，挡住滚动内容从两侧透出）。
+  /// 吸顶板块栏的全宽宿主：透明，靠系统滚动边缘效果承托；两侧不铺实色色带。
   let pinHeaderHost = UIView()
+  /// 吸顶板块栏的滚动边缘关联（iOS 26+），跟随当前板块子列表。
+  var boardsBarEdgeInteraction: AnyObject?
   var boardsBarHeightConstraint: NSLayoutConstraint?
   /// 吸顶栏高度变化（Dynamic Type）后待刷新 JXPagingView section header。
   var pinHeaderHeightNeedsReload = false
@@ -77,6 +82,9 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var likeTasks: [String: Task<Void, Never>] = [:]
   var isFollowActionInFlight = false
   var isSignActionInFlight = false
+  var confirmedSignDate: Date?
+  var growthCheck: Task<Void, Never>?
+  var checkedGrowthConflict = false
   var isDislikeActionInFlight = false
   /// 在途请求/预热任务句柄（离页与 deinit 时统一取消，避免任务持有 VC 或回写已退出页面）。
   var loadTasks: [LoadKey: Task<Void, Never>] = [:]
@@ -299,6 +307,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   }
 
   isolated deinit {
+    growthCheck?.cancel()
     bootstrapTask?.cancel()
     revalidateTask?.cancel()
     loadMoreTask?.cancel()
@@ -312,6 +321,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     guard isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed else {
       return
     }
+    growthCheck?.cancel()
     bootstrapTask?.cancel()
     bootstrapTask = nil
     revalidateTask?.cancel()
@@ -399,14 +409,16 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
     let sizeChanged = bounds.size != lastLayoutSize
     if sizeChanged { lastLayoutSize = bounds.size }
     let widthChanged = abs(columnWidth - lastLayoutColumnWidth) > 0.5
-    if widthChanged {
+    if widthChanged || sizeChanged {
       lastLayoutColumnWidth = columnWidth
-      for driver in drivers.values { driver.updateWidth(columnWidth) }
+      let height = bounds.height - safeArea.top - safeArea.bottom - boardsBar.preferredHeight
+      for driver in drivers.values { driver.updateWidth(columnWidth, readingHeight: height) }
       if let pagingHeaderWidthConstraint,
          abs(pagingHeaderWidthConstraint.constant - columnWidth) > 0.5 {
         pagingHeaderWidthConstraint.constant = columnWidth
       }
     }
+    syncBoardsBarScrollEdge()
     let needsHeaderMeasure = headerHeightNeedsUpdate || widthChanged || sizeChanged
     guard needsHeaderMeasure || stateHeader != nil else { return }
     if pagingBuilt, needsHeaderMeasure || lastPagingHeaderHeight < 0 {
@@ -475,7 +487,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   // 变更点 bump（apply/换 tab/切排序/展开/不感兴趣/点赞 patch/屏蔽/精品重置），
   // 偏好与屏蔽表变更则进版本串（读侧现已是内存缓存，廉价）。
   var rowInputsVersion = 0
-  var rowCache: (version: String, inputs: [TiebaTypedFeedRowInput])?
+  var rowCache: (version: String, inputs: BoardInputs)?
 
 }
 
@@ -500,7 +512,6 @@ final class TiebaForumClassifySheetViewController: UIViewController {
     if let sheet = sheetPresentationController {
       sheet.detents = [.medium()]
       sheet.prefersGrabberVisible = true
-      sheet.preferredCornerRadius = TiebaDesignSystem.Radius.card
     }
   }
 

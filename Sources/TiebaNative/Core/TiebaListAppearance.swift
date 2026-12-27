@@ -1,13 +1,6 @@
 // TiebaListAppearance —— 列表外观档（卡片 / 扁平）
 //
-// 【最新规范 2026-12】默认卡片档：
-//   · 页面背景 = 纯白（亮色 #FFFFFF / 暗色系统黑底；自定义主题底优先）；
-//   · 主卡片 = elevated / 白表面，圆角 16（Radius.card），最多一层 1px 细边框或极轻阴影；
-//   · 卡片水平边距 16、垂直边距 12、卡内边距 16；媒体圆角固定 10（Radius.media）；
-//   · 不再依赖通栏发际线作为主要层级手段（发际线只保留给存量 `.flat` 可选风格）。
-// `.flat`（通栏 + 发际线 + 纯白底）保留为设置 → 个性化 → 「设计风格」的存量可选风格，
-// 默认档位改为 `.card`。`TiebaListAppearance.generation` 仍会在档位切换时前进，
-// 让全仓行测量缓存按内容身份整体失效。
+// 未设置偏好时使用连续列表。卡片档在分组底上显示独立内容面。
 //
 // ── 为什么要有"世代（generation）" ──
 //   与 TiebaTypography 同一个理由：行几何（边距 / 圆角 / 底色）是**测量缓存键**的输入
@@ -27,9 +20,9 @@ nonisolated enum TiebaListAppearance {
   static let key = "listAppearance"
 
   enum Style: String, Sendable, CaseIterable {
-    /// 卡片档（默认）：分组背景 + 16 圆角 elevated 卡片 + 极轻边框。
+    /// 分组背景与 16 圆角卡片。
     case card
-    /// 扁平档（存量可选）：通栏 + 发际线 + 纯白底。
+    /// 连续阅读面与行间分隔。
     case flat
 
     var title: String {
@@ -40,9 +33,9 @@ nonisolated enum TiebaListAppearance {
     }
   }
 
-  /// 默认档（最新规范）：**卡片** —— 页面分组背景 + 16 圆角卡片 + 三层表面。
+  /// 仅当没有可用的持久化偏好时生效。
   /// 帖子内部（楼层/楼中楼）由 TiebaPostRowPlan 固定走扁平行，不受这个全局档位影响。
-  static let defaultStyle: Style = .card
+  static let defaultStyle: Style = .flat
 
   private struct State {
     var style: Style?
@@ -61,7 +54,7 @@ nonisolated enum TiebaListAppearance {
 
   static var isFlat: Bool { style() == .flat }
 
-  /// 外观档世代：任何一次档位变化 +1（首次解析 nil → .card 也算一次变化，
+  /// 外观档世代：任何一次档位变化 +1（首次解析也算一次变化，
   /// 所以任何人取到的 generation 都不是 0；卡片 ↔ 扁平切换必定换号）。
   /// 混进行指纹用（见文件头）：换档 = 每一行都是"另一行内容"，旧测量整体失配。
   static var generation: UInt64 { _ = style(); return state.withLock { $0.generation } }
@@ -96,8 +89,7 @@ nonisolated enum TiebaListAppearance {
   /// 行底圆角（扁平 = 0；卡片 = 16）。
   static var cardRadius: CGFloat { isFlat ? 0 : TiebaDesignSystem.Radius.card }
 
-  /// 页面底色：卡片档 = 主题页面底（亮纯白 / 暗系统黑底，自定义主题底优先）；
-  /// 扁平档 = 主题页面底（同一口径）。
+  /// 卡片档使用分组底，连续列表使用阅读底。
   static var pageBackground: UIColor {
     let theme = TiebaChromeTheme.current
     return isFlat ? theme.pageBackground : theme.groupedBackground
@@ -123,9 +115,7 @@ nonisolated enum TiebaListAppearance {
   }
 
   /// 卡内媒体（图片 / GIF 封面 / 视频封面）圆角，两档口径的**唯一真源**：
-  /// 按最新规范统一为 `Radius.media`（10）——不再从 16 圆角卡面推导出 4pt 这类
-  /// 非标准半径。参数保留用于兼容既有调用方签名。
-  /// - Parameter cardPadding: 历史参数（媒体到卡面边缘距离）；当前口径两档均为 10。
+  /// 两档均使用 Radius.media，保留旧参数以兼容调用方。
   static func mediaRadius(inset cardPadding: CGFloat) -> CGFloat {
     _ = cardPadding
     return TiebaDesignSystem.Radius.media

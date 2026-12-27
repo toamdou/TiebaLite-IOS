@@ -22,20 +22,10 @@ enum TiebaChrome {
     /// 应用实际主题（上层下发）：nil = 跟随系统，非 nil = 应用手动指定深/浅。
     static var darkMode: Bool? = nil
     static var scrollHooked = false
+    static let bars = NSHashTable<UINavigationBar>(options: [.weakMemory, .objectPointerPersonality])
+    static var themePending = false
 
-    // ── 空转治理（2026-09-12 发热审查）──
-    // force 每次要做两趟视图树全量遍历：collectChromeBars 扫所有窗口的
-    // 整棵树，边缘效果那两个函数再各扫顶层页面整棵树。改前 1.5s timer
-    // 无条件全扫，且 UINavigationBar.layoutSubviews 每次布局也全扫——转场/
-    // 滚动期间栏逐帧布局，等于接近每帧两趟遍历（持续发热的真凶之一）。
-    // 现在没有周期任务：timer 已删（轮询整棵视图树不是 UIKit 的做法），所有
-    // 触发源都是事件（栏/页面级滚动视图挂载、栏结构布局、转场完成、回前台、
-    // 主题或路由门控设置），且只在标脏时遍历。
-    // 2026-09-12 二轮：布局/挂载钩子不再各自 async force，改为结构指纹过滤
-    //（noteBarLayoutIfStructuralChange）+ 单块合并（scheduleChromeTick），
-    // 事件仍无周期任务，且任何情况下主队列至多一个待执行 tick 块。
-    /// 视图层级已变化（新 bar / 新页面级滚动视图挂载、栏结构布局、回前台、
-    /// 转场完成、主题或路由门控），下一次重扫需要全量遍历。
+    // 挂载和结构变化共用一个 tick，只刷新弱注册表中的在窗栏。
     static var needsRescan = true
     /// 结构纪元（monotonic）：markChromeDirty 每次调用 +1。NavigationShell 的
     /// 主滚动视图解析缓存以此为失效信号；全部调用在主线程（单写者），直接 Int。
@@ -151,7 +141,14 @@ enum TiebaChrome {
   /// 切换瞬间的界面停在旧档（逐处 override 已删，没有第二层兜底）。
   static func setChromeDarkMode(_ dark: Bool?) {
     ChromeState.darkMode = dark
-    onMain { TiebaChrome.applyWindowUserInterfaceStyle() }
+    applyWindowUserInterfaceStyle()
+    // 同一轮可能连续修改深浅和强调色。首帧 trait 同步，栏只读最后一次主题。
+    guard !ChromeState.themePending else { return }
+    ChromeState.themePending = true
+    DispatchQueue.main.async {
+      guard ChromeState.themePending else { return }
+      refreshRegisteredBars()
+    }
   }
 
   /// 把当前决定写进主窗口（.normal 级窗口，未 key 也算：启动期主题在
@@ -171,7 +168,19 @@ enum TiebaChrome {
   static func installNavBarChromeHooks() {
     _ = navChromeHooks
     _ = navChromeScrollHooks
+    _ = seedMountedBars
   }
+
+  // 钩子安装之前已挂载的栏只补登记一次，不访问控制器的 view。
+  private static let seedMountedBars: Void = {
+    for case let scene as UIWindowScene in UIApplication.shared.connectedScenes {
+      for window in scene.windows where window.windowLevel == .normal {
+        window.forEachSubviewRecursively { view in
+          if let bar = view as? UINavigationBar { ChromeState.bars.add(bar) }
+        }
+      }
+    }
+  }()
 
   // 顶栏 chrome 的幂等重挂入口（v3 起，2026-08-22；2026-09-16 职责收窄到最小）：
   // 窗口底色/窗口 trait、导航容器底色、栏内手势按路由幂等重挂。**栏外观不重挂**——
@@ -254,7 +263,7 @@ enum TiebaChrome {
     // 新 bar 挂载即应用：页面 push 瞬间新 UINavigationBar 首次进 window，
     // 若等下一次事件才处理，深色模式下会先渲染系统浅色（真机实测"先白后黑"）。
     // didMoveToWindow 必在主线程；外观/双击回顶/按压判定在这里同步直写
-    // （bar 未入 window 时 collectChromeBars 扫不到、force 会早退），其余交给
+    // （bar 未入 window 时尚未登记、force 会早退），其余交给
     // 标脏 + 合并 tick。**栏的深浅不在这里写**：窗口级 override 已覆盖整棵树
     // （setChromeDarkMode），bar 入窗即继承应用深浅、首帧就是深色。
     let moveSelector = #selector(UIView.didMoveToWindow)
@@ -272,12 +281,15 @@ enum TiebaChrome {
         // 同步装好，否则首帧的第一次点击/双击会落空；若哪天真被后台触达，
         // 会立刻 trap 而不是带病写栏状态（响亮失败优于隐性竞争）。
         MainActor.assumeIsolated {
-          // 栏入窗即装两个手势：双击回顶、栏内按压触觉。
+          if navBar.window == nil {
+            ChromeState.bars.remove(navBar)
+          } else {
+            ChromeState.bars.add(navBar)
+          }
           // 栏外观**不写**（零 appearance 写入，见文件头）。
           TiebaChrome.installNavDoubleTapToTop(on: navBar)
-          TiebaChrome.installChromePressHaptics(on: navBar)
           // 其余（窗口/导航容器底色）由重扫负责：标脏 + 合并排一次 tick，
-          // 等本层级变更走完再做全量遍历。
+          // 等本层级变更走完再刷新注册栏。
           TiebaChrome.markChromeDirty()
           TiebaChrome.scheduleChromeTick()
         }
@@ -423,7 +435,6 @@ enum TiebaChrome {
     }
     ChromeState.lastScanAt = now
     ChromeState.needsRescan = false
-    let chromeBars = collectChromeBars()
     // 无导航栏（splash/首帧前）也能安全执行：这里只做幂等底色比较，
     // 不再有 CATransaction.flush()（2026-10 审查 P0：强制 flush 会打断首帧
     // 渲染事务，splash 被拖住数秒；栏外观已交还系统，也没有脏布局要消化）。
@@ -451,21 +462,31 @@ enum TiebaChrome {
     // （UINavigationController.view）——iOS 27 其默认背景跟随系统 trait，
     // 手动深色 + 系统浅色/居中系统时按浅色 systemBackground 渲染成白。
     // 与 window 同源同步应用主题底色（幂等比较，不破坏系统默认 nil 语义）。
-    // 覆盖全部嵌套导航容器（非仅 rootViewController 层级）。
-    let navContainerBG = TiebaChrome.chromeWindowColor
-    for navView in TiebaChrome.collectNavigationContainerViews() {
-      if navView.backgroundColor != navContainerBG {
-        navView.backgroundColor = navContainerBG
-      }
-    }
-    guard !chromeBars.navBars.isEmpty else { return false }
+    refreshRegisteredBars()
+    return false
+  }
+
+  private static func refreshRegisteredBars() {
+    ChromeState.themePending = false
     let theme = TiebaChromeTheme.current
-    for navBar in chromeBars.navBars {
+    let background = chromeWindowColor
+    var visited = Set<ObjectIdentifier>()
+    for navBar in ChromeState.bars.allObjects {
+      guard let window = navBar.window, window.windowLevel == .normal else { continue }
+      // 从在窗栏沿响应链找到嵌套导航容器。共享祖先只走一次，绝不触发 loadView。
+      var responder = navBar.next
+      while let current = responder, visited.insert(ObjectIdentifier(current)).inserted {
+        if let nav = current as? UINavigationController, let view = nav.viewIfLoaded,
+          view.window === window, view.backgroundColor != background
+        {
+          view.backgroundColor = background
+        }
+        responder = current.next
+      }
       // 栏内按压判定（轻触觉）与双击回顶手势：两者在 bar 挂载钩子里
       // 已装好（见 navChromeScrollHooks.didMoveToWindow），这里幂等补齐
       // （钩子安装晚于某根栏挂载时的漏网，判重零成本）。
       installNavDoubleTapToTop(on: navBar)
-      installChromePressHaptics(on: navBar)
       // 栏 tint 持久化（返回箭头/右钮语义色），不写任何栏级 appearance：
       // 按 trait 解析后比较，避免动态色每次新建实例导致的无意义重写。
       let traits = navBar.traitCollection
@@ -485,52 +506,6 @@ enum TiebaChrome {
     // 找不到 UIControl ⇒ 手势永远不发触觉）；底栏触觉走 UITabBarControllerDelegate。
     // `scroll.bottomEdgeEffect` 也不写了：上下边缘效果统一交系统 automatic 渲染
     //（2026-10 审查 P0：显式关底边等于让 UIKit 退出自动 Liquid Glass 管线）。
-    return false
-  }
-
-  /// 扫描全部窗口的 VC 层级找 UINavigationController（可能嵌套）的 view：
-  /// 回弹/转场漏白底色同步对象（2026-09-02）。UINavigationBar 无
-  /// navigationController 属性，从 VC 树直接遍历最可靠。
-  private static func collectNavigationContainerViews() -> [UIView] {
-    var views: [UIView] = []
-    func scan(_ vc: UIViewController?) {
-      guard let vc else { return }
-      if let nav = vc as? UINavigationController {
-        views.append(nav.view)
-        // 嵌套子栈（presented/child）一并覆盖
-        for child in nav.viewControllers { scan(child) }
-      }
-      for child in vc.children { scan(child) }
-      scan(vc.presentedViewController)
-    }
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    for scene in scenes {
-      for window in scene.windows {
-        scan(window.rootViewController)
-      }
-    }
-    return views
-  }
-
-  /// 扫描全部窗口的视图树，一次凑齐 chrome 关心的两种系统栏。两者来自同一次
-  /// 遍历（导航栏要挂双击回顶 + 按压判定，底栏要挂按压判定；分两次扫等于白扫
-  /// 第二趟）。
-  private static func collectChromeBars() -> (navBars: [UINavigationBar], tabBars: [UITabBar]) {
-    var navBars: [UINavigationBar] = []
-    var tabBars: [UITabBar] = []
-    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-    for scene in scenes {
-      for window in scene.windows {
-        window.forEachSubviewRecursively { view in
-          if let bar = view as? UINavigationBar {
-            navBars.append(bar)
-          } else if let tabBar = view as? UITabBar {
-            tabBars.append(tabBar)
-          }
-        }
-      }
-    }
-    return (navBars, tabBars)
   }
 
   /// 应用主题对应的窗口底色：push 转场期间新屏内容未渲染、透出窗口背景时

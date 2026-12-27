@@ -1,7 +1,6 @@
 // 楼中楼页的阅读 chrome：父楼滚出后的吸顶上下文条 + 底部内容工具栏。
 //
-// 与帖子页同一套语言：单层实色 + 1px 中性细线、16pt 页面边距 / iPad 700 居中列、
-// 无玻璃/无重阴影；吸顶条过渡 200ms 透明 + 4pt 位移，Reduce Motion 直接终态。
+// 父楼上下文条与原生阅读工具栏独立布局。
 
 import UIKit
 
@@ -9,7 +8,11 @@ import UIKit
 
 @MainActor
 final class TiebaSubpostsContextBar: UIControl {
-  static let height: CGFloat = TiebaThreadReadingStyle.contextBarHeight
+  override var intrinsicContentSize: CGSize {
+    let detail = secondaryLabel.text?.isEmpty == false ? ceil(secondaryFont.lineHeight) + 1 : 0
+    return CGSize(width: UIView.noIntrinsicMetric, height: max(TiebaThreadReadingStyle.contextBarHeight,
+      ceil(primaryFont.lineHeight) + detail + 12))
+  }
   private let primaryLabel = UILabel()
   private let secondaryLabel = UILabel()
   private let hairlineView = UIView()
@@ -53,31 +56,39 @@ final class TiebaSubpostsContextBar: UIControl {
     secondaryFont = TiebaThreadReadingStyle.contextBarSecondaryFont()
     if primaryLabel.font != primaryFont { primaryLabel.font = primaryFont }
     if secondaryLabel.font != secondaryFont { secondaryLabel.font = secondaryFont }
+    invalidateIntrinsicContentSize()
     setNeedsLayout()
   }
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
     refreshTypography()
-    backgroundColor = palette.card
+    if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled,
+      !UIAccessibility.isDarkerSystemColorsEnabled {
+      backgroundColor = .clear
+      hairlineView.isHidden = true
+    } else {
+      backgroundColor = palette.card
+      hairlineView.isHidden = false
+    }
     primaryLabel.textColor = palette.text
     secondaryLabel.textColor = TiebaAccessibleColors.metadata
     hairlineView.backgroundColor = TiebaThreadReadingStyle.hairlineColor()
   }
 
-  /// 父楼上下文：楼层标题 +「用户名 · 父楼摘要」。
+  /// 第一行标识父楼，第二行保留原话。
   func configure(floor: String, authorName: String, summary: String) {
     refreshTypography()
     let trimmedFloor = floor.trimmingCharacters(in: .whitespacesAndNewlines)
-    let primary = trimmedFloor.isEmpty ? "回复此楼" : "回复第\(trimmedFloor)楼"
     let name = authorName.trimmingCharacters(in: .whitespacesAndNewlines)
     let author = name.isEmpty ? "吧友" : name
     let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
-    let secondary = text.isEmpty ? author : "\(author) · \(text)"
+    let primary = trimmedFloor.isEmpty ? author : "\(trimmedFloor) 楼 · \(author)"
     if primaryLabel.text != primary { primaryLabel.text = primary }
-    if secondaryLabel.text != secondary { secondaryLabel.text = secondary }
-    accessibilityLabel = text.isEmpty
-      ? "\(primary)，\(author)"
-      : "\(primary)，\(author)，\(text)"
+    if secondaryLabel.text != text {
+      secondaryLabel.text = text
+      invalidateIntrinsicContentSize()
+    }
+    accessibilityLabel = text.isEmpty ? primary : "\(primary)，\(text)"
     setNeedsLayout()
   }
 
@@ -90,7 +101,7 @@ final class TiebaSubpostsContextBar: UIControl {
     let primaryHeight = ceil(primaryFont.lineHeight)
     let secondaryHeight = ceil(secondaryFont.lineHeight)
     let gap: CGFloat = 1
-    let total = primaryHeight + gap + secondaryHeight
+    let total = primaryHeight + (secondaryLabel.text?.isEmpty == false ? gap + secondaryHeight : 0)
     let startY = max((bounds.height - total) / 2, 2)
     primaryLabel.frame = CGRect(
       x: contentX, y: startY, width: contentW, height: primaryHeight
@@ -118,7 +129,7 @@ final class TiebaSubpostsContextBar: UIControl {
 // MARK: - 楼中楼底部内容工具栏（点赞 / 更多）
 
 @MainActor
-final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
+final class TiebaSubpostsBottomBar: TiebaReadingToolbar {
   enum Action {
     case agree
   }
@@ -128,119 +139,21 @@ final class TiebaSubpostsBottomBar: TiebaReadingBarSurfaceView {
   var onShare: (() -> Void)?
   var onCopyContent: (() -> Void)?
 
-  static let height: CGFloat = TiebaThreadReadingStyle.bottomBarHeight
-  static let bottomMargin: CGFloat = TiebaThreadReadingStyle.bottomBarBottomMargin
-  static let contentClearance: CGFloat = TiebaThreadReadingStyle.bottomBarClearance
-  static var contentInset: CGFloat { TiebaThreadReadingStyle.bottomBarContentInset }
-
-  private let likeButton = TiebaReadingBarButton(frame: .zero)
-  private let moreButton = TiebaReadingBarButton(frame: .zero)
-  private let buttonStack = UIStackView()
-  private var palette: TiebaFeedRowPalette = .default
-  private var observedHasAgree: Bool?
-  private var observedZanNum: Int?
-  private var observedCanUseFloor: Bool?
-  private var observedPalette: TiebaFeedRowPalette?
-  private var observedTypographyGeneration: UInt64 = .max
-  private var traitRegistration: UITraitChangeRegistration?
+  private var menuHasFloor: Bool?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    buttonStack.axis = .horizontal
-    buttonStack.distribution = .fillEqually
-    buttonStack.alignment = .fill
-    addSubview(buttonStack)
-    for button in [likeButton, moreButton] {
-      buttonStack.addArrangedSubview(button)
-    }
-    likeButton.addTarget(self, action: #selector(handleAgree), for: .touchUpInside)
-    moreButton.showsMenuAsPrimaryAction = true
-    moreButton.accessibilityLabel = "更多操作"
-    traitRegistration = registerForTraitChanges([
-      UITraitPreferredContentSizeCategory.self,
-    ]) { (bar: TiebaSubpostsBottomBar, _: UITraitCollection) in
-      bar.refreshColorsAndTypography()
-    }
+    installItems(target: self, action: #selector(handleAgree))
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    buttonStack.frame = bounds.insetBy(dx: 4, dy: 4)
-    applySurface(palette: palette)
-  }
-
-  override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    let hit = super.hitTest(point, with: event)
-    if hit === self { return nil }
-    return hit
-  }
-
-  func configure(
-    hasAgree: Bool,
-    zanNum: Int,
-    canUseFloor: Bool,
-    palette: TiebaFeedRowPalette
-  ) {
-    let typography = TiebaTypography.generation
-    if observedHasAgree == hasAgree, observedZanNum == zanNum,
-       observedCanUseFloor == canUseFloor, observedPalette == palette,
-       observedTypographyGeneration == typography
-    {
-      return
-    }
-    observedHasAgree = hasAgree
-    observedZanNum = zanNum
-    observedCanUseFloor = canUseFloor
-    observedPalette = palette
-    observedTypographyGeneration = typography
-    self.palette = palette
-    applyPaletteInternal()
-  }
-
-  func applyPalette(_ palette: TiebaFeedRowPalette) {
-    observedPalette = palette
-    self.palette = palette
-    applyPaletteInternal()
-  }
-
-  private func refreshColorsAndTypography() {
-    applyPaletteInternal()
-  }
-
-  private func applyPaletteInternal() {
-    applySurface(palette: palette)
-    let hasAgree = observedHasAgree ?? false
-    let zanNum = observedZanNum ?? 0
-    likeButton.configure(
-      icon: hasAgree ? "heart.fill" : "heart",
-      title: hasAgree ? "已赞" : "点赞",
-      count: zanNum > 0 ? TiebaForumFormat.count(zanNum) : nil,
-      emphasis: .standard,
-      iconTint: hasAgree ? palette.liked : TiebaAccessibleColors.icon,
-      titleTint: TiebaAccessibleColors.metadata,
-      fill: .clear,
-      palette: palette
-    )
-    likeButton.accessibilityLabel = hasAgree ? "取消点赞" : "点赞"
-    likeButton.accessibilityTraits = hasAgree ? [.button, .selected] : .button
-    likeButton.accessibilityValue = zanNum > 0 ? "\(zanNum)" : nil
-    moreButton.configure(
-      icon: "ellipsis",
-      title: "更多",
-      count: nil,
-      emphasis: .standard,
-      iconTint: TiebaAccessibleColors.metadata,
-      titleTint: TiebaAccessibleColors.metadata,
-      fill: .clear,
-      palette: palette
-    )
-    moreButton.accessibilityLabel = "更多操作"
-    moreButton.accessibilityHint = "复制链接、分享或复制内容"
-    rebuildMoreMenu(canUseFloor: observedCanUseFloor ?? false)
-    setNeedsLayout()
+  func configure(hasAgree: Bool, zanNum: Int, canUseFloor: Bool, palette: TiebaFeedRowPalette) {
+    updateLike(hasAgree, count: zanNum, palette: palette)
+    guard menuHasFloor != canUseFloor else { return }
+    menuHasFloor = canUseFloor
+    rebuildMoreMenu(canUseFloor: canUseFloor)
   }
 
   private func rebuildMoreMenu(canUseFloor: Bool) {

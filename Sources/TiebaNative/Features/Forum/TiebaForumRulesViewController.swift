@@ -11,6 +11,7 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
 
   private let table = UITableView(frame: .zero, style: .plain)
   private let refreshControl = UIRefreshControl()
+  private let chapters = UIButton(type: .system)
   private let stateView = TiebaStateContentView()
   private var rules: TiebaForumRules?
   private var isLoading = false
@@ -54,6 +55,11 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    chapters.setImage(UIImage(systemName: "list.number"), for: .normal)
+    chapters.accessibilityLabel = "跳至吧规章节"
+    chapters.showsMenuAsPrimaryAction = true
+    chapters.isHidden = true
+    contextBar.addTrailingControl(chapters)
     applyTheme()
     table.dataSource = self
     table.delegate = self
@@ -92,7 +98,9 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
     contentHost.addSubview(table)
     contentHost.addSubview(stateView)
     TiebaForumReadableColumn.constrain(table, in: contentHost)
+    table.widthAnchor.constraint(lessThanOrEqualToConstant: 620).isActive = true
     TiebaForumReadableColumn.constrain(stateView, in: contentHost)
+    stateView.widthAnchor.constraint(equalTo: table.widthAnchor).isActive = true
     NSLayoutConstraint.activate([
       table.topAnchor.constraint(equalTo: contentHost.topAnchor),
       table.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
@@ -144,6 +152,11 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
     table.backgroundColor = TiebaListAppearance.pageBackground
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
+  }
+
+  override func refreshMediaVisibility() {
+    rowHeightCache.removeAll(keepingCapacity: true)
+    table.reloadData()
   }
 
   override func screenThemeDidChange() {
@@ -326,7 +339,7 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
     for (index, section) in rules.sections.enumerated() {
       built.append(
         Section(
-          title: section.title.isEmpty ? nil : section.title,
+          title: section.title.isEmpty ? "条款" : section.title,
           number: index + 1,
           rows: section.segments.map(Row.segment)
         )
@@ -340,6 +353,27 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
       )
     )
     sections = built
+    let actions = sections.enumerated().compactMap { index, section -> UIAction? in
+      guard let title = section.title else { return nil }
+      return UIAction(title: "\(section.number). \(title)") { [weak self] _ in
+        guard let self, self.sections.indices.contains(index), self.sections[index].title == title,
+              self.table.numberOfSections > index else { return }
+        self.table.layoutIfNeeded()
+        let header = self.table.rectForHeader(inSection: index)
+        let end = self.table.contentSize.height - self.table.bounds.height + self.table.adjustedContentInset.bottom
+        let offset = max(0, min(header.minY, end))
+        let focus = UIAccessibility.isVoiceOverRunning
+        self.table.setContentOffset(CGPoint(x: 0, y: offset), animated: !focus && !TiebaReduceMotion.isEnabled)
+        if focus {
+          self.table.layoutIfNeeded()
+          if let target = self.table.headerView(forSection: index) {
+            UIAccessibility.post(notification: .layoutChanged, argument: target)
+          }
+        }
+      }
+    }
+    chapters.menu = UIMenu(title: "吧规目录", children: actions)
+    chapters.isHidden = actions.isEmpty
     rowHeightCache.removeAll(keepingCapacity: true)
   }
 
@@ -408,9 +442,11 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
 
   private func showState(_ state: State) {
     currentState = state
+    chapters.isHidden = true
     stateView.isDark = TiebaChromeTheme.current.dark
     switch state {
     case .content:
+      chapters.isHidden = chapters.menu?.children.isEmpty != false
       stateView.isHidden = true
       table.isHidden = false
     case .loading:
@@ -448,7 +484,7 @@ final class TiebaForumRulesViewController: TiebaForumSubpageViewController {
   // MARK: - 图片预览
 
   private func previewRuleImage(from cell: TiebaRuleImageCell) {
-    guard let source = cell.previewSource() else { return }
+    guard TiebaForumHeaderMetrics.allowsAvatar, let source = cell.previewSource() else { return }
     TiebaSceneHaptics.fire("press")
     let secureURL = TiebaNuke.secureURL(source.url)
     let item = TiebaPhotoItem(
@@ -552,6 +588,13 @@ extension TiebaForumRulesViewController: UITableViewDataSource, UITableViewDeleg
     case .segment(let segment):
       switch segment {
       case .text(let text, let bold):
+        if TiebaRulePrefaceCell.isWarning(text) {
+          let cell = tableView.dequeueReusableCell(
+            withIdentifier: TiebaRulePrefaceCell.reuseID, for: indexPath
+          ) as! TiebaRulePrefaceCell
+          cell.configure(text: text)
+          return cell
+        }
         let cell = tableView.dequeueReusableCell(
           withIdentifier: TiebaRuleTextCell.reuseID, for: indexPath
         ) as! TiebaRuleTextCell
@@ -634,7 +677,7 @@ private final class TiebaRuleSectionHeaderView: UITableViewHeaderFooterView {
   }
 
   private func applyTheme() {
-    numberLabel.textColor = TiebaAccessibleColors.metadata
+    numberLabel.textColor = TiebaHomeAccessibleColor.brandForeground
     titleLabel.textColor = .label
   }
 
@@ -660,8 +703,9 @@ private final class TiebaRuleSectionHeaderView: UITableViewHeaderFooterView {
 /// 标题（17pt semibold 可选中文本）。
 private final class TiebaRuleTitleCell: UITableViewCell {
   static let reuseID = "TiebaRuleTitleCell"
+  private let symbol = UIImageView(image: UIImage(systemName: "doc.text.fill"))
   private let label = TiebaSelectableLabel(
-    font: TiebaSimpleText.font(size: TiebaDesignSystem.Typography.title, weight: .semibold),
+    font: TiebaSimpleText.font(size: 23, weight: .semibold),
     color: .label
   )
 
@@ -670,13 +714,23 @@ private final class TiebaRuleTitleCell: UITableViewCell {
     selectionStyle = .none
     backgroundColor = .clear
     contentView.backgroundColor = .clear
+    label.accessibilityTraits.insert(.header)
     label.translatesAutoresizingMaskIntoConstraints = false
-    contentView.addSubview(label)
+    symbol.tintColor = TiebaHomeAccessibleColor.brandForeground
+    symbol.contentMode = .scaleAspectFit
+    symbol.isAccessibilityElement = false
+    let stack = UIStackView(arrangedSubviews: [symbol, label])
+    stack.alignment = .top
+    stack.spacing = TiebaDesignSystem.Space.s
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    contentView.addSubview(stack)
     NSLayoutConstraint.activate([
-      label.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      label.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
-      label.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.m),
-      label.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
+      symbol.widthAnchor.constraint(equalToConstant: 22),
+      symbol.heightAnchor.constraint(equalToConstant: 22),
+      stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.m),
+      stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
     ])
   }
 
@@ -685,7 +739,7 @@ private final class TiebaRuleTitleCell: UITableViewCell {
 
   func refreshAppearance() {
     label.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.title, weight: .semibold)
+      size: 23, weight: .semibold)
     label.textColor = .label
     label.backgroundColor = .clear
   }
@@ -750,7 +804,7 @@ private final class TiebaRuleAuthorCell: UITableViewCell {
   func configure(name: String, portrait: String, time: String) {
     // 同 Members：portrait 是裸 id，必须先过 avatarURL 归一化再下发。
     avatar.configure(
-      url: TiebaSimpleRowParser.avatarURL(portrait)?.absoluteString ?? "",
+      url: TiebaForumHeaderMetrics.allowsAvatar ? (TiebaSimpleRowParser.avatarURL(portrait)?.absoluteString ?? "") : "",
       initial: name.isEmpty ? "吧" : name
     )
     nameLabel.text = name
@@ -769,6 +823,12 @@ private final class TiebaRulePrefaceCell: UITableViewCell {
     color: TiebaAccessibleColors.metadata
   )
   private let icon = UIImageView(image: UIImage(systemName: "text.quote"))
+  private var warning = false
+
+  static func isWarning(_ text: String) -> Bool {
+    let start = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return ["警告", "【警告】", "违规处罚", "严禁", "禁止", "⚠"].contains { start.hasPrefix($0) }
+  }
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
     super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -808,14 +868,17 @@ private final class TiebaRulePrefaceCell: UITableViewCell {
 
   func refreshAppearance() {
     TiebaDesignSystem.Surface.applyInset(to: box)
-    icon.tintColor = TiebaAccessibleColors.metadata
+    if warning { box.backgroundColor = UIColor.systemRed.withAlphaComponent(0.09) }
+    icon.image = UIImage(systemName: warning ? "exclamationmark.triangle.fill" : "text.quote")
+    icon.tintColor = warning ? TiebaHomeAccessibleColor.liked : TiebaAccessibleColors.metadata
     label.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.action, weight: .regular)
-    label.textColor = TiebaAccessibleColors.metadata
+      size: TiebaDesignSystem.Typography.body, weight: warning ? .medium : .regular)
+    label.textColor = warning ? TiebaHomeAccessibleColor.liked : .label
     label.backgroundColor = .clear
   }
 
   func configure(text: String) {
+    warning = Self.isWarning(text)
     label.text = text
     refreshAppearance()
   }
@@ -849,8 +912,13 @@ private final class TiebaRuleTextCell: UITableViewCell {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func refreshAppearance() {
-    label.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: isBold ? .semibold : .regular)
+    let font = TiebaSimpleText.font(size: 17, weight: isBold ? .semibold : .regular)
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.minimumLineHeight = ceil(max(font.lineHeight, font.pointSize * 27 / 17))
+    paragraph.paragraphSpacing = font.pointSize * 0.35
+    label.attributedText = NSAttributedString(string: label.text ?? "", attributes: [
+      .font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph,
+    ])
     label.textColor = .label
     label.backgroundColor = .clear
   }
@@ -865,6 +933,7 @@ private final class TiebaRuleTextCell: UITableViewCell {
 /// 引用段（2pt 中性竖条 + secondary 内嵌面 + 16pt 可选中文本）。
 private final class TiebaRuleQuoteCell: UITableViewCell {
   static let reuseID = "TiebaRuleQuoteCell"
+  private var warning = false
   private let box = UIView()
   private let bar = UIView()
   private let label = TiebaSelectableLabel(
@@ -907,14 +976,16 @@ private final class TiebaRuleQuoteCell: UITableViewCell {
 
   func refreshAppearance() {
     TiebaDesignSystem.Surface.applyInset(to: box)
-    bar.backgroundColor = UIColor.separator
+    if warning { box.backgroundColor = UIColor.systemRed.withAlphaComponent(0.09) }
+    bar.backgroundColor = warning ? .systemRed : .separator
     label.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body, weight: .regular)
-    label.textColor = TiebaAccessibleColors.metadata
+    label.textColor = warning ? TiebaHomeAccessibleColor.liked : TiebaAccessibleColors.metadata
     label.backgroundColor = .clear
   }
 
   func configure(text: String) {
+    warning = TiebaRulePrefaceCell.isWarning(text)
     label.text = text
     refreshAppearance()
   }
@@ -930,6 +1001,8 @@ private final class TiebaRuleImageCell: UITableViewCell {
   private var aspectConstraint: NSLayoutConstraint?
   private var fallbackHeight: NSLayoutConstraint?
   private var loadedSrc = ""
+  private var retry: (() -> Void)?
+  private var requestVersion = 0
   private var loadedURL: URL?
   private var segmentWidth: CGFloat = 0
   private var segmentHeight: CGFloat = 0
@@ -943,7 +1016,7 @@ private final class TiebaRuleImageCell: UITableViewCell {
     selectionStyle = .none
     backgroundColor = .clear
     contentView.backgroundColor = .clear
-    ruleImageView.contentMode = .scaleAspectFill
+    ruleImageView.contentMode = .scaleAspectFit
     ruleImageView.clipsToBounds = true
     ruleImageView.layer.cornerRadius = TiebaDesignSystem.Radius.media
     ruleImageView.layer.cornerCurve = .continuous
@@ -951,6 +1024,8 @@ private final class TiebaRuleImageCell: UITableViewCell {
     ruleImageView.isAccessibilityElement = false
     ruleImageView.translatesAutoresizingMaskIntoConstraints = false
     placeholder.text = "[图片]"
+    placeholder.numberOfLines = 0
+    placeholder.textAlignment = .center
     placeholder.adjustsFontForContentSizeCategory = true
     placeholder.textColor = TiebaAccessibleColors.metadata
     placeholder.translatesAutoresizingMaskIntoConstraints = false
@@ -960,7 +1035,8 @@ private final class TiebaRuleImageCell: UITableViewCell {
     overlayButton.accessibilityHint = "双击查看大图"
     overlayButton.accessibilityTraits = .button
     overlayButton.addAction(UIAction { [weak self] _ in
-      self?.onPreview?()
+      guard let self else { return }
+      if let retry = self.retry { retry() } else { self.onPreview?() }
     }, for: .touchUpInside)
     contentView.addSubview(ruleImageView)
     contentView.addSubview(placeholder)
@@ -975,7 +1051,11 @@ private final class TiebaRuleImageCell: UITableViewCell {
         lessThanOrEqualToConstant: TiebaPostRowLayout.singleImageMaxHeight
       ),
       placeholder.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      placeholder.trailingAnchor.constraint(equalTo: ruleImageView.trailingAnchor),
       placeholder.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
+      overlayButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      overlayButton.heightAnchor.constraint(greaterThanOrEqualTo: placeholder.heightAnchor),
+
       overlayButton.leadingAnchor.constraint(equalTo: ruleImageView.leadingAnchor),
       overlayButton.trailingAnchor.constraint(equalTo: ruleImageView.trailingAnchor),
       overlayButton.topAnchor.constraint(equalTo: contentView.topAnchor),
@@ -990,6 +1070,8 @@ private final class TiebaRuleImageCell: UITableViewCell {
   override func prepareForReuse() {
     super.prepareForReuse()
     // 取消在途请求但保留已加载图片：字号/布局刷新复用 cell 时同一 src 不重复请求。
+    requestVersion &+= 1
+    retry = nil
     cancelRequest(for: ruleImageView)
     onPreview = nil
   }
@@ -1002,6 +1084,8 @@ private final class TiebaRuleImageCell: UITableViewCell {
   }
 
   func configure(src: String, width: CGFloat, height: CGFloat, maxPixel: CGFloat) {
+    requestVersion &+= 1
+    retry = nil
     aspectConstraint?.isActive = false
     aspectConstraint = nil
     fallbackHeight?.isActive = false
@@ -1009,7 +1093,8 @@ private final class TiebaRuleImageCell: UITableViewCell {
     segmentWidth = width
     segmentHeight = height
     refreshAppearance()
-    guard !src.isEmpty, let url = URL(string: src),
+    let allowed = TiebaForumHeaderMetrics.allowsAvatar
+    guard allowed, !src.isEmpty, let url = URL(string: src),
       let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
       url.host?.isEmpty == false
     else {
@@ -1018,20 +1103,26 @@ private final class TiebaRuleImageCell: UITableViewCell {
       cancelRequest(for: ruleImageView)
       ruleImageView.isHidden = true
       ruleImageView.image = nil
+      placeholder.text = allowed ? "图片不可用" : "图片已隐藏"
+      placeholder.isAccessibilityElement = true
       placeholder.isHidden = false
       overlayButton.isHidden = true
       overlayButton.isUserInteractionEnabled = false
       // 占位也要给图片视图一个确定高度，否则自适应高无解。
-      let fixed = ruleImageView.heightAnchor.constraint(equalToConstant: Self.placeholderHeight)
+      let fixed = ruleImageView.heightAnchor.constraint(equalToConstant: max(Self.placeholderHeight, ceil(placeholder.font.lineHeight * 2)))
       fixed.isActive = true
       fallbackHeight = fixed
       return
     }
+    placeholder.text = "重试"
     placeholder.isHidden = true
+    placeholder.isAccessibilityElement = false
+    overlayButton.accessibilityLabel = "查看吧规图片"
+    overlayButton.accessibilityHint = "打开大图"
     ruleImageView.isHidden = false
     overlayButton.isHidden = false
     overlayButton.isUserInteractionEnabled = true
-    if width > 0, height > 0 {
+    if width > 0, height > 0, (height / width).isFinite, height / width > 0 {
       let ratio = ruleImageView.heightAnchor.constraint(
         equalTo: ruleImageView.widthAnchor, multiplier: height / width
       )
@@ -1061,11 +1152,22 @@ private final class TiebaRuleImageCell: UITableViewCell {
     if loadedSrc != src { ruleImageView.image = nil }
     loadedSrc = src
     refreshAppearance()
+    let version = requestVersion
     loadImage(
       with: targetURL,
       options: TiebaNuke.options(maxPixel: maxPixel),
       into: ruleImageView
-    )
+    ) { [weak self] result in
+      guard let self, self.requestVersion == version, self.loadedSrc == src,
+            case .failure = result else { return }
+      self.ruleImageView.image = nil
+      self.placeholder.isHidden = false
+      self.overlayButton.accessibilityLabel = "吧规图片加载失败"
+      self.overlayButton.accessibilityHint = "重新加载图片"
+      self.retry = { [weak self] in
+        self?.configure(src: src, width: width, height: height, maxPixel: maxPixel)
+      }
+    }
   }
 
   /// 供查看器转场取源：窗口坐标 frame + 已加载位图 + 真实/回退尺寸。

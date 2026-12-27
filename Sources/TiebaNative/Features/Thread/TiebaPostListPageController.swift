@@ -8,12 +8,36 @@
 // "单击即触发"的实证缺陷）。这里原先另挂了一只 numberOfTapsRequired=2，同一根栏上
 // 两个识别器互不排斥 → 一次双击触发两次回顶（且踩中上面那个缺陷）。已整层删除。
 import UIKit
+import os
+
+extension TiebaRowPageDriver {
+  // 驱动可能重放同一对闭包。每次 prepare 只创建局部值，锁内仅交接完整快照。
+  func publishPostRows<Page: Sendable>(
+    fresh: Bool, appendOnly: Bool,
+    prepare: @escaping @Sendable (String, CGFloat) -> Page?,
+    land: @escaping @MainActor (String, Page) -> Void
+  ) {
+    let ready = OSAllocatedUnfairLock(initialState: Optional<(String, CGFloat, Page)>.none)
+    publishPrepared(fresh: fresh || pageKey.isEmpty, appendOnly: appendOnly && !pageKey.isEmpty) { key, width in
+      guard let page = prepare(key, width) else { return }
+      ready.withLock { value in
+        guard !Task.isCancelled else { return }
+        value = (key, width, page)
+      }
+    } land: { [weak self] key in
+      let result = ready.withLock { value in
+        defer { value = nil }
+        return value
+      }
+      guard let (preparedKey, width, page) = result,
+            preparedKey == key, width == self?.publishedWidth else { return }
+      land(key, page)
+    }
+  }
+}
 
 class TiebaPostListPageController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
-  /// 顶部纯色 + 底部 1px 细线阅读遮罩（替代两页的模糊 Frost 叠层）：与导航栏背景
-  /// 同一页面底色连续，单层实色、无玻璃/重阴影；滚动后淡入，静态停靠。
-  private let topScrim = TiebaThreadTopEdgeScrimView()
 
   private var observedSessionUid: String?
   /// 偏好实时观察（RAII：持有即订阅、释放即注销）。设置页改字号/外观/隐藏媒体/
@@ -132,8 +156,8 @@ class TiebaPostListPageController: UIViewController {
   var skeletonCount: Int { 8 }
   /// 骨架首行内白（旧实现各页 paddingTop：帖子页 12 / 楼中楼 8）。
   var skeletonInsetTop: CGFloat { 8 }
-  /// 药丸停靠位（帖子页要让开底部浮动胶囊）。
-  var pillBottomInset: CGFloat { 24 }
+  private var pillBottomConstraint: NSLayoutConstraint?
+  var readingToolbarHeight: CGFloat { 0 }
   /// 触底阈值（楼中楼页 0.5）。
   var reachEndThreshold: CGFloat { 0.3 }
   /// 空态主标题/副标题（两页文案不同）。
@@ -152,7 +176,7 @@ class TiebaPostListPageController: UIViewController {
     // 或屏蔽表任一变化，抛弃上一轮模型复用并按新测量链整页重推。
     if syncPreferenceState() {
       discardReuseMemoForAppearance()
-      if !pageKey.isEmpty { publish(fresh: true) }
+      if !pageKey.isEmpty { publish(fresh: true, anchor: readingAnchor()) }
     }
     // 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。
     refreshPagePreferences()
@@ -225,7 +249,7 @@ class TiebaPostListPageController: UIViewController {
     applyPalette()
     applyInsets()
     applyChromeVisibility()
-    if !pageKey.isEmpty { publish(fresh: true) }
+    if !pageKey.isEmpty { publish(fresh: true, anchor: readingAnchor()) }
     (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
   }
 
@@ -248,7 +272,7 @@ class TiebaPostListPageController: UIViewController {
     // 真正离开页面（pop/dismiss）才取消在途请求与测量；push 子页（楼中楼/看图）不打断本页加载。
     if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
       cancelLoadTasks()
-      _driver?.cancelPendingPublish()
+      _driver?.discardPendingPublish()
     }
   }
 
@@ -264,14 +288,56 @@ class TiebaPostListPageController: UIViewController {
       list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
     }
     syncContentScrollView()
-    layoutTopScrollScrim()
-    updateTopScrollEdgeScrim()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     // 宽度变化（旋转/分屏）必须按新宽度重测重推：行高按精确宽度键控，旧宽度的度量
     // 会被宽度闸门拒绝（新宽度下只有可见窗口能当场同步补测，其余行等本轮重推落地）。
     // 宽度闸门与"宽度未就位就暂存"都归 driver：这里只把量化宽度交给它。
-    driver.updateWidth(width)
+    driver.updateWidth(width, readingHeight: view.safeAreaLayoutGuide.layoutFrame.height.rounded(.down)) { [weak self] in
+      guard let self else { return }
+      self.publish(fresh: false, anchor: self.readingAnchor())
+    }
+  }
+
+  private var scrollRevision = 0
+  var postRevision = 0
+
+  // 在替换 rowPosts 前保留原顺序。裁掉首行时优先找下一条幸存回复，再找上一条。
+  func anchorRestorer(_ anchor: TiebaListContentAnchor?) -> @MainActor () -> Void {
+    guard let anchor else { return {} }
+    let ids = rowPosts.map(\.id)
+    let revision = scrollRevision
+    var consumed = false
+    return { [weak self] in
+      guard !consumed, let self, self.scrollRevision == revision else { return }
+      consumed = true
+      self.list.collectionView.layoutIfNeeded()
+      let origin = anchor.fallbackIndex
+      if ids.indices.contains(origin) {
+        for distance in ids.indices {
+          for i in [origin + distance, origin - distance] where ids.indices.contains(i) {
+            guard !ids[i].isEmpty, let index = self.rowIndexById[ids[i]],
+                  self.rowIdentities.indices.contains(index) else { continue }
+            var mapped = TiebaListContentAnchor(
+              identity: self.rowIdentities[index], offsetFromViewportTop: anchor.offsetFromViewportTop,
+              fallbackIndex: index, fallbackMinY: anchor.fallbackMinY)
+            mapped.dragGeneration = anchor.dragGeneration
+            mapped.sequence = anchor.sequence
+            if i == origin { mapped.readingLine = anchor.readingLine }
+            self.list.restoreContentScrollAnchor(mapped)
+            return
+          }
+        }
+      }
+      self.list.restoreContentScrollAnchor(anchor)
+    }
+  }
+
+  private func readingAnchor() -> TiebaListContentAnchor? {
+    let scroll = list.collectionView
+    guard !list.isHidden, !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
+      scroll.contentOffset.y + scroll.adjustedContentInset.top > 1 else { return nil }
+    return list.captureContentScrollAnchor()
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -290,8 +356,8 @@ class TiebaPostListPageController: UIViewController {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
-    topScrim.alpha = 0
-    view.insertSubview(topScrim, belowSubview: pill)
+    let pillBottom = pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24)
+    pillBottomConstraint = pillBottom
     NSLayoutConstraint.activate([
       list.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       list.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -306,9 +372,7 @@ class TiebaPostListPageController: UIViewController {
       skeletonView.topAnchor.constraint(equalTo: view.topAnchor),
       skeletonView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
       pill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      // 旧实现 Toast 的 pill 停在 bottom = insets.bottom + pillBottomInset：帖子页必须
-      // 让开浮动胶囊（safeAreaBottom − 56），否则提示条会压在底栏上叠成一大块。
-      pill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -pillBottomInset),
+      pillBottom,
       pill.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.82),
       pill.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
     ])
@@ -318,10 +382,13 @@ class TiebaPostListPageController: UIViewController {
   func configureSharedList() {
     list.onListEvent = { [weak self] event in self?.handleListEvent(event) }
     list.onPostEvent = { [weak self] index, event in self?.handlePostEvent(index, event) }
-    list.onScroll = { [weak self] scrollView in self?.handleSharedScroll(scrollView) }
+    list.onScroll = { [weak self] scrollView in
+      if scrollView.isDragging || scrollView.isTracking { self?.scrollRevision &+= 1 }
+      self?.handleSharedScroll(scrollView)
+    }
     // 首屏骨架撤掉当帧正文必须是 opacity 1（见 refreshPagePreferences）。
     list.entranceAnimationEnabled = false
-    // 行间距由 PostRow 布局统一输出（主楼/回复 16pt 圆角卡片 + 12pt 间隙）：
+    // 行间距和回复分隔线由 PostRow 布局统一输出。
     // 列表不再额外叠加硬编码的 1pt 发际线缝隙，避免双间距/双分隔。
     list.separatorHeight = 0
     list.reachEndThreshold = reachEndThreshold
@@ -334,9 +401,13 @@ class TiebaPostListPageController: UIViewController {
   /// 列表侧的 notifyPageDataMissing 已经按同一套自适应节流（0.5s 起步、离屏取最大间隔）。
 
   /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
-  /// 底部内缩各页不同，由子类在 applyInsets() 里补。
-  func applyBaseInsets() {
+  /// 滚动收起期间保留栏高，避免列表滚动范围随方向反复变化。
+  func applyInsets() {
     list.contentInsetTop = view.safeAreaInsets.top
+    let height = readingToolbarHeight
+    list.contentInsetBottom = view.safeAreaInsets.bottom + height + TiebaDesignSystem.Space.ms
+    let bottom = -(height + 24)
+    if pillBottomConstraint?.constant != bottom { pillBottomConstraint?.constant = bottom }
     skeletonView.contentInsets = UIEdgeInsets(
       top: view.safeAreaInsets.top + skeletonInsetTop,
       left: 0,
@@ -345,87 +416,29 @@ class TiebaPostListPageController: UIViewController {
     )
   }
 
-  /// 页面底色 + 主题色板。帖子页/楼中楼固定走 "分组底 + 16pt 圆角卡片行"：
-  /// 页面铺分组背景，列表容器透明让卡片浮在分组底上（行布局负责 12pt 卡片间隙）。
+  /// 阅读面从导航栏下延伸到工具栏下。分组色只用于主帖与讨论区之间的间隔。
   func applyPalette() {
-    skeletonView.isDark = TiebaChromeTheme.current.dark
+    let theme = TiebaChromeTheme.current
+    let paper = theme.pageBackground
+    skeletonView.isDark = theme.dark
+    skeletonView.cardColor = paper
+    view.backgroundColor = paper
+    stateView.backgroundColor = paper
+    // 使用列表自己的覆盖入口，切换卡片/扁平时也不会回写成分组底色。
+    list.pageBackgroundOverride = paper
     var palette = TiebaSimpleRowPalette.default
-    let tint = TiebaChromeTheme.current.tint
-    palette.base.primary = tint
-    palette.base.chip = tint.withAlphaComponent(0.12)
-    palette.base.onChip = tint
+    palette.base.card = paper
+    palette.base.primary = theme.tint
+    palette.base.chip = theme.selectedBackground
+    palette.base.onChip = theme.selectedForeground
     list.palette = palette
-    // 刷新在屏行/容器的旧档表面后统一清成透明，由外层分组底承托卡片。
     list.refreshVisibleRowsSurface()
-    applyCardPageSurface()
-    layoutTopScrollScrim()
   }
 
-  /// 分组页面底 + 透明列表容器（主卡片 16pt/内嵌 10pt 的表面层级由行与容器各自绘制）。
-  func applyCardPageSurface() {
-    let pageBackground = TiebaChromeTheme.current.groupedBackground
-    view.backgroundColor = pageBackground
-    stateView.backgroundColor = pageBackground
-    list.backgroundColor = .clear
-    list.isOpaque = false
-    list.collectionView.backgroundColor = .clear
-    list.collectionView.isOpaque = false
-    // 列表容器自身也观察 listAppearance，可能晚于页面观察者回写旧档底；下一轮主队列
-    // 再收一次透明，保证帖子页/楼中楼恒为分组底 + 卡片行。
-    DispatchQueue.main.async { [weak self] in
-      guard let self else { return }
-      self.list.backgroundColor = .clear
-      self.list.isOpaque = false
-      self.list.collectionView.backgroundColor = .clear
-      self.list.collectionView.isOpaque = false
-    }
-  }
+  func handleSharedScroll(_ scrollView: UIScrollView) {}
 
-  // MARK: - 顶部滚动边缘遮罩
-
-  /// 按当前页面背景/安全区重排遮罩几何与颜色（页面底色可能在子类 applyPalette 里覆写，
-  /// 子类改完 view.backgroundColor 后再调一次本方法）。
-  func layoutTopScrollScrim() {
-    guard isViewLoaded else { return }
-    let width = view.bounds.width
-    let top = max(view.safeAreaInsets.top, 0)
-    let line = TiebaThreadReadingStyle.hairline(for: traitCollection.displayScale)
-    // 单层实色只铺导航栏安全区，底部 1px 细线收口；不向下盖内容。
-    let height = min(view.bounds.height, top + line)
-    guard width > 0, height > 0 else { return }
-    topScrim.configure(
-      frame: CGRect(x: 0, y: 0, width: width, height: height),
-      solidHeight: top,
-      fallbackColor: view.backgroundColor ?? TiebaChromeTheme.current.groupedBackground,
-      traits: traitCollection
-    )
-  }
-
-  /// 列表滚动偏移 → 遮罩淡入：静止顶部透明，向上滚约 16pt 后完全盖住导航栏区域。
-  func updateTopScrollEdgeScrim() {
-    guard isViewLoaded else { return }
-    let target: CGFloat
-    if list.isHidden {
-      target = 0
-    } else {
-      let scrollView = list.collectionView
-      let distance = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-      target = max(0, min(1, (distance - 2) / 16))
-    }
-    if abs(topScrim.alpha - target) > 0.002 {
-      topScrim.alpha = target
-    }
-  }
-
-  func handleSharedScroll(_ scrollView: UIScrollView) {
-    updateTopScrollEdgeScrim()
-  }
-
-  /// 程序化回顶（切排序/只看楼主/跳页/父楼落地）会掐掉 didScroll 回调：
-  /// 这里显式把遮罩收透明，避免列表已回顶、顶部还留一条色带。
   func scrollListToTop(animated: Bool) {
     list.scrollToTop(animated: animated && !TiebaReduceMotion.isEnabled)
-    topScrim.alpha = 0
   }
 
   // MARK: - 列表事件（两页同款）
@@ -446,8 +459,11 @@ class TiebaPostListPageController: UIViewController {
   }
 
   /// 离屏音视频暂停（原 mediaBusStore 的 viewability 路径；两页行模型同构）。
+  var visibleParentPlan: TiebaPostRowPlan? { nil }
+
   func refreshMediaVisibility() {
     var keys: Set<String> = []
+    visibleParentPlan?.collectMediaKeys(into: &keys)
     let range = visibleRange ?? (0, max(rowPosts.count - 1, 0))
     let start = max(range.start, 0)
     let end = min(range.end, rowPosts.count - 1)
@@ -456,8 +472,7 @@ class TiebaPostListPageController: UIViewController {
         guard let model = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: index) else {
           continue
         }
-        if let video = model.video, !video.src.isEmpty { keys.insert("v:\(video.src)") }
-        if let audio = model.audio, !audio.src.isEmpty { keys.insert("a:\(audio.src)") }
+        model.plan.collectMediaKeys(into: &keys)
       }
     }
     guard keys != mediaVisibleKeys else { return }
@@ -542,7 +557,7 @@ class TiebaPostListPageController: UIViewController {
 
   /// 查看器顶栏标题：回复文字前 30 字（与旧实现同规则）。
   static func floorSummary(_ post: TiebaThreadPost) -> String {
-    let text = post.plainText
+    let text = TiebaPostRowText.orderedText(post, filter: .load())
       .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
       .trimmingCharacters(in: .whitespacesAndNewlines)
     return text.count > 30 ? "\(text.prefix(30))…" : text
@@ -551,7 +566,8 @@ class TiebaPostListPageController: UIViewController {
   /// 图片查看器（行模型图片值类型直构；transition 起点 = 触发图 rect）。
   func presentImageBrowser(post: TiebaThreadPost, index: Int, rect: CGRect, contextTitle: String) {
     guard let rowIndex = rowPosts.firstIndex(where: { $0.id == post.id }),
-          let model = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: rowIndex)
+          let model = TiebaPostRowMetrics.shared.row(pageKey: pageKey, index: rowIndex),
+          model.post.id == post.id, !model.imagesHidden, model.images.indices.contains(index)
     else { return }
     // 非法 URL 的图片会被 compactMap 丢弃 ⇒ 查看器页号与行内图片下标不再相等。
     // 建双向映射：initialIndex 用「原始下标 → 有效页号」，退出几何用「有效页号 → 原始下标」。
@@ -565,11 +581,19 @@ class TiebaPostListPageController: UIViewController {
       items.append(item)
     }
     guard !items.isEmpty else { return }
-    let initialIndex = indexMap[index] ?? 0
+    guard let initialIndex = indexMap[index] else { return }
     let pageToRaw = reverseMap
     let sourceProvider: TiebaPhotoBrowser.SourceFrameProvider = { [weak self] pageIndex in
-      let rawIndex = pageToRaw.indices.contains(pageIndex) ? pageToRaw[pageIndex] : pageIndex
-      return self?.list.postImageWindowRect(rowIndex: rowIndex, imageIndex: rawIndex)
+      guard pageToRaw.indices.contains(pageIndex) else { return nil }
+      let rawIndex = pageToRaw[pageIndex]
+      guard let self, let current = self.rowPosts.firstIndex(where: { $0.id == post.id }),
+            let row = TiebaPostRowMetrics.shared.row(pageKey: self.pageKey, index: current),
+            row.post.id == post.id, row.images.indices.contains(rawIndex) else { return nil }
+      let original = model.images[rawIndex]
+      let now = row.images[rawIndex]
+      guard original.src == now.src, original.bigSrc == now.bigSrc,
+            original.originSrc == now.originSrc else { return nil }
+      return self.list.postImageWindowRect(rowIndex: current, imageIndex: rawIndex)
     }
     TiebaPhotoBrowser.present(
       items: items,
@@ -578,7 +602,7 @@ class TiebaPostListPageController: UIViewController {
       // 源图与圆角直接取自行视图/布局常量，省掉转场起手对整个 window 的视图树扫描。
       sourceImage: list.postImage(rowIndex: rowIndex, imageIndex: index),
       sourceFrameProvider: sourceProvider,
-      sourceCornerRadius: TiebaPostRowLayout.imageRadius
+      sourceCornerRadius: model.plan.edgeToEdgeImage ? 0 : TiebaPostRowLayout.imageRadius
     )
   }
 
@@ -618,6 +642,7 @@ class TiebaPostListPageController: UIViewController {
   }
 
   func showState(_ state: State) {
+    _driver?.discardPendingPublish()
     var showsLoadingSkeleton = false
     switch state {
     case .loading:
@@ -649,7 +674,6 @@ class TiebaPostListPageController: UIViewController {
       skeletonVisible: showsLoadingSkeleton
     )
     applyChromeVisibility()
-    updateTopScrollEdgeScrim()
   }
 
   func showList() {
@@ -661,7 +685,6 @@ class TiebaPostListPageController: UIViewController {
       self.commitPresentation(listVisible: true, stateVisible: false, skeletonVisible: false)
       self.syncContentScrollView()
       self.applyChromeVisibility()
-      self.updateTopScrollEdgeScrim()
     }
   }
 
@@ -684,11 +707,9 @@ class TiebaPostListPageController: UIViewController {
 
   /// 每次出现现读偏好（如帖子页的 showShortcut）。
   func refreshPreferences() {}
-  /// 各页自己的内白（底部内缩）。
-  func applyInsets() {}
   func reload() {}
   func loadMore() {}
-  func publish(fresh: Bool) {}
+  func publish(fresh: Bool, anchor: TiebaListContentAnchor? = nil) {}
   func handlePostEvent(_ index: Int, _ event: TiebaPostRowEvent) {}
   /// 状态视图/列表切换后同步各页自己的 chrome（帖子页的浮动栏靠它显隐）。
   func applyChromeVisibility() {}

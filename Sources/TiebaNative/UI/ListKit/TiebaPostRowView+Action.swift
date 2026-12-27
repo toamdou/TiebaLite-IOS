@@ -12,6 +12,11 @@ import Nuke
 import NukeExtensions
 
 extension TiebaPostRowView {
+  @objc func submitPoll() {
+    guard let model else { return }
+    inlineActionHost?.postRow(self, didRequestPollVoteFor: model.post.id, optionIndex: nil)
+  }
+
   @objc func handlePollOption(_ sender: TiebaPollOptionControl) {
     guard let model, let host = inlineActionHost else { return }
     host.postRow(self, didRequestPollVoteFor: model.post.id, optionIndex: sender.optionIndex)
@@ -74,7 +79,6 @@ extension TiebaPostRowView {
   }
 
   @objc func handleAgree() {
-    TiebaSceneHaptics.fire("like")
     onEvent?(.agree)
   }
 
@@ -90,15 +94,29 @@ extension TiebaPostRowView {
   }
 
   @objc func handleToggleSeeLz() {
-    TiebaSceneHaptics.fire("toggle")
     onEvent?(.toggleSeeLz)
   }
 
   @objc func handleImageTap(_ gesture: UITapGestureRecognizer) {
     guard let view = gesture.view as? UIImageView else { return }
+    _ = activateImage(view)
+  }
+
+  func activateImage(_ view: UIImageView) -> Bool {
+    guard !view.isHidden, let model, model.plan.imagesFrame != nil,
+          !model.imagesHidden, model.images.indices.contains(view.tag),
+          imageViews.indices.contains(view.tag), imageViews[view.tag] === view else { return false }
     TiebaSceneHaptics.fire("press")
-    let index = imageViews.firstIndex(where: { $0 === view }) ?? view.tag
+    let index = view.tag
+    if failedImages.remove(index) != nil {
+      loadedImageIndexes.remove(index)
+      imageLoadWindow = 0..<0
+      updateImageCaption(index: index, model: model)
+      extendImageLoadWindow(offsetX: imageScrollView.contentOffset.x)
+      return true
+    }
     emitImageOpen(index: index, rect: view.convert(view.bounds, to: nil))
+    return true
   }
 
   /// 图片打开出口（点图与长按预览提交共用）：rect = 该图当前窗口矩形，宿主收到
@@ -107,11 +125,7 @@ extension TiebaPostRowView {
     onEvent?(.image(index: index, rect: rect))
   }
 
-  /// 长按标题：出「复制标题」菜单（标题是 UILabel，走不了正文那套选择层）。
-  /// 用户要求：回复行不再有右上角 ⋯ 按钮，改为「长按空白处」弹小菜单
-  /// （复制内容 / 分享链接），交互与长按图片弹出的小框一致。
-  /// 只对 role == .reply 生效；落在正文/标题/图片/控件等可交互内容上时不抢长按
-  /// （正文有自己的选词与链接长按，图片有自己的保存/分享菜单）。
+  /// 主帖、父楼与回复共用空白处菜单，避开正文选择、标题与媒体手势。
   func installRowBlankLongPress() {
     guard rowBlankPressRecognizer == nil else { return }
     let interaction = UIEditMenuInteraction(delegate: self)
@@ -128,15 +142,14 @@ extension TiebaPostRowView {
     rowBlankPressRecognizer = press
   }
 
-  /// 长按落点是否算「回复空白处」：回复角色 + 命中链上没有正文/图片/按钮。
+  /// 只接收正文、媒体和控件之外的长按。
   func allowsRowBlankLongPress(at point: CGPoint) -> Bool {
-    // 回复与楼中楼页的父楼卡都支持「长按空白处」菜单：这两类行都不再有 ⋯，
-    // 复制内容/分享链接的唯一入口就是长按。
-    guard let model, model.plan.role == .reply || model.plan.role == .context else { return false }
+    guard model != nil else { return false }
     guard let hit = hitTest(point, with: nil) else { return false }
     var node: UIView? = hit
     while let current = node, current !== self {
-      if current is UIControl || current is UIImageView || current is UITextView {
+      if current === titleLabel || current is UIControl || current is UIImageView || current is UITextView
+        || current is TiebaInlineVideoView || current is TiebaAudioPillView {
         return false
       }
       if current is TiebaImmediateTextNode { return false }
@@ -177,6 +190,9 @@ extension TiebaPostRowView {
       UIAction(title: "复制标题", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
         self?.onEvent?(.copyTitle)
       },
+      UIAction(title: "复制正文", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+        self?.onEvent?(.copyContent)
+      },
       // 底栏改为阅读工具栏后（不再放复制按钮），复制链接保留在标题长按菜单。
       UIAction(title: "复制链接", image: UIImage(systemName: "link")) { [weak self] _ in
         self?.onEvent?(.copyLink)
@@ -193,6 +209,9 @@ extension TiebaPostRowView {
   @objc func handleMenu() {
     TiebaSceneHaptics.fire("sheet-present")
     let actions: [TiebaActionSheetViewController.Action] = [
+      TiebaActionSheetViewController.Action(title: "本地回复草稿", iconName: "square.and.pencil") { [weak self] in
+        self?.onEvent?(.replyDraft)
+      },
       TiebaActionSheetViewController.Action(
         title: "复制内容",
         iconName: "doc.on.doc"
@@ -225,14 +244,14 @@ extension TiebaPostRowView {
 
   static func toolbarReplyText(count: String, pageLabel: String?, palette: TiebaFeedRowPalette) -> NSAttributedString {
     let result = NSMutableAttributedString(
-      string: "全部回复",
+      string: "回复",
       attributes: [
         .font: TiebaPostRowLayout.replyCountFont,
         .foregroundColor: palette.text,
       ]
     )
     result.append(NSAttributedString(
-      string: " · \(count)",
+      string: " \(count)",
       attributes: [
         .font: TiebaPostRowLayout.replyCountFont,
         .foregroundColor: TiebaAccessibleColors.metadata,
@@ -258,26 +277,32 @@ extension TiebaPostRowView {
 // 伪装链接确认仍走 TiebaTextLinkSafety —— 与旧 UITextView 路径同一套判据。
 
 extension TiebaPostRowView {
+  private func bodyNode(for recognizer: UIGestureRecognizer) -> TiebaImmediateTextNode {
+    paragraphViews.first { $0.selection === recognizer.view }?.node ?? textNode
+  }
+
   /// 轻点：命中链接就打开；点在普通文字上什么也不做（选择层自己收选择）。
   @objc func handleTextTap(_ recognizer: UITapGestureRecognizer) {
-    let point = recognizer.location(in: textNode)
-    guard let link = linkAttribute(at: point) else { return }
+    let node = bodyNode(for: recognizer)
+    let point = recognizer.location(in: node)
+    guard let link = linkAttribute(at: point, node: node) else { return }
     openLink(url: link.url, displayText: link.displayText)
   }
 
   /// 按住链接：出跨行高亮（拖动时跟着换成手指下的那条），抬手才打开；取消/移开立即收高亮。
   @objc func handleLinkPress(_ recognizer: UILongPressGestureRecognizer) {
-    let point = recognizer.location(in: textNode)
+    let node = bodyNode(for: recognizer)
+    let point = recognizer.location(in: node)
     switch recognizer.state {
     case .began, .changed:
-      guard let link = linkAttribute(at: point) else {
+      guard let link = linkAttribute(at: point, node: node) else {
         clearLinkHighlight()
         return
       }
       pressedLink = (url: link.url, displayText: link.displayText)
-      showLinkHighlight(range: link.range)
+      showLinkHighlight(range: link.range, node: node)
     case .ended:
-      let link = linkAttribute(at: point)
+      let link = linkAttribute(at: point, node: node)
       let pressed = pressedLink
       clearLinkHighlight()
       // 只有「按下时那条」和「抬手时那条」是同一条才打开：滑到别的链接上不该误开。
@@ -291,9 +316,9 @@ extension TiebaPostRowView {
 
   /// 命中测试：该点上的 .link 属性 → (真实地址, 屏上显示文字, 属性区间)。三样同出一份 layout，
   /// 显示文字就是用户看到的那段 —— 伪装地址检查靠它。
-  func linkAttribute(at point: CGPoint) -> (url: String, displayText: String, range: NSRange)? {
+  func linkAttribute(at point: CGPoint, node: TiebaImmediateTextNode) -> (url: String, displayText: String, range: NSRange)? {
     guard
-      let layout = textNode.cachedLayout,
+      let layout = node.cachedLayout,
       let string = layout.attributedString,
       let (index, attributes) = layout.attributesAtPoint(point, orNearest: false),
       let value = attributes[.link]
@@ -327,7 +352,7 @@ extension TiebaPostRowView {
       guard !raw.isEmpty else { return }
       // [接线 URL 安全] 显示文字与真实地址不一致就先确认（典型：真实地址里塞 U+202E 双向覆盖，
       // 屏幕上显示成另一个后缀）。一致的链接直接放行，行为与旧路径相同。
-      let fullText = textNode.attributedText?.string ?? ""
+      let fullText = model?.contentText?.string ?? ""
       if let concealed = TiebaTextLinkSafety.concealedAddress(url: raw, displayText: displayText, fullText: fullText) {
         TiebaTextLinkSafety.confirm(
           address: concealed,
@@ -344,8 +369,10 @@ extension TiebaPostRowView {
   }
 
   /// 链接按压高亮：矩形取自 layout.rangeRects(in:) —— 跨行链接会给多段矩形，高亮带因此连续。
-  private func showLinkHighlight(range: NSRange) {
-    guard let rects = textNode.cachedLayout?.rangeRects(in: range)?.rects, !rects.isEmpty else { return }
+  private func showLinkHighlight(range: NSRange, node: TiebaImmediateTextNode) {
+    linkHighlightNode.frame = node.frame
+    bringSubviewToFront(linkHighlightNode)
+    guard let rects = node.cachedLayout?.rangeRects(in: range)?.rects, !rects.isEmpty else { return }
     linkHighlightNode.updateRects(rects, color: palette.primary.withAlphaComponent(0.12))
     linkHighlightNode.isHidden = false
   }
@@ -357,9 +384,13 @@ extension TiebaPostRowView {
 
   /// 选择菜单：交给系统的 UIEditMenuInteraction 呈现（与系统文本框同一套观感），菜单项由选择层给。
   func presentSelectionMenu(on anchor: UIView, rect: CGRect, items: [TiebaTextSelectionMenuItem]) {
-    selectionMenu = UIMenu(children: items.map { item in
+    var actions = items.map { item in
       UIAction(title: item.title) { _ in item.action() }
-    })
+    }
+    if let model, model.plan.orderedBody || !model.images.isEmpty || model.plan.contextTextTruncated {
+      actions.append(UIAction(title: "复制完整正文") { [weak self] _ in self?.onEvent?(.copyContent) })
+    }
+    selectionMenu = UIMenu(children: actions)
     // anchor 就是交互挂在的选择层；交互在装配期已 add（见 buildSubviews），这里只负责弹。
     // 矩形 rect 也在选择层坐标里（的选择高亮矩形），present 时才 add 有注册时序风险。
     selectionMenuInteraction?.presentEditMenu(
@@ -371,10 +402,10 @@ extension TiebaPostRowView {
   func performSelectionAction(string: NSAttributedString, action: TiebaTextSelectionAction) {
     switch action {
     case .copy:
-      TiebaClipboard.setString(string.string)
+      TiebaClipboard.setString(TiebaPostRowText.readableText(string))
     case .share:
       guard let presenter = TiebaViewHosts.viewController(for: self) else { return }
-      TiebaShareSheet.present(text: string.string, from: presenter)
+      TiebaShareSheet.present(text: TiebaPostRowText.readableText(string), from: presenter)
     case .lookup:
       guard let presenter = TiebaViewHosts.viewController(for: self), !string.string.isEmpty else { return }
       presenter.present(UIReferenceLibraryViewController(term: string.string), animated: true)
@@ -392,35 +423,120 @@ extension TiebaPostRowView {
     // 改后行为：与正文**同框**（覆盖层局部坐标 = 正文局部坐标，选择矩形正是按它算的）。
     linkHighlightNode.frame = textNode.frame
     textAccessibilityOverlay.frame = textNode.frame
+    textSelectionNode?.isHidden = textNode.isHidden
+    textAccessibilityOverlay.isHidden = textNode.isHidden
     textSelectionNode?.frame = textNode.frame
     textSelectionNode?.cancelSelection()
     clearLinkHighlight()
   }
 
   /// 链接的无障碍元素：VoiceOver 逐个聚焦、读出屏上文字、双击走同一条打开路径（含伪装地址确认）。
-  /// 正文本体由 textNode 自己作为元素（label = 全文），链接挂在与它同框的透明层上。
+  /// 含链接的段落按文字和链接顺序拆分，避免全文读完再重复读一次链接。
   func installTextAccessibility() {
-    guard let layout = textNode.cachedLayout else { return }
-    textNode.isAccessibilityElement = true
-    textNode.accessibilityLabel = textNode.attributedText?.string
-    textNode.accessibilityTraits = .staticText
-    // E7：链接树要给每个链接算 rangeRects（主线程 CoreText 几何），只有旁白在跑时
-    // VoiceOver 才会读它；旁白关闭时跳过，滚动路径不再为每楼白算一遍。
-    guard UIAccessibility.isVoiceOverRunning else {
-      textAccessibilityOverlay.accessibilityElements = nil
+    if !textNode.isHidden { installAccessibility(node: textNode, overlay: textAccessibilityOverlay) }
+    for views in paragraphViews { installAccessibility(node: views.node, overlay: views.links) }
+  }
+
+  static func spokenText(_ layout: TiebaTextNodeLayout) -> String {
+    guard let source = layout.attributedString else { return "" }
+    guard layout.truncated else { return TiebaPostRowText.readableText(source) }
+    let end = layout.lines.compactMap(\.range).last.map { NSMaxRange($0) } ?? 0
+    return TiebaPostRowText.readableText(source.attributedSubstring(
+      from: NSRange(location: 0, length: min(end, source.length))))
+  }
+
+  func installAccessibility(node: TiebaImmediateTextNode, overlay: UIView) {
+    overlay.accessibilityElements = nil
+    guard let layout = node.cachedLayout, let source = layout.attributedString else {
+      node.isAccessibilityElement = false
+      node.accessibilityLabel = nil
       return
     }
-    TiebaTextAccessibility.install(on: textAccessibilityOverlay, layout: layout) { [weak self] url, displayText in
-      self?.openLink(url: url, displayText: displayText)
+    node.isAccessibilityElement = true
+    node.accessibilityLabel = Self.spokenText(layout)
+    node.accessibilityTraits = .staticText
+    // 仅在辅助阅读启用时计算链接范围。
+    guard TiebaKindListContentView.needsReadingElements else { return }
+    let end = layout.truncated ? layout.lines.compactMap(\.range).last.map { NSMaxRange($0) } ?? 0 : source.length
+    let visible = NSRange(location: 0, length: min(end, source.length))
+    var elements: [UIAccessibilityElement] = []
+    var hasLink = false
+    source.enumerateAttribute(.link, in: visible, options: []) { [weak self] value, range, _ in
+      if value == nil && range == visible { return }
+      // CoreText 的行范围可能不含换行符。只用可见字符求框，保留段内换行。
+      let part = source.attributedSubstring(from: range)
+      let label = TiebaPostRowText.readableText(part).trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !label.isEmpty else { return }
+      let trimmed = part.string.trimmingCharacters(in: .whitespacesAndNewlines)
+      let local = (part.string as NSString).range(of: trimmed, options: .literal)
+      let bounds = NSRange(location: range.location + local.location, length: local.length)
+      let rects = layout.rangeRects(in: bounds)?.rects ?? []
+      let element = TiebaTextAccessibilityElement(accessibilityContainer: overlay)
+      element.accessibilityFrameInContainerSpace = rects.isEmpty ? overlay.bounds : rects.reduce(CGRect.null) { $0.union($1) }
+      element.accessibilityLabel = label
+      element.accessibilityTraits = .staticText
+      if let url = (value as? URL)?.absoluteString ?? (value as? String) {
+        hasLink = true
+        element.accessibilityTraits = .link
+        element.activate = { [weak self, weak node] in
+          guard let self, let node, node.superview === self, !node.isHidden,
+                node.cachedLayout?.attributedString === source else { return false }
+          self.openLink(url: url, displayText: label)
+          return true
+        }
+      }
+      elements.append(element)
+    }
+    if hasLink {
+      node.isAccessibilityElement = false
+      overlay.accessibilityElements = elements
     }
   }
 
-  @objc func voiceOverStatusDidChange() {
-    if UIAccessibility.isVoiceOverRunning {
-      installTextAccessibility()
-    } else {
-      textAccessibilityOverlay.accessibilityElements = nil
+  // 媒体和文字通过不同的视图池装配，旁白顺序按行内实际位置合并。
+  func updateReadingOrder() {
+    guard TiebaKindListContentView.needsReadingElements, let model else {
+      accessibilityElements = nil
+      return
     }
+    avatarControl.isAccessibilityElement = true
+    avatarControl.accessibilityLabel = "查看\(model.nameText)的主页"
+    likeControl.isAccessibilityElement = true
+    likeControl.accessibilityLabel = model.post.isAgree ? "取消点赞" : "点赞"
+    likeControl.accessibilityValue = String(max(0, model.post.agreeNum))
+    likeControl.accessibilityTraits = model.post.isAgree ? [.button, .selected] : .button
+    avatarControl.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "复制正文") { [weak self] _ in
+      guard let self, self.model != nil else { return false }
+      self.onEvent?(.copyContent)
+      return true
+    }, UIAccessibilityCustomAction(name: "本地回复草稿") { [weak self] _ in
+      guard let self, self.model != nil else { return false }
+      self.onEvent?(.replyDraft)
+      return true
+    }]
+    var order: [UIView] = [titleLabel, avatarControl, levelLabel, lzLabel, floorLabel,
+                           hotLabel, metaLabel, likeControl, menuButton]
+    if avatarControl.isHidden { order.insert(nameLabel, at: 1) }
+    var body: [UIView] = [textNode.isAccessibilityElement ? textNode : textAccessibilityOverlay, blockedTipView]
+    for part in paragraphViews { body.append(part.node.isAccessibilityElement ? part.node : part.links) }
+    body.append(contentsOf: imagePlaceholderViews)
+    body.append(contentsOf: videoPlaceholderViews)
+    body.append(contentsOf: videoViews)
+    body.append(contentsOf: audioViews)
+    if model.plan.orderedBody { body.append(contentsOf: imageViews) }
+    else { body.append(imageScrollView) }
+    order += body.sorted {
+      if $0.frame.minY == $1.frame.minY { return $0.frame.minX < $1.frame.minX }
+      return $0.frame.minY < $1.frame.minY
+    }
+    order += [contextExpandButton, pollCardView, subPostsControl, toolbarReplyLabel]
+    if toolbarPillsInstalled { order += [seeLzButton, sortButton] }
+    accessibilityElements = order.filter { !$0.isHidden && !$0.frame.isEmpty }
+  }
+
+  @objc func voiceOverStatusDidChange() {
+    installTextAccessibility()
+    updateReadingOrder()
   }
 }
 
@@ -437,8 +553,9 @@ extension TiebaPostRowView: UIGestureRecognizerDelegate {
     if recognizer === rowBlankPressRecognizer {
       return allowsRowBlankLongPress(at: recognizer.location(in: self))
     }
-    guard recognizer === linkPressRecognizer else { return true }
-    return linkAttribute(at: recognizer.location(in: textNode)) != nil
+    let node = bodyNode(for: recognizer)
+    guard recognizer === linkPressRecognizer || node !== textNode else { return true }
+    return linkAttribute(at: recognizer.location(in: node), node: node) != nil
   }
 }
 
@@ -487,8 +604,9 @@ extension TiebaPostRowView: UIContextMenuInteractionDelegate {
        !TiebaDecelerationGuard.shouldAllowLongPress(at: location, in: host) {
       return nil
     }
-    guard let model, let view = interaction.view as? UIImageView,
-          model.images.indices.contains(view.tag) else { return nil }
+    guard let model, !model.imagesHidden, let view = interaction.view as? UIImageView,
+          !view.isHidden, model.images.indices.contains(view.tag),
+          imageViews.indices.contains(view.tag), imageViews[view.tag] === view else { return nil }
     let image = model.images[view.tag]
     // 保存/分享仍用原图档（originSrc）；预览只显示压缩档（src），产品要求。
     let raw = image.originSrc.isEmpty ? image.src : image.originSrc
@@ -507,7 +625,8 @@ extension TiebaPostRowView: UIContextMenuInteractionDelegate {
         pixelHeight: image.height
       )
     }
-    return UIContextMenuConfiguration(identifier: nil, previewProvider: previewProvider) { [weak self] _ in
+    let identity = "\(imageLoadRowKey)#\(view.tag)" as NSString
+    return UIContextMenuConfiguration(identifier: identity, previewProvider: previewProvider) { [weak self] _ in
       let save = UIAction(
         title: "保存照片",
         image: UIImage(systemName: "square.and.arrow.down")
@@ -532,7 +651,11 @@ extension TiebaPostRowView: UIContextMenuInteractionDelegate {
           sourceRect: view.convert(view.bounds, to: presenter.view)
         )
       }
-      return UIMenu(children: [save, share])
+      let copy = UIAction(title: "复制完整正文", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+        guard let self, self.model === model else { return }
+        self.onEvent?(.copyContent)
+      }
+      return UIMenu(children: [save, share, copy])
     }
   }
 
@@ -592,11 +715,15 @@ extension TiebaPostRowView: UIContextMenuInteractionDelegate {
     willPerformPreviewActionForMenuWith configuration: UIContextMenuConfiguration,
     animator: any UIContextMenuInteractionCommitAnimating
   ) {
-    guard let view = interaction.view as? UIImageView else { return }
+    guard let view = interaction.view as? UIImageView, !view.isHidden,
+          let identity = configuration.identifier as? NSString,
+          identity.isEqual(to: "\(imageLoadRowKey)#\(view.tag)") else { return }
     let index = view.tag
     let rect = view.convert(view.bounds, to: nil)
-    animator.addCompletion { [weak self] in
-      self?.emitImageOpen(index: index, rect: rect)
+    animator.addCompletion { [weak self, weak view] in
+      guard let self, let view, view.window != nil, !view.isHidden, view.tag == index,
+            identity.isEqual(to: "\(self.imageLoadRowKey)#\(index)") else { return }
+      self.emitImageOpen(index: index, rect: rect)
     }
   }
 }

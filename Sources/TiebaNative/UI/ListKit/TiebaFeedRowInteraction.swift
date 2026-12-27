@@ -46,14 +46,18 @@ enum TiebaFeedRowInteraction {
     if row.isTopBanner {
       return ("banner", nil)
     }
-    if let frame = plan.avatarFrame, frame.contains(point) {
-      return ("avatar", nil)
+    let identityRegion = row.isForumIdentity || (!row.geometry.scene.isExplore && row.hasAuthorLink)
+      ? "avatar" : "card"
+    if let frame = plan.avatarFrame,
+      frame.insetBy(dx: min(0, (frame.width - 44) / 2), dy: min(0, (frame.height - 44) / 2)).contains(point) {
+      return (identityRegion, nil)
     }
-    // 吧身份卡的名字区也算「头像」：动态页里点吧名与点吧头像都进吧。
-    if row.isForumIdentity, let frame = plan.displayNameFrame, frame.contains(point) {
-      return ("avatar", nil)
+    // 名称与头像始终打开同一身份。
+    if let frame = plan.displayNameFrame, frame.contains(point) {
+      return (identityRegion, nil)
     }
-    if let frame = plan.chipFrame, frame.contains(point) {
+    if row.metaAuthorFrame?.contains(point) == true { return ("author", nil) }
+    if let frame = plan.chipFrame, frame.insetBy(dx: 0, dy: min(0, (frame.height - 44) / 2)).contains(point) {
       return ("chip", nil)
     }
     if let frame = plan.showMoreFrame, frame.contains(point) {
@@ -63,7 +67,7 @@ enum TiebaFeedRowInteraction {
       return ("action", index)
     }
     if let frame = plan.mediaFrame, frame.contains(point) {
-      return ("media", nil)
+      return (row.showsVideoPoster ? "card" : "media", nil)
     }
     // 转发引用卡：独立命中区，各页 rowTap 里跳原帖（不占整卡语义）。
     if let frame = plan.quoteFrame, frame.contains(point) {

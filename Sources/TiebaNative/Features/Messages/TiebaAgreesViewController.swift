@@ -125,14 +125,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         for: makeCacheKey(uid: itemsUID.isEmpty ? TiebaMessageCaches.currentUID() : itemsUID)
       )
     }
-    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
-      loadTask?.cancel()
-      loadMoreTask?.cancel()
-      loadTask = nil
-      loadMoreTask = nil
-      isLoading = false
-      isLoadingMore = false
-    }
+    // 横滑会暂时移出父控制器，保留在途请求，换号或释放时再取消。
   }
 
   override func viewDidLayoutSubviews() {
@@ -147,8 +140,10 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
 
   private func applyInsets() {
     // 根屏容器从页内分段栏下缘开始：顶部只留 Space.s；底部 = 安全区 + Space.m。
-    list.contentInsetTop = TiebaDesignSystem.Space.s
-    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.m
+    list.updateInsets(
+      top: TiebaDesignSystem.Space.s,
+      bottom: view.safeAreaInsets.bottom + TiebaDesignSystem.Space.m
+    )
   }
 
   /// 字号世代变化：失效字体后重推当前行（重新配置新字体），保滚动位；
@@ -173,7 +168,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     }
     let offsetBefore = list.tableView.contentOffset.y
     list.refreshChrome()
-    publish(fresh: false)
+    publish(previousVisible: visibleItems, previousUID: itemsUID, forceFullReload: true)
     restoreScrollOffsetIfNeeded(offsetBefore)
   }
 
@@ -210,7 +205,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       return
     }
     let offsetBefore = list.tableView.contentOffset.y
-    publish(fresh: false)
+    publish(previousVisible: visibleItems, previousUID: itemsUID, forceFullReload: true)
     restoreScrollOffsetIfNeeded(offsetBefore)
   }
 
@@ -224,8 +219,28 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     return resolved
   }
 
+  private var invalidated = false
+  private weak var userCard: UIViewController?
+
+  func invalidateAccount() {
+    invalidated = true
+    listGeneration &+= 1
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
+    pendingOffsetRestoreRetry?.cancel()
+    pendingOffsetRestore = nil
+    items.removeAll()
+    visibleItems.removeAll()
+    if isViewLoaded {
+      list.endRefreshing()
+      list.reloadData()
+      userCard?.dismiss(animated: false)
+    }
+    viewIfLoaded?.isHidden = true
+  }
+
   func loadIfNeeded() {
-    if items.isEmpty, !isLoading { load() }
+    if items.isEmpty, !isLoading, currentState == nil { load() }
   }
 
   func refreshFromReselect() {
@@ -244,9 +259,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   /// 首次进入：有缓存先铺上（SWR），随后网络回源刷新；不显示骨架、不丢滚动位。
   private func seedFromCacheIfNeeded() {
     let uid = TiebaMessageCaches.currentUID()
-    guard items.isEmpty,
+    guard !invalidated, !uid.isEmpty, items.isEmpty,
       let entry = TiebaMessageCaches.agrees.entry(for: makeCacheKey(uid: uid))
     else { return }
+    let previousVisible = visibleItems
+    let previousUID = itemsUID
     itemsUID = uid
     items = entry.items
     hasMore = entry.hasMore
@@ -258,7 +275,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     pendingOffsetRestore = entry.offsetY
     pendingOffsetRestoreBaseline = list.tableView.contentOffset.y
     list.footerState = hasMore ? .more : .none
-    publish(fresh: true) { [weak self] in
+    publish(previousVisible: previousVisible, previousUID: previousUID) { [weak self] in
       self?.showList()
     }
   }
@@ -314,6 +331,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   // MARK: - 数据
 
   private func load() {
+    guard !invalidated, !TiebaMessageCaches.currentUID().isEmpty else { list.endRefreshing(); return }
     guard !isLoading else {
       reloadRequested = true
       list.endRefreshing()
@@ -324,6 +342,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       list.endRefreshing()
       return
     }
+    list.clearRefreshFailure()
     isLoading = true
     reloadRequested = false
     listGeneration &+= 1
@@ -332,8 +351,13 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     loadMoreTask = nil
     isLoadingMore = false
     loadMoreAwaitingLand = false
-    let hadItems = !visibleItems.isEmpty
-    if !hadItems { showState(.loading) } else {
+    let previousVisible = visibleItems
+    let previousUID = itemsUID
+    let hadItems = !previousVisible.isEmpty
+    if !hadItems {
+      list.endRefreshing()
+      showState(.loading)
+    } else {
       // 取消在途翻页后必须把页脚从 .loading 收回，否则首屏回源失败会永久卡在加载态。
       list.footerState = hasMore ? .more : .none
     }
@@ -344,18 +368,20 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     let offsetBefore = list.tableView.contentOffset.y
     loadTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
-          if generation == self.listGeneration { self.isLoading = false }
+        if let self, generation == self.listGeneration, requestUID == TiebaMessageCaches.currentUID() {
+          self.isLoading = false
           self.list.endRefreshing()
           if !Task.isCancelled, self.reloadRequested {
             self.reloadRequested = false
             self.load()
-          } else if generation == self.listGeneration {
+          } else {
             self.isUserRefresh = false
           }
         }
       }
       do {
+        guard !Task.isCancelled, self?.listGeneration == generation,
+          requestUID == TiebaMessageCaches.currentUID() else { return }
         let result = try await TiebaMessageExtraAPI.agrees(
           lastAgreeId: 0,
           count: 20,
@@ -364,7 +390,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        let hadRows = !self.visibleItems.isEmpty
+        let hadRows = !previousVisible.isEmpty
         self.items = result.items
         self.itemsUID = requestUID
         let reportedCursor = result.nextAgreeId ?? 0
@@ -375,7 +401,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         self.lastLoadedAt = Date()
         self.isLoadingMore = false
         self.applyFilter()
-        self.publish(fresh: !hadRows) { [weak self] in
+        self.publish(previousVisible: previousVisible, previousUID: previousUID) { [weak self] in
           guard let self, hadRows, offsetBefore > 0,
             abs(self.list.tableView.contentOffset.y - offsetBefore) < 1
           else { return }
@@ -392,7 +418,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           self.list.footerState = self.hasMore ? .more : .none
           self.showList()
         }
-        if userRefresh { TiebaSceneHaptics.fire("toggle") }
+        if userRefresh, !self.reloadRequested, self.viewIfLoaded?.window != nil { TiebaSceneHaptics.fire("toggle") }
       } catch {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
@@ -401,11 +427,9 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
           self.list.footerState = self.hasMore ? .more : .none
-          self.publish(fresh: false)
+          self.publish(previousVisible: previousVisible, previousUID: previousUID)
           self.showList()
-          TiebaStatusPill.shared.show(
-            message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
-          )
+          self.list.showRefreshFailure(TiebaErrorCopy.message(for: error))
         }
       }
     }
@@ -417,9 +441,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func loadMore() {
-    guard hasMore, !isLoading, !isLoadingMore, nextAgreeId > 0 else { return }
+    guard !invalidated, itemsUID == TiebaMessageCaches.currentUID(), hasMore, !isLoading, !isLoadingMore, nextAgreeId > 0 else { return }
     isLoadingMore = true
     list.footerState = .loading
+    let previousVisible = visibleItems
+    let previousUID = itemsUID
     let cursor = nextAgreeId
     let targetPage = page
     let requestUID = TiebaMessageCaches.currentUID()
@@ -428,6 +454,8 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       do {
+        guard !Task.isCancelled, self?.listGeneration == generation,
+          requestUID == TiebaMessageCaches.currentUID() else { return }
         let result = try await TiebaMessageExtraAPI.agrees(
           lastAgreeId: cursor,
           count: 20,
@@ -455,7 +483,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         self.lastLoadedAt = Date()
         self.applyFilter()
         self.loadMoreAwaitingLand = true
-        self.publish(fresh: false)
+        self.publish(previousVisible: previousVisible, previousUID: previousUID)
         self.storeCache(for: requestKey)
       } catch {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
@@ -464,9 +492,6 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
         self.isLoadingMore = false
         self.loadMoreAwaitingLand = false
         self.list.footerState = .retry
-        TiebaStatusPill.shared.show(
-          message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
-        )
       }
     }
   }
@@ -493,10 +518,57 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   // MARK: - 发布
 
   /// 同步提交当前 visibleItems 并布局一趟，再收尾翻页标记与待恢复滚动位（见消息列表同方法）。
-  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
-    _ = fresh
-    list.reloadData()
-    list.layoutIfNeeded()
+  /// 把当前 visibleItems 提交给列表，再收尾翻页标记/待恢复滚动位（见消息列表同方法）。
+  /// 首屏/切号/主题字号变化走整表重载；同账号分页按行身份批量更新，失败退回整表。
+  private func publish(
+    previousVisible: [TiebaMessageExtraAPI.AgreeItem],
+    previousUID: String,
+    forceFullReload: Bool = false,
+    onLanded: (@MainActor () -> Void)? = nil
+  ) {
+    let previousCount = previousVisible.count
+    let newCount = visibleItems.count
+    let needsFullReload =
+      forceFullReload
+      || previousUID != itemsUID
+      || previousCount == 0
+      || newCount == 0
+    if needsFullReload {
+      list.reloadData()
+      list.layoutIfNeeded()
+    } else if let change = TiebaMessageListUpdate.diff(
+      from: previousVisible,
+      to: visibleItems,
+      key: Self.agreeRowKey,
+      isEqual: { $0 == $1 }
+    ) {
+      if !change.isEmpty {
+        let applied: Bool
+        if change.deletes.isEmpty,
+          change.inserts.first == previousCount,
+          change.inserts.count == newCount - previousCount
+        {
+          applied = list.appendRows(
+            from: previousCount,
+            to: newCount,
+            reloadingRows: change.reloads
+          )
+        } else {
+          applied = list.applyRowChanges(
+            from: previousCount,
+            to: newCount,
+            change: change
+          )
+        }
+        if !applied {
+          list.reloadData()
+          list.layoutIfNeeded()
+        }
+      }
+    } else {
+      list.reloadData()
+      list.layoutIfNeeded()
+    }
     onLanded?()
     if loadMoreAwaitingLand {
       loadMoreAwaitingLand = false
@@ -504,6 +576,10 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       list.footerState = hasMore ? .more : .none
     }
     restorePendingOffsetIfNeeded()
+  }
+
+  private static func agreeRowKey(_ item: TiebaMessageExtraAPI.AgreeItem) -> String {
+    "\(item.agreeId):\(item.userUid):\(item.createTime)"
   }
 
   // MARK: - 行构建与点击
@@ -533,7 +609,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func handleAvatarTap(_ item: TiebaMessageExtraAPI.AgreeItem) {
-    guard !item.userUid.isEmpty else { return }
+    guard !invalidated, itemsUID == TiebaMessageCaches.currentUID(), !item.userUid.isEmpty, item.userUid != "0" else { return }
     TiebaSceneHaptics.fire("press")
     // F-F：有吧上下文的点用户头像 → 先弹吧内资料卡（等级/经验/头衔），
     // 资料卡失败时按钮降级为直接进主页；没有吧上下文则维持原样跳主页。
@@ -545,7 +621,11 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
   }
 
   private func handleThreadTap(_ item: TiebaMessageExtraAPI.AgreeItem) {
-    guard item.threadId > 0 else { return }
+    guard !invalidated, itemsUID == TiebaMessageCaches.currentUID() else { return }
+    guard item.threadId > 0 else {
+      TiebaStatusPill.shared.show(message: "这条消息对应的帖子已不可用", style: .error)
+      return
+    }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(
       .thread(
@@ -563,6 +643,7 @@ final class TiebaAgreesViewController: UIViewController, TiebaMessagePage {
       uid: item.userUid,
       portrait: item.portrait
     )
+    userCard = card
     present(card, animated: true)
   }
 

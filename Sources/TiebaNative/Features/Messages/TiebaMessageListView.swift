@@ -167,20 +167,133 @@ final class TiebaMessageListView: UIView, UITableViewDataSource, UITableViewDele
     }
     if abs(bounds.width - lastLaidOutWidth) > 0.5 {
       lastLaidOutWidth = bounds.width
+      if let header = tableView.tableHeaderView { setRefreshHeader(header) }
       updateFooterLayout()
     }
   }
 
   // MARK: - 接口
 
+  func showRefreshFailure(_ reason: String) {
+    let button = UIButton(type: .system)
+    var config = UIButton.Configuration.plain()
+    config.title = "刷新失败，重试"
+    config.subtitle = reason
+    config.subtitleLineBreakMode = .byWordWrapping
+    config.titleAlignment = .center
+    button.configuration = config
+    button.accessibilityLabel = "刷新失败，\(reason)"
+    button.accessibilityHint = "重新加载消息，保留现有内容"
+    button.addAction(UIAction { [weak self] _ in self?.onRefresh?() }, for: .touchUpInside)
+    setRefreshHeader(button)
+  }
+
+  func clearRefreshFailure() {
+    if tableView.tableHeaderView != nil { setRefreshHeader(nil) }
+  }
+
+  private func setRefreshHeader(_ header: UIView?) {
+    let previous = tableView.tableHeaderView?.bounds.height ?? 0
+    let offset = tableView.contentOffset
+    let width = max(1, bounds.width)
+    if let header {
+      let size = header.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+      header.frame = CGRect(x: 0, y: 0, width: width, height: max(44, ceil(size.height)))
+    }
+    withoutScrollCallbacks {
+      tableView.tableHeaderView = header
+      if offset.y > -tableView.adjustedContentInset.top + previous, !isTouchInteractionActive {
+        tableView.contentOffset.y = offset.y + (header?.bounds.height ?? 0) - previous
+      }
+    }
+  }
+
   func reloadData() {
     tableView.reloadData()
   }
 
-  func refreshChrome() {
-    refreshControl.tintColor = TiebaMessageStyle.accent
+  /// 仅重配指定行（本地状态变化，如消息点开后置为已读），不整表重载。
+  func reloadRows(_ rows: [Int]) {
+    let count = rowCount()
+    let valid = rows.filter { $0 >= 0 && $0 < count }
+    guard !valid.isEmpty else { return }
+    let paths = valid.map { IndexPath(row: $0, section: 0) }
+    UIView.performWithoutAnimation {
+      tableView.reloadRows(at: paths, with: .none)
+    }
+  }
+
+  /// 原地重配已有 cell（保留头像/图片与当前布局，不重建行）。
+  func reconfigureRows(_ rows: [Int]) {
+    let count = rowCount()
+    let valid = Array(Set(rows.filter { $0 >= 0 && $0 < count })).sorted()
+    guard !valid.isEmpty else { return }
+    let paths = valid.map { IndexPath(row: $0, section: 0) }
+    UIView.performWithoutAnimation {
+      tableView.reconfigureRows(at: paths)
+    }
+  }
+
+  /// 尾部追加行的快路径：保留旧行（可顺带重配旧末行去掉底部圆角），仅插入新行。
+  @discardableResult
+  func appendRows(
+    from previousCount: Int,
+    to newCount: Int,
+    reloadingRows: [Int] = []
+  ) -> Bool {
+    guard newCount > previousCount, previousCount >= 0 else { return false }
+    let change = TiebaMessageRowChange(
+      deletes: [],
+      inserts: Array(previousCount..<newCount),
+      reloads: reloadingRows
+    )
+    return TiebaMessageListUpdate.apply(
+      change, from: previousCount, to: newCount, on: tableView)
+  }
+
+  /// 应用通用增量行变化；行数/下标与表格当前状态不一致时返回 false，调用方应退回整表重载。
+  @discardableResult
+  func applyRowChanges(
+    from previousCount: Int,
+    to newCount: Int? = nil,
+    deletes: [Int] = [],
+    inserts: [Int] = [],
+    reloads: [Int] = []
+  ) -> Bool {
+    let change = TiebaMessageRowChange(
+      deletes: deletes,
+      inserts: inserts,
+      reloads: reloads
+    )
+    return TiebaMessageListUpdate.apply(
+      change, from: previousCount, to: newCount ?? rowCount(), on: tableView)
+  }
+
+  @discardableResult
+  func applyRowChanges(
+    from previousCount: Int,
+    to newCount: Int? = nil,
+    change: TiebaMessageRowChange
+  ) -> Bool {
+    TiebaMessageListUpdate.apply(
+      change, from: previousCount, to: newCount ?? rowCount(), on: tableView)
+  }
+
+  /// 同步更新上下 contentInset（保持原 contentInsetTop/Bottom 的贴顶校正语义）。
+  func updateInsets(top: CGFloat, bottom: CGFloat) {
+    contentInsetTop = top
+    contentInsetBottom = bottom
+  }
+
+  /// 按当前 footerState 重配页脚并按当前宽度重算高度。
+  func reloadFooter() {
     footerView.configure(state: footerState)
     updateFooterLayout()
+  }
+
+  func refreshChrome() {
+    refreshControl.tintColor = TiebaMessageStyle.accent
+    reloadFooter()
   }
 
   func scrollToTop(animated: Bool) {
@@ -377,6 +490,7 @@ private final class TiebaMessageFooterView: UIView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     backgroundColor = .clear
+    spinner.isAccessibilityElement = false
     spinner.hidesWhenStopped = true
     spinner.isHidden = true
     label.isHidden = true
@@ -421,6 +535,7 @@ private final class TiebaMessageFooterView: UIView {
     case .retry:
       retryButton.isHidden = false
       retryButton.configure(title: "加载失败，点击重试")
+      retryButton.accessibilityHint = "重新加载下一页消息"
     case .more, .hidden:
       break
     }

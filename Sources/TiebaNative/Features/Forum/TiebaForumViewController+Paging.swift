@@ -47,7 +47,8 @@ extension TiebaForumViewController {
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
     clearBoardListSurface(view.content)
-    view.content.contentInsetTop = 0
+    view.content.contentInsetTop = boardListTopContentInset
+    view.contentTopInset = boardListTopContentInset
     let bottomInset = self.view.safeAreaInsets.bottom + fabBottomClearance
     view.content.contentInsetBottom = bottomInset
     view.content.collectionView.verticalScrollIndicatorInsets = UIEdgeInsets(
@@ -88,27 +89,65 @@ extension TiebaForumViewController {
   }
 
   /// 首屏：优先 24h 元数据缓存（重进吧只拉第 1 页）；缓存未命中才拿服务端
-  /// navTab（frs/page rn=1，7s 预算），失败静默回退三档，然后安装分页。
+  /// navTab 与标准首屏（7s 预算），失败静默回退三档，然后安装分页。
   func startBootstrap() {
     let forumName = self.forumName
+    let epoch = sessionEpoch
+    let account = TiebaPageCache.currentAccountKey()
+    let sequences = loadSeqs
     bootstrapTask?.cancel()
     bootstrapTask = Task { @MainActor [weak self] in
       if let cached = await TiebaForumBoardAPI.cachedBootstrap(forumName: forumName) {
-        guard !Task.isCancelled, let self else { return }
-        self.bootstrapTask = nil
+        guard !Task.isCancelled, let self, self.sessionEpoch == epoch,
+          account == TiebaPageCache.currentAccountKey(), self.loadSeqs == sequences,
+          !self.pagingBuilt else { return }
         self.installBootstrap(cached)
+        guard cached.needsMetadataRefresh else {
+          self.bootstrapTask = nil
+          return
+        }
+        let cardRevision = self.cardRevision
+        // 结构变化仅写缓存供下次进入使用，避免重建正在阅读的板块。
+        let refreshed = try? await TiebaForumBoardAPI.bootstrap(
+          forumName: forumName, mode: .metadataRefresh
+        )
+        guard !Task.isCancelled, self.sessionEpoch == epoch,
+          account == TiebaPageCache.currentAccountKey() else { return }
+        self.bootstrapTask = nil
+        if let refreshed, refreshed.serverResolved,
+          TiebaForumBoards.sameStructure(self.boards, refreshed.boards) {
+          self.boards = refreshed.boards
+          if self.cardRevision == cardRevision, !self.isFollowActionInFlight,
+            !self.isSignActionInFlight, let card = refreshed.card,
+            self.card == nil || self.card?.forumId == card.forumId {
+            self.acceptPageCard(card)
+            if !card.tbs.isEmpty { TiebaBackgroundSnapshot.shared.tbs = card.tbs }
+            if !refreshed.classifies.isEmpty, self.classifyId == nil {
+              self.classifies = refreshed.classifies
+            }
+          }
+          self.updateHeader()
+        }
         return
       }
       var resolved: TiebaForumBoardBootstrap?
+      var terminalError: Error?
       do {
         let snapshot = try await TiebaForumBoardAPI.bootstrap(forumName: forumName)
         if !snapshot.boards.isEmpty {
           resolved = snapshot
         }
       } catch {
-        // 无网络/接口异常/超时：回退既有三档；板块列表自己的首屏请求会给出错误态。
+        // 终止信号不启动第二轮首页请求，保留回退板块和用户显式重试入口。
+        do {
+          try TiebaForumAPI.propagateReadTermination(error)
+        } catch {
+          terminalError = error
+        }
       }
-      guard !Task.isCancelled, let self else { return }
+      guard !Task.isCancelled, let self, self.sessionEpoch == epoch,
+        account == TiebaPageCache.currentAccountKey(), self.loadSeqs == sequences,
+        !self.pagingBuilt else { return }
       let bootstrap = resolved ?? TiebaForumBoardBootstrap(
         boards: TiebaForumBoards.fallback,
         card: nil,
@@ -116,11 +155,11 @@ extension TiebaForumViewController {
         serverResolved: false
       )
       self.bootstrapTask = nil
-      self.installBootstrap(bootstrap)
+      self.installBootstrap(bootstrap, terminalError: terminalError)
     }
   }
 
-  private func installBootstrap(_ snapshot: TiebaForumBoardBootstrap) {
+  private func installBootstrap(_ snapshot: TiebaForumBoardBootstrap, terminalError: Error? = nil) {
     if let card = snapshot.card { self.card = card }
     if !snapshot.classifies.isEmpty { self.classifies = snapshot.classifies }
     installBoards(snapshot.boards, serverResolved: snapshot.serverResolved)
@@ -128,8 +167,27 @@ extension TiebaForumViewController {
     // 避免 JXPagingView 首次 reloadData 先建 0 号板块、再切默认板块发两次请求。
     currentTab = defaultBoardIndex()
     boardsBar.setSelected(currentTab, animated: false)
+    seedSortIfNeeded()
+    let tab = currentTab
+    if let terminalError { boardErrors[tab] = message(from: terminalError) }
+    let request = semantics(tab)
+    let responseID = snapshot.card?.forumId ?? ""
+    if snapshot.serverResolved, let first = snapshot.firstPage,
+      routeForumId.isEmpty || responseID.isEmpty || routeForumId == responseID,
+      TiebaForumBoards.acceptsStandardFirstPage(boards[tab]),
+      request.sort == -1, !request.isGood, classifyId == nil, pages[tab] == 1 {
+      // 与普通首屏共用落地逻辑。代理回调前登记已加载和翻页所需代次。
+      _ = nextLoadSeq(for: tab)
+      apply(first, tab: tab, page: 1, timeType: request.timeType, beforePaging: true)
+    }
     installPaging()
-    loadBoardIfNeeded(currentTab)
+    if boardLoaded.contains(tab), currentTab == tab {
+      let list = boardList(at: tab)
+      list.content.footerState = hasMores[tab] ? .more : .none
+      if drivers[tab] == nil { activateCurrentBoard(tab) }
+    } else {
+      loadBoardIfNeeded(currentTab)
+    }
   }
 
   func installBoards(_ newBoards: [TiebaForumBoard], serverResolved: Bool) {
@@ -185,14 +243,16 @@ extension TiebaForumViewController {
       pagingView.topAnchor.constraint(equalTo: view.topAnchor),
       pagingView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    let pageBackground = TiebaForumSurface.pageBackground
-    pagingView.mainTableView.backgroundColor = pageBackground
-    pagingView.backgroundColor = pageBackground
+    // 全屏出血：列表内容从系统导航栏/吸顶板块栏背后滚过，由系统自动滚动边缘承托。
+    // 不再给主表/分页器铺固定纯色片。
+    pagingView.mainTableView.backgroundColor = .clear
+    pagingView.backgroundColor = .clear
+    pagingView.listExtendsUnderPinHeader = true
     pagingView.mainTableView.showsVerticalScrollIndicator = false
     // 主表只负责页头滚动，状态栏点按回顶/系统跟踪的唯一名额交给当前板块子列表。
     pagingView.mainTableView.scrollsToTop = false
     lastPinHeaderHeight = Int(boardsBar.preferredHeight.rounded())
-    // 吸顶栏回调：底部胶囊点按 → 程序化切页（与横滑共用同一入口）。
+    // 分段点按和横滑共用同一切页入口。
     boardsBar.onSelect = { [weak self] index in
       self?.switchBoard(to: index, animated: true)
     }
@@ -201,6 +261,7 @@ extension TiebaForumViewController {
       self?.handleHeaderAction(action, payload)
     }
     header.applyPalette(currentHeaderPalette)
+    header.attachBoardControls(to: boardsBar)
     // JXPagingView 会把 tableHeaderView 拉满容器宽；外面包一层居中宿主，
     // 页头本体按有效列宽（iPad 700pt）布局，与列表行同列。板块栏独立为吸顶
     // section header（pinHeaderHost），随滚只收起吧头、分段栏停在安全区下方。
@@ -217,11 +278,18 @@ extension TiebaForumViewController {
       headerWidthConstraint,
     ])
     pagingHeader = header
+    header.onIdentityLayout = { [weak self] in self?.updateCompactTitleVisibility() }
     pagingHeaderContainer = headerContainer
     pagingHeaderWidthConstraint = headerWidthConstraint
 
-    pinHeaderHost.backgroundColor = pageBackground
+    pinHeaderHost.backgroundColor = .clear
     pinHeaderHost.clipsToBounds = false
+    if #available(iOS 26.0, *) {
+      let edge = UIScrollEdgeElementContainerInteraction()
+      edge.edge = .top
+      pinHeaderHost.addInteraction(edge)
+      boardsBarEdgeInteraction = edge
+    }
     boardsBar.translatesAutoresizingMaskIntoConstraints = false
     pinHeaderHost.addSubview(boardsBar)
     let barHeight = max(boardsBar.preferredHeight, 1)
@@ -245,6 +313,7 @@ extension TiebaForumViewController {
     pagingView.defaultSelectedIndex = currentTab
     pagingView.reloadData()
     applyInsets()
+    syncBoardsBarScrollEdge()
     // reloadData 期间 UIKit 可能触发嵌套布局并回调 applyInsets，随后 JXPagingView 用旧
     // 偏移（0）恢复 contentOffset，把初始页头顶到导航栏背后；安装完成后再钉一次顶部。
     let initialTable = pagingView.mainTableView
@@ -317,6 +386,7 @@ extension TiebaForumViewController {
     }
     activateCurrentBoard(index)
     applyInsets()
+    syncBoardsBarScrollEdge()
     syncFabForCurrentBoard()
   }
 
@@ -348,7 +418,21 @@ extension TiebaForumViewController {
     }
     activateCurrentBoard(index)
     applyInsets()
+    syncBoardsBarScrollEdge()
     syncFabForCurrentBoard()
+  }
+
+  /// 吸顶栏滚动边缘跟随当前板块子列表（内容从吸顶栏背后滚过时由系统渲染边缘材质）。
+  func syncBoardsBarScrollEdge() {
+    guard #available(iOS 26.0, *),
+      let edge = boardsBarEdgeInteraction as? UIScrollEdgeElementContainerInteraction,
+      pagingBuilt,
+      let scroll = boardLists[currentTab]?.scrollView()
+    else { return }
+    edge.edge = .top
+    if edge.scrollView !== scroll {
+      edge.scrollView = scroll
+    }
   }
 
   func loadBoardIfNeeded(_ index: Int) {
@@ -488,7 +572,7 @@ extension TiebaForumViewController {
     view.setNeedsLayout()
   }
 
-  /// 字号/偏好变化时刷新辅助页头（各板块置顶小标题 + 紧凑导航标题）。
+  /// 字号/偏好变化时刷新各板块置顶帖与紧凑导航标题。
   func refreshAuxiliaryHeadersForContentSizeChange() {
     compactTitleView.refreshForContentSizeChange()
     for board in boardLists.values {
@@ -502,12 +586,7 @@ extension TiebaForumViewController {
       compactTitleView.setVisibility(0)
       return
     }
-    let main = pagingView.mainTableView
-    let minY = mainTableMinOffsetY()
-    let maxY = mainTableMaxOffsetY()
-    let range = max(maxY - minY, 1)
-    let progress = min(max((main.contentOffset.y - minY) / range, 0), 1)
-    let reveal = min(max((progress - 0.55) / 0.45, 0), 1)
+    let reveal = pagingHeader?.updateIdentity(in: view) ?? 0
     compactTitleView.setVisibility(reveal)
   }
 }

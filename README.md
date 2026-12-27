@@ -75,7 +75,7 @@ Signing/                    签名构建目标（描述文件不入库，CI 现�
 ```
 
 构建入口与标签：`bazel build //:App`，主模块 `//Sources/TiebaNative:TiebaNative`。
-回归测试：`./Tests/run-tests.sh`（Bazel 目标 `//Tests:core_logic_tests`）。
+回归测试：`./Tests/run-tests.sh`（Bazel 目标 `//Tests:core_logic_selfcheck`；使用仓内自研 `TiebaSelfCheck` 自检框架，不依赖 XCTest / Xcode 测试运行时）。
 
 工具链基线（2026-12）：Bazel 10.0.0rc5（见 `.bazelversion`；Bazel 10 目前仅有 rc 预发布，正式版发布后更新该文件即可）、Xcode 27.x / Swift 6.4（Nuke 14 要求；CI 使用 `xcode-27` runner）。BCR 依赖与锁文件见 `MODULE.bazel` / `MODULE.bazel.lock`。
 

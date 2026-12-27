@@ -1,6 +1,140 @@
 // 发现流控制器 · 事件与动作（纯强类型 TiebaTypedFeedItem，零 [String: Any]）
 import UIKit
 
+extension TiebaTypedFeedItem {
+  var exploreQuoteID: String {
+    if originThread?.isDeleted == true { return "" }
+    if let id = originThread?.threadId, !id.isEmpty { return id }
+    let target = resolvedThreadTarget()
+    return target.replyPostId == nil ? "" : target.threadId
+  }
+
+  var exploreShareText: String? {
+    let target = resolvedThreadTarget()
+    guard !target.threadId.isEmpty, !isDeleted else { return nil }
+    var link = "https://tieba.baidu.com/p/\(target.threadId)"
+    if let post = target.replyPostId { link += "?pid=\(post)#\(post)" }
+    let headline = originThread?.isDeleted == true ? "" : TiebaRowDict.singleLine(title)
+    return headline.isEmpty ? link : "\(headline)\n\(link)"
+  }
+}
+
+/// 推荐、关注和话题可能以不同的行 ID 展示同一主帖。写请求和计数以主帖为准。
+@MainActor
+final class TiebaExploreLikes {
+  struct Change {
+    let id: String
+    let liked: Bool
+    let count: Double
+
+    @discardableResult
+    func apply(to rows: inout [TiebaTypedFeedItem]) -> Bool {
+      var changed = false
+      for i in rows.indices where rows[i].resolvedThreadTarget().threadId == id {
+        guard rows[i].hasAgree != liked || rows[i].zanNum != count else { continue }
+        rows[i].hasAgree = liked
+        rows[i].zanNum = count
+        changed = true
+      }
+      return changed
+    }
+  }
+
+  private static let observers = NSHashTable<TiebaExploreLikes>.weakObjects()
+  // 只在读请求存活期间记录已结束的写入，避免旧回包冲掉点赞或回滚。
+  @MainActor final class Read {
+    fileprivate var completed: [String: Change] = [:]
+
+    init() {
+      TiebaExploreLikes.syncAccount()
+      TiebaExploreLikes.reads.add(self)
+    }
+
+    func reconcile(_ rows: inout [TiebaTypedFeedItem]) {
+      TiebaExploreLikes.syncAccount()
+      guard TiebaExploreLikes.reads.contains(self) else { return }
+      for change in completed.values { change.apply(to: &rows) }
+    }
+  }
+
+  private static let reads = NSHashTable<Read>.weakObjects()
+  private static var pending: [String: (token: UUID, change: Change)] = [:]
+  private static var account = ""
+  var onChange: ((Change) -> Void)?
+
+  init() { Self.observers.add(self) }
+
+  private static func syncAccount() {
+    let snapshot = TiebaBackgroundSnapshot.shared
+    let uid = snapshot.bduss.isEmpty ? "" : snapshot.uid
+    if account != uid {
+      pending.removeAll()
+      reads.removeAllObjects()
+      account = uid
+    }
+  }
+
+  @discardableResult
+  static func mergePending(into rows: inout [TiebaTypedFeedItem]) -> Bool {
+    syncAccount()
+    var changed = false
+    for entry in pending.values where entry.change.apply(to: &rows) { changed = true }
+    return changed
+  }
+
+  static func toggle(_ item: TiebaTypedFeedItem, displayed: TiebaFeedRowModel?, from presenter: UIViewController) {
+    syncAccount()
+    // 异步测量期间屏上仍可能是刷新前的行，或尚未呈现上一笔点赞。
+    let id = item.resolvedThreadTarget().threadId
+    guard let displayed, displayed.threadId == id, displayed.isLiked == item.hasAgree,
+          !id.isEmpty, id != "0", !item.isDeleted, pending[id] == nil else { return }
+    guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
+      TiebaNavigator.shared.navigate(.login)
+      return
+    }
+    let token = UUID()
+    let before = Change(id: id, liked: item.hasAgree, count: max(0, item.zanNum))
+    let next = Change(id: id, liked: !before.liked, count: max(0, before.count + (before.liked ? -1 : 1)))
+    pending[id] = (token, next)
+    for observer in observers.allObjects { observer.onChange?(next) }
+    TiebaSceneHaptics.fire("like")
+    Task { @MainActor [weak presenter] in
+      @MainActor func current() -> Bool {
+        syncAccount()
+        return pending[id]?.token == token
+      }
+      defer {
+        if current() {
+          for read in reads.allObjects { read.completed[id] = next }
+          pending[id] = nil
+        }
+      }
+      guard current() else { return }
+      var message = "点赞失败，请稍后重试"
+      let known = item.threadId == id && item.firstPostId != "0" ? item.firstPostId : ""
+      if let post = await TiebaThreadActionAPI.resolveThreadFirstPostId(threadId: id, known: known) {
+        guard current() else { return }
+        do {
+          try await TiebaThreadActionAPI.setAgree(threadId: id, postId: post, agree: next.liked)
+          return
+        } catch {
+          if next.liked, let api = error as? TiebaViewModelError, api.message.contains("点过赞") { return }
+          message = TiebaErrorCopy.message(for: error)
+        }
+      }
+      guard current() else { return }
+      for read in reads.allObjects { read.completed[id] = before }
+      pending[id] = nil
+      for observer in observers.allObjects { observer.onChange?(before) }
+      guard let view = presenter?.viewIfLoaded, let window = view.window,
+            view.convert(view.bounds, to: window).intersects(window.bounds),
+            presenter?.navigationController?.visibleViewController?.viewIfLoaded.map({ view.isDescendant(of: $0) || view === $0 }) != false
+      else { return }
+      TiebaStatusPill.shared.show(message: message, style: .error)
+    }
+  }
+}
+
 extension TiebaExploreFeedViewController {
   // MARK: - 事件
 
@@ -13,10 +147,11 @@ extension TiebaExploreFeedViewController {
     case .mediaAction(let index, _, let action, let url, let originURL):
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
     case .reachEnd:
+      guard list.footerState == .more else { return }
       loadMore()
     case .footerTap:
+      guard list.footerState == .retry, !isLoading, !isLoadingMore else { return }
       if footerRetryNeedsRefresh {
-        footerRetryNeedsRefresh = false
         reload()
       } else {
         loadMore()
@@ -27,7 +162,7 @@ extension TiebaExploreFeedViewController {
       let upper = min(end + 1, items.count)
       guard lower < upper else { break }
       let ids = (lower..<upper).compactMap { index -> String? in
-        let id = items[index].id
+        let id = items[index].resolvedThreadTarget().threadId
         return id.isEmpty ? nil : id
       }
       TiebaThreadWarmup.schedule(ids)
@@ -49,9 +184,8 @@ extension TiebaExploreFeedViewController {
   func handleRowTap(index: Int, region: String, actionIndex: Int?) {
     guard let item = item(at: index) else { return }
     switch region {
-    case "avatar":
-      if item.forumIdentity {
-        guard !item.forumName.isEmpty else { return }
+    case "avatar", "author":
+      if region == "avatar" && !item.forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.forum(name: item.forumName))
         return
@@ -66,24 +200,36 @@ extension TiebaExploreFeedViewController {
     case "showMore":
       guard !item.id.isEmpty else { return }
       expandedIds.toggle(item.id)
+      let expanded = expandedIds.contains(item.id)
+      if canUpdateInputCacheInPlace() {
+        inputCache.setExpanded(itemId: item.id, expanded: expanded)
+        inputCache.markAligned(to: itemsRevision)
+      } else {
+        inputCache.invalidate()
+      }
       TiebaSceneHaptics.fire("toggle")
       publishInPlace()
     case "action":
       switch actionIndex {
       case 0: openThread(item)
-      case 1: shareThread(item)
-      case 2: toggleLike(item)
+      case 1: shareThread(item, index: index)
+      case 2: TiebaExploreLikes.toggle(item, displayed: list.feedModel(at: index), from: self)
       default: break
       }
     case "media":
       guard !item.hasImageMedia else { return }
       openThread(item)
     case "quote":
-      if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
+      guard item.originThread?.isDeleted != true else {
+        TiebaStatusPill.shared.show(message: "原帖已删除", style: .error)
+        return
+      }
+      let quoteId = item.exploreQuoteID
+      if !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
-        openThread(item)
+        TiebaStatusPill.shared.show(message: "原帖暂不可用", style: .error)
       }
     default:
       openThread(item)
@@ -94,7 +240,7 @@ extension TiebaExploreFeedViewController {
     guard let item = item(at: index) else { return }
     switch action {
     case "share":
-      shareThread(item)
+      shareThread(item, index: index)
     case "copy-content":
       copyPostContent(item)
     case "dislike":
@@ -122,7 +268,7 @@ extension TiebaExploreFeedViewController {
         url: source,
         forumName: item.forumName,
         presenter: self,
-        sourceRect: CGRect(x: view.bounds.midX, y: view.bounds.maxY - 40, width: 1, height: 1)
+        sourceRect: list.shareAnchor(row: index, in: view) ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
       )
     }
   }
@@ -130,18 +276,31 @@ extension TiebaExploreFeedViewController {
   // MARK: - 动作
 
   func openThread(_ item: TiebaTypedFeedItem) {
+    guard !item.isDeleted else {
+      TiebaStatusPill.shared.show(message: "帖子已删除", style: .error)
+      return
+    }
     let target = item.resolvedThreadTarget()
     guard !target.threadId.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.thread(id: target.threadId, postId: target.replyPostId))
+    if openedThreadIds.insert(target.threadId).inserted {
+      if canUpdateInputCacheInPlace() {
+        inputCache.setTimeType(
+          threadId: target.threadId,
+          timeType: exploreScene().timeType(read: true)
+        )
+        inputCache.markAligned(to: itemsRevision)
+      } else {
+        inputCache.invalidate()
+      }
+      publishInPlace()
+    }
   }
 
-  func shareThread(_ item: TiebaTypedFeedItem) {
-    let id = item.resolvedThreadTarget().threadId
-    guard !id.isEmpty else { return }
-    TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(id)"
-    TiebaShareSheet.present(text: item.title.isEmpty ? url : "\(item.title)\n\(url)", from: self)
+  func shareThread(_ item: TiebaTypedFeedItem, index: Int) {
+    guard let text = item.exploreShareText else { return }
+    TiebaShareSheet.present(text: text, from: self, sourceRect: list.shareAnchor(row: index, in: view))
   }
 
   func copyPostContent(_ item: TiebaTypedFeedItem) {
@@ -150,81 +309,6 @@ extension TiebaExploreFeedViewController {
     TiebaClipboard.setString(text)
     TiebaSceneHaptics.fire("action-success")
     TiebaStatusPill.shared.show(message: "已复制帖子内容", style: .success)
-  }
-
-  func toggleLike(_ item: TiebaTypedFeedItem) {
-    let id = item.id
-    guard !id.isEmpty, let index = items.firstIndex(where: { $0.id == id }) else { return }
-    guard isLoggedIn else {
-      TiebaNavigator.shared.navigate(.login)
-      return
-    }
-    let target = item.resolvedThreadTarget()
-    guard !target.threadId.isEmpty else { return }
-    let knownFirstPostId = item.firstPostId
-    let latest = likeMirror[id] ?? item.hasAgree
-    let next = !latest
-    likeMirror[id] = next
-    let generation = (likeGeneration[id] ?? 0) + 1
-    likeGeneration[id] = generation
-    TiebaSceneHaptics.fire("like")
-    applyLike(index, next)
-
-    let previous = likeTasks[id]
-    likeTasks[id] = Task { @MainActor [weak self] in
-      // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
-      if let previous { await previous.value }
-      guard let self, self.likeGeneration[id] == generation else { return }
-      defer {
-        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
-      }
-      guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
-        threadId: target.threadId,
-        known: knownFirstPostId
-      ) else {
-        guard self.likeGeneration[id] == generation else { return }
-        self.likeMirror[id] = latest
-        if let current = self.items.firstIndex(where: { $0.id == id }) {
-          self.applyLike(current, latest)
-        }
-        TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
-        return
-      }
-      guard self.likeGeneration[id] == generation else { return }
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: target.threadId,
-          postId: likePostId,
-          agree: next
-        )
-        guard self.likeGeneration[id] == generation else { return }
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
-      } catch {
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          return
-        }
-        guard self.likeGeneration[id] == generation else { return }
-        TiebaSceneHaptics.fire("action-fail")
-        self.likeMirror[id] = latest
-        if let current = self.items.firstIndex(where: { $0.id == id }) {
-          self.applyLike(current, latest)
-        }
-        TiebaStatusPill.shared.show(
-          message: TiebaErrorCopy.message(for: error),
-          style: .error
-        )
-      }
-    }
-  }
-
-  func applyLike(_ index: Int, _ liked: Bool) {
-    guard items.indices.contains(index) else { return }
-    items[index].hasAgree = liked
-    items[index].zanNum = max(0, items[index].zanNum + (liked ? 1 : -1))
-    publishInPlace()
   }
 
   func blockAuthor(_ item: TiebaTypedFeedItem) {
@@ -245,6 +329,7 @@ extension TiebaExploreFeedViewController {
     }
     TiebaSceneHaptics.fire("action-success")
     items.removeAll { $0.authorId == uid }
+    invalidateInputCache()
     if items.isEmpty {
       showState(emptyState, animated: true)
     } else {
@@ -285,15 +370,16 @@ extension TiebaExploreFeedViewController {
       guard let self else { return }
       self.items.removeAll { item in
         if !name.isEmpty, item.forumName == name { return true }
-        return item.id == threadId
+        return item.resolvedThreadTarget().threadId == threadId
       }
+      self.invalidateInputCache()
       if self.items.isEmpty {
         self.showState(self.emptyState, animated: true)
       } else {
         self.publishInPlace()
       }
     }
-    guard let index = items.firstIndex(where: { $0.id == threadId }) else {
+    guard let index = items.firstIndex(where: { $0.resolvedThreadTarget().threadId == threadId }) else {
       remove()
       return
     }
@@ -304,7 +390,8 @@ extension TiebaExploreFeedViewController {
 
   func presentDislikeSheet(_ item: TiebaTypedFeedItem) {
     TiebaSceneHaptics.fire("sheet-present")
-    let sheet = TiebaDislikeSheetViewController { [weak self] ids in
+    let summary = TiebaRowDict.singleLine(item.title.isEmpty ? item.abstractText : item.title)
+    let sheet = TiebaDislikeSheetViewController(summary: summary) { [weak self] ids in
       self?.submitDislike(item, ids: ids)
     }
     present(sheet, animated: true)
@@ -319,11 +406,12 @@ extension TiebaExploreFeedViewController {
         try await TiebaFeedAPI.submitDislike(threadId: threadId, dislikeIds: ids, forumId: forumId)
         TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: "已减少此类内容推荐", style: .success)
-        guard let self, let index = self.items.firstIndex(where: { $0.id == threadId }) else {
+        guard let self, let index = self.items.firstIndex(where: { $0.resolvedThreadTarget().threadId == threadId }) else {
           return
         }
         self.list.collapseRowThen(atIndex: index) {
-          self.items.removeAll { $0.id == threadId }
+          self.items.removeAll { $0.resolvedThreadTarget().threadId == threadId }
+          self.invalidateInputCache()
           if self.items.isEmpty {
             self.showState(self.emptyState, animated: true)
           } else {

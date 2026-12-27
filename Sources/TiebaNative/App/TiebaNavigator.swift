@@ -257,30 +257,39 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return shell
   }
 
-  /// RJ 侧下发主题（跟随应用内主题，不是系统外观）。
+  private var themeRefreshPending = false
+
+  /// 同步发布主题，确保同轮新建页面能读到新值。已有页面合并到主队列下一次执行。
   public func applyTheme(_ theme: TiebaChromeTheme) {
     // 单一数据源在 Core（TiebaChromeTheme.current）：本类只是**写**入点。
     // 原来这里是 self.theme = theme、读者绕道 TiebaChromeTheme.current。
     TiebaChromeTheme.current = theme
+    guard !themeRefreshPending else { return }
+    themeRefreshPending = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.themeRefreshPending = false
+      self.refreshLoadedScreens(with: TiebaChromeTheme.current)
+    }
+  }
+
+  private func refreshLoadedScreens(with theme: TiebaChromeTheme) {
     tabBar?.applyTheme(theme)
     // 栏按钮色用 navTint 而不是 tint：默认主题下底栏选中是主色、返回箭头是
     // text 色，两者本来就不是一个颜色（旧实现标题栏着色的语义）。
-    for nav in tabNavs.values {
+    func refreshNavigation(_ nav: UINavigationController?) {
+      guard let nav, let view = nav.viewIfLoaded else { return }
       nav.navigationBar.tintColor = theme.navTint
-      nav.view.backgroundColor = theme.background
+      view.backgroundColor = theme.background
     }
+    for nav in tabNavs.values { refreshNavigation(nav) }
     // 手机上在展示二级页的是根容器栈（见 activeNav）：它的栏与底色同样要跟上，
     // 否则主题切换时压在上面的页面顶栏还是旧色。
-    shellNav?.navigationBar.tintColor = theme.navTint
-    shellNav?.view.backgroundColor = theme.background
+    refreshNavigation(shellNav)
     // 已上推的表单（登录 / 帖子更多）若自带导航栏，也同步栏按钮色与底色。
-    if let presentedNav = activeNav?.presentedViewController as? UINavigationController {
-      presentedNav.navigationBar.tintColor = theme.navTint
-      presentedNav.view.backgroundColor = theme.background
-    }
+    refreshNavigation(activeNav?.presentedViewController as? UINavigationController)
     // 已建好的宿主底色也要跟上：主题切换时在屏的页面转场首帧不该闪旧色。
-    for host in liveHosts() {
-      host.viewIfLoaded?.backgroundColor = theme.background
+    for host in liveHosts() where host.isViewLoaded {
       // 栏按钮建时捕获了当时的主题色，这里重着色。
       for item in (host.navigationItem.leftBarButtonItems ?? [])
         + (host.navigationItem.rightBarButtonItems ?? []) {
@@ -422,10 +431,13 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
     return true
   }
 
-  /// 当前所有页面跳转都走系统原生 push（Hero 已整批删除：原"点卡片进帖"的配对
-  /// 目标随帖子页改骨架屏一起消失，Hero 只剩"无配对时回落整页快照"的负收益，
-  /// 用户实测"进吧/进设置过渡很卡"，见 2026-10 审查 P0）。
-  private func pushRoute(_ route: TiebaRoute) {
+  /// E-02 仅用于对照试验。返回时按稳定 ID 重新查找可见吧标。
+  func openForum(_ name: String, source: @escaping @MainActor @Sendable () -> UIView?) {
+    guard !name.isEmpty else { return }
+    pushRoute(.forum(name: name), source: source)
+  }
+
+  private func pushRoute(_ route: TiebaRoute, source: (@MainActor @Sendable () -> UIView?)? = nil) {
     guard let nav = currentNav else { return }
     // 连点去重：同一路由 450ms 内只认一次（旧实现靠按钮按压态挡，
     // 原生栏按钮没有那层，快速双击会压出两屏同样内容）。
@@ -453,8 +465,18 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
       if #unavailable(iOS 18.0) {
         host.hidesBottomBarWhenPushed = true
       }
+      if #available(iOS 18.0, *), let source, !TiebaReduceMotion.isEnabled,
+        !UIAccessibility.prefersCrossFadeTransitions,
+        UserDefaults.standard.bool(forKey: "TiebaForumZoomExperiment"),
+        let avatar = source() as? TiebaForumAvatarView, avatar.displayedImage != nil {
+        host.preferredTransition = .zoom { _ in
+          guard !TiebaReduceMotion.isEnabled, !UIAccessibility.prefersCrossFadeTransitions,
+            let current = source() as? TiebaForumAvatarView, current.displayedImage != nil else { return nil }
+          return current
+        }
+      }
       targetNav.pushViewController(host, animated: true)
-    case .sheet(let detents, let grabber, let cornerRadius):
+    case .sheet(let detents, let grabber):
       // 表单要自带导航栏才能显示标题与 headerRight（登录页有"登录帮助"按钮、
       // 且 headerBackVisible: false —— 只能拖拽关闭，所以标题必现）。
       // headerShown: false 的（thread/[id]/more 自带把手与标题）直接上推。
@@ -474,7 +496,6 @@ public final class TiebaNavigator: NSObject, @unchecked Sendable {
           d >= 0.999 ? .large() : .custom(identifier: .init("tieba-\(d)")) { ctx in d * ctx.maximumDetentValue }
         }
         sheet.prefersGrabberVisible = grabber
-        sheet.preferredCornerRadius = cornerRadius
         // 表单内的滑动不该把表单拖下去（登录页有可滚动内容）。
         sheet.prefersScrollingExpandsWhenScrolledToEdge = true
       }
@@ -1053,12 +1074,14 @@ final class TiebaBarAvatarButton: UIControl {
 
   /// 头像（30pt @2x/3x → 60px 目标）：走共享管线，取消/换图由 NukeExtensions 负责。
   /// 按钮随栏一次性建好，不存在同视图重复换图的闪烁问题。
-  func load(url: URL) {
+  func load(url: URL, fallback: UILabel) {
     var options = ImageLoadingOptions()
     options.pipeline = TiebaNuke.pipeline
     options.isProgressiveRenderingEnabled = false
     options.processors = [TiebaNuke.resizeProcessor(targetPixelSize: CGSize(width: 60, height: 60))]
-    loadImage(with: TiebaNuke.secureURL(url), options: options, into: imageView)
+    loadImage(with: TiebaNuke.secureURL(url), options: options, into: imageView) { [weak fallback] result in
+      if case .success = result { fallback?.isHidden = true }
+    }
   }
 
   @objc private func handleTap() { onTap?() }

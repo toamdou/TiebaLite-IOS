@@ -19,16 +19,17 @@ public nonisolated struct TiebaTypedFeedMedia: Codable, Hashable, Sendable {
     src: String,
     smallSrc: String = "",
     originSrc: String = "",
-    width: Double = 300,
-    height: Double = 300,
+    width: Double = 0,
+    height: Double = 0,
     isLongPic: Bool = false,
     showOriginalBtn: Bool = false
   ) {
     self.src = src
     self.smallSrc = smallSrc
     self.originSrc = originSrc
-    self.width = width
-    self.height = height
+    let size = TiebaMediaDimensions.validated(width, height)
+    self.width = size.width
+    self.height = size.height
     self.isLongPic = isLongPic
     self.showOriginalBtn = showOriginalBtn
   }
@@ -51,6 +52,9 @@ public nonisolated struct TiebaTypedFeedMedia: Codable, Hashable, Sendable {
 }
 
 public nonisolated struct TiebaTypedOriginThread: Codable, Hashable, Sendable {
+  // 旧缓存可能没有来源作者。保留可选字段以兼容旧数据。
+  public var authorId: String?
+  public var authorName: String?
   public var threadId: String
   public var forumName: String
   public var title: String
@@ -62,8 +66,12 @@ public nonisolated struct TiebaTypedOriginThread: Codable, Hashable, Sendable {
     forumName: String = "",
     title: String = "",
     contentText: String = "",
-    isDeleted: Bool = false
+    isDeleted: Bool = false,
+    authorId: String? = nil,
+    authorName: String? = nil
   ) {
+    self.authorId = authorId
+    self.authorName = authorName
     self.threadId = threadId
     self.forumName = forumName
     self.title = title
@@ -244,8 +252,8 @@ public nonisolated struct TiebaTypedFeedItem: Codable, Hashable, Sendable {
         src: src,
         smallSrc: TiebaSimpleRowParser.string(m["smallSrc"]) ?? "",
         originSrc: TiebaSimpleRowParser.string(m["originSrc"]) ?? "",
-        width: TiebaSimpleRowParser.double(m["width"]) ?? 300,
-        height: TiebaSimpleRowParser.double(m["height"]) ?? 300,
+        width: TiebaSimpleRowParser.double(m["width"]) ?? 0,
+        height: TiebaSimpleRowParser.double(m["height"]) ?? 0,
         isLongPic: TiebaSimpleRowParser.bool(m["isLongPic"]) ?? false,
         showOriginalBtn: TiebaSimpleRowParser.bool(m["showOriginalBtn"]) ?? false
       )
@@ -263,7 +271,9 @@ public nonisolated struct TiebaTypedFeedItem: Codable, Hashable, Sendable {
         forumName: TiebaSimpleRowParser.string(o["forumName"]) ?? "",
         title: TiebaSimpleRowParser.string(o["title"]) ?? "",
         contentText: contentText,
-        isDeleted: TiebaSimpleRowParser.bool(o["isDeleted"]) ?? false
+        isDeleted: TiebaSimpleRowParser.bool(o["isDeleted"]) ?? false,
+        authorId: TiebaSimpleRowParser.string(o["authorId"]),
+        authorName: TiebaSimpleRowParser.string(o["authorName"])
       )
     }
     return TiebaTypedFeedItem(
@@ -305,6 +315,8 @@ public nonisolated struct TiebaTypedFeedItem: Codable, Hashable, Sendable {
 
 public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
   public var hideMedia: Bool
+  public var disableImages: Bool
+  public var readingHeight: Double = 0
   public var showIpLocation: Bool
   public var showBothUsername: Bool
   public var fontScale: Double
@@ -317,6 +329,7 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
 
   public init(
     hideMedia: Bool = false,
+    disableImages: Bool = false,
     showIpLocation: Bool = true,
     showBothUsername: Bool = false,
     fontScale: Double = 1.0,
@@ -328,6 +341,7 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
     hideActions: Bool = false
   ) {
     self.hideMedia = hideMedia
+    self.disableImages = disableImages
     self.showIpLocation = showIpLocation
     self.showBothUsername = showBothUsername
     self.fontScale = fontScale
@@ -347,6 +361,7 @@ public nonisolated struct TiebaTypedFeedRowOptions: Hashable, Sendable {
   ) -> TiebaTypedFeedRowOptions {
     TiebaTypedFeedRowOptions(
       hideMedia: TiebaPreferenceSnapshot.bool("hideMedia", default: false),
+      disableImages: TiebaPreferenceSnapshot.string("imageLoadType") == "all_no",
       showIpLocation: TiebaPreferenceSnapshot.bool("showIpLocation", default: true),
       showBothUsername: TiebaPreferenceSnapshot.bool("showBothUsername", default: false),
       fontScale: TiebaTypography.snapshot().bodyScale,
@@ -410,7 +425,7 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
       if let d { m.mix(UInt64(0xfc)); m.mix(d) } else { m.mix(UInt64(0xfb)) }
     }
     m.mix(UInt64(0x46454544)) // "FEED" domain tag
-    m.mix(UInt64(3)) // 字段集版本（3：加入 forumStyle / forumPinned）
+    m.mix(UInt64(4)) // 未知尺寸和条件版式
     m.mix(TiebaTypography.textGeneration)
     m.mix(TiebaListAppearance.generation)
     let it = item
@@ -467,6 +482,8 @@ public nonisolated struct TiebaTypedFeedRowInput: Hashable, Sendable {
     m.mix(it.showForumPill ? UInt64(1) : UInt64(0))
     optBool(it.showIpLocationOverride)
     m.mix(options.hideMedia ? UInt64(1) : UInt64(0))
+    m.mix(options.disableImages ? UInt64(1) : UInt64(0))
+    m.mix(options.readingHeight)
     m.mix(options.showIpLocation ? UInt64(1) : UInt64(0))
     m.mix(options.showBothUsername ? UInt64(1) : UInt64(0))
     m.mix(options.fontScale)

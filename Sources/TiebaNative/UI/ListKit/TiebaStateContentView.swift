@@ -243,10 +243,7 @@ final class TiebaStateContentView: UIView {
     // 配置对象（SDK 的 Swift 接口按值语义导入）：改完属性再交给状态视图。
     var config = UIContentUnavailableConfiguration.empty()
     if let imageName, !imageName.isEmpty {
-      config.image = UIImage(
-        systemName: imageName,
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: imageSize ?? 48, weight: .regular)
-      )
+      config.image = TiebaSymbols.stateImage(imageName, size: imageSize ?? 48, tint: imageColor)
       config.imageProperties.tintColor = imageColor
       if let imageSize {
         config.imageProperties.maximumSize = CGSize(width: imageSize, height: imageSize)
@@ -348,8 +345,9 @@ final class TiebaStateContentView: UIView {
       buttons = retryTitle.map { [Self.retryButton(title: $0)] } ?? []
     case .error(let message, let image, let retryTitle):
       showsSpinner = false
-      imageName = image
-      text = "加载失败"
+      let failure = TiebaContentUnavailable.failurePresentation(for: message)
+      imageName = image == "exclamationmark.triangle" ? failure.symbol : image
+      text = failure.title
       secondaryText = message
       buttons = [Self.retryButton(title: retryTitle)]
     case .login(let text, let secondary):

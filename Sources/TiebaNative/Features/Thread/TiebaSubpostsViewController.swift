@@ -21,7 +21,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
   private var configuredHasModel = false
   private var traitRegistration: UITraitChangeRegistration?
 
-  private static let minSectionHeight: CGFloat = 32
+  private static let minSectionHeight: CGFloat = 48
   /// 空态最小高度（含上下内白）；大字号下按 UIContentUnavailableView 实测高度再长。
   private static let minEmptyHeight: CGFloat = 220
   private static let emptyTopInset: CGFloat = TiebaDesignSystem.Space.m
@@ -36,6 +36,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     sectionLabel.font = Self.sectionFont()
     sectionLabel.textColor = .label
     sectionLabel.text = "全部回复"
+    sectionLabel.numberOfLines = 0
     sectionLabel.accessibilityTraits = .header
     sectionHeader.addSubview(sectionLabel)
     divider.backgroundColor = TiebaThreadReadingStyle.hairlineColor()
@@ -72,8 +73,10 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
   }
 
   /// 「全部 N 条回复」条高随 Dynamic Type 文字行高增长，定高 32 在 AX 档会裁字。
-  private var sectionHeight: CGFloat {
-    max(Self.minSectionHeight, ceil(sectionLabel.font.lineHeight) + 14)
+  private func sectionHeight(forWidth width: CGFloat) -> CGFloat {
+    let available = max(width - TiebaDesignSystem.Space.m * 2, 1)
+    let size = sectionLabel.sizeThatFits(CGSize(width: available, height: .greatestFiniteMagnitude))
+    return max(Self.minSectionHeight, ceil(size.height) + 14)
   }
 
   private func emptyTotalHeight(forWidth width: CGFloat) -> CGFloat {
@@ -89,7 +92,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
 
   private func totalHeight(forWidth width: CGFloat) -> CGFloat {
     guard parentHeight > 0 else { return 0 }
-    return parentHeight + sectionHeight + hairline
+    return parentHeight + sectionHeight(forWidth: width) + hairline
       + (showsEmpty ? emptyTotalHeight(forWidth: width) : 0)
   }
 
@@ -122,6 +125,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     sectionHeader.isHidden = false
     divider.isHidden = false
     parentRow.apply(model: model)
+    parentRow.accessibilityContainerType = .semanticGroup
     sectionLabel.text = totalCount > 0 ? "全部 \(totalCount) 条回复" : "全部回复"
     emptyView.isHidden = !showsEmpty
     setNeedsLayout()
@@ -131,7 +135,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
 
   func applyPalette(_ palette: TiebaSimpleRowPalette) {
     backgroundColor = .clear
-    sectionHeader.backgroundColor = .clear
+    sectionHeader.backgroundColor = palette.base.card
     sectionLabel.textColor = palette.base.text
     divider.backgroundColor = TiebaThreadReadingStyle.hairlineColor()
     emptyView.backgroundColor = .clear
@@ -142,7 +146,7 @@ private final class TiebaSubpostsParentHeaderView: UIView, TiebaKindListHeaderVi
     let width = bounds.width
     guard parentHeight > 0, width > 0 else { return }
     let line = hairline
-    let sectionH = sectionHeight
+    let sectionH = sectionHeight(forWidth: width)
     let margin = TiebaDesignSystem.Space.m
     parentRow.frame = CGRect(x: 0, y: 0, width: width, height: parentHeight)
     sectionHeader.frame = CGRect(
@@ -202,6 +206,9 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private var barsInstalled = false
   private var parentRow: TiebaPostRowView { parentHeaderView.parentRow }
   private var parentModel: TiebaPostRowModel?
+  override var visibleParentPlan: TiebaPostRowPlan? {
+    contextBarShown || list.isHidden ? nil : parentModel?.plan
+  }
   /// 父楼最近一次单行更新的内容身份：并发点赞/回滚时只允许最新一次落地。
   private var parentRowIdentity: TiebaRowDiff.Entry.Identity?
   /// 父楼最近一次已算出的内容摘要：未改写的追加分页直接复用，避免每页重算父楼整段正文。
@@ -221,13 +228,13 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 上一轮已发布行 id（过滤后与 rowPosts 同序）：appendOnly 前缀判定不再每次 map 全页。
   private var lastPublishedPostIds: [String] = []
 
-  /// 楼中楼骨架：首格父楼 16pt 主卡 + 「全部 N 条回复」标题条，其余为紧凑子回复连续行；
-  /// 顶部内白 0（首格自带 6pt 卡外距，与真实父楼首卡对齐）。
+  /// 楼中楼骨架依次显示父楼、回复标题与子回复。
   override var skeletonVariant: TiebaSkeletonVariant { .subpostsReading }
   override var skeletonCount: Int { 6 }
   override var skeletonInsetTop: CGFloat { 0 }
-  /// 浮条停靠位：让开 52pt 底栏 + 8pt 底距 + 呼吸，与残行不重叠。
-  override var pillBottomInset: CGFloat { TiebaThreadReadingStyle.pillBottomInset }
+  override var readingToolbarHeight: CGFloat {
+    showShortcut && parentModel != nil ? bottomBar.bounds.height : 0
+  }
 
   override var reachEndThreshold: CGFloat { 0.5 }
   override var emptyTitleText: String { "还没有人回复这一楼" }
@@ -274,8 +281,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   // MARK: - 阅读 chrome（吸顶上下文条 + 底部工具栏）
 
-  /// 装配父楼滚出后的吸顶上下文条与底部阅读工具栏；两者共享内容列（iPhone 16 /
-  /// iPad 700 居中）与单层实色 + 1px 中性细线语言，不叠 Frost/阴影。
+  /// 装配父楼滚出后的吸顶上下文条与底部阅读工具栏。
   private func installSubpostsChrome() {
     contextBar.isHidden = true
     contextBar.alpha = 0
@@ -283,6 +289,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     contextBar.isUserInteractionEnabled = false
     contextBar.isAccessibilityElement = false
     contextBar.accessibilityElementsHidden = true
+    contextBar.accessibilityHint = "点按返回父楼"
     contextBar.addTarget(self, action: #selector(handleContextBarTap), for: .touchUpInside)
 
     bottomBar.isHidden = true
@@ -304,38 +311,33 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       self.share(post: post)
     }
 
-    for bar in [contextBar, bottomBar] as [UIView] {
-      bar.translatesAutoresizingMaskIntoConstraints = false
-      view.addSubview(bar)
+    contextBar.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(contextBar)
+    if #available(iOS 26.0, *) {
+      let edge = UIScrollEdgeElementContainerInteraction()
+      edge.edge = .top
+      edge.scrollView = list.collectionView
+      contextBar.addInteraction(edge)
     }
-    // 宽度与内容列一致：iPhone 屏宽−32；iPad 硬上限 700 居中（屏宽−32 的 999 首选被硬上限截断）。
-    let barWidth = bottomBar.widthAnchor.constraint(
-      equalTo: view.widthAnchor,
-      constant: -TiebaThreadReadingStyle.pageMargin * 2
-    )
-    barWidth.priority = UILayoutPriority(999)
-    let barMaxWidth = bottomBar.widthAnchor.constraint(
-      lessThanOrEqualToConstant: TiebaLayout.maxContentWidth
-    )
+    bottomBar.pinToBottom(of: view)
     NSLayoutConstraint.activate([
       contextBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       contextBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       contextBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      contextBar.heightAnchor.constraint(equalToConstant: TiebaSubpostsContextBar.height),
-      bottomBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      bottomBar.bottomAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.bottomAnchor,
-        constant: -TiebaSubpostsBottomBar.bottomMargin
-      ),
-      bottomBar.heightAnchor.constraint(equalToConstant: TiebaSubpostsBottomBar.height),
-      barWidth,
-      barMaxWidth,
     ])
     barsInstalled = true
+    for name in [UIAccessibility.reduceTransparencyStatusDidChangeNotification,
+                 UIAccessibility.darkerSystemColorsStatusDidChangeNotification] {
+      NotificationCenter.default.addObserver(self, selector: #selector(refreshContextContrast(_:)), name: name, object: nil)
+    }
     // 浮条/工具栏是阅读层；toast 必须始终在最上。
     view.bringSubviewToFront(bottomBar)
     view.bringSubviewToFront(pill)
     syncReadingBars()
+  }
+
+  @objc private func refreshContextContrast(_ notification: Notification) {
+    contextBar.applyPalette(list.palette.base)
   }
 
   /// 同步父楼上下文条内容、底栏点赞态与显隐（数据落地/主题/偏好变化时调用）。
@@ -404,6 +406,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     guard barsInstalled else { return }
     if contextBarShown == visible, contextBar.isHidden == !visible { return }
     contextBarShown = visible
+    parentRow.accessibilityElementsHidden = visible
+    refreshMediaVisibility()
     let reduceMotion = TiebaReduceMotion.isEnabled
     let apply = {
       self.contextBar.alpha = visible ? 1 : 0
@@ -441,7 +445,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   @objc private func handleContextBarTap() {
     TiebaSceneHaptics.fire("press")
     // 点吸顶条回到父楼（列表顶部），与「长按/回顶」同一滚动路径。
-    scrollListToTop(animated: true)
+    scrollListToTop(animated: !TiebaReduceMotion.isEnabled)
   }
 
   private func handleBottomBarAgree() {
@@ -486,13 +490,15 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// E6：父楼正文默认 5 行（Plan 负责截断），点「展开全文」原地展开 ——
   /// 不重新请求、不重建列表，只把父楼模型换成 `contextExpanded` 版本并重算滚动头高度。
   private func expandParentContext() {
-    guard let model = parentModel, model.contextExpanded == false else { return }
-    parentContextExpanded = true
-    let expanded = model.expandedContext()
+    guard let model = parentModel else { return }
+    parentContextExpanded.toggle()
+    let expanded = model.withContextExpanded(parentContextExpanded)
     parentModel = expanded
+    refreshMediaVisibility()
     let total = expanded.post.subPostNum > 0 ? expanded.post.subPostNum : subPosts.count
     parentHeaderView.configure(model: expanded, totalCount: total, showsEmpty: rowPosts.isEmpty)
     list.invalidateHeaderHeightPreservingAnchor()
+    updateContextBarVisibility(force: true)
     applyInsets()
     view.setNeedsLayout()
   }
@@ -507,17 +513,14 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     commitPresentation(listVisible: true, stateVisible: false, skeletonVisible: false)
     syncContentScrollView()
     applyChromeVisibility()
-    updateTopScrollEdgeScrim()
   }
 
   override func applyPalette() {
     super.applyPalette()
     // 分组页面底 + 透明列表：父楼滚动头与「全部回复」条内部底色透明，由页面底承托。
     parentHeaderView.applyPalette(list.palette)
-    layoutTopScrollScrim()
     // 空态刷新键是配置值，主题切换后要重建配置才会换 tint。
     parentHeaderView.emptyView.configuration = makeEmptyConfiguration()
-    // 吸顶上下文条/底栏与页面同一色板（单层实色 + 细线，无玻璃/阴影）。
     syncReadingBars()
   }
 
@@ -567,9 +570,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     updateContextBarVisibility(force: true)
   }
 
-  /// 滚动回调：顶部纯色 scrim 之外同步父楼滚出后的吸顶上下文条。
   override func handleSharedScroll(_ scrollView: UIScrollView) {
-    super.handleSharedScroll(scrollView)
     updateContextBarVisibility()
   }
 
@@ -614,17 +615,6 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     // 行模型的色板是发布期烘进模型的：清复用备忘并换页键重测，避免旧色板残留。
     discardReuseMemoForAppearance()
     publish(fresh: true)
-  }
-
-  /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
-  /// 父楼是列表滚动头的一部分，不再预留额外 contentInsetTop；滚走后回复直接占满视口。
-  /// 底部预留 = 安全区 +（底栏显示时 52 高 + 8 底距 + 12 呼吸），隐藏时只留页面呼吸。
-  override func applyInsets() {
-    applyBaseInsets()
-    let reserve = showShortcut && parentModel != nil
-      ? TiebaSubpostsBottomBar.contentInset
-      : TiebaSubpostsBottomBar.contentClearance
-    list.contentInsetBottom = view.safeAreaInsets.bottom + reserve
   }
 
   // MARK: - 数据
@@ -739,7 +729,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
 
   private func dedupedSubPosts(_ posts: [TiebaThreadPost]) -> [TiebaThreadPost] {
-    var seen = Set<String>()
+    var seen = Set([postId])
+    if let id = floorPost?.id, !id.isEmpty { seen.insert(id) }
     return posts.filter { post in
       post.id.isEmpty || seen.insert(post.id).inserted
     }
@@ -750,6 +741,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   private func apply(_ page: TiebaThreadFloorPage, replacing: Bool, generation: Int) {
     guard generation == loadGeneration else { return }
     var trimmed = false
+    /// 400 条窗口裁剪后按内容身份恢复阅读位置（旧位置下标会左移）。
+    var trimAnchor: TiebaListContentAnchor?
     if replacing {
       // 整页替换（刷新/首次/换页）：内容可能已变，清掉旧摘要，由后台按新内容重算。
       lastPublishedFingerprints = [:]
@@ -770,6 +763,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       subPosts.append(contentsOf: fresh)
       // 长楼中楼保留上限与帖子页一致，避免连续翻页无限累积行/模型。
       if subPosts.count > Self.maxPosts {
+        trimAnchor = list.captureContentScrollAnchor()
         subPosts = Array(subPosts.suffix(Self.maxPosts))
         // 裁尾丢头会整体前移行下标（行身份含位置），必须按整页替换重测。
         trimmed = true
@@ -793,7 +787,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       list.footerState = subPosts.isEmpty ? .hidden : (hasMore ? .more : .none)
     }
     // 只有整页替换才换页键；loadMore 同页键追加，避免重绑可见子回复。
-    publish(fresh: replacing || trimmed)
+    publish(fresh: replacing || trimmed, anchor: trimAnchor)
   }
 
   /// 外观/字号/网格开关变化后重推之前：父楼模型单独挂在列表之外，它的重建判据
@@ -829,23 +823,22 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
 
   override var driverKeyPrefix: String { "subposts-\(threadId)-\(postId)" }
 
-  /// 后台测量结果盒：prepare 在 detached 上写、land 在主线程读，同一 Task 内顺序 await。
-  private final class PreparedSubpostsPage: @unchecked Sendable {
-    var models: [TiebaPostRowModel] = []
-    var posts: [TiebaThreadPost] = []
-    var postIds: [String] = []
-    var parent: TiebaPostRowModel?
-    var parentFingerprint: String?
-    var identities: [TiebaRowDiff.Entry.Identity] = []
-    var fingerprints: [String: String] = [:]
-    var identityCache: [String: TiebaPostIdentityCacheEntry] = [:]
-    var indexById: [String: Int] = [:]
+  private struct PreparedSubpostsPage: Sendable {
+    let models: [TiebaPostRowModel]
+    let posts: [TiebaThreadPost]
+    let postIds: [String]
+    let parent: TiebaPostRowModel?
+    let parentFingerprint: String?
+    let identities: [TiebaRowDiff.Entry.Identity]
+    let fingerprints: [String: String]
+    let identityCache: [String: TiebaPostIdentityCacheEntry]
+    let indexById: [String: Int]
   }
 
   /// 行模型构建：父楼模型单独挂在固定上下文宿主上，主列表只承载子回复。
   ///
   /// 页键 / 宽度闸门 / 发布序号 / 回主守卫归 `TiebaRowPageDriver.publishPrepared`。
-  override func publish(fresh: Bool) {
+  override func publish(fresh: Bool, anchor: TiebaListContentAnchor? = nil) {
     let source = subPosts
     // 纯追加判据同帖子页：新行以已发布行为前缀（只比 id），复用上一次已缓存的 id 列表
     // 不再每次发布 map 整页；完整模型/指纹计算在后台 prepare 里做。
@@ -859,6 +852,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let authorId = threadAuthorId
     let forum = forumName
     let preferences = TiebaPostPreferences.load()
+    let viewportHeight = view.safeAreaLayoutGuide.layoutFrame.height.rounded(.down)
     let blockFilter = TiebaPostBlockFilter.load()
     let palette = list.palette.base
     let accountUid = TiebaBackgroundSnapshot.shared.uid
@@ -873,9 +867,11 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     let previousWidth = lastPublishedWidth
     // E6：父楼展开态是用户选择，跨「宽度/主题重建」保留（重建判据只看 id/宽度/内容）。
     let contextExpanded = parentContextExpanded
-    let box = PreparedSubpostsPage()
-    driver.publishPrepared(fresh: fresh, appendOnly: appendOnly) { key, width in
-      guard !Task.isCancelled else { return }
+    let revision = postRevision
+    let restoreAnchor = anchorRestorer(anchor)
+    let epoch = sessionEpoch
+    let prepare: @Sendable (String, CGFloat) -> PreparedSubpostsPage? = { key, width in
+      guard !Task.isCancelled else { return nil }
       let parentKey = "\(key)-parent"
       let previousById = Dictionary(
         previousModels.map { ($0.post.id, $0) },
@@ -899,6 +895,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         guard let parentPost, let existingParent else { return true }
         return existingParent.post.id != parentPost.id
           || existingParent.containerWidth != width
+          || existingParent.viewportHeight != viewportHeight
           || existingParent.contextExpanded != contextExpanded
           || newParentFingerprint != previousParentFingerprint
       }()
@@ -910,7 +907,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       var identityCache: [String: TiebaPostIdentityCacheEntry] = [:]
       var indexById: [String: Int] = [:]
       for post in source {
-        if Task.isCancelled { return }
+        if Task.isCancelled { return nil }
         if hideBlocked {
           if blockFilter.users.isEmpty == false,
             blockFilter.isUserBlocked(uid: post.authorId, name: post.authorName)
@@ -947,6 +944,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
            let prev = previousById[post.id],
            previousFingerprint == fingerprint,
            prev.canDelete == canDelete,
+           prev.viewportHeight == viewportHeight,
            prev.threadAuthorId == authorId,
            prev.forumName == forum,
            prev.compactReply,
@@ -972,7 +970,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           palette: palette,
           forumName: forum,
           containerWidth: width,
-          // E6：子回复走 compactReply ⇒ 头像 30pt、内容列缩进 56pt，与父楼 36pt/64pt 分层。
+          viewportHeight: viewportHeight,
           compactReply: true
         ))
         kept.append(post)
@@ -980,7 +978,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         identities.append(identity)
         indexById[post.id] = models.count - 1
       }
-      if Task.isCancelled { return }
+      if Task.isCancelled { return nil }
       let parent: TiebaPostRowModel?
       if let parentPost {
         if rebuildParent {
@@ -997,6 +995,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
             palette: palette,
             forumName: forum,
             containerWidth: width,
+            viewportHeight: viewportHeight,
             title: "",
             // E6：父楼正文默认 5 行；用户点过「展开全文」后重建也保持展开。
             contextExpanded: contextExpanded
@@ -1007,18 +1006,30 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       } else {
         parent = nil
       }
-      if Task.isCancelled { return }
-      box.models = models
-      box.posts = kept
-      box.postIds = keptIds
-      box.parent = parent
-      box.parentFingerprint = newParentFingerprint
-      box.identities = identities
-      box.fingerprints = fingerprints
-      box.identityCache = identityCache
-      box.indexById = indexById
-    } land: { [weak self] key in
-      guard let self else { return }
+      if Task.isCancelled { return nil }
+      return PreparedSubpostsPage(
+        models: models,
+        posts: kept,
+        postIds: keptIds,
+        parent: parent,
+        parentFingerprint: newParentFingerprint,
+        identities: identities,
+        fingerprints: fingerprints,
+        identityCache: identityCache,
+        indexById: indexById
+      )
+    }
+    let land: @MainActor (String, PreparedSubpostsPage) -> Void = { [weak self] key, box in
+      guard let self, self.sessionEpoch == epoch else { return }
+      guard revision == self.postRevision else {
+        self.publish(fresh: false, anchor: self.list.captureContentScrollAnchor())
+        return
+      }
+      guard identityContext == TiebaPostRowFingerprint.identityContext else {
+        self.discardReuseMemoForAppearance()
+        self.publish(fresh: false, anchor: self.list.captureContentScrollAnchor())
+        return
+      }
       let oldParent = self.parentModel
       let wasShowingEmpty = oldParent != nil && self.rowPosts.isEmpty
       self.rowPosts = box.posts
@@ -1032,8 +1043,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       self.lastPublishedPostIds = box.postIds
       // 后台准备期间用户点了「展开全文」：不能让迟到的折起模型把父楼折回去。
       let landedParent: TiebaPostRowModel? = {
-        if self.parentContextExpanded, let parent = box.parent, parent.contextExpanded == false {
-          return parent.expandedContext()
+        if let parent = box.parent, parent.contextExpanded != self.parentContextExpanded {
+          return parent.withContextExpanded(self.parentContextExpanded)
         }
         return box.parent
       }()
@@ -1048,6 +1059,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
         kinds: Array(repeating: .post, count: box.models.count)
       )
       self.list.setPage(pageKey: key, identities: box.identities)
+      restoreAnchor()
       if self.loadMoreAwaitingLand {
         self.loadMoreAwaitingLand = false
         self.isLoadingMore = false
@@ -1070,6 +1082,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       self.view.setNeedsLayout()
       self.refreshMediaVisibility()
     }
+    driver.publishPostRows(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
   }
 
   // MARK: - 列表事件
@@ -1083,6 +1096,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       TiebaNavigator.shared.navigate(.user(uid: post.authorId))
     case .agree:
       toggleAgree(post, objType: 2)
+    case .replyDraft:
+      TiebaLocalDraftEditor.open(from: self, thread: threadId, post: post)
     case .copyContent:
       copyContent(post)
     case .copyTitle:
@@ -1122,6 +1137,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       TiebaNavigator.shared.navigate(.user(uid: uid))
     case .agree:
       toggleAgree(post, objType: 1)
+    case .replyDraft:
+      TiebaLocalDraftEditor.open(from: self, thread: threadId, post: post)
     case .copyContent:
       copyContent(post)
     case .copyTitle:
@@ -1142,8 +1159,7 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   }
 
   private func copyContent(_ post: TiebaThreadPost) {
-    TiebaSceneHaptics.fire("press")
-    TiebaClipboard.setString(post.plainText.isEmpty ? "[图片/视频/音频]" : post.plainText)
+    TiebaClipboard.setString(TiebaPostRowText.orderedText(post, filter: .load()))
     TiebaSceneHaptics.fire("action-success")
     pill.showResult(success: true, text: "已复制")
   }
@@ -1185,7 +1201,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
             self.rowPosts.indices.contains(visibleIndex),
             self.rowPosts[visibleIndex].id == postId,
             self.rowIdentities.indices.contains(visibleIndex),
-            self.rowIdentities[visibleIndex] == identity
+            self.rowIdentities[visibleIndex] == identity,
+            TiebaPostRowMetrics.shared.row(pageKey: key, index: visibleIndex) === current
       else { return }
       TiebaPostRowMetrics.shared.replace(pageKey: key, index: visibleIndex, model: model)
       // 与帖子页同口径：只有上一轮发布槽位仍是出发时的模型才回写摘要/模型缓存，
@@ -1245,7 +1262,8 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
   /// 点赞：乐观翻转 + 失败回滚。父楼与子回复共用网络路径，但分别刷新固定摘要
   /// 与 conversation 行，避免父楼重建时连带重绑整页子回复。
   private func toggleAgree(_ post: TiebaThreadPost, objType: Int) {
-    guard !post.id.isEmpty, requireLogin(), runOnce("agree:\(post.id)") else { return }
+    guard !post.id.isEmpty, let post = currentPost(id: post.id),
+          requireLogin(), runOnce("agree:\(post.id)") else { return }
     let next = post.isAgree == false
     patchPost(post.id) {
       $0.isAgree = next
@@ -1265,24 +1283,24 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
           objType: objType
         )
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
-        TiebaSceneHaptics.fire("action-success")
-        self.pill.showResult(success: true, text: next ? "点赞成功" : "已取消点赞")
+        if self.viewIfLoaded?.window != nil { TiebaSceneHaptics.fire("like") }
       } catch {
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         if let current = self.currentPost(id: targetPostId), current.isAgree == next {
           self.patchPost(targetPostId) {
-            $0.isAgree = next == false
-            $0.agreeNum = max(0, $0.agreeNum + (next ? -1 : 1))
+            $0.isAgree = post.isAgree
+            $0.agreeNum = max(0, post.agreeNum)
           }
           self.refreshRow(postId: targetPostId)
         }
-        TiebaSceneHaptics.fire("action-fail")
+        guard self.viewIfLoaded?.window != nil else { return }
         self.pill.showResult(success: false, text: "点赞失败，请稍后重试")
       }
     }
   }
 
   private func patchPost(_ postId: String, _ patch: (inout TiebaThreadPost) -> Void) {
+    postRevision &+= 1
     lastPublishedFingerprints[postId] = nil
     lastPublishedIdentityCache[postId] = nil
     if let index = subPosts.firstIndex(where: { $0.id == postId }) {
@@ -1342,13 +1360,14 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
       items.append(item)
     }
     guard items.isEmpty == false else { return }
-    let initialIndex = indexMap[index] ?? 0
+    guard let initialIndex = indexMap[index] else { return }
     let contextTitle = threadTitle.isEmpty ? Self.floorSummary(post) : threadTitle
     let pageToRaw = reverseMap
     let source: TiebaPhotoBrowser.SourceFrameProvider = { [weak self] pageIndex in
       guard let self else { return nil }
-      let rawIndex = pageToRaw.indices.contains(pageIndex) ? pageToRaw[pageIndex] : pageIndex
-      guard let local = self.parentRow.imageRect(at: rawIndex) else { return nil }
+      guard pageToRaw.indices.contains(pageIndex) else { return nil }
+      let rawIndex = pageToRaw[pageIndex]
+      guard self.parentModel?.post.id == post.id, let local = self.parentRow.imageRect(at: rawIndex) else { return nil }
       return self.parentRow.convert(local, to: nil)
     }
     TiebaPhotoBrowser.present(

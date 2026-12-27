@@ -20,6 +20,14 @@ exports_files([
     "Core/Tables/TiebaTransliteration.swift",
     "Core/TiebaAdaptiveThrottle.swift",
     "Core/TiebaPersistentStringHash.swift",
+    "Core/TiebaLRUCache.swift",
+    "Core/TiebaQuickTapPolicy.swift",
+    "Core/TiebaMediaDimensions.swift",
+    "Core/TiebaO1LRUCache.swift",
+    "Core/TiebaMediaVisibilityPolicy.swift",
+    "Core/TiebaThermalPolicy.swift",
+    "Core/TiebaMemoryBudget.swift",
+    "Core/TiebaMetricWindows.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────

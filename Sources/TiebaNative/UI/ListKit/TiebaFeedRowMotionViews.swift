@@ -14,6 +14,57 @@ import NukeExtensions
 
 // MARK: - 行内图片加载（Nuke 共享管线）
 
+private final class TiebaFeedRetryButton: UIButton {}
+
+extension TiebaFeedRowModel {
+  func mediaMaxPixel(at index: Int? = nil, scale: CGFloat) -> CGFloat {
+    if let index {
+      let size = plan.mediaItemFrames[index].size
+      return max(size.width, size.height) * scale
+    }
+    return max(bodyColumnWidth, singleMediaHeight ?? 0) * scale
+  }
+}
+
+extension TiebaFeedRowMediaItemView {
+  var feedRetryButton: UIButton? { subviews.last { $0 is TiebaFeedRetryButton } as? UIButton }
+
+  private func represents(_ url: URL, in row: TiebaFeedRowView) -> Bool {
+    guard let model = row.model, !model.disableImages, !model.showsVideoPoster,
+          !isHidden, isDescendant(of: row) else { return false }
+    if self === row.singleMediaView { return model.media.first?.url == url }
+    guard let index = row.stripItems.firstIndex(where: { $0 === self }),
+          model.media.indices.contains(index) else { return false }
+    return model.media[index].url == url
+  }
+
+  fileprivate func showFeedRetry(url: URL, maxPixel: CGFloat) {
+    var ancestor = superview
+    while let view = ancestor, !(view is TiebaFeedRowView) { ancestor = view.superview }
+    guard let row = ancestor as? TiebaFeedRowView, represents(url, in: row) else { return }
+    feedRetryButton?.removeFromSuperview()
+    let button = TiebaFeedRetryButton(frame: bounds)
+    button.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    button.backgroundColor = .secondarySystemBackground
+    button.layer.cornerRadius = TiebaFeedRowLayout.cardMediaCornerRadius
+    button.setTitle("点按重试", for: .normal)
+    button.setTitleColor(.label, for: .normal)
+    button.setTitleColor(.secondaryLabel, for: .highlighted)
+    button.titleLabel?.font = .preferredFont(forTextStyle: .footnote)
+    button.titleLabel?.adjustsFontSizeToFitWidth = true
+    button.accessibilityLabel = "图片加载失败，重试"
+    button.addAction(UIAction { [weak self, weak row, weak button] _ in
+      guard let self, let button, button.superview === self, let row,
+            self.represents(url, in: row) else { return }
+      button.removeFromSuperview()
+      row.updateAccessibilityElements()
+      self.load(url: url, maxPixel: maxPixel)
+    }, for: .touchUpInside)
+    addSubview(button)
+    row.updateAccessibilityElements()
+  }
+}
+
 /// 行内图片统一入口：Nuke 管线（Referer + 内存/磁盘缓存 + 同 URL 合并）按目标
 /// 像素下采样（fit inside，长边 ≤ maxPixel）。复用/换行必须 cancelRequest(for:)
 ///（任务关联在视图上，取消后回调不再投递；重复 load 也会先取消旧任务）。
@@ -23,155 +74,31 @@ import NukeExtensions
   url: URL?,
   maxPixel: CGFloat,
   into imageView: UIImageView,
+  isFeedMedia: Bool = false,
   completion: (@MainActor @Sendable (Bool) -> Void)? = nil
 ) {
+  let request = url.map { url -> ImageRequest in
+    if isFeedMedia { return TiebaNuke.listRequest(url: url, maxPixel: maxPixel, mode: .fit) }
+    return ImageRequest(url: TiebaNuke.secureURL(url))
+  }
   loadImage(
-    with: url.map { TiebaNuke.secureURL($0) },
-    options: TiebaNuke.options(maxPixel: maxPixel, mode: .fit),
+    with: request,
+    options: isFeedMedia ? TiebaNuke.options(processor: nil) : TiebaNuke.options(maxPixel: maxPixel, mode: .fit),
     into: imageView
-  ) { result in
+  ) { [weak imageView] result in
     if case .success = result {
       completion?(true)
     } else {
       completion?(false)
+      if let url, let media = imageView?.superview as? TiebaFeedRowMediaItemView {
+        media.showFeedRetry(url: url, maxPixel: maxPixel)
+      }
     }
   }
 }
 
-// MARK: - 弹簧动画工具（参数与旧实现逐值对齐）
-
-/// 动画令牌（旧实现的 damping/stiffness/mass 与 CASpringAnimation 是同一
-/// 套物理模型，可直接照搬；restDisplacement/restSpeed 默认 0.001 两处一致）。
-/// 引用点：旧卡片的点赞（pop / numPop）与折叠。
-/// （首屏批次的时长/级联/位移已收进 TiebaEntrance，与其余三个行族共用一份。）
-// 访问级 private → internal（H10 拆分，Lead 裁决 B）：nonisolated 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，
-// 拆分后跨文件 private 不可见；只放宽这一处，其余成员访问级不动。
 nonisolated enum TiebaFeedRowMotion {
-  /// LikeButton pop：更紧致的 120Hz 微弹，减少余震拖尾
-  static let likePop = TiebaSpringParams(mass: 0.6, stiffness: 440, damping: 14.5)
-  /// MOMENTUM（松手/计数回落）：更高刚度与阻尼，落位干脆
-  static let momentum = TiebaSpringParams(mass: 1, stiffness: 280, damping: 21)
-  /// 计数跳动首段
-  static let countBump = TiebaSpringParams(mass: 0.5, stiffness: 380, damping: 13.5)
-  /// CollapseRow：240ms + EASE_OUT cubic-bezier(0.32,0.72,0,1)
   static let collapseDuration: CFTimeInterval = 0.24
-  /// nonisolated(unsafe)：CAMediaTimingFunction 不是 Sendable，但它是 Core
-  /// Animation 的**不可变值对象**——由控制点构造后没有任何 setter，Apple 自家
-  /// 的 kCAMediaTimingFunctionEaseIn/EaseOut 就是进程级共享常量；这里只被本文件
-  /// 主线程动画代码读取（group.timingFunction 赋值），跨线程只读安全。
-  nonisolated(unsafe) static let easeOut = CAMediaTimingFunction(controlPoints: 0.32, 0.72, 0, 1)
-}
-
-// 访问级 private → internal（H10 拆分，Lead 裁决 B）：放宽后的 `TiebaAnimatedProperty` 关联值、
-// `tiebaPlaySpring(spring:)` 签名都用到它，类型泄漏检查要求它至少 internal。同属首轮清点遗漏。
-struct TiebaSpringParams {
-  let mass: CGFloat
-  let stiffness: CGFloat
-  let damping: CGFloat
-
-  var settlingDuration: CFTimeInterval {
-    let animation = CASpringAnimation()
-    animation.mass = mass
-    animation.stiffness = stiffness
-    animation.damping = damping
-    return animation.settlingDuration
-  }
-}
-
-/// 可动画属性（CALayer 的 KVC 对 transform.scale 不完整，显式读写）。
-/// 当前只服务点赞 pop/计数跳动的 scale 弹簧；接入新属性时在此扩展。
-// 访问级 private → internal（H10 拆分，Lead 裁决 B）：enum 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，
-// 拆分后跨文件 private 不可见；只放宽这一处，其余成员访问级不动。
-enum TiebaAnimatedProperty {
-  case scale
-
-  var keyPath: String {
-    switch self {
-    case .scale: return "transform.scale"
-    }
-  }
-
-  func apply(_ value: CGFloat, to layer: CALayer) {
-    switch self {
-    case .scale:
-      layer.transform = CATransform3DMakeScale(value, value, 1)
-    }
-  }
-
-  /// 呈现树当前值（打断在途弹簧时作为 from，避免跳变）。
-  func current(of layer: CALayer) -> CGFloat {
-    switch self {
-    case .scale:
-      return (layer.presentation() ?? layer).transform.m11
-    }
-  }
-}
-
-/// 弹簧播放：模型值立即写终值（动画结束不回跳），presentation 由
-/// CASpringAnimation 从 from 推到 to；fillMode forwards + 完成回调里移除，
-/// 保证回调只触发一次（旧实现 withSequence 语义）。
-///
-/// @MainActor：CALayer 动画是主线程状态，所有调用点都在 @MainActor 的
-/// TiebaFeedRowView 内，标 @MainActor 后捕获与闭包同域，不需要也没有发生
-/// 任何跨域发送。
-///
-/// `host` 只服务帧率对齐（TiebaAnimationFrameRate）：动画挂在 host 子树的层上，而屏幕
-/// 只能从视图问，所以由调用方把宿主传进来，不在这里顺着 superlayer 猜（pop 层是
-/// action item 自带的层，delegate 不一定是本行）。
-@MainActor
-// 访问级 private → internal（H10 拆分，Lead 裁决 B）：func 被留在 TiebaFeedRowView.swift 的主类 TiebaFeedRowView 引用，
-// 拆分后跨文件 private 不可见；只放宽这一处，其余成员访问级不动。
-func tiebaPlaySpring(
-  on layer: CALayer,
-  host: UIView,
-  property: TiebaAnimatedProperty,
-  from: CGFloat,
-  to: CGFloat,
-  spring: TiebaSpringParams,
-  key: String,
-  completion: (() -> Void)? = nil
-) {
-  // 顺序要紧：`removeAnimation` 之后 `animation(forKey:)` 就是 nil，所以先判再摘。
-  let isInterrupting = layer.animation(forKey: key) != nil
-  layer.removeAnimation(forKey: key)
-  // 03-08 全仓清扫：同键动画还在跑时，from 必须取**展示层当前值**，不能用来参里的 from。
-  //
-  // 这个文件里其实早就写好了这条判据（`TiebaAnimatedProperty.current(of:)`，注释就是
-  // "打断在途弹簧时作为 from，避免跳变"），但本函数一直没用它 —— 同一个文件里两套写法，
-  // 于是连点两次点赞：第一次弹簧跑到 0.96 时被 remove，第二次又从 0.86 起跳，
-  // 屏幕上表现为"缩回去再弹一遍"。改成中断即接力后，连点是连续回弹。
-  let effectiveFrom: CGFloat
-  if isInterrupting {
-    effectiveFrom = property.current(of: layer)
-  } else {
-    effectiveFrom = from
-  }
-  let animation = CASpringAnimation(keyPath: property.keyPath)
-  animation.mass = spring.mass
-  animation.stiffness = spring.stiffness
-  animation.damping = spring.damping
-  animation.fromValue = effectiveFrom
-  animation.toValue = to
-  animation.duration = animation.settlingDuration
-  animation.fillMode = .forwards
-  // 有 completion 时由事务完成块移除（回调只触发一次）；无 completion 时让 CA
-  // 在动画结束后自行移除。模型值已先写终值，移除不会回跳；不再用下一拍
-  // removeAnimation 提前掐断弹簧（那会让动画瞬间吸附到终值）。
-  animation.isRemovedOnCompletion = completion == nil
-  // 帧率对齐：弹簧/缩放是 ProMotion 主场（有运动、可感知），屏幕从宿主视图问。
-  TiebaAnimationFrameRate.align(animation, to: host)
-  property.apply(to, to: layer)
-  if let completion {
-    CATransaction.begin()
-    CATransaction.setCompletionBlock {
-      layer.removeAnimation(forKey: key)
-      completion()
-    }
-    layer.add(animation, forKey: key)
-    CATransaction.commit()
-  } else {
-    layer.add(animation, forKey: key)
-  }
 }
 
 // MARK: - 行内触觉

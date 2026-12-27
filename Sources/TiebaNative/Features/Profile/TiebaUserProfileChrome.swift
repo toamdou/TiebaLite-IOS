@@ -202,6 +202,22 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
   private let rowsStack = UIStackView()
   private let errorView = TiebaProfileEmptyStateView()
   private var skeletonTab = ""
+  private static let cardPadding: CGFloat = TiebaDesignSystem.Space.m
+  private static var outerInset: CGFloat {
+    TiebaListAppearance.cardMarginH + cardPadding
+  }
+  private lazy var contentOuterLeading = contentGuide.leadingAnchor.constraint(
+    greaterThanOrEqualTo: leadingAnchor, constant: Self.outerInset)
+  private lazy var contentOuterTrailing = contentGuide.trailingAnchor.constraint(
+    lessThanOrEqualTo: trailingAnchor, constant: -Self.outerInset)
+  private lazy var contentMaxWidth = contentGuide.widthAnchor.constraint(
+    lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - Self.outerInset * 2)
+  private lazy var contentFillWidth: NSLayoutConstraint = {
+    let constraint = contentGuide.widthAnchor.constraint(
+      equalTo: widthAnchor, constant: -Self.outerInset * 2)
+    constraint.priority = UILayoutPriority(999)
+    return constraint
+  }()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -220,12 +236,10 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
 
     NSLayoutConstraint.activate([
       contentGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
-      contentGuide.widthAnchor.constraint(
-        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
-      contentGuide.leadingAnchor.constraint(
-        greaterThanOrEqualTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      contentGuide.trailingAnchor.constraint(
-        lessThanOrEqualTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      contentOuterLeading,
+      contentOuterTrailing,
+      contentMaxWidth,
+      contentFillWidth,
 
       mainStack.topAnchor.constraint(
         equalTo: safeAreaLayoutGuide.topAnchor,
@@ -235,10 +249,6 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
       mainStack.bottomAnchor.constraint(
         lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.l),
     ])
-    let fillWidth = contentGuide.widthAnchor.constraint(
-      equalTo: widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
-    fillWidth.priority = UILayoutPriority(999)
-    fillWidth.isActive = true
 
     errorView.isHidden = true
     mainStack.addArrangedSubview(makeProfileCardSkeleton())
@@ -251,12 +261,34 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  override func layoutSubviews() {
+    let inset = Self.outerInset
+    if abs(contentOuterLeading.constant - inset) > 0.5 {
+      contentOuterLeading.constant = inset
+      contentOuterTrailing.constant = -inset
+      contentMaxWidth.constant = TiebaLayout.maxContentWidth - inset * 2
+      contentFillWidth.constant = -inset * 2
+    }
+    super.layoutSubviews()
+  }
+
   func showLoading(tab: String) {
     isAccessibilityElement = true
     accessibilityLabel = "内容加载中"
     errorView.isHidden = true
     rowsStack.isHidden = false
     configure(tab: tab)
+  }
+
+  func showBlocked(onUnblock: @escaping () -> Void) {
+    isAccessibilityElement = false
+    rowsStack.isHidden = true
+    errorView.isHidden = false
+    errorView.configure(
+      icon: "person.crop.circle.badge.minus", title: "已拉黑该用户",
+      subtitle: "解除拉黑后可查看个人资料与动态", buttonTitle: "解除拉黑",
+      buttonStyle: .primary, onButton: onUnblock)
+    setNeedsLayout()
   }
 
   func showLoadError(_ message: String, onRetry: @escaping () -> Void) {
@@ -291,8 +323,30 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
     setNeedsLayout()
   }
 
+  /// 骨架卡片跟随列表外观档：内容列落在 contentGuide（单层 16pt 栅格），卡面
+  /// 向左/右各外扩 16pt，扁平档与页面连续、卡片档恢复卡面边距，与真实页头一致。
+  private func wrapCard(_ card: TiebaProfileCardView) -> UIView {
+    let container = UIView()
+    container.translatesAutoresizingMaskIntoConstraints = false
+    card.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(card)
+    NSLayoutConstraint.activate([
+      card.leadingAnchor.constraint(
+        equalTo: container.leadingAnchor, constant: -Self.cardPadding),
+      card.trailingAnchor.constraint(
+        equalTo: container.trailingAnchor, constant: Self.cardPadding),
+      card.topAnchor.constraint(equalTo: container.topAnchor),
+      card.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    return container
+  }
+
+  private func makeListCard() -> TiebaProfileCardView {
+    TiebaProfileCardView(surface: .primary, followsListAppearance: true)
+  }
+
   private func makeProfileCardSkeleton() -> UIView {
-    let card = TiebaProfileCardView(surface: .primary)
+    let card = makeListCard()
     let stack = UIStackView()
     stack.axis = .vertical
     stack.alignment = .fill
@@ -370,7 +424,7 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
       stats.addArrangedSubview(column)
     }
     stack.addArrangedSubview(stats)
-    return card
+    return wrapCard(card)
   }
 
   private func makeSegmentSkeleton() -> UIView {
@@ -410,7 +464,7 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
   }
 
   private func makeForumRowsSkeleton() -> UIView {
-    let card = TiebaProfileCardView(surface: .primary)
+    let card = makeListCard()
     let stack = UIStackView()
     stack.axis = .vertical
     stack.alignment = .fill
@@ -463,11 +517,11 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
         stack.addArrangedSubview(line)
       }
     }
-    return card
+    return wrapCard(card)
   }
 
   private func makeFeedRowSkeleton(withMedia: Bool) -> UIView {
-    let card = TiebaProfileCardView(surface: .primary)
+    let card = makeListCard()
     let stack = UIStackView()
     stack.axis = .vertical
     stack.alignment = .fill
@@ -536,6 +590,6 @@ final class TiebaUserProfileSkeletonView: TiebaProfileSkeletonContainerView {
       footer.bottomAnchor.constraint(equalTo: footerHolder.bottomAnchor),
       footer.widthAnchor.constraint(equalToConstant: 140),
     ])
-    return card
+    return wrapCard(card)
   }
 }

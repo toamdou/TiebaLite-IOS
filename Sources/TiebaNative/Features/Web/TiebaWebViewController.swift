@@ -55,6 +55,7 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   private let url: String
   private let webView: WKWebView
   private var isLoading = true
+  private var activeNavigation: WKNavigation?
   private var canGoBack = false
   private var canGoForward = false
   private var currentURL = ""
@@ -73,6 +74,8 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   private let toolbarRow = UIStackView()
   private let hairline = UIView()
   private let titleLabel = UILabel()
+  private let domainLabel = UILabel()
+  private let navigationRow = UIStackView()
   private let closeButton = TiebaToolbarIconButton(symbol: "xmark", slot: 22, label: "关闭")
   private let backButton = TiebaToolbarIconButton(symbol: "chevron.left", slot: 22, label: "后退")
   private let forwardButton = TiebaToolbarIconButton(symbol: "chevron.right", slot: 22, label: "前进")
@@ -188,14 +191,19 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     toolbarRow.translatesAutoresizingMaskIntoConstraints = false
     toolbar.addSubview(toolbarRow)
 
-    // 标题区：单行标题（左右各 8），页面加载态由顶部细进度条承担。
-    let titleRow = UIStackView(arrangedSubviews: [titleLabel])
-    titleRow.axis = .horizontal
-    titleRow.alignment = .center
+    let titleRow = UIStackView(arrangedSubviews: [titleLabel, domainLabel])
+    titleRow.axis = .vertical
+    titleRow.alignment = .fill
+    titleLabel.textAlignment = .center
+    domainLabel.textAlignment = .center
+    domainLabel.font = TiebaSimpleText.uiFont(style: .caption1)
+    domainLabel.adjustsFontForContentSizeCategory = true
+    domainLabel.lineBreakMode = .byTruncatingHead
+    domainLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     titleRow.isLayoutMarginsRelativeArrangement = true
     titleRow.directionalLayoutMargins = NSDirectionalEdgeInsets(
-      top: 0, leading: TiebaDesignSystem.Space.s,
-      bottom: 0, trailing: TiebaDesignSystem.Space.s)
+      top: 5, leading: TiebaDesignSystem.Space.s,
+      bottom: 5, trailing: TiebaDesignSystem.Space.s)
     titleRow.setContentHuggingPriority(.defaultLow, for: .horizontal)
     titleRow.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
@@ -216,10 +224,23 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     moreButton.accessibilityHint = "分享、复制链接或在 Safari 中打开"
     moreButton.menu = makeMoreMenu()
     moreButton.showsMenuAsPrimaryAction = true
-    // 顺序：关闭 / 后退 / 前进 / 刷新 / 标题（flex:1）/ 更多（原 toolbarRow 的声明序）。
+    navigationRow.translatesAutoresizingMaskIntoConstraints = false
+    navigationRow.distribution = .equalSpacing
+    navigationRow.alignment = .center
+    view.addSubview(navigationRow)
+    let safe = view.safeAreaLayoutGuide
+    let preferredWidth = navigationRow.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)
+    preferredWidth.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      navigationRow.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      navigationRow.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - 32),
+      preferredWidth,
+      navigationRow.heightAnchor.constraint(equalToConstant: 48),
+      navigationRow.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+    ])
     for button in [closeButton, backButton, forwardButton, refreshButton] {
       button.translatesAutoresizingMaskIntoConstraints = false
-      toolbarRow.addArrangedSubview(button)
+      (button === closeButton ? toolbarRow : navigationRow).addArrangedSubview(button)
       NSLayoutConstraint.activate([
         button.widthAnchor.constraint(equalToConstant: Self.toolButtonSize),
         button.heightAnchor.constraint(equalToConstant: Self.toolButtonSize),
@@ -244,12 +265,12 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
       toolbar.topAnchor.constraint(equalTo: view.topAnchor),
 
       // toolbarRow: 高度 >= 44、左右 16pt 页面边距、顶部让出状态栏（原 paddingTop: insets.top）。
-      toolbarRow.centerXAnchor.constraint(equalTo: toolbar.centerXAnchor),
+      toolbarRow.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
       toolbarRow.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
       toolbarRow.leadingAnchor.constraint(
-        greaterThanOrEqualTo: toolbar.leadingAnchor, constant: TiebaDesignSystem.Space.m),
+        greaterThanOrEqualTo: safe.leadingAnchor, constant: TiebaDesignSystem.Space.m),
       toolbarRow.trailingAnchor.constraint(
-        lessThanOrEqualTo: toolbar.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+        lessThanOrEqualTo: safe.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
       toolbarRow.topAnchor.constraint(equalTo: toolbar.safeAreaLayoutGuide.topAnchor),
       toolbarRow.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minHitTarget),
       toolbar.bottomAnchor.constraint(equalTo: toolbarRow.bottomAnchor),
@@ -278,7 +299,7 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
       webView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
       fillWidth,
       webView.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
-      webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      webView.bottomAnchor.constraint(equalTo: navigationRow.topAnchor),
     ])
   }
 
@@ -324,7 +345,7 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
       errorView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
       fillWidth,
       errorView.topAnchor.constraint(equalTo: webView.topAnchor),
-      errorView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+      errorView.bottomAnchor.constraint(equalTo: webView.bottomAnchor),
     ])
   }
 
@@ -379,10 +400,18 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
     webView.backgroundColor = theme.pageBackground
     webView.scrollView.backgroundColor = theme.pageBackground
     webView.underPageBackgroundColor = theme.pageBackground
-    titleLabel.text = displayTitle
+    let host = webView.url?.host ?? URL(string: currentURL)?.host
+    titleLabel.text = errorView.isHidden ? displayTitle : "网页加载失败"
+    domainLabel.text = host
+    domainLabel.textColor = theme.metadataLabel
+    domainLabel.isHidden = (host?.isEmpty ?? true) || host == titleLabel.text
     titleLabel.textColor = .label
-    // 后退不置灰（仅视觉 0.3）；前进真禁用（原 disabled={!canGoForward}）。
+    closeButton.accessibilityLabel = "关闭网页，返回应用"
+    backButton.accessibilityLabel = "网页后退"
+    backButton.isEnabled = canGoBack
     backButton.alpha = canGoBack ? 1 : 0.3
+    moreButton.isEnabled = errorView.isHidden && Self.isTrustedWebURL(currentURL)
+    refreshButton.isEnabled = !isLoading
     forwardButton.alpha = canGoForward ? 1 : 0.3
     forwardButton.isEnabled = canGoForward
   }
@@ -456,30 +485,27 @@ final class TiebaWebViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 动作（触觉调用点与原页面一致）
 
   private func handleGoBack() {
+    guard webView.canGoBack else { return }
     TiebaSceneHaptics.fire("press")
-    if webView.canGoBack {
-      webView.goBack()
-    } else {
-      // 无历史 → router.back() 兜底（栈底无动作）。
-      _ = TiebaNavigator.shared.goBack()
-    }
+    webView.goBack()
   }
 
   private func handleGoForward() {
+    guard webView.canGoForward else { return }
     TiebaSceneHaptics.fire("press")
     webView.goForward()
   }
 
   private func handleRefresh() {
+    guard !isLoading else { return }
     TiebaSceneHaptics.fire("press")
+    if !errorView.isHidden { retryFailedLoad(); return }
     webView.reload()
   }
 
   private func handleClose() {
     TiebaSceneHaptics.fire("press")
-    // 回到 tab 根屏：'/' 解析成 index（tab 0），原生等价 = selectTab(0)
-    //（它先把栈收敛回根屏，本页随即被 pop）。
-    TiebaNavigator.shared.selectTab(0)
+    if !TiebaNavigator.shared.goBack() { TiebaNavigator.shared.selectTab(0) }
   }
 
   /// 「…」轻量 UIMenu：与旧 ActionSheet 动作一致（分享链接 / 复制链接 / 在 Safari 中打开）。
@@ -605,6 +631,7 @@ extension TiebaWebViewController: WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    activeNavigation = navigation
     // 原 onLoadStart：loading=true + 导航状态同步（onNavigationStateChange）。
     isLoading = true
     failedURL = nil
@@ -616,6 +643,8 @@ extension TiebaWebViewController: WKNavigationDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard activeNavigation === navigation else { return }
+    activeNavigation = nil
     isLoading = false
     failedURL = nil
     errorView.isHidden = true
@@ -630,34 +659,37 @@ extension TiebaWebViewController: WKNavigationDelegate {
     didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
-    let nsError = error as NSError
-    // NSURLErrorCancelled：重定向/新加载打断旧加载，不是真错误。
-    if nsError.domain == NSURLErrorDomain, nsError.code == NSURLErrorCancelled { return }
-    // WebKitErrorDomain 101/102：http 重定向/框架打断（旧实现同过滤）。
-    if nsError.domain == "WebKitErrorDomain", nsError.code == 102 || nsError.code == 101 { return }
-    // 原 onLoadEnd 在 loadingError 路径同样触发 → loading 收尾（不看 title/nav）。
-    isLoading = false
-    updateChrome()
-    finishProgressBar(animated: true)
-    showLoadFailure(error)
+    finishFailedNavigation(navigation, error: error)
   }
 
   /// 已提交导航中途失败（didFailProvisionalNavigation 之外的那半）：原 onLoadEnd
   /// 在 loadingError 路径同样触发，不收尾就会留一个永远转的加载条。
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    finishFailedNavigation(navigation, error: error)
+  }
+
+  private func finishFailedNavigation(_ navigation: WKNavigation?, error: Error) {
+    guard activeNavigation === navigation else { return }
+    activeNavigation = nil
     isLoading = false
     updateChrome()
     finishProgressBar(animated: true)
+    let failure = error as NSError
+    if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled { return }
+    if failure.domain == "WebKitErrorDomain" && [101, 102].contains(failure.code) { return }
     showLoadFailure(error)
   }
 
   /// 加载失败页 = 统一空态（图标 / 标题 / 说明 / 重试 + 返回，Token 由 TiebaStateContentView 提供）。
   private func showLoadFailure(_ error: Error) {
-    failedURL = webView.url?.absoluteString ?? (url.isEmpty ? Self.defaultURL : url)
-    let message = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+    let failing = (error as NSError).userInfo[NSURLErrorFailingURLStringErrorKey] as? String
+    failedURL = failing.flatMap { Self.isTrustedWebURL($0) ? $0 : nil }
+      ?? webView.url?.absoluteString ?? (url.isEmpty ? Self.defaultURL : url)
+    let message = TiebaErrorCopy.message(for: error)
+    let failure = TiebaContentUnavailable.failurePresentation(for: message)
     errorView.state = .custom(
-      image: "exclamationmark.triangle",
-      text: "加载失败",
+      image: failure.symbol,
+      text: failure.title,
       secondary: message.isEmpty ? "请检查网络连接后重试" : message,
       buttons: [
         TiebaStateButton(raw: ["id": "retry", "title": "重试", "style": "borderedProminent"]),
@@ -665,6 +697,7 @@ extension TiebaWebViewController: WKNavigationDelegate {
       ]
     )
     errorView.isHidden = false
+    updateChrome()
   }
 
   /// target="_blank" / window.open：单标签浏览器就地加载，不返回新 WebView
@@ -762,9 +795,7 @@ extension TiebaWebViewController: WKHTTPCookieStoreObserver {
 
 /// 工具栏图标按钮（原 HdrPressable + SymbolView）。
 ///
-/// 图槽与旧渲染逐项一致：SymbolView 的 size 只决定容器边长，图像本身恒为
-/// UIFont.systemFontSize（17pt），靠 scaleToFill 铺满图槽（见 TiebaSymbolView 头注释），
-/// 所以这里也用 imageView.frame = 图槽 + scaleToFill，而不是按 pointSize 缩放。
+/// 图标在固定图槽中保持原始比例。
 /// 按压反馈：M-B 起接 TiebaLiquidAnimation.press（0.97 液态缩放，只动 layer.transform）；
 /// 高速滚动期 TiebaMotionWiring.isPressFeedbackAnimated=false 直接落终值，RM 由组件内部兜底。
 final class TiebaToolbarIconButton: UIButton {
@@ -779,7 +810,7 @@ final class TiebaToolbarIconButton: UIButton {
     isAccessibilityElement = true
     accessibilityLabel = label
     accessibilityTraits = .button
-    glyphView.contentMode = .scaleToFill
+    glyphView.contentMode = .scaleAspectFit
     glyphView.image = UIImage(
       systemName: symbol,
       withConfiguration: UIImage.SymbolConfiguration(pointSize: UIFont.systemFontSize)

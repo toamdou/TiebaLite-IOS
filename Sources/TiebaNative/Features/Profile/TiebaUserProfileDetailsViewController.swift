@@ -5,6 +5,8 @@ import UIKit
 final class TiebaUserProfileDetailsViewController: UIViewController {
   struct Model {
     let displayName: String
+    let portrait: String
+    let intro: String
     let uidText: String
     let ipLocation: String
     let showIp: Bool
@@ -21,6 +23,7 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
   private let model: Model
   private let titleLabel = UILabel()
   private let nameLabel = UILabel()
+  private let avatar = TiebaForumAvatarView(size: 76)
   private let closeButton = UIButton(type: .system)
   private let scrollView = UIScrollView()
   private let cardView = TiebaProfileCardView(surface: .primary)
@@ -41,7 +44,7 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     buildSubviews()
     applyTheme()
     traitRegistration = registerForTraitChanges([
@@ -50,6 +53,7 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
       controller.applyTheme()
     }
     preferenceObservation = TiebaPreferenceChange.observe(key: nil) { [weak self] in
+      self?.refreshPortrait()
       self?.applyTheme()
     }
   }
@@ -68,9 +72,10 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
     nameLabel.translatesAutoresizingMaskIntoConstraints = false
     nameLabel.text = displayName
     nameLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+      size: 26, weight: .semibold)
     nameLabel.adjustsFontForContentSizeCategory = true
-    nameLabel.textColor = TiebaSelectionTone.secondaryText
+    nameLabel.textColor = .label
+    nameLabel.accessibilityTraits = .header
     nameLabel.numberOfLines = 0
     nameLabel.isHidden = displayName.isEmpty
 
@@ -86,7 +91,7 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
     closeButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
     closeButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
 
-    let headerText = UIStackView(arrangedSubviews: [titleLabel, nameLabel])
+    let headerText = UIStackView(arrangedSubviews: [titleLabel])
     headerText.axis = .vertical
     headerText.alignment = .leading
     headerText.spacing = TiebaDesignSystem.Space.xxs
@@ -105,7 +110,9 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
 
     contentStack.axis = .vertical
     contentStack.alignment = .fill
-    contentStack.spacing = 0
+    contentStack.spacing = 12
+    contentStack.isLayoutMarginsRelativeArrangement = true
+    contentStack.directionalLayoutMargins = .init(top: 0, leading: 16, bottom: 0, trailing: 16)
     contentStack.translatesAutoresizingMaskIntoConstraints = false
     contentStack.addArrangedSubview(cardView)
     scrollView.addSubview(contentStack)
@@ -135,8 +142,6 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
       contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
       contentStack.leadingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.leadingAnchor),
       contentStack.trailingAnchor.constraint(equalTo: scrollView.frameLayoutGuide.trailingAnchor),
-      cardView.leadingAnchor.constraint(equalTo: contentStack.leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      cardView.trailingAnchor.constraint(equalTo: contentStack.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
     ])
 
     buildCardContent()
@@ -159,7 +164,29 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
         equalTo: cardView.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
     ])
 
+    let identity = TiebaProfileCardView(surface: .primary)
+    let row = UIStackView(arrangedSubviews: [avatar, nameLabel])
+    row.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+    row.spacing = 12
+    row.alignment = .center
+    row.translatesAutoresizingMaskIntoConstraints = false
+    identity.addSubview(row)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: identity.leadingAnchor, constant: 16),
+      row.trailingAnchor.constraint(equalTo: identity.trailingAnchor, constant: -16),
+      row.topAnchor.constraint(equalTo: identity.topAnchor, constant: 12),
+      row.bottomAnchor.constraint(equalTo: identity.bottomAnchor, constant: -12),
+    ])
+    contentStack.insertArrangedSubview(identity, at: 0)
+    identity.installIdentityBackground(for: avatar)
+    refreshPortrait()
     var rows: [UIView] = []
+    let intro = model.intro.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !intro.isEmpty {
+      let field = TiebaDetailFieldView(title: "简介", value: intro)
+      rows.append(field)
+      fieldViews.append(field)
+    }
     let uidText = model.uidText.trimmingCharacters(in: .whitespacesAndNewlines)
     if !uidText.isEmpty {
       let row = TiebaDetailFieldView(
@@ -180,12 +207,6 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
       rows.append(row)
       fieldViews.append(row)
     }
-    let tbAge = model.tbAge.trimmingCharacters(in: .whitespacesAndNewlines)
-    if !tbAge.isEmpty {
-      let row = TiebaDetailFieldView(title: "吧龄", value: "\(tbAge)年")
-      rows.append(row)
-      fieldViews.append(row)
-    }
     switch model.sex {
     case 1:
       let row = TiebaDetailFieldView(title: "性别", value: "男")
@@ -198,6 +219,13 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
     default:
       break
     }
+    let basicCount = rows.count
+    let tbAge = model.tbAge.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !tbAge.isEmpty {
+      let row = TiebaDetailFieldView(title: "吧龄", value: "\(tbAge)年")
+      rows.append(row)
+      fieldViews.append(row)
+    }
     let badgeParts = [model.bazhuDesc, model.godField]
       .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
       .filter { !$0.isEmpty }
@@ -207,7 +235,21 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
       fieldViews.append(row)
     }
 
+    func addHeading(_ text: String) {
+      let label = UILabel()
+      label.text = text
+      label.font = TiebaSimpleText.font(size: 14, weight: .semibold)
+      label.adjustsFontForContentSizeCategory = true
+      label.textColor = .secondaryLabel
+      label.accessibilityTraits = .header
+      let holder = UIStackView(arrangedSubviews: [label])
+      holder.isLayoutMarginsRelativeArrangement = true
+      holder.directionalLayoutMargins = .init(top: 12, leading: 16, bottom: 4, trailing: 16)
+      stack.addArrangedSubview(holder)
+    }
+    if basicCount > 0 { addHeading("基本信息") }
     for (index, row) in rows.enumerated() {
+      if index == basicCount { addHeading("社区信息") }
       stack.addArrangedSubview(row)
       if index < rows.count - 1 || model.forumCardSummary != nil {
         let line = TiebaProfileHairlineView()
@@ -226,11 +268,12 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
     }
 
     if model.forumCardSummary != nil {
+      if rows.count == basicCount { addHeading("社区信息") }
       let row = TiebaProfileRowControl()
       row.configure(
         title: "吧内名片",
         subtitle: model.forumCardSummary ?? "查看在本吧的等级与头衔",
-        icon: "person.text.rectangle",
+        icon: .forumCard,
         showsChevron: true,
         showsSeparator: false
       )
@@ -264,11 +307,16 @@ final class TiebaUserProfileDetailsViewController: UIViewController {
     }
   }
 
+  private func refreshPortrait() {
+    let url = TiebaProfileCardView.allowsPortrait ? TiebaSimpleRowParser.avatarURL(model.portrait) : nil
+    avatar.configure(url: url?.absoluteString ?? "", initial: String(model.displayName.prefix(1)))
+  }
+
   func applyTheme() {
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     cardView.applyTheme()
     titleLabel.textColor = TiebaChromeTheme.current.labelColor
-    nameLabel.textColor = TiebaSelectionTone.secondaryText
+    nameLabel.textColor = .label
     closeButton.tintColor = TiebaSelectionTone.secondaryText
     for field in fieldViews { field.applyTheme() }
     forumRow?.applyTheme()
@@ -286,7 +334,6 @@ private final class TiebaDetailFieldView: UIControl {
   private let titleLabel = UILabel()
   private let valueLabel = UILabel()
   private let actionLabel = UILabel()
-  private let chevron = UIImageView()
   private let stack = UIStackView()
   private let actionTitle: String?
   var onTap: (() -> Void)?
@@ -330,24 +377,16 @@ private final class TiebaDetailFieldView: UIControl {
     actionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     actionLabel.isHidden = actionTitle == nil
 
-    chevron.translatesAutoresizingMaskIntoConstraints = false
-    chevron.image = UIImage(
-      systemName: "chevron.right",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
-    chevron.tintColor = TiebaSelectionTone.tertiaryText
-    chevron.contentMode = .center
-    chevron.setContentHuggingPriority(.required, for: .horizontal)
-    chevron.isHidden = actionTitle != nil
-
-    stack.axis = .horizontal
-    stack.alignment = .center
+    let vertical = traitCollection.preferredContentSizeCategory.isAccessibilityCategory || title == "简介"
+    stack.axis = vertical ? .vertical : .horizontal
+    stack.alignment = vertical ? .leading : .center
+    valueLabel.textAlignment = vertical ? .left : .right
     stack.spacing = TiebaDesignSystem.Space.ms
     stack.translatesAutoresizingMaskIntoConstraints = false
     stack.isUserInteractionEnabled = false
     stack.addArrangedSubview(titleLabel)
     stack.addArrangedSubview(valueLabel)
     stack.addArrangedSubview(actionLabel)
-    stack.addArrangedSubview(chevron)
     addSubview(stack)
     NSLayoutConstraint.activate([
       heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
@@ -360,9 +399,8 @@ private final class TiebaDetailFieldView: UIControl {
       stack.bottomAnchor.constraint(
         lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
       stack.centerYAnchor.constraint(equalTo: centerYAnchor),
-      chevron.widthAnchor.constraint(equalToConstant: 14),
     ])
-    isAccessibilityElement = actionTitle != nil
+    isAccessibilityElement = true
     if actionTitle == nil {
       accessibilityLabel = "\(title)，\(value)"
       accessibilityTraits = .staticText
@@ -386,7 +424,6 @@ private final class TiebaDetailFieldView: UIControl {
     titleLabel.textColor = TiebaSelectionTone.secondaryText
     actionLabel.textColor = TiebaChromeTheme.current.tintForeground(
       on: TiebaChromeTheme.current.surface(.primary))
-    chevron.tintColor = TiebaSelectionTone.tertiaryText
   }
 
   @objc private func handleTap() {

@@ -2,13 +2,14 @@
 // - 数据仍走 TiebaForumAPI.bawuTeam（角色分组 + 成员 + 总人数），保留幂等发布、刷新、
 //   错误/空/不可用态、会话切换重拉与主题/字号即时刷新。
 // - 行语言：概览行（管理团队 + 真实总人数）→ 角色分组头 → 成员行
-//   （48pt 头像 / 昵称 / 中性角色标签 / 等级元信息 / 可点整行“主页”）。
+//   （48pt 头像 / 昵称 / 靛蓝角色章 / 等级元信息 / 可点整行“主页”）。
 // - 全部整行无障碍命中 ≥44pt；动态字号下自动撑高不裁切。
 import UIKit
 
 final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
   private let table = UITableView(frame: .zero, style: .plain)
   private let refreshControl = UIRefreshControl()
+  private let retryFooter = TiebaForumLoadFooter(frame: .zero)
   private let stateView = TiebaStateContentView()
 
   private enum Row {
@@ -59,6 +60,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
     refreshControl.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     table.refreshControl = refreshControl
+    retryFooter.onLoadMore = { [weak self] in self?.reload() }
 
     stateView.translatesAutoresizingMaskIntoConstraints = false
     stateView.isDark = TiebaChromeTheme.current.dark
@@ -119,6 +121,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
     isUserRefresh = false
     refreshControl.endRefreshing()
     team = nil
+    table.tableFooterView = nil
     rows = []
     table.reloadData()
     showState(.loading)
@@ -128,6 +131,20 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
     applyInsets()
+    if table.tableFooterView === retryFooter { updateRetryFooter() }
+  }
+
+  // 吧务接口一次返回整份名单，仅在刷新失败时复用排行的重试行。
+  private func updateRetryFooter() {
+    retryFooter.configure(hasMore: true, loading: isLoading, failed: true)
+    let width = max(table.bounds.width, 1)
+    let fit = retryFooter.systemLayoutSizeFitting(
+      CGSize(width: width, height: UIView.layoutFittingCompressedSize.height),
+      withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+    let size = CGSize(width: width, height: max(60, ceil(fit.height)))
+    guard table.tableFooterView !== retryFooter || retryFooter.frame.size != size else { return }
+    retryFooter.frame.size = size
+    table.tableFooterView = retryFooter
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -151,6 +168,10 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
     table.backgroundColor = TiebaListAppearance.pageBackground
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
+  }
+
+  override func refreshMediaVisibility() {
+    table.reloadData()
   }
 
   override func screenThemeDidChange() {
@@ -204,6 +225,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
       return
     }
     isLoading = true
+    if table.tableFooterView === retryFooter { updateRetryFooter() }
     if team == nil { showState(.loading) }
     let knownId = forumId
     let name = forumName
@@ -214,6 +236,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
       defer {
         if let self, seq == self.reloadSeq {
           self.isLoading = false
+          if self.table.tableFooterView === self.retryFooter { self.updateRetryFooter() }
           self.isUserRefresh = false
           self.refreshControl.endRefreshing()
           self.reloadTask = nil
@@ -230,6 +253,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
         let result = try await TiebaForumAPI.bawuTeam(forumId: targetId)
         guard !Task.isCancelled, seq == self.reloadSeq else { return }
         self.team = result
+        self.table.tableFooterView = nil
         guard !result.roles.isEmpty else {
           self.rows = []
           self.table.reloadData()
@@ -245,6 +269,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
         if self.team == nil {
           self.showState(.error(TiebaErrorCopy.message(for: error)))
         } else {
+          if !self.rows.isEmpty { self.updateRetryFooter() }
           TiebaStatusPill.shared.show(message: TiebaErrorCopy.message(for: error), style: .error)
         }
       }
@@ -259,7 +284,7 @@ final class TiebaBawuTeamViewController: TiebaForumSubpageViewController {
       let displayRole = roleName.isEmpty ? "吧务" : roleName
       built.append(.roleHeader(name: displayRole, count: role.members.count))
       for member in role.members {
-        built.append(.member(member, fallbackRoleName: roleName))
+        built.append(.member(member, fallbackRoleName: displayRole))
       }
     }
     return built
@@ -342,8 +367,8 @@ extension TiebaBawuTeamViewController: UITableViewDataSource, UITableViewDelegat
       cell.configure(
         member: member,
         fallbackRoleName: fallbackRoleName,
-        onTap: { [weak self] in
-          guard let self, !member.userId.isEmpty else { return }
+        onTap: {
+          guard !member.userId.isEmpty else { return }
           TiebaSceneHaptics.fire("press")
           TiebaNavigator.shared.navigate(.user(uid: member.userId))
         }
@@ -425,7 +450,8 @@ private final class TiebaBawuSummaryCell: UITableViewCell {
 
   func refreshAppearance() {
     TiebaDesignSystem.Surface.applyInset(to: iconBox)
-    iconView.tintColor = TiebaAccessibleColors.metadata
+    iconBox.backgroundColor = UIColor.systemIndigo.withAlphaComponent(0.12)
+    iconView.tintColor = .systemIndigo
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.title, weight: .semibold)
     subtitleLabel.font = TiebaForumSubpageTone.tabular(
@@ -466,7 +492,8 @@ private final class TiebaBawuRoleHeaderCell: UITableViewCell {
     nameLabel.lineBreakMode = .byWordWrapping
     countLabel.adjustsFontForContentSizeCategory = true
     countLabel.textColor = TiebaAccessibleColors.metadata
-    countLabel.textAlignment = .right
+    countLabel.numberOfLines = 0
+    countLabel.textAlignment = .natural
     countLabel.setContentHuggingPriority(.required, for: .horizontal)
     countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     rowStack.axis = .horizontal
@@ -495,6 +522,9 @@ private final class TiebaBawuRoleHeaderCell: UITableViewCell {
   func refreshAppearance() {
     nameLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.footnote, weight: .semibold)
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    rowStack.axis = stacked ? .vertical : .horizontal
+    rowStack.alignment = stacked ? .leading : .firstBaseline
     countLabel.font = TiebaForumSubpageTone.tabular(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.meta, weight: .regular))
     nameLabel.textColor = TiebaAccessibleColors.metadata
@@ -541,7 +571,7 @@ private final class TiebaBawuMemberCell: UITableViewCell {
     nameLabel.textColor = .label
     nameLabel.numberOfLines = 0
     nameLabel.lineBreakMode = .byWordWrapping
-    roleTag.labelColor = TiebaAccessibleColors.metadata
+    roleTag.kind = .role
     roleTag.setContentHuggingPriority(.required, for: .horizontal)
     metaLabel.adjustsFontForContentSizeCategory = true
     metaLabel.textColor = TiebaAccessibleColors.metadata
@@ -567,12 +597,12 @@ private final class TiebaBawuMemberCell: UITableViewCell {
     trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
     trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     chevronView.image = UIImage(
-      systemName: "chevron.right",
+      systemName: "chevron.forward",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
     chevronView.contentMode = .scaleAspectFit
     chevronView.tintColor = TiebaAccessibleColors.metadata
     chevronView.setContentHuggingPriority(.required, for: .horizontal)
-    chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
+    chevronView.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
     trailingStack.axis = .horizontal
     trailingStack.alignment = .center
     trailingStack.spacing = TiebaDesignSystem.Space.xxs
@@ -598,7 +628,7 @@ private final class TiebaBawuMemberCell: UITableViewCell {
     }, for: .touchUpInside)
     contentView.addSubview(hitButton)
     NSLayoutConstraint.activate([
-      chevronView.widthAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.ms),
+      chevronView.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaDesignSystem.Space.ms),
       chevronView.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.ms),
       rowStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TiebaDesignSystem.Space.m),
       rowStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
@@ -624,7 +654,12 @@ private final class TiebaBawuMemberCell: UITableViewCell {
       size: TiebaDesignSystem.Typography.title, weight: .semibold)
     roleTag.setFont(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.caption, weight: .medium))
-    roleTag.labelColor = TiebaAccessibleColors.metadata
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      || nameLabel.font.pointSize > 21 || (roleTag.text?.count ?? 0) > 4
+    metaRow.axis = large ? .vertical : .horizontal
+    metaRow.alignment = large ? .leading : .center
+    metaSpacer.isHidden = large
+    trailingLabel.isHidden = trailingStack.isHidden || large || (metaLabel.text?.count ?? 0) > 8
     roleTag.applyTheme()
     metaLabel.font = TiebaForumSubpageTone.tabular(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.footnote, weight: .regular))
@@ -662,7 +697,7 @@ private final class TiebaBawuMemberCell: UITableViewCell {
     metaRow.isHidden = !hasTag && metaText.isEmpty
 
     let normalizedAvatar = TiebaSimpleRowParser.avatarURL(member.portrait)?.absoluteString ?? ""
-    avatar.configure(url: normalizedAvatar, initial: displayName)
+    avatar.configure(url: TiebaForumHeaderMetrics.allowsAvatar ? normalizedAvatar : "", initial: displayName)
     nameLabel.text = displayName
 
     let canTap = !member.userId.isEmpty
@@ -678,8 +713,7 @@ private final class TiebaBawuMemberCell: UITableViewCell {
       isAccessibilityElement = false
       hitButton.isAccessibilityElement = true
       hitButton.accessibilityLabel = spokenText
-      hitButton.accessibilityValue = "主页"
-      hitButton.accessibilityHint = "打开\(displayName)的主页"
+      hitButton.accessibilityHint = "打开个人主页"
       hitButton.accessibilityTraits = .button
     } else {
       memberTap = nil

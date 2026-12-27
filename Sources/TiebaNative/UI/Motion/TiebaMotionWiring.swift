@@ -40,7 +40,14 @@ enum TiebaMotionWiring {
   }
 
   /// 已有拖动/减速 + 瞬时速度值时的口子（TiebaKindListView 的 updateScrollGate 复用）。
-  static func updateScrollGate(isDragging: Bool, isDecelerating: Bool, velocityY: CGFloat) {
+  static func updateScrollGate(isDragging: Bool, isDecelerating: Bool, velocityY: CGFloat,
+                               viewport: UIScrollView? = nil) {
+    let fast = (isDragging || isDecelerating) && abs(velocityY) >= TiebaDecorationAnimationGate.flingVelocityThreshold
+    if let viewport {
+      TiebaGIFVisibilityCenter.shared.noteScrollActivity(in: viewport, isFast: fast)
+    } else {
+      TiebaGIFVisibilityCenter.shared.updateMovingViewports()
+    }
     let wasFlinging = TiebaDecorationAnimationGate.isFlinging
     TiebaDecorationAnimationGate.update(
       isDragging: isDragging,

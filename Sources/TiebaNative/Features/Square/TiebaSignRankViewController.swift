@@ -43,7 +43,7 @@ final class TiebaSignRankViewController: UIViewController {
     scaledTitles: TiebaSquareAPI.RankType.allCases.map(\.title))
   private let noteLabel = UILabel()
   private let listHost = UIView()
-  private let collectionView = UICollectionView(
+  let collectionView = UICollectionView(
     frame: .zero, collectionViewLayout: TiebaSignRankViewController.makeLayout())
   private let refreshControl = UIRefreshControl()
   private let skeletonView = TiebaSquareRankSkeletonView(frame: .zero)
@@ -58,6 +58,7 @@ final class TiebaSignRankViewController: UIViewController {
 
   private var items: [TiebaSquareAPI.RankForum] = []
   private var likedForums: Set<String> = []
+  private var likedAvatars: [String: String] = [:]
   /// 当前列表/高亮归属的 UID：切号或登出后清掉旧账号的关注高亮并重拉。
   private var loadedAccountUID: String?
   private var catalogIndex = 0
@@ -157,7 +158,7 @@ final class TiebaSignRankViewController: UIViewController {
       section.contentInsets = NSDirectionalEdgeInsets(
         top: 0,
         leading: columnInset,
-        bottom: sectionIndex == 0 ? TiebaDesignSystem.Space.ms : 0,
+        bottom: 0,
         trailing: columnInset
       )
       return section
@@ -362,6 +363,7 @@ final class TiebaSignRankViewController: UIViewController {
     likedTask?.cancel()
     likedTask = nil
     likedForums = []
+    likedAvatars.removeAll()
     items = []
     page = 1
     hasMore = false
@@ -505,9 +507,11 @@ final class TiebaSignRankViewController: UIViewController {
         guard !Task.isCancelled, let self, seq == self.requestSeq,
           TiebaSquareCaches.currentUID() == requestUID
         else { return }
-        self.items.append(contentsOf: result.items)
+        var seen = Set(self.items.map(\.name))
+        let fresh = result.items.filter { seen.insert($0.name).inserted }
+        self.items.append(contentsOf: fresh)
         self.page = next
-        self.hasMore = result.hasMore && !result.items.isEmpty
+        self.hasMore = result.hasMore && !fresh.isEmpty
         self.footerRetryNeedsReload = false
         self.footerState = nil
         self.isLoading = false
@@ -564,8 +568,13 @@ final class TiebaSignRankViewController: UIViewController {
 
   private func applyLikedForums(_ forums: [TiebaForumInfo]) {
     let names = Set(forums.map(\.forumName).filter { !$0.isEmpty })
-    guard names != likedForums else { return }
+    var avatars: [String: String] = [:]
+    for forum in forums where !forum.forumName.isEmpty && !forum.avatar.isEmpty {
+      avatars[forum.forumName] = forum.avatar
+    }
+    guard names != likedForums || avatars != likedAvatars else { return }
     likedForums = names
+    likedAvatars = avatars
     refreshRankCells()
   }
 
@@ -575,32 +584,24 @@ final class TiebaSignRankViewController: UIViewController {
     collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating
   }
 
+  // 概览只依赖榜单本身决定是否显示，异步关注快照不会改变区块数量。
+  private var overviewLeader: TiebaSquareAPI.RankForum? {
+    guard items.count >= 3 else { return nil }
+    return items.first { $0.rank == 1 && $0.signRate != nil }
+  }
+
   private func makeOverview() -> TiebaSignRankOverview {
-    let top = items.min { $0.rank < $1.rank }
-    let topName = top?.name ?? ""
-    let topSignText = top.map { TiebaSquareFormat.count($0.signCount) } ?? "—"
-    let topRateText = top?.signRate.map { TiebaSquareFormat.percent($0) } ?? "—"
-    let bestFollowed = items
-      .filter { likedForums.contains($0.name) }
-      .min { $0.rank < $1.rank }
-    let followedValue: String
-    let followedCaption: String
-    if let bestFollowed {
-      followedValue = "第 \(bestFollowed.rank) 名"
-      followedCaption = bestFollowed.name
-    } else {
-      followedValue = "—"
-      followedCaption = likedForums.isEmpty ? "暂无关注吧" : "关注吧未上榜"
+    guard let top = overviewLeader, let rate = top.signRate else {
+      return TiebaSignRankOverview(metrics: [])
     }
-    let metrics: [TiebaSignRankOverview.Metric] = [
-      .init(
-        title: "\(type.title)签到", value: topSignText,
-        caption: topName.isEmpty ? "暂无榜单数据" : "榜首 · \(topName)"),
-      .init(title: "关注吧最高排名", value: followedValue, caption: followedCaption),
-      .init(
-        title: "榜首签到率", value: topRateText,
-        caption: topRateText == "—" ? "榜单未提供" : "签到人数 / 会员"),
+    var metrics: [TiebaSignRankOverview.Metric] = [
+      .init(title: "\(type.title)签到", value: TiebaSquareFormat.count(top.signCount),
+            caption: "榜首 · \(top.name)"),
+      .init(title: "榜首签到率", value: TiebaSquareFormat.percent(rate), caption: "签到人数 / 会员"),
     ]
+    if let best = items.filter({ likedForums.contains($0.name) }).min(by: { $0.rank < $1.rank }) {
+      metrics.append(.init(title: "关注吧最高排名", value: "第 \(best.rank) 名", caption: best.name))
+    }
     return TiebaSignRankOverview(metrics: metrics)
   }
 
@@ -672,10 +673,10 @@ final class TiebaSignRankViewController: UIViewController {
     guard items.indices.contains(index) else { return }
     let forum = items[index]
     let followed = likedForums.contains(forum.name)
-    cell.configure(forum: forum, followed: followed)
+    cell.configure(forum: forum, followed: followed, showsMedals: items.count >= 3,
+                   avatarURL: likedAvatars[forum.name])
     cell.onTap = { [weak self] in
       guard self != nil else { return }
-      TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.forum(name: forum.name))
     }
   }
@@ -698,13 +699,6 @@ final class TiebaSignRankViewController: UIViewController {
   private func showErrorPill(_ error: Error) {
     let text = TiebaErrorCopy.message(for: error)
     pill.showResult(success: false, text: text)
-    announce("加载失败：\(text)")
-  }
-
-  private func announce(_ message: String) {
-    if UIAccessibility.isVoiceOverRunning {
-      UIAccessibility.post(notification: .announcement, argument: message)
-    }
   }
 
   // MARK: - 主题 / 字号
@@ -768,7 +762,7 @@ extension TiebaSignRankViewController: UICollectionViewDataSource, UICollectionV
     _ collectionView: UICollectionView, numberOfItemsInSection section: Int
   ) -> Int {
     switch section {
-    case 0: return items.isEmpty ? 0 : 1
+    case 0: return overviewLeader == nil ? 0 : 1
     case 1: return items.count
     default: return footerState == nil ? 0 : 1
     }

@@ -7,7 +7,7 @@ extension TiebaFeedRowView {
   /// actionItems 与更多菜单各有独立按钮元素。frames 直接取已测量 plan，滚动中零重新排版。
   func updateAccessibilityElements() {
     // VoiceOver 关闭时 UIKit 不读取这棵树；不要为每次布局重建元素和闭包。
-    guard UIAccessibility.isVoiceOverRunning else {
+    guard TiebaKindListContentView.needsReadingElements else {
       accessibilityElements = nil
       return
     }
@@ -31,12 +31,31 @@ extension TiebaFeedRowView {
 
     let plan = model.plan
     var elements: [UIAccessibilityElement] = []
-    let metaText = accessibilityMetaText(for: model)
-    let metaFrame = unionFrame([plan.displayNameFrame, plan.metaFrame, plan.ipFrame])
-    if let metaFrame, metaText.isEmpty == false,
-      let element = makeStaticAccessibilityElement(label: metaText, frame: metaFrame)
-    {
-      elements.append(element)
+    if let avatar = plan.avatarFrame, let frame = unionFrame([avatar, plan.displayNameFrame]) {
+      if !model.isForumIdentity && (model.geometry.scene.isExplore || !model.hasAuthorLink) {
+        if let element = makeStaticAccessibilityElement(label: model.displayName, frame: frame) {
+          elements.append(element)
+        }
+      } else if let element = makeAccessibilityElement(label: model.displayName, frame: frame,
+        traits: .button, hint: model.isForumIdentity ? "进入吧" : "查看作者") {
+        let point = CGPoint(x: avatar.midX, y: avatar.midY)
+        element.onActivate = { [weak self] in self?.forwardTapToHostCell(atRowPoint: point) ?? false }
+        elements.append(element)
+      }
+      if let frame = plan.metaFrame, let text = model.metaAttributed?.string {
+        if let author = model.metaAuthorFrame {
+          if let element = makeTapAccessibilityElement(label: model.metaAuthor, frame: author,
+            traits: .button, hint: "查看作者") { elements.append(element) }
+          let suffix = text.dropFirst(model.metaAuthor.count + TiebaFeedRowLayout.metaSeparator.count)
+          if !suffix.isEmpty, author.maxX < frame.maxX,
+            let info = makeStaticAccessibilityElement(label: String(suffix),
+              frame: CGRect(x: author.maxX, y: frame.minY, width: frame.maxX - author.maxX, height: frame.height)) {
+            elements.append(info)
+          }
+        } else if let info = makeStaticAccessibilityElement(label: text, frame: frame) {
+          elements.append(info)
+        }
+      }
     }
     if model.titleText.isEmpty == false,
       let frame = plan.titleFrame,
@@ -59,13 +78,14 @@ extension TiebaFeedRowView {
       }
       if let element { elements.append(element) }
     }
-    if model.titleText.isEmpty && model.abstractText.isEmpty,
-      let element = makeTapAccessibilityElement(
-        label: "打开帖子", frame: plan.cardFrame, traits: .link, hint: "打开帖子")
+    if model.titleText.isEmpty && model.abstractText.isEmpty && !model.showsVideoPoster,
+      let element = makeAccessibilityElement(label: "打开帖子", frame: plan.cardFrame, traits: .link)
     {
+      // 纯图帖中心是图片，使用卡片上留白触发进帖。
+      let point = CGPoint(x: plan.cardFrame.midX, y: plan.cardFrame.minY + 1)
+      element.onActivate = { [weak self] in self?.forwardTapToHostCell(atRowPoint: point) ?? false }
       elements.append(element)
     }
-    appendMediaAccessibilityElement(for: model, plan: plan, to: &elements)
     if let frame = plan.showMoreFrame, let element = makeTapAccessibilityElement(
       label: model.showMoreText,
       frame: frame,
@@ -74,9 +94,23 @@ extension TiebaFeedRowView {
     ) {
       elements.append(element)
     }
+    appendMediaAccessibilityElement(for: model, plan: plan, to: &elements)
+    if let frame = plan.quoteFrame {
+      let text = [model.quoteForumText, model.quoteTitleText, model.quoteContentText]
+        .compactMap { $0 }.joined(separator: "，")
+      if model.quoteThreadId == nil {
+        if let element = makeStaticAccessibilityElement(label: "引用，\(text)", frame: frame) {
+          elements.append(element)
+        }
+      } else if let element = makeTapAccessibilityElement(label: "引用，\(text)", frame: frame,
+        traits: .link, hint: "打开原帖") {
+        elements.append(element)
+      }
+    }
     if model.showsForumChip, let frame = plan.chipFrame,
       let element = makeTapAccessibilityElement(
-        label: "\(model.forumName)吧", frame: frame, traits: .button, hint: "进入吧")
+        label: model.forumName.hasSuffix("吧") ? model.forumName : "\(model.forumName)吧",
+        frame: frame, traits: .button, hint: "进入吧")
     {
       elements.append(element)
     }
@@ -155,21 +189,33 @@ extension TiebaFeedRowView {
   ) {
     guard model.showsMedia, let frame = plan.mediaFrame else { return }
     let count = model.media.count
-    let label: String
     if model.showsVideoPoster {
-      label = "视频"
-    } else if count == 1 {
-      label = "1 张图片"
-    } else {
-      label = "\(count) 张图片"
+      if let element = makeTapAccessibilityElement(label: "视频", frame: frame,
+        traits: .button, hint: "打开视频帖") { elements.append(element) }
+      return
     }
-    if let element = makeTapAccessibilityElement(
-      label: label,
-      frame: frame,
-      traits: .image,
-      hint: model.showsVideoPoster ? "打开视频" : "查看大图"
-    ) {
-      elements.append(element)
+    let shown = min(count, max(1, plan.mediaItemFrames.count))
+    for index in 0..<shown {
+      guard let rect = mediaVisibleRect(atMediaIndex: index) else { continue }
+      var label = "第 \(index + 1) 张，共 \(count) 张"
+      if model.media[index].isLong { label += "，长图" }
+      if model.disableImages { label += "，未加载" }
+      if index == shown - 1 && shown < count { label += "，另有 \(count - shown) 张" }
+      if let retry = retryButton(at: index) {
+        if let element = makeAccessibilityElement(label: "\(label)，加载失败，重试", frame: rect, traits: .button) {
+          element.onActivate = { [weak retry] in
+            guard let retry, retry.superview != nil else { return false }
+            retry.sendActions(for: .touchUpInside)
+            return true
+          }
+          elements.append(element)
+        }
+        continue
+      }
+      if let element = makeTapAccessibilityElement(label: label, frame: rect,
+        traits: [.image, .button], hint: "查看大图") {
+        elements.append(element)
+      }
     }
   }
 
@@ -180,11 +226,11 @@ extension TiebaFeedRowView {
   ) {
     guard model.showsActions else { return }
     let count = min(plan.actionButtonFrames.count, min(actionItems.count, 3))
-    for index in 0..<count where actionItems[index].isHidden == false {
+    for index in [0, 2, 1] where index < count && !actionItems[index].isHidden {
       guard let element = makeTapAccessibilityElement(
         label: actionAccessibilityLabel(index: index, model: model),
         frame: plan.actionButtonFrames[index],
-        traits: .button,
+        traits: index == 2 && model.isLiked ? [.button, .selected] : .button,
         hint: nil
       ) else { continue }
       elements.append(element)
@@ -196,25 +242,13 @@ extension TiebaFeedRowView {
     case 0:
       return model.replyText.isEmpty ? "回复" : "回复，\(model.replyText)"
     case 1:
-      return model.shareText.isEmpty ? "分享" : "分享，\(model.shareText)"
+      return model.shareText.isEmpty || model.shareText == "分享" ? "分享" : "分享，\(model.shareText)"
     case 2:
       let action = model.isLiked ? "取消点赞" : "点赞"
-      return model.likeText.isEmpty ? action : "\(action)，\(model.likeText)"
+      return model.likeText.isEmpty || model.likeText == "赞" ? action : "\(action)，\(model.likeText)"
     default:
       return "操作"
     }
-  }
-
-  private func accessibilityMetaText(for model: TiebaFeedRowModel) -> String {
-    var parts: [String] = []
-    if model.displayName.isEmpty == false { parts.append(model.displayName) }
-    if let meta = model.metaAttributed?.string, meta.isEmpty == false {
-      parts.append(meta)
-    } else if let time = model.timeText, time.isEmpty == false {
-      parts.append(time)
-    }
-    if let ip = model.ipText, ip.isEmpty == false { parts.append(ip) }
-    return parts.joined(separator: "，")
   }
 
   /// 把 VoiceOver activation 回送到 cell 既有 tap 分发：不复制页面业务逻辑。

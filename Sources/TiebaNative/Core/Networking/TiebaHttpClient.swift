@@ -5,8 +5,8 @@
 // host 白名单），注释自认"两处必须同步修改"。现在只有这一条通道。
 //
 // 2026-10 [性能]：
-//   - 同 key 在途请求合并：URL + method + body SHA256 + 全部显式 headers +
-//     超时/网络策略。Cookie/Authorization 等鉴权头在 headers 哈希内，不会把
+//   - 同 key 在途请求合并：URL + method + 内容或显式读键 + 规范请求头 + 网络策略。
+//     每位订阅者独立计时，Cookie/Authorization 参与精确比较，不会把
 //     不同账号的请求合并；任一调用方取消只减少 waiter，最后一个 waiter 才
 //     取消底层 Task，其他调用方仍能拿到同一结果。
 //   - API session 关闭自动 Cookie 处理（Cookie 由调用方显式构造），复用同一
@@ -80,11 +80,14 @@ private struct TiebaHttpTransportResponse: Sendable {
 private struct TiebaRequestKey: Hashable, Sendable {
   let method: String
   let url: String
-  let headersHash: UInt64
-  let bodyHash: String
+  struct Header: Hashable, Sendable {
+    let name: String
+    let value: Data
+  }
+  let headers: [Header]
+  let readKey: Data?
+  let body: Data?
   let cachePolicyRaw: Int
-  /// 超时也是请求语义：15s 与 60s 的请求合并后会继承第一条的超时，不能混用。
-  let timeoutMs: Int
   let requestFlags: UInt8
 }
 
@@ -123,13 +126,13 @@ private final class TiebaURLSessionTaskBox: @unchecked Sendable {
   }
 
   /// 只升不降：已按最高优先级调度的任务不会被后来加入的低优先级 waiter 降级。
-  func raisePriority(to priority: Float) {
+  func raisePriority(to priority: Float) -> Bool {
     lock.lock()
-    if priority > desiredPriority { desiredPriority = priority }
-    let desired = desiredPriority
-    let task = self.task
-    lock.unlock()
-    task?.priority = desired
+    defer { lock.unlock() }
+    guard priority > desiredPriority else { return false }
+    desiredPriority = priority
+    task?.priority = priority
+    return true
   }
 
   func cancel() {
@@ -177,6 +180,52 @@ private final class TiebaTaskValueWaiter<Success: Sendable>: @unchecked Sendable
 /// 重定向目标同样必须命中白名单且为 http(s)，否则禁止跟随（避免显式 Cookie 头
 /// 被开放重定向带到白名单外的主机）。类无状态，回调在 callbackQueue 上执行。
 private final class TiebaRedirectPolicyDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+    func interval(_ start: Date?, _ end: Date?) -> TimeInterval? {
+      guard let start, let end, end >= start else { return nil }
+      return end.timeIntervalSince(start)
+    }
+    let sink = TiebaPerformanceMetrics.shared
+    let transfers = metrics.transactionMetrics.filter { $0.resourceFetchType == .networkLoad }
+    guard !transfers.isEmpty else { return }
+    let taskID = String(task.taskIdentifier)
+    sink.record("network.api.task", duration: metrics.taskInterval.duration, dimensions: [
+      "task": taskID,
+      "redirects": String(metrics.redirectCount), "transactions": String(transfers.count)
+    ])
+    for (index, transfer) in transfers.enumerated() {
+      let proto = transfer.networkProtocolName ?? "unknown"
+      var fields = [
+        "task": taskID, "index": String(index),
+        "protocol": ["http/1.1", "h2", "h3"].contains(proto) ? proto : "other",
+        "reused": String(transfer.isReusedConnection)
+      ]
+      // 各时间点均相对物理任务起点，单位为秒。TTFB 包含上传。
+      for (name, date) in [("requestStart", transfer.requestStartDate),
+                           ("responseStart", transfer.responseStartDate),
+                           ("responseEnd", transfer.responseEndDate)] {
+        if let offset = interval(metrics.taskInterval.start, date) { fields[name] = String(offset) }
+      }
+      for (name, count) in [("requestHeaderBytes", transfer.countOfRequestHeaderBytesSent),
+                            ("requestBodyBytes", transfer.countOfRequestBodyBytesSent),
+                            ("responseHeaderBytes", transfer.countOfResponseHeaderBytesReceived),
+                            ("responseBodyBytes", transfer.countOfResponseBodyBytesReceived)] where count >= 0 {
+        fields[name] = String(count)
+      }
+      sink.record("network.api.transaction", duration: interval(transfer.fetchStartDate, transfer.responseEndDate), dimensions: fields)
+      let bytes = transfer.countOfResponseBodyBytesReceived
+      if bytes >= 0 { sink.increment("network.api.bodyBytes", by: Double(bytes)) }
+      sink.recordNetworkTransfer(
+        dns: interval(transfer.domainLookupStartDate, transfer.domainLookupEndDate),
+        connection: interval(transfer.connectStartDate, transfer.connectEndDate),
+        tls: interval(transfer.secureConnectionStartDate, transfer.secureConnectionEndDate),
+        ttfb: interval(transfer.requestStartDate, transfer.responseStartDate),
+        download: interval(transfer.responseStartDate, transfer.responseEndDate),
+        elapsed: interval(transfer.fetchStartDate, transfer.responseEndDate)
+      )
+    }
+  }
+
   func urlSession(
     _ session: URLSession,
     task: URLSessionTask,
@@ -300,7 +349,7 @@ final class TiebaHttpClient: @unchecked Sendable {
 
     var request = URLRequest(url: url)
     request.httpMethod = method
-    request.timeoutInterval = max(1, (timeoutMs ?? 15000) / 1000)
+    request.timeoutInterval = max(0.001, (timeoutMs ?? 15000) / 1000)
     for (key, value) in headers {
       request.setValue(value, forHTTPHeaderField: key)
     }
@@ -349,11 +398,12 @@ final class TiebaHttpClient: @unchecked Sendable {
     if explicitCoalescingKey != nil {
       request.setValue(nil, forHTTPHeaderField: Self.coalescingKeyHeader)
     }
+    let started = Self.now
     let baseTimeout = request.timeoutInterval > 0 ? request.timeoutInterval : 15
-    request.timeoutInterval = TiebaNetworkMonitor.shared.adjustedTimeout(
-      base: baseTimeout,
-      maximum: 90
-    )
+    let deadline = min(Self.readDeadline ?? .infinity, started + min(baseTimeout, 90))
+    let remaining = deadline - started
+    guard remaining > 0 else { throw URLError(.timedOut) }
+    request.timeoutInterval = TiebaNetworkMonitor.shared.adjustedTimeout(base: baseTimeout, maximum: remaining)
     // 用户可见交互走 responsiveData；低优先级（utility/background 预热等）降档，
     // 让系统把带宽与调度让给正在等待的页面请求。真正任务优先级仍由下面的
     // URLSessionDataTask.priority 按当前 Swift Task 优先级设置。
@@ -366,37 +416,65 @@ final class TiebaHttpClient: @unchecked Sendable {
       request.networkServiceType = .background
     }
 
+    let sink = TiebaPerformanceMetrics.shared
+    var outcome = "error"
+    defer {
+      sink.record("network.api.wait", duration: Self.now - started, dimensions: [
+        "outcome": outcome, "priority": currentPriority >= .medium ? "visible" : "low"
+      ])
+    }
     do {
+      try Task.checkCancellation()
+      let response: TiebaHttpTransportResponse
       if let key = Self.coalescingKey(
         for: request,
         explicitKey: explicitCoalescingKey
       ) {
-        return try await coalescedPerform(request: request, key: key)
+        // 物理任务仅受会话资源上限约束，短预算订阅者不能缩短其他人的等待。
+        request.timeoutInterval = 90
+        response = try await coalescedPerform(request: request, key: key, deadline: deadline)
+      } else if Self.readDeadline != nil {
+        let single = request
+        let task = Task { try await self.transport(single, session: self.session) }
+        defer { task.cancel() }
+        response = try await Self.awaitShared(task, deadline: deadline)
+      } else {
+        response = try await transport(request, session: session)
       }
-      return try await transport(request, session: session)
+      try Task.checkCancellation()
+      try Self.checkReadBudget()
+      outcome = "success"
+      return response
+    } catch let error as URLError where error.code == .timedOut {
+      outcome = "timeout"
+      throw error
     } catch let error as TiebaClientError {
       throw error
     } catch is CancellationError {
+      outcome = "cancelled"
       throw TiebaClientError.cancelled
     } catch let error as NSError
       where error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
     {
+      outcome = "cancelled"
       throw TiebaClientError.cancelled
     }
   }
 
   private func coalescedPerform(
     request: URLRequest,
-    key: TiebaRequestKey
+    key: TiebaRequestKey,
+    deadline: TimeInterval
   ) async throws -> TiebaHttpTransportResponse {
+    guard Self.now < deadline else { throw URLError(.timedOut) }
     // 合并命中时按调用方优先级给在途任务提权（只升不降）。
     let priority = Self.urlSessionTaskPriority(Task.currentPriority)
-    let acquisition = inFlight.withLock { table -> (entry: TiebaInFlightEntry, isDedupeHit: Bool) in
+    let acquisition = inFlight.withLock { table -> (entry: TiebaInFlightEntry, isDedupeHit: Bool, promoted: Bool) in
       if var existing = table[key] {
-        existing.priorityBox.raisePriority(to: priority)
+        let promoted = existing.priorityBox.raisePriority(to: priority)
         existing.waiters += 1
         table[key] = existing
-        return (existing, true)
+        return (existing, true, promoted)
       }
       let id = UUID()
       let priorityBox = TiebaURLSessionTaskBox(desiredPriority: priority)
@@ -408,20 +486,18 @@ final class TiebaHttpClient: @unchecked Sendable {
       }
       let entry = TiebaInFlightEntry(id: id, task: task, waiters: 1, priorityBox: priorityBox)
       table[key] = entry
-      return (entry, false)
+      return (entry, false, false)
     }
 
-#if DEBUG
     if acquisition.isDedupeHit {
-      let path = request.url?.path ?? ""
-      tiebaNetworkPerfLog.debug("request dedupe hit path=\(path, privacy: .public)")
+      TiebaPerformanceMetrics.shared.increment("network.api.coalesced")
     }
-#endif
+    if acquisition.promoted { TiebaPerformanceMetrics.shared.increment("network.api.promoted") }
 
     defer {
       releaseWaiter(key: key, id: acquisition.entry.id)
     }
-    return try await Self.awaitShared(acquisition.entry.task)
+    return try await Self.awaitShared(acquisition.entry.task, deadline: deadline)
   }
 
   private func finishInFlight(key: TiebaRequestKey, id: UUID) {
@@ -449,9 +525,16 @@ final class TiebaHttpClient: @unchecked Sendable {
   }
 
   private static func awaitShared(
-    _ task: Task<TiebaHttpTransportResponse, Error>
+    _ task: Task<TiebaHttpTransportResponse, Error>, deadline: TimeInterval
   ) async throws -> TiebaHttpTransportResponse {
     let waiter = TiebaTaskValueWaiter<TiebaHttpTransportResponse>()
+    let timer = Task {
+      do {
+        try await Task.sleep(nanoseconds: UInt64(max(0, deadline - Self.now) * 1_000_000_000))
+        waiter.resume(with: .failure(URLError(.timedOut)))
+      } catch { /* 等待已结束 */ }
+    }
+    defer { timer.cancel() }
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation {
         (continuation: CheckedContinuation<TiebaHttpTransportResponse, Error>) in
@@ -459,6 +542,7 @@ final class TiebaHttpClient: @unchecked Sendable {
         Task {
           do {
             let value = try await task.value
+            guard Self.now < deadline else { throw URLError(.timedOut) }
             waiter.resume(with: .success(value))
           } catch {
             waiter.resume(with: .failure(error))
@@ -471,7 +555,7 @@ final class TiebaHttpClient: @unchecked Sendable {
   }
 
   /// API 层传业务语义合并键的私有头：值形如 page|forumName|pn|sort。
-  /// 同 key 才合并；不同账号请求的 Cookie 不同 → 头哈希不同，不会跨账号串数据。
+  /// 同 key 才合并，账号 Cookie 等请求头仍需逐字节相等。
   static let coalescingKeyHeader = "X-Tieba-Coalescing-Key"
 
   private static func coalescingKey(
@@ -480,46 +564,22 @@ final class TiebaHttpClient: @unchecked Sendable {
   ) -> TiebaRequestKey? {
     // body stream 无法在不消费流的前提下做稳定哈希；这类请求不参与合并。
     guard request.httpBodyStream == nil else { return nil }
-    // 顺序无关的零分配头哈希：每对 (lowercased key, value) 独立 FNV-1a 后做加/异或混合，
-    // 省掉每条请求上的全量数组分配、排序与字符串拼接。Cookie/Authorization 仍全量参与。
-    var headersDigest: UInt64 = 0x9e37_79b9_7f4a_7c15
-    if let headers = request.allHTTPHeaderFields {
-      for (key, value) in headers {
-        var pairHash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in key.utf8 {
-          let lower = (byte >= 65 && byte <= 90) ? (byte + 32) : byte
-          pairHash = (pairHash ^ UInt64(lower)) &* 0x100_0000_01b3
-        }
-        pairHash = (pairHash ^ 0x3a) &* 0x100_0000_01b3
-        for byte in value.utf8 {
-          pairHash = (pairHash ^ UInt64(byte)) &* 0x100_0000_01b3
-        }
-        // SplitMix64 终混消除对称碰撞，再与累加器异或+加法混合（对遍历序完全无关）。
-        pairHash ^= pairHash >> 30
-        pairHash &*= 0xbf58_476d_1ce4_e5b9
-        pairHash ^= pairHash >> 27
-        pairHash &*= 0x94d0_49bb_1331_11eb
-        pairHash ^= pairHash >> 31
-        headersDigest &+= pairHash
-        headersDigest ^= (pairHash << 13) | (pairHash >> 51)
-      }
-    }
-    // 显式业务键优先：commonRequest 每次都写毫秒时间戳/firstInstallTime 等
-    // 不稳定字段，body 哈希必不同 → 在途合并率 0（perf.txt: 4 个时间戳）。
-    // 这里只要求 headers 一致（含账号 Cookie），body 的不稳定字段不参与比较。
-    let bodyHash: String
-    if let explicitKey, !explicitKey.isEmpty {
-      bodyHash = "k:" + explicitKey
-    } else {
-      bodyHash = lightweightHash(request.httpBody ?? Data())
+    let method = request.httpMethod ?? "GET"
+    // POST 仅在业务层明确提供幂等读键时共享，忽略协议内的动态时间戳。
+    let readKey = explicitKey.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
+    guard method == "GET" || method == "HEAD" || (method == "POST" && readKey != nil) else { return nil }
+    let headers = (request.allHTTPHeaderFields ?? [:]).map {
+      TiebaRequestKey.Header(name: $0.key.lowercased(), value: Data($0.value.utf8))
+    }.sorted { lhs, rhs in
+      lhs.name == rhs.name ? lhs.value.lexicographicallyPrecedes(rhs.value) : lhs.name < rhs.name
     }
     return TiebaRequestKey(
-      method: (request.httpMethod ?? "GET").uppercased(),
+      method: method,
       url: request.url?.absoluteString ?? "",
-      headersHash: headersDigest,
-      bodyHash: bodyHash,
+      headers: headers,
+      readKey: readKey,
+      body: readKey == nil ? request.httpBody : nil,
       cachePolicyRaw: Int(request.cachePolicy.rawValue),
-      timeoutMs: Int((request.timeoutInterval * 1000).rounded()),
       requestFlags: requestFlags(request)
     )
   }
@@ -531,19 +591,6 @@ final class TiebaHttpClient: @unchecked Sendable {
     if request.allowsConstrainedNetworkAccess { flags |= 1 << 2 }
     if request.httpShouldHandleCookies { flags |= 1 << 3 }
     return flags
-  }
-
-  /// 合并键只做相等判断，不需要密码学强度：SHA-256 的两次哈希 + 全量头排序
-  /// 拼接在每条请求上都产生无谓分配（perf.txt: 请求合并冲突/开销）。FNV-1a 足够
-  /// 稳定且零额外分配。
-  private static func lightweightHash(_ data: Data) -> String {
-    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-    data.withUnsafeBytes { raw in
-      for byte in raw {
-        hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3
-      }
-    }
-    return String(hash, radix: 16)
   }
 
   private func transport(
@@ -585,6 +632,7 @@ final class TiebaHttpClient: @unchecked Sendable {
           ))
         }
         cancellationBox.install(task)
+        TiebaPerformanceMetrics.shared.increment("network.api.started")
         task.resume()
       }
     } onCancel: {
@@ -640,19 +688,44 @@ final class TiebaHttpClient: @unchecked Sendable {
     }
   }
 
+  private static var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+  @TaskLocal private static var readDeadline: TimeInterval?
+
+  static func checkReadBudget() throws {
+    try Task.checkCancellation()
+    if let readDeadline, now >= readDeadline { throw URLError(.timedOut) }
+  }
+
+  /// 自定义重试循环也可包在同一预算内。嵌套调用只能缩短截止时间。
+  static func withReadBudget<T>(seconds: TimeInterval, operation: () async throws -> T) async throws -> T {
+    let deadline = min(readDeadline ?? .infinity, now + max(0, seconds))
+    return try await $readDeadline.withValue(deadline) {
+      try checkReadBudget()
+      let value = try await operation()
+      try checkReadBudget()
+      return value
+    }
+  }
+
   /// 通用只读重试：仅重试 5xx 与传输/超时类错误，绝不重试取消、业务错误或写请求。
   /// 调用方保证 operation 是幂等读操作；写接口不要调用本方法。
   static func retryRead<T>(
     policy: ReadRetryPolicy = .default,
     operation: () async throws -> T
   ) async throws -> T {
-    let started = DispatchTime.now().uptimeNanoseconds
+    let deadline = min(readDeadline ?? .infinity, now + policy.totalDeadline)
     var attempt = 0
     while true {
-      if Task.isCancelled { throw CancellationError() }
+      try Task.checkCancellation()
+      guard now < deadline else { throw URLError(.timedOut) }
       attempt += 1
       do {
-        return try await operation()
+        return try await $readDeadline.withValue(deadline) {
+          try checkReadBudget()
+          let value = try await operation()
+          try checkReadBudget()
+          return value
+        }
       } catch {
         if error is CancellationError { throw error }
         if let clientError = error as? TiebaClientError, case .cancelled = clientError {
@@ -660,8 +733,7 @@ final class TiebaHttpClient: @unchecked Sendable {
         }
         if Task.isCancelled { throw CancellationError() }
         guard attempt < policy.maxAttempts, isRetryableReadError(error) else { throw error }
-        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
-        let remaining = policy.totalDeadline - elapsed
+        let remaining = deadline - now
         guard remaining > 0 else { throw error }
         let exponent = pow(2.0, Double(attempt - 1))
         let baseDelay = min(policy.baseDelay * exponent, max(policy.maxDelay, policy.baseDelay))

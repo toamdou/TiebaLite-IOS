@@ -1,12 +1,11 @@
 // TiebaSettingsUI —— 设置中心专属视觉基础（只在本目录的设置页使用）
 //
 // 统一基线：
-//   · 页面底 = 主题 groupedBackground；卡片 = elevated primary 表面 + 16 圆角 + 发丝边框；
-//   · 圆角只取 TiebaDesignSystem.Radius 的 6 / 10 / 16；
+//   · 页面和分组复用主题分组表面，普通外观仅使用行间分隔线。
 //   · 品牌色只用于选中、链接、主按钮与关键状态；不铺大面积品牌底；
 //   · 无模糊材质、无渐变、无重阴影；发丝线 alpha 控制在 0.08–0.14；
 //   · 页面边距 16，iPad 居中内容列上限 700（TiebaLayout.maxContentWidth）；
-//   · 字号：区块标题 16 semibold / 设置项 16 / 说明 13、12 / 数值等宽；
+//   · 字号：区块标题 13 semibold / 设置项 17 / 说明 13、12 / 数值等宽；
 //   · 状态切换 200ms 淡入，Reduce Motion 直接落终态；主题切换只更新颜色。
 import UIKit
 
@@ -42,19 +41,7 @@ enum TiebaSettingsStyle {
     }
   }
 
-  /// 卡片细边框：alpha 限定在 0.08–0.14。
-  static var cardBorder: UIColor {
-    UIColor { traits in
-      let alpha: CGFloat
-      if traits.accessibilityContrast == .high {
-        alpha = 0.14
-      } else {
-        alpha = traits.userInterfaceStyle == .dark ? 0.10 : 0.08
-      }
-      let base: UIColor = traits.userInterfaceStyle == .dark ? .white : .black
-      return base.withAlphaComponent(alpha)
-    }
-  }
+  static var cardBorder: UIColor { TiebaChromeTheme.current.cardBorder }
 
   /// 行按下时的极轻填充（中性，不使用品牌色）。
   static var pressedFill: UIColor {
@@ -115,11 +102,11 @@ enum TiebaSettingsStyle {
     TiebaFont.tabular(font)
   }
 
-  static func sectionTitleFont() -> UIFont { font(16, .semibold) }
-  static func rowTitleFont() -> UIFont { font(16, .regular) }
+  static func sectionTitleFont() -> UIFont { font(13, .semibold) }
+  static func rowTitleFont() -> UIFont { font(17, .regular) }
   static func detailFont() -> UIFont { font(13, .regular) }
   static func footerFont() -> UIFont { font(12, .regular) }
-  static func statusFont() -> UIFont { tabular(font(13, .regular)) }
+  static func statusFont() -> UIFont { tabular(font(14, .regular)) }
   static func valueFont() -> UIFont { tabular(font(14, .regular)) }
   static func actionFont() -> UIFont { font(16, .medium) }
   static func captionFont() -> UIFont { font(12, .regular) }
@@ -231,7 +218,7 @@ class TiebaSettingsPageController: UIViewController, TiebaNativeScreen {
     contentStack.translatesAutoresizingMaskIntoConstraints = false
     contentStack.axis = .vertical
     contentStack.alignment = .fill
-    contentStack.spacing = TiebaDesignSystem.Space.l
+    contentStack.spacing = 20
     scrollView.addSubview(contentStack)
 
     let frameGuide = scrollView.frameLayoutGuide
@@ -289,7 +276,7 @@ class TiebaSettingsPageController: UIViewController, TiebaNativeScreen {
     applySettingsAppearanceRecursively()
   }
 
-  /// 子类返回页面内容（从上到下的分组视图；分组之间由 contentStack 的 24pt spacing 分隔）。
+  /// 子类按从上到下的顺序返回各组内容。
   func makeSettingsContent() -> [UIView] { [] }
 
   /// 偏好 / 值变化后的就地刷新（默认不重建视图，避免打断开关与滑杆手势）。
@@ -509,7 +496,7 @@ final class TiebaSettingsSectionView: UIStackView, TiebaSettingsThemed {
     addArrangedSubview(header)
     addArrangedSubview(card)
     addArrangedSubview(footerLabel)
-    setCustomSpacing(TiebaDesignSystem.Space.xs, after: header)
+    setCustomSpacing(TiebaDesignSystem.Space.s, after: header)
     setCustomSpacing(TiebaDesignSystem.Space.xs, after: card)
     applySettingsAppearance()
   }
@@ -518,12 +505,12 @@ final class TiebaSettingsSectionView: UIStackView, TiebaSettingsThemed {
   required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func applySettingsAppearance() {
-    headerLabel.textColor = TiebaSettingsStyle.label
+    headerLabel.textColor = TiebaSettingsStyle.metadata
     footerLabel.textColor = TiebaSettingsStyle.metadata
   }
 }
 
-// MARK: - 卡片（16 圆角中性表面 + 发丝边框 + 行间 0.5pt 发丝线）
+// MARK: - 卡片（16 圆角分组表面 + 缩进分隔线）
 
 final class TiebaSettingsHairlineView: UIView {
   init() {
@@ -543,7 +530,7 @@ final class TiebaSettingsCardView: UIView, TiebaSettingsThemed {
   private let stack = UIStackView()
   private var rows: [UIView] = []
   private var slots: [UIView] = []
-  private var hairlines: [UIView?] = []
+  private var hairlines: [UIView] = []
 
   init(rows: [UIView]) {
     super.init(frame: .zero)
@@ -568,7 +555,6 @@ final class TiebaSettingsCardView: UIView, TiebaSettingsThemed {
     clipsToBounds = true
     layer.cornerRadius = TiebaDesignSystem.Radius.card
     layer.cornerCurve = .continuous
-    layer.borderWidth = TiebaDesignSystem.Surface.hairline
     stack.translatesAutoresizingMaskIntoConstraints = false
     stack.axis = .vertical
     stack.alignment = .fill
@@ -584,14 +570,24 @@ final class TiebaSettingsCardView: UIView, TiebaSettingsThemed {
   }
 
   func addRow(_ row: UIView) {
-    let slot = UIStackView()
-    slot.axis = .vertical
-    slot.alignment = .fill
-    slot.spacing = 0
+    let slot = UIView()
+    slot.clipsToBounds = true
     let hairline = TiebaSettingsHairlineView()
-    hairline.isHidden = true
-    slot.addArrangedSubview(hairline)
-    slot.addArrangedSubview(row)
+    let hasIcon = (row as? TiebaSettingsMenuRow)?.menuIcon.isHidden == false
+    row.translatesAutoresizingMaskIntoConstraints = false
+    slot.addSubview(row)
+    slot.addSubview(hairline)
+    // 隐藏功能收起时由外层栈把 slot 压成零高，保留行自身的最小高度。
+    let bottom = row.bottomAnchor.constraint(equalTo: slot.bottomAnchor)
+    bottom.priority = UILayoutPriority(999)
+    NSLayoutConstraint.activate([
+      row.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
+      row.trailingAnchor.constraint(equalTo: slot.trailingAnchor),
+      row.topAnchor.constraint(equalTo: slot.topAnchor), bottom,
+      hairline.topAnchor.constraint(equalTo: slot.topAnchor),
+      hairline.leadingAnchor.constraint(equalTo: slot.leadingAnchor, constant: hasIcon ? 58 : 16),
+      hairline.trailingAnchor.constraint(equalTo: slot.trailingAnchor),
+    ])
     rows.append(row)
     slots.append(slot)
     hairlines.append(hairline)
@@ -632,17 +628,15 @@ final class TiebaSettingsCardView: UIView, TiebaSettingsThemed {
     for index in slots.indices {
       let visible = !slots[index].isHidden
       if visible {
-        hairlines[index]?.isHidden = !hasVisibleBefore
+        hairlines[index].isHidden = !hasVisibleBefore
         hasVisibleBefore = true
       } else {
-        hairlines[index]?.isHidden = true
+        hairlines[index].isHidden = true
       }
     }
   }
 
   func applySettingsAppearance() {
-    backgroundColor = TiebaSettingsStyle.cardBackground
-    layer.borderColor = TiebaSettingsStyle.cardBorder
-      .resolvedColor(with: traitCollection).cgColor
+    TiebaDesignSystem.Surface.applyCard(to: self, traits: traitCollection)
   }
 }

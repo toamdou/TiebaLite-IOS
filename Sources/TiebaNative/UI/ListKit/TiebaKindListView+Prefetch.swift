@@ -23,11 +23,20 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   /// 删掉 pin 的净效果是"正在显示的一页会更早被别的屏插页挤掉"，而它零运行成本（一次
   /// 集合判存），所以宁可留着。它**不服务于预取**（预取走 TiebaNuke 预取器，与页无关）。
   func syncPagePin() {
-    if tiebaIsOnScreen {
-      TiebaRowPagePins.shared.pin(pageKey)
-    } else {
-      TiebaRowPagePins.shared.unpin(pageKey)
+    let next = tiebaIsOnScreen ? pageKey : ""
+    if pinnedPage != next {
+      TiebaRowPagePins.shared.unpin(pinnedPage)
+      pinnedPage = next
+      TiebaRowPagePins.shared.pin(next)
     }
+    if next.isEmpty { releaseRowPins() } else { scheduleVisibleRangeUpdate() }
+  }
+
+  func releaseRowPins() {
+    nearbyModelTask?.cancel()
+    nearbyModelTask = nil
+    TiebaRowMetrics.shared.setPinnedIdentities([], width: 0, owner: pinOwner)
+    TiebaSimpleRowMetrics.shared.setPinnedIdentities([], width: 0, owner: pinOwner)
   }
 
   /// 预取闸门（P0-1）：只有**高速甩动**（isFlinging，或平滑速度超过阈值）才暂停/停止预取；
@@ -64,8 +73,10 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
 
   /// 视口区间（含端点）：同一 runloop 内的连续 willDisplay / didEndDisplaying 合并成一次查询，
   /// 避免 120Hz 滚动时每个 cell 进出视口都同步触发 `indexPathsForVisibleItems` 全表扫描。
-  private func scheduleVisibleRangeUpdate() {
-    guard onListEvent != nil, !visibleRangeUpdateScheduled else { return }
+  func scheduleVisibleRangeUpdate() {
+    guard onListEvent != nil || !currentIdentities.isEmpty,
+      !visibleRangeUpdateScheduled
+    else { return }
     visibleRangeUpdateScheduled = true
     DispatchQueue.main.async { [weak self] in
       guard let self else { return }
@@ -74,10 +85,61 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     }
   }
 
+  /// [P0 可见行优先恢复] 在显窗口（含 ±2 行缓冲）的内容身份登记 pin：
+  /// 超过 512 行的长列表继续滚动 / 内存告警裁剪时，正在显示的行永不参与 LRU 淘汰。
+  private func pinVisibleContentIdentities(first: Int, last: Int) {
+    guard tiebaIsOnScreen, currentIdentities.count == itemCount, itemWidth > 0 else { releaseRowPins(); return }
+    let start = max(0, first - 2)
+    let end = min(itemCount - 1, last + 2)
+    guard start <= end else { return }
+    var feedIdentities: [TiebaRowDiff.Entry.Identity] = []
+    var simpleIdentities: [TiebaRowDiff.Entry.Identity] = []
+    for index in start...end {
+      let kind = currentPage?.kind(at: index) ?? .simple
+      switch kind {
+      case .feed: feedIdentities.append(currentIdentities[index])
+      case .simple: simpleIdentities.append(currentIdentities[index])
+      case .post: break
+      }
+    }
+    TiebaRowMetrics.shared.setPinnedIdentities(feedIdentities, width: itemWidth, owner: pinOwner)
+    TiebaSimpleRowMetrics.shared.setPinnedIdentities(simpleIdentities, width: itemWidth, owner: pinOwner)
+    // 只把相邻屏的缓存缺口交给后台，布局查询与媒体预取不触发同步测量。
+    nearbyModelTask?.cancel()
+    let width = itemWidth
+    let key = pageKey
+    let radius = min(12, max(4, last - first + 1))
+    var gaps: [(Bool, Int, TiebaRowDiff.Entry.Identity)] = []
+    for distance in 1...radius {
+      for index in [last + distance, first - distance] where currentIdentities.indices.contains(index) {
+        guard let sub = subIndex(at: index) else { continue }
+        switch currentPage?.kind(at: index) {
+        case .feed where rowFamilyFeedModel(at: index, width: width) == nil:
+          gaps.append((true, sub, currentIdentities[index]))
+        case .simple where rowFamilySimpleModel(at: index, width: width) == nil:
+          gaps.append((false, sub, currentIdentities[index]))
+        default: break
+        }
+      }
+    }
+    guard !gaps.isEmpty else { return }
+    nearbyModelTask = Task.detached(priority: .utility) { [gaps] in
+      for (feed, sub, identity) in gaps {
+        guard !Task.isCancelled else { return }
+        if feed {
+          _ = TiebaRowMetrics.shared.ensureFeedRow(identity: identity, pageKey: key, index: sub, containerWidth: width)
+        } else {
+          _ = TiebaSimpleRowMetrics.shared.ensureRow(identity: identity, pageKey: key, index: sub, containerWidth: width)
+        }
+      }
+    }
+  }
+
   private func updateVisibleRange() {
     let visible = collectionView.indexPathsForVisibleItems
     guard !visible.isEmpty else {
       lastVisibleRange = nil
+      releaseRowPins()
       return
     }
     var first = Int.max
@@ -86,9 +148,15 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
       first = min(first, path.item)
       last = max(last, path.item)
     }
-    guard lastVisibleRange?.start != first || lastVisibleRange?.end != last else { return }
-    lastVisibleRange = (first, last)
-    onListEvent?(.visibleRangeChange(start: first, end: last, count: itemCount))
+    let rangeChanged = lastVisibleRange?.start != first || lastVisibleRange?.end != last
+    if rangeChanged {
+      lastVisibleRange = (first, last)
+      pinVisibleContentIdentities(first: first, last: last)
+      onListEvent?(.visibleRangeChange(start: first, end: last, count: itemCount))
+    } else {
+      // 行数/身份换页但视口区间没变时也要刷新 pin（例如同页重推或窗口裁剪）。
+      pinVisibleContentIdentities(first: first, last: last)
+    }
   }
 
   /// 重新计算触底阈值对应的 offset，并把当前状态按旧语义武装/触发。
@@ -147,8 +215,14 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     forItemAt indexPath: IndexPath
   ) {
     scheduleVisibleRangeUpdate()
+    // 预配置时缺失的 cell 可能在重推落地后才进入视口。
+    if !missingVisibleRowKeys.isEmpty, !isRecoveringMissingRows,
+       let item = dataSource.itemIdentifier(for: indexPath),
+       missingVisibleRowKeys.contains(MissingRowKey(width: itemWidth, pageKey: item.pageKey, identity: item.identity)) {
+      DispatchQueue.main.async { [weak self] in self?.recoverMissingVisibleRowsIfNeeded() }
+    }
     updateReachEndDuringScroll(collectionView)
-    endEntranceBatch()
+    if canPlayEntranceAnimation { TiebaEntrance.play(on: cell) }
   }
 
   public func collectionView(
@@ -156,6 +230,8 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     didEndDisplaying cell: UICollectionViewCell,
     forItemAt indexPath: IndexPath
   ) {
+    TiebaEntrance.cancel(on: cell)
+    cell.layer.removeAnimation(forKey: "collapseShift")
     scheduleVisibleRangeUpdate()
   }
 
@@ -245,7 +321,9 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
 
   private func enqueueDeferredPrefetch(_ indexPaths: [IndexPath]) {
     guard pageKey.isEmpty == false else { return }
-    var remaining = Self.maxDeferredPrefetchRows - deferredPrefetchIndexes.count
+    let limit = TiebaNuke.prefetchLimit(Self.maxDeferredPrefetchRows)
+    guard limit > 0 else { return }
+    var remaining = limit - deferredPrefetchIndexes.count
     if remaining <= 0 {
       schedulePrefetchFlush()
       return
@@ -277,12 +355,15 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     }
     // 预取是机会性工作：后台/离线/低数据模式/昂贵链路（蜂窝/热点）一律不发。
     guard TiebaNuke.allowsOpportunisticNetworkWork else { return }
+    let rowLimit = TiebaNuke.prefetchLimit(Self.maxSettledPrefetchRows)
+    let requestLimit = TiebaNuke.prefetchLimit(Self.maxImagePrefetchRequests)
+    guard rowLimit > 0, requestLimit > 0 else { return }
     var selected: [Int] = []
     var seen = Set<Int>()
     var visibleMax = Int.min
     for path in collectionView.indexPathsForVisibleItems {
       visibleMax = max(visibleMax, path.item)
-      if seen.insert(path.item).inserted, selected.count < Self.maxSettledPrefetchRows {
+      if seen.insert(path.item).inserted, selected.count < rowLimit {
         selected.append(path.item)
       }
     }
@@ -303,7 +384,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
         return dl == dr ? lhs < rhs : dl < dr
       }
     for index in sortedDeferred {
-      if selected.count >= Self.maxSettledPrefetchRows { break }
+      if selected.count >= rowLimit { break }
       if seen.insert(index).inserted {
         selected.append(index)
       }
@@ -311,7 +392,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     guard selected.isEmpty == false else { return }
     deferredPrefetchIndexes.subtract(selected)
     let paths = selected.map { IndexPath(item: $0, section: 0) }
-    let requests = Array(prefetchRequests(for: paths).prefix(Self.maxImagePrefetchRequests))
+    let requests = prefetchRequests(for: paths, limit: requestLimit)
     if requests.isEmpty == false {
       prefetcher.startPrefetching(with: requests)
     }
@@ -336,7 +417,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     for path in indexPaths.prefix(Self.maxBitmapPrewarmRows) {
       if submitted >= batchLimit { break }
       guard kind(at: path.item, pageKey: pageKey) == .feed else { continue }
-      guard let model = feedModel(at: path.item), model.isTopBanner == false else { continue }
+      guard let model = rowFamilyFeedModel(at: path.item, width: itemWidth), model.isTopBanner == false else { continue }
       // 2. 先走零分配纯几何键查重：已缓存或已在途的行 O(1) 跳过，不再在主线程白跑 makeRuns。
       guard let key = TiebaFeedRowView.makeTextBitmapKey(
         model: model,
@@ -368,20 +449,29 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   }
   /// 预取请求必须与展示侧同 URL（secureURL）+ 同处理器：Nuke 的缓存键含处理器，
   /// 裸 URL 预取既不命中展示缓存，还会把全尺寸位图写进内存缓存。
-  private func prefetchRequests(for indexPaths: [IndexPath]) -> [ImageRequest] {
+  private func prefetchRequests(for indexPaths: [IndexPath], limit: Int = .max) -> [ImageRequest] {
+    guard TiebaPreferenceSnapshot.string("imageLoadType") != "all_no",
+      TiebaPreferenceSnapshot.string("dataSaverMode") != "lite" else { return [] }
+    let hideMedia = TiebaPreferenceSnapshot.bool("hideMedia", default: false)
     guard !pageKey.isEmpty else { return [] }
     // UIScreen.main 自 iOS 26 起废弃：像素口径取本视图 trait 的 displayScale。
     let scale = max(traitCollection.displayScale, 1)
-    var seen = Set<String>()
+    var seen = Set<ImageCacheKey>()
     var requests: [ImageRequest] = []
-    // 目标像素口径与展示侧逐一对齐（feed=fitProcessor，simple/post=resizeProcessor）。
+    func appendUnique(_ request: ImageRequest) {
+      let key = TiebaNuke.pipeline.cache.makeImageCacheKey(for: request)
+      if seen.insert(key).inserted { requests.append(request) }
+    }
+    func appendFeedMedia(_ url: URL?, maxPixel: CGFloat) {
+      guard requests.count < limit, let url, maxPixel.isFinite, maxPixel > 0 else { return }
+      appendUnique(TiebaNuke.listRequest(url: url, maxPixel: maxPixel, mode: .fit))
+    }
+    // 头像保持各自的展示处理器。
     func append(_ url: URL?, maxPixel: CGFloat, mode: TiebaNuke.Mode) {
-      guard let url, maxPixel > 0 else { return }
+      guard requests.count < limit, let url, maxPixel > 0 else { return }
       let secure = TiebaNuke.secureURL(url)
-      let key = "\(secure.absoluteString)#\(maxPixel)#\(mode)"
-      guard seen.insert(key).inserted else { return }
       let pixel = CGSize(width: maxPixel, height: maxPixel)
-      requests.append(
+      appendUnique(
         ImageRequest(
           url: secure,
           processors: [
@@ -397,60 +487,27 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
     /// URL 不加工（显示档 = 服务端原样字段；CDN 的 sign 绑定变换段，改写会被
     /// 打回占位图，见 TiebaNuke「GIF 三档」注）。
     func appendDisplay(_ url: URL?, size: CGSize, radius: CGFloat) {
-      guard let url, size.width > 1, size.height > 1 else { return }
+      guard requests.count < limit, let url, size.width > 1, size.height > 1 else { return }
       let secure = TiebaNuke.secureURL(url)
-      let key = "\(secure.absoluteString)#display#\(Int(size.width))x\(Int(size.height))#\(radius)"
-      guard seen.insert(key).inserted else { return }
       let processor: any ImageProcessing = TiebaNuke.displayProcessor(
         targetSize: size, cornerRadius: radius, scale: scale)
-      requests.append(ImageRequest(url: secure, processors: [processor]))
+      appendUnique(ImageRequest(url: secure, processors: [processor]))
     }
     for path in indexPaths {
+      if requests.count >= limit { break }
       switch kind(at: path.item, pageKey: pageKey) {
       case .feed:
-        guard let row = feedModel(at: path.item), !row.isTopBanner else { continue }
-        append(row.avatarURL, maxPixel: TiebaFeedRowLayout.avatarSize * scale, mode: .fit)
-        if row.showsMedia {
+        guard let row = rowFamilyFeedModel(at: path.item, width: itemWidth), !row.isTopBanner else { continue }
+        append(row.avatarURL, maxPixel: row.geometry.scene.avatarSize * scale, mode: .fit)
+        if row.showsMedia && !hideMedia && !row.disableImages {
           if row.mediaIsStrip || row.mediaIsGrid {
-            // 带的显示目标 = 帧计划里那一格的真实尺寸（与展示侧 loadDisplay 同口径）。
-            // **只预取初始窗口**（可见 + 2 格，口径同 TiebaFeedRowView.extendStripLoadWindow）：
-            // 展示侧已经改成懒加载，这里若仍预取全部 9 张，等于把省下的解码又做了一遍。
-            // 网格没有横向滚动，stripPrefetchRange 会把 6 格全算进窗口，正好一次取完。
-            // 圆角必须与展示侧同值：展示侧（TiebaFeedRowView+Configure）网格/横滑带/单图
-            // 统一用 TiebaFeedRowLayout.cardMediaCornerRadius（扁平档 = mediaCornerRadius = 10，
-            // 卡片档 = 与外卡面同心）。旧值 grid=TiebaPostRowLayout.imageRadius、strip=0
-            // 都与展示侧不同 ⇒ 处理器不同 ⇒ 缓存键不同 ⇒ 这一趟预取白做。
-            let cellRadius = TiebaFeedRowLayout.cardMediaCornerRadius
-            for index in stripPrefetchRange(row) {
-              let media = row.media[index]
-              appendDisplay(
-                media.url,
-                size: row.plan.mediaItemFrames[index].size,
-                radius: cellRadius
-              )
+            // 横滑首窗与展示侧一样只多加载两格，网格按各格长边取图。
+            for index in stripPrefetchRange(row) where row.media.indices.contains(index) {
+              appendFeedMedia(row.media[index].url, maxPixel: row.mediaMaxPixel(at: index, scale: scale))
             }
           } else {
-            // 单图与视频 poster 与展示侧（TiebaFeedRowView.configureSingleMedia）逐参对齐：
-            //   高度有值 → loadDisplay(url: bodyColumnWidth × height, displayProcessor)；
-            //   高度缺省 → load(url: maxPixel = geometry.contentWidth × scale, fitProcessor)。
-            // 旧实现只在 media.first?.url 存在时走 display 档，视频 poster 落进 else 且
-            // maxPixel 取 max(height, columnWidth)：与展示侧处理器/尺寸都不同 ⇒ 预取白做。
             let url = row.media.first?.url ?? row.videoPosterURL
-            let columnWidth = row.bodyColumnWidth
-            let height = row.singleMediaHeight ?? 0
-            if let url, height > 0 {
-              appendDisplay(
-                url,
-                size: CGSize(width: columnWidth, height: height),
-                radius: TiebaFeedRowLayout.cardMediaCornerRadius
-              )
-            } else {
-              append(
-                url,
-                maxPixel: row.geometry.contentWidth * scale,
-                mode: .fit
-              )
-            }
+            appendFeedMedia(url, maxPixel: row.mediaMaxPixel(scale: scale))
           }
         }
         if row.showsForumChip {
@@ -504,7 +561,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
           appendDisplay(url, size: frame.size, radius: TiebaPostRowLayout.imageRadius)
         }
       case .simple, .none:
-        guard let row = simpleModel(at: path.item) else { continue }
+        guard let row = rowFamilySimpleModel(at: path.item, width: itemWidth) else { continue }
         append(row.avatarURL, maxPixel: row.avatarSize * scale, mode: .fill)
       }
     }

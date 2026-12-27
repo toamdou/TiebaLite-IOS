@@ -4,6 +4,7 @@
 // 缓存自动清理天数、最大缓存（写偏好 + 立即应用 Nuke 上限）、清除图片缓存、
 // 重置所有设置、清除全部数据（KV / SQLite / Keychain / 通知 / 缓存 / 会话）、
 // 关于入口与系统应用设置。危险操作走统一危险确认弹层；状态副标题现读真实偏好。
+import Nuke
 import UIKit
 import UserNotifications
 
@@ -36,6 +37,8 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
   private var pollRow: TiebaSettingsPickerRow?
   private var autoCleanRow: TiebaSettingsPickerRow?
   private var maxSizeRow: TiebaSettingsPickerRow?
+  private var usageRow: TiebaSettingsStaticValueRow?
+  private var usageRequest = 0
   private var clearCacheRow: TiebaSettingsActionRow?
   private var resetAllRow: TiebaSettingsActionRow?
   private var clearAllRow: TiebaSettingsActionRow?
@@ -63,7 +66,6 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
     pollRow.configure(
       id: "notificationPollMinutes",
       title: "消息检查频率",
-      detail: "后台任务检查未读消息的间隔；实际触发时间由系统调度",
       options: Self.pollOptions,
       selectedValue: poll
     )
@@ -81,7 +83,7 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
     autoCleanRow.configure(
       id: "cacheAutoCleanDays",
       title: "自动清理缓存",
-      detail: "超过设定天数未使用的图片缓存自动清理",
+      detail: "启动时检查清理间隔，到期后清空图片缓存",
       options: Self.autoCleanOptions,
       selectedValue: TiebaPreferences.numberLiteral(autoClean)
     )
@@ -93,8 +95,7 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
     let maxSizeRow = TiebaSettingsPickerRow()
     maxSizeRow.configure(
       id: "cacheMaxSizeMb",
-      title: "最大缓存大小",
-      detail: "图片缓存占用上限，超出后按最近最少使用自动淘汰",
+      title: "磁盘缓存上限",
       options: Self.maxSizeOptions,
       selectedValue: TiebaPreferences.numberLiteral(maxSize)
     )
@@ -107,10 +108,14 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
       enabled: !isBusy)
     clearCacheRow.onTap = { [weak self] in self?.confirmClearCache() }
     self.clearCacheRow = clearCacheRow
+    let usage = TiebaSettingsStaticValueRow()
+    usage.configure(title: "磁盘已使用", value: "正在计算…")
+    usageRow = usage
+    refreshUsage()
     let dataSection = makeSettingsSection(
-      title: "数据",
-      footer: nil,
-      card: TiebaSettingsCardView(rows: [autoCleanRow, maxSizeRow, clearCacheRow])
+      title: "图片缓存",
+      footer: "容量仅统计图片磁盘缓存。清除时也会移除内存中的图片和缓存的吧头像，保留浏览记录、登录状态与设置。",
+      card: TiebaSettingsCardView(rows: [usage, maxSizeRow, autoCleanRow, clearCacheRow])
     )
 
     let resetAllRow = TiebaSettingsActionRow()
@@ -153,12 +158,12 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
       UIApplication.shared.open(url)
     }
     let moreSection = makeSettingsSection(
-      title: "更多",
-      footer: "系统应用设置可管理通知、权限与后台任务。",
-      card: TiebaSettingsCardView(rows: [aboutRow, systemRow])
+      title: "系统设置",
+      footer: nil,
+      card: TiebaSettingsCardView(rows: [systemRow, aboutRow])
     )
 
-    return [notificationSection, dataSection, dangerSection, moreSection]
+    return [notificationSection, dataSection, moreSection, dangerSection]
   }
 
   /// 数值偏好白名单清洗：历史脏值/非选项值回退默认档，避免选择器显示不在选项内的数字。
@@ -279,6 +284,7 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
   }
 
   private func setBusy(_ busy: Bool) {
+    if !busy { refreshUsage(flush: true) }
     isBusy = busy
     clearCacheRow?.setRowEnabled(!busy)
     resetAllRow?.setRowEnabled(!busy)
@@ -286,6 +292,24 @@ final class TiebaMoreSettingsViewController: TiebaSettingsPageController {
   }
 
   // MARK: - 缓存
+
+  private func refreshUsage(flush: Bool = false) {
+    usageRequest &+= 1
+    let request = usageRequest
+    guard let cache = TiebaNuke.pipeline.configuration.dataCache as? DataCache else {
+      usageRow?.configure(title: "磁盘已使用", value: "不可用")
+      return
+    }
+    Task { [weak self] in
+      let bytes = await Task.detached(priority: .utility) {
+        if flush { await cache.flush() }
+        return cache.totalAllocatedSize
+      }.value
+      guard let self, request == self.usageRequest else { return }
+      let size = ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .binary)
+      self.usageRow?.configure(title: "磁盘已使用", value: size)
+    }
+  }
 
   /// 内存档口径与启动同源（TiebaNuke.memoryLimitBytes，磁盘/4 夹 32–96MB）。
   private func applyCacheLimit(mb: Double) {

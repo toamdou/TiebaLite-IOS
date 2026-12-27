@@ -7,8 +7,8 @@ extension TiebaNotificationsViewController {
   // MARK: - 登录态与计数
 
   func applyLoginState() {
-    let loggedIn = TiebaUserAPI.isLoggedIn
-    let accountUID = loggedIn ? TiebaMessageCaches.currentUID() : ""
+    let accountUID = TiebaUserAPI.isLoggedIn ? TiebaMessageCaches.currentUID() : ""
+    let loggedIn = !accountUID.isEmpty
     if let loadedAccountUID {
       if loadedAccountUID != accountUID {
         resetMessagePages(for: accountUID)
@@ -62,13 +62,13 @@ extension TiebaNotificationsViewController {
     if isViewLoaded { tabBar.updateCounts(latestCounts) }
     structureTransitionInFlight = false
     pendingShowIndex = nil
+    pages.forEach { $0.invalidateAccount() }
     let fresh = TiebaNotificationsViewController.makeMessagePages()
     pages = fresh
     let index = min(max(activeIndex, 0), fresh.count - 1)
     activeIndex = index
-    current = fresh[index]
-    pager.setViewControllers(
-      [fresh[index]] as [UIViewController], direction: .forward, animated: false)
+    current = nil
+    installPager()
     selectSegment(index, animated: false)
   }
 
@@ -85,7 +85,8 @@ extension TiebaNotificationsViewController {
   /// 聚焦刷新未读计数（失败不重置基线——原 loadNotificationCounts 语义）。
   /// 在途期间的新触发合并成一次补拉，避免连续聚焦/切段时旧响应覆盖新基线。
   func refreshCounts() {
-    guard TiebaUserAPI.isLoggedIn else { return }
+    let requestUID = TiebaMessageCaches.currentUID()
+    guard TiebaUserAPI.isLoggedIn, !requestUID.isEmpty, loadedAccountUID == requestUID else { return }
     guard !countsInFlight else {
       countsPending = true
       return
@@ -94,7 +95,6 @@ extension TiebaNotificationsViewController {
     countsPending = false
     countsGeneration &+= 1
     let generation = countsGeneration
-    let requestUID = TiebaMessageCaches.currentUID()
     countsTask = Task { @MainActor [weak self] in
       defer {
         if let self, self.countsGeneration == generation {
@@ -105,7 +105,9 @@ extension TiebaNotificationsViewController {
           }
         }
       }
-      guard let counts = try? await TiebaMessageAPI.counts() else { return }
+      guard !Task.isCancelled, self?.countsGeneration == generation,
+        requestUID == TiebaMessageCaches.currentUID(),
+        let counts = try? await TiebaMessageAPI.counts() else { return }
       guard !Task.isCancelled, let self, self.countsGeneration == generation,
         TiebaMessageCaches.currentUID() == requestUID
       else { return }

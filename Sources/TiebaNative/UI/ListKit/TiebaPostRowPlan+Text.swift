@@ -10,14 +10,7 @@ extension TiebaPostRowPlan {
     let contentX = state.contentX
     let contentW = state.contentW
     var y = state.y
-    // 块间距挂在"下一个块的块首"，不再挂在块尾：末尾没有块时那 12pt 会变成正文
-    // 最后一行到卡底的多余空白（用户 2026-09-15 报"回复离卡底空白太多"）。
-    // 回复（conversation 子楼）收窄块间距：用户反馈「回复最后一行到楼中楼预览框之间的距离偏大」。
-    // hero 仍 16、父楼 12，回复 8；预览框自身再补 6（见 layoutSubPosts），合计 14pt。
-    // 主贴上下呼吸更充足（标题→正文→媒体：16pt）；父楼 12pt；回复 12pt（楼中楼紧凑纵向）。
-    let blockGap: CGFloat = inputs.isMain
-      ? (state.role == .hero ? TiebaDesignSystem.Space.m : TiebaPostRowLayout.mediaGap)
-      : TiebaPostRowLayout.mediaGap
+    let blockGap = TiebaPostRowLayout.mediaGap
     var gap: CGFloat = state.gap
     func flushGap() {
       y += gap
@@ -39,7 +32,8 @@ extension TiebaPostRowPlan {
       y += tipHeight
       gap = 8
     }
-    if let text = inputs.contentText, text.length > 0 {
+    if let text = inputs.contentText, text.length > 0,
+       inputs.images.isEmpty || !text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       flushGap()
       // 正文由 TextNode 绘制：测量期保存完整 layout，展示期只贴结果。
       let layout = TiebaPostRowText.measureBodyLayout(
@@ -70,16 +64,15 @@ extension TiebaPostRowPlan {
     // ── 父楼「展开全文」 ──
     // 父楼从"永远 2 行"改成默认 5 行 + 原地展开：5 行仍然放不下时才出现这行按钮，
     // 点一下整段父楼按不限行重排（Subposts 页重建模型，不 push 新页面）。
-    if isContext, inputs.contextExpanded == false,
-       let layout = contentLayout, layout.truncated {
+    if isContext, inputs.contextExpanded || contextTextTruncated || contentLayout?.truncated == true {
       gap = 0
-      contextTextTruncated = true
+      contextTextTruncated = !inputs.contextExpanded
       let expandFont = TiebaPostRowLayout.actionFont
       let expandWidth = min(
         TiebaSimpleText.singleLineWidth("展开全文", font: expandFont) + 24,
         contentW
       )
-      let expandHeight = max(28, ceil(expandFont.lineHeight) + 12)
+      let expandHeight = max(44, ceil(expandFont.lineHeight) + 12)
       contextExpandFrame = CGRect(
         x: contentX + contentW - expandWidth,
         y: y + 4,
@@ -96,7 +89,6 @@ extension TiebaPostRowPlan {
   /// 阶段 10/12：楼中楼预览（逐字搬运原件 init 原 808-883 行）。
   mutating func layoutSubPosts(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let isContext = state.isContext
-    let isReply = state.isReply
     let contentX = state.contentX
     let contentW = state.contentW
     var y = state.y
@@ -106,17 +98,15 @@ extension TiebaPostRowPlan {
       gap = 0
     }
     // ── 楼中楼预览 ──
-    let subPosts = inputs.post.subPosts
-    if isContext == false, !subPosts.isEmpty || inputs.post.subPostNum > 0 {
+    let subPosts = inputs.subPostTexts
+    if !isContext, !inputs.compactReply, !subPosts.isEmpty || inputs.post.subPostNum > 0 {
       flushGap()
-      // 引用关系（不再是第二张卡）：左侧 2pt 细线 + 与正文同列的浅引用文字；
-      // 框自身无底色/无圆角，整块仍由 subPostsControl 响应点击进入楼中楼。
       let boxPadding = TiebaPostRowLayout.subPostBoxPadding
       let textX = contentX + boxPadding
       let textW = max(contentW - boxPadding * 2, 0)
       let boxTop = y
       var subY = boxTop + boxPadding
-      for (idx, _) in subPosts.enumerated() {
+      for (idx, attributed) in subPosts.enumerated() {
         if idx > 0 {
           // 条间留白 8pt（旧版 2×gap=16 过松，E3 收紧；框内不再画分隔线）。
           subY += TiebaPostRowLayout.subPostDividerGap
@@ -124,7 +114,6 @@ extension TiebaPostRowPlan {
         // 名字与正文在**同一条富文本**里（名字 + 冒号 + 正文，见 TiebaPostRowText.subPostLine）：
         // 一个文本框吃满整行宽，不再有"名字框 + 正文框"两套排版，首行基线不可能错开。
         let nameLine = TiebaPostRowLayout.subPostLineHeight(inputs.fontScale)
-        let attributed = inputs.subPostTexts.indices.contains(idx) ? inputs.subPostTexts[idx] : nil
         // E1/P0-4：测量期把 TextNode layout 一并存进 plan，主线程只贴布局结果、不再同步重排。
         let layout = attributed.flatMap {
           TiebaPostRowText.measureBodyLayout(
@@ -139,18 +128,11 @@ extension TiebaPostRowPlan {
         subPostTextFrames.append(CGRect(x: textX, y: subY, width: textW, height: height))
         subY += max(height, nameLine)
       }
-      let moreText: String?
-      if inputs.post.subPostNum > subPosts.count {
-        moreText = "查看全部 \(inputs.post.subPostNum) 条楼中楼回复"
-      } else if subPosts.isEmpty {
-        moreText = inputs.post.subPostNum > 0
-          ? "查看 \(inputs.post.subPostNum) 条楼中楼回复"
-          : "查看楼中楼回复"
-      } else {
-        moreText = nil
-      }
-      if let moreText {
-        subY += TiebaDesignSystem.Space.s
+      let count = inputs.post.subPostNum
+      let moreText = count > 0 ? "查看全部 \(count) 条回复" : "查看全部回复"
+      subPostsMoreText = moreText
+      do {
+        if !subPosts.isEmpty { subY += TiebaDesignSystem.Space.s }
         let moreFont = TiebaPostRowLayout.moreFont
         let attributed = TiebaSimpleText.makeAttributed(
           text: moreText,
@@ -161,7 +143,7 @@ extension TiebaPostRowPlan {
         let height = TiebaSimpleText.measureHeight(
           attributed,
           width: textW,
-          maxLines: 2
+          maxLines: 0
         )
         subPostsMoreFrame = CGRect(
           x: textX,

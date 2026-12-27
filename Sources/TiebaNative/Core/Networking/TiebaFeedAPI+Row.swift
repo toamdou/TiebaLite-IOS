@@ -77,11 +77,7 @@ enum TiebaFeedDirectDecoder {
 
   static func typedFeedItems(_ response: Tieba_PersonalizedResponse) -> [TiebaTypedFeedItem] {
     guard response.hasData else { return [] }
-    return response.data.threadList.map { thread in
-      var item = typedThread(thread)
-      item.applyForumIdentity()
-      return item
-    }
+    return response.data.threadList.map(typedThread)
   }
 
   static func typedUserLikePage(
@@ -95,9 +91,7 @@ enum TiebaFeedDirectDecoder {
       guard container.hasThreadList else { continue }
       let thread = container.threadList
       guard thread.id != 0 || thread.threadID != 0 || !thread.title.isEmpty else { continue }
-      var item = typedThread(thread)
-      item.applyForumIdentity()
-      items.append(item)
+      items.append(typedThread(thread))
     }
     return (items, data.pageTag, data.hasMore_p == 1, Double(data.requestUnix))
   }
@@ -111,7 +105,9 @@ enum TiebaFeedDirectDecoder {
           forumName: thread.originThreadInfo.fname,
           title: thread.originThreadInfo.title,
           contentText: thread.originThreadInfo.content.map { $0.text.isEmpty ? $0.c : $0.text }.joined(),
-          isDeleted: thread.originThreadInfo.isDeleted != 0
+          isDeleted: thread.originThreadInfo.isDeleted != 0,
+          authorId: idString(thread.originThreadInfo.author.id),
+          authorName: thread.originThreadInfo.author.name
         )
       : nil
     let medias: [TiebaTypedFeedMedia] = thread.media.compactMap { media in
@@ -125,8 +121,8 @@ enum TiebaFeedDirectDecoder {
         src: src,
         smallSrc: smallSrc,
         originSrc: originSrc,
-        width: media.width == 0 ? 300 : Double(media.width),
-        height: media.height == 0 ? 300 : Double(media.height),
+        width: Double(media.width),
+        height: Double(media.height),
         isLongPic: media.isLongPic == 1,
         showOriginalBtn: media.showOriginalBtn == 1
       )

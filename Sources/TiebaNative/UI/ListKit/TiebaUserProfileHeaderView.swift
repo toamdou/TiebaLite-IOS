@@ -21,11 +21,16 @@ public enum TiebaUserProfileHeaderAction {
 }
 
 private enum ProfileHeaderMetrics {
-  static let paddingH: CGFloat = TiebaDesignSystem.Space.m
   static let avatarSize: CGFloat = 76
   static let avatarGap: CGFloat = TiebaDesignSystem.Space.ms
   static let cardPadding: CGFloat = TiebaDesignSystem.Space.m
   static let cardToSegment: CGFloat = TiebaDesignSystem.Space.s
+
+  /// 内容列左右内缩：唯一一层页面边距。卡片档的 16pt 外距把整张卡收进来，
+  /// 卡内再留 16pt 内边距；扁平档外距 0，内边距 16pt 直接落在页面栅格上。
+  static var outerInset: CGFloat {
+    TiebaListAppearance.cardMarginH + cardPadding
+  }
 }
 
 public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
@@ -70,10 +75,11 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     applySpec()
   }
 
-  /// 列宽 = 全宽减去左右 16pt，并夹到 688pt（700 列 − 2×16 边距？主卡内缩后内容列 668）。
+  /// 内容列宽 = 可用宽减左右栅格，并夹到最大阅读列（700 列内同样扣掉栅格）。
   private static func contentWidth(for width: CGFloat) -> CGFloat {
-    let maxColumn = TiebaLayout.maxContentWidth - ProfileHeaderMetrics.paddingH * 2
-    return max(min(width - ProfileHeaderMetrics.paddingH * 2, maxColumn), 1)
+    let inset = ProfileHeaderMetrics.outerInset
+    let maxColumn = TiebaLayout.maxContentWidth - inset * 2
+    return max(min(width - inset * 2, maxColumn), 1)
   }
 
   /// 高度 = 内容自适应高（Auto Layout 单次测量，按宽度 + Dynamic Type 档缓存）。
@@ -85,9 +91,8 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     let ax = category.isAccessibilityCategory
     nameLabel.numberOfLines = ax ? 0 : 3
     let contentWidth = Self.contentWidth(for: width)
-    let innerWidth = max(contentWidth - ProfileHeaderMetrics.cardPadding * 2, 1)
     let textColumnWidth = max(
-      innerWidth - ProfileHeaderMetrics.avatarSize - ProfileHeaderMetrics.avatarGap, 1)
+      contentWidth - ProfileHeaderMetrics.avatarSize - ProfileHeaderMetrics.avatarGap, 1)
     introLabel.preferredMaxLayoutWidth = textColumnWidth
     nameLabel.preferredMaxLayoutWidth = textColumnWidth
     handleLabel.preferredMaxLayoutWidth = textColumnWidth
@@ -104,7 +109,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
   // MARK: - 子视图
 
-  private let cardView = TiebaProfileCardView(surface: .primary)
+  private let cardView = TiebaProfileCardView(surface: .primary, followsListAppearance: true)
   private let avatarView = TiebaForumAvatarView(size: ProfileHeaderMetrics.avatarSize)
   private let infoColumn = UIStackView()
   private let nameLine = UIView()
@@ -134,6 +139,19 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
   private var badgeSpacingConstraint: NSLayoutConstraint?
   private var badgeEmptyHeightConstraint: NSLayoutConstraint?
   private var usesAXNameLayout = false
+  private lazy var contentOuterLeading = contentGuide.leadingAnchor.constraint(
+    greaterThanOrEqualTo: leadingAnchor, constant: ProfileHeaderMetrics.outerInset)
+  private lazy var contentOuterTrailing = contentGuide.trailingAnchor.constraint(
+    lessThanOrEqualTo: trailingAnchor, constant: -ProfileHeaderMetrics.outerInset)
+  private lazy var contentMaxWidth = contentGuide.widthAnchor.constraint(
+    lessThanOrEqualToConstant:
+      TiebaLayout.maxContentWidth - ProfileHeaderMetrics.outerInset * 2)
+  private lazy var contentFillWidth: NSLayoutConstraint = {
+    let constraint = contentGuide.widthAnchor.constraint(
+      equalTo: widthAnchor, constant: -ProfileHeaderMetrics.outerInset * 2)
+    constraint.priority = UILayoutPriority(999)
+    return constraint
+  }()
 
   /// 段：标签给显示、值给回传（数据 tab 名，页头不许把标签当值用）。
   private var tabs: [(label: String, value: String)] = []
@@ -309,22 +327,21 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       contentGuide.centerXAnchor.constraint(equalTo: centerXAnchor),
       contentGuide.topAnchor.constraint(equalTo: topAnchor),
       contentGuide.bottomAnchor.constraint(equalTo: bottomAnchor),
-      contentGuide.widthAnchor.constraint(
-        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - ProfileHeaderMetrics.paddingH * 2
-      ),
-      contentGuide.leadingAnchor.constraint(
-        greaterThanOrEqualTo: leadingAnchor, constant: ProfileHeaderMetrics.paddingH),
-      contentGuide.trailingAnchor.constraint(
-        lessThanOrEqualTo: trailingAnchor, constant: -ProfileHeaderMetrics.paddingH),
+      contentOuterLeading,
+      contentOuterTrailing,
+      contentMaxWidth,
+      contentFillWidth,
 
+      // 卡片围绕内容列向外扩一层 cardPadding：扁平档外距 0（卡=页面底），
+      // 卡片档外距 16；卡内 padding 与内容列对齐，不再叠出 32pt。
       cardView.topAnchor.constraint(equalTo: topAnchor),
-      cardView.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
-      cardView.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
+      cardView.leadingAnchor.constraint(
+        equalTo: contentGuide.leadingAnchor, constant: -ProfileHeaderMetrics.cardPadding),
+      cardView.trailingAnchor.constraint(
+        equalTo: contentGuide.trailingAnchor, constant: ProfileHeaderMetrics.cardPadding),
 
-      cardStack.leadingAnchor.constraint(
-        equalTo: cardView.leadingAnchor, constant: ProfileHeaderMetrics.cardPadding),
-      cardStack.trailingAnchor.constraint(
-        equalTo: cardView.trailingAnchor, constant: -ProfileHeaderMetrics.cardPadding),
+      cardStack.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      cardStack.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
       cardStack.topAnchor.constraint(
         equalTo: cardView.topAnchor, constant: ProfileHeaderMetrics.cardPadding),
       cardStack.bottomAnchor.constraint(
@@ -348,11 +365,6 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
       segmentHairline.trailingAnchor.constraint(equalTo: segmentSlot.trailingAnchor),
       segmentHairline.bottomAnchor.constraint(equalTo: segmentSlot.bottomAnchor),
     ])
-    let fillWidth = contentGuide.widthAnchor.constraint(
-      equalTo: widthAnchor, constant: -ProfileHeaderMetrics.paddingH * 2)
-    fillWidth.priority = UILayoutPriority(999)
-    fillWidth.isActive = true
-
     segment.onSelect = { [weak self] index in
       guard let self, self.tabs.indices.contains(index) else { return }
       TiebaSceneHaptics.fire("segment")
@@ -369,6 +381,14 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     applySpec()
   }
 
+  private func updateGridMetrics() {
+    let inset = ProfileHeaderMetrics.outerInset
+    contentOuterLeading.constant = inset
+    contentOuterTrailing.constant = -inset
+    contentMaxWidth.constant = TiebaLayout.maxContentWidth - inset * 2
+    contentFillWidth.constant = -inset * 2
+  }
+
   private func applySpec() {
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     if ax != usesAXNameLayout {
@@ -381,6 +401,7 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
     let secondary = TiebaSelectionTone.secondaryText
     let tertiary = TiebaSelectionTone.tertiaryText
 
+    updateGridMetrics()
     cardView.applyTheme()
     sectionHairline.applyTheme()
     segmentHairline.applyTheme()
@@ -400,8 +421,8 @@ public final class TiebaUserProfileHeaderView: UIView, TiebaKindListHeaderView {
 
     let displayName = nameShow.isEmpty ? "用户" : nameShow
     nameLabel.text = displayName
-    nameLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.heading, weight: .semibold)
+    nameLabel.font = TiebaSimpleText.font(size: 26, weight: .semibold)
+    nameLabel.accessibilityTraits.insert(.header)
     nameLabel.numberOfLines = ax ? 0 : 3
     nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
     nameLabel.textColor = text

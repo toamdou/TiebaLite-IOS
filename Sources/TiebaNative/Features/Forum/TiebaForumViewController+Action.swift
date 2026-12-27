@@ -33,6 +33,12 @@ extension TiebaForumViewController {
         ) { [weak self] _ in self?.handleFollow() }
       )
     }
+    if isLoggedIn, !forumName.isEmpty {
+      actions.append(UIAction(title: "本地发帖草稿", image: UIImage(systemName: "square.and.pencil")) { [weak self] _ in
+        guard let self else { return }
+        TiebaLocalDraftEditor.open(from: self.presenterViewController, forum: self.forumName)
+      })
+    }
     return UIMenu(children: actions)
   }
 
@@ -187,18 +193,20 @@ extension TiebaForumViewController {
     case "action":
       switch actionIndex {
       case 0: openThread(item)
-      case 1: shareThread(item)
+      case 1: shareThread(item, index: index)
       case 2: toggleLike(item)
       default: break
       }
     case "media":
       openThread(item)
     case "quote":
-      if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
+      if item.originThread?.isDeleted == true {
+        TiebaStatusPill.shared.show(message: "原帖已删除", style: .error)
+      } else if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
-        openThread(item)
+        TiebaStatusPill.shared.show(message: "原帖暂不可用", style: .error)
       }
     default:
       openThread(item)
@@ -211,7 +219,7 @@ extension TiebaForumViewController {
     let item = inputs[index].item
     switch action {
     case "share":
-      shareThread(item)
+      shareThread(item, index: index)
     case "copy-content":
       copyPostContent(item)
     case "block":
@@ -240,7 +248,8 @@ extension TiebaForumViewController {
         url: source,
         forumName: forum,
         presenter: presenterViewController,
-        sourceRect: CGRect(x: view.bounds.midX, y: view.bounds.maxY - 40, width: 1, height: 1)
+        sourceRect: boardLists[currentTab]?.content.shareAnchor(row: index, in: presenterViewController.view)
+          ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
       )
     }
   }
@@ -292,8 +301,9 @@ extension TiebaForumViewController {
           self.publish(fresh: true)
           if self.makeTypedInputs().isEmpty { self.showState(.empty) }
         }
-        if let list = self.boardLists[tab] {
-          list.content.collapseRowThen(atIndex: index, remove: removeRow)
+        if tab == self.currentTab, let list = self.boardLists[tab],
+          let current = self.makeTypedInputs().rows.firstIndex(where: { $0.item.id == threadId }) {
+          list.content.collapseRowThen(atIndex: current, remove: removeRow)
         } else {
           removeRow()
         }
@@ -306,20 +316,25 @@ extension TiebaForumViewController {
   }
 
   func openThread(_ item: TiebaTypedFeedItem) {
+    guard !item.isDeleted else {
+      TiebaStatusPill.shared.show(message: "帖子已删除", style: .error)
+      return
+    }
     guard !item.id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.thread(id: item.id))
   }
 
-  func shareThread(_ item: TiebaTypedFeedItem) {
-    guard !item.id.isEmpty else { return }
+  func shareThread(_ item: TiebaTypedFeedItem, index: Int) {
+    guard !item.isDeleted, !item.id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     let tid = item.id.trimmingCharacters(in: .whitespacesAndNewlines)
       .addingPercentEncoding(withAllowedCharacters: .tiebaThreadPathSegmentAllowed) ?? item.id
     let url = "https://tieba.baidu.com/p/\(tid)"
     TiebaShareSheet.present(
       text: item.title.isEmpty ? url : "\(item.title)\n\(url)",
-      from: presenterViewController
+      from: presenterViewController,
+      sourceRect: boardLists[currentTab]?.content.shareAnchor(row: index, in: presenterViewController.view)
     )
   }
 
@@ -333,13 +348,13 @@ extension TiebaForumViewController {
 
   func toggleLike(_ item: TiebaTypedFeedItem) {
     let id = item.id
-    guard !id.isEmpty else { return }
+    guard !item.isDeleted, !id.isEmpty else { return }
     guard isLoggedIn else {
       promptLogin("请先登录后再操作")
       return
     }
     let targetThreadId = item.threadId.isEmpty ? id : item.threadId
-    guard !targetThreadId.isEmpty else { return }
+    guard !targetThreadId.isEmpty, likeTasks[id] == nil else { return }
     let latest = likeMirror[id] ?? item.hasAgree
     let next = !latest
     likeMirror[id] = next
@@ -351,10 +366,7 @@ extension TiebaForumViewController {
     // 常缺省、映射层会兜底成帖子 id，直接发会被按"楼层不存在"拒绝。缺省时按需拉第 1 页解析。
     let knownFirstPostId = item.firstPostId
     let epoch = sessionEpoch
-    let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
-      // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
-      if let previous { await previous.value }
       guard let self, self.sessionEpoch == epoch,
         self.likeGeneration[id] == generation
       else { return }
@@ -370,7 +382,6 @@ extension TiebaForumViewController {
         guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
         self.likeMirror[id] = latest
         self.applyLike(id: id, liked: latest)
-        TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
         return
       }
@@ -382,16 +393,13 @@ extension TiebaForumViewController {
           agree: next
         )
         guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
-        TiebaSceneHaptics.fire("action-success")
         TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
       } catch {
         guard self.sessionEpoch == epoch, self.likeGeneration[id] == generation else { return }
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
+        if next, let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success)
           return
         }
-        TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         self.applyLike(id: id, liked: latest)
         TiebaStatusPill.shared.show(message: "点赞失败，请稍后重试", style: .error)
@@ -445,10 +453,10 @@ extension TiebaForumViewController {
       return
     }
     guard let card else { return }
-    guard !isFollowActionInFlight else { return }
+    guard !isFollowActionInFlight, !isSignActionInFlight else { return }
+    growthCheck?.cancel()
     isFollowActionInFlight = true
     let epoch = sessionEpoch
-    TiebaSceneHaptics.fire("favorite")
     // 先翻页头（关注/已关注按钮与更多菜单同一判据），失败回滚——与主页关注
     // （TiebaUserProfileViewController.toggleFollow）同一条乐观策略：不等网络。
     let wasLike = card.isLike
@@ -464,6 +472,7 @@ extension TiebaForumViewController {
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
+        guard !Task.isCancelled, self?.sessionEpoch == epoch else { return }
         // 用捕获时的原态分派（card 是值类型快照，但乐观翻转后读它容易误判方向）。
         if wasLike {
           try await TiebaForumFeedAPI.unlike(forumId: forumId, forumName: forumName, tbs: tbs)
@@ -491,6 +500,7 @@ extension TiebaForumViewController {
           TiebaStatusPill.shared.show(message: text, style: .success)
         }
         guard let self, self.sessionEpoch == epoch else { return }
+        TiebaSceneHaptics.fire("favorite")
         (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
       } catch {
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
@@ -514,21 +524,24 @@ extension TiebaForumViewController {
       TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
       return
     }
-    guard !isSignActionInFlight else { return }
+    guard card.isLike, !isFollowActionInFlight, !isSignActionInFlight else { return }
     isSignActionInFlight = true
+    updateHeader()
     let epoch = sessionEpoch
-    // 按下给一记轻反馈；成功/失败触觉等真实回包再发，不能未请求先报成功。
-    TiebaSceneHaptics.fire("press")
     let forumId = card.forumId
     let forumName = self.forumName
     let cardTbs = card.tbs
     Task { @MainActor [weak self] in
       defer {
-        if let self, self.sessionEpoch == epoch { self.isSignActionInFlight = false }
+        if let self, self.sessionEpoch == epoch {
+          self.isSignActionInFlight = false
+          self.updateHeader()
+        }
       }
       // 卡片带的 tbs 优先；否则现取（缺失会向 /c/s/login 续期，对齐旧实现的 tbs 续期判据）
       let tbs = cardTbs.isEmpty ? ((try? await TiebaSession.requireTbs()) ?? "") : cardTbs
       do {
+        guard self?.sessionEpoch == epoch, !Task.isCancelled else { return }
         let result = try await TiebaForumFeedAPI.sign(
           forumName: forumName,
           tbs: tbs,
@@ -536,15 +549,14 @@ extension TiebaForumViewController {
         )
         guard !Task.isCancelled, let self, self.sessionEpoch == epoch else { return }
         if result.isSuccess {
-          self.markSigned(exp: result.exp)
+          self.markSigned()
           TiebaSceneHaptics.fire("action-success")
           TiebaStatusPill.shared.show(
             message: result.exp > 0 ? "签到成功，经验+\(result.exp)" : "签到成功",
             style: .success
           )
         } else if result.errorCode == 1101 {
-          self.markSigned(exp: result.exp)
-          TiebaSceneHaptics.fire("action-success")
+          self.markSigned()
           TiebaStatusPill.shared.show(message: "今天已经签到过了", style: .success)
         } else {
           TiebaSceneHaptics.fire("action-fail")
@@ -561,17 +573,13 @@ extension TiebaForumViewController {
     }
   }
 
-  /// 原 markForumSigned：签到态立即上卡，经验直接加进进度（否则要等下次加载）。
-  func markSigned(exp: Int) {
+  /// 签到接口只给奖励增量，跨级后的目标与连续天数由新名片确认。
+  func markSigned() {
+    confirmedSignDate = Date()
     card?.isSignIn = true
-    // 先读后写：`card?.x = (card?.x ?? 0) + n` 的读写重叠会触发独占访问错误。
-    let contSign = (card?.contSignNum ?? 0) + 1
-    card?.contSignNum = contSign
-    if exp > 0 {
-      let curScore = (card?.curScore ?? 0) + exp
-      card?.curScore = curScore
-    }
-    updateHeader()
+    card?.contSignNum = 0
+    card?.levelupScore = 0
+    reconcileGrowth()
   }
 
   func promptLogin(_ message: String) {
@@ -653,9 +661,11 @@ extension TiebaForumViewController {
   }
 
   func handleFabPress() {
+    guard !fabHidden else { return }
     switch fabFunction {
     case "back_to_top":
-      scrollBothLayersToTop(animated: true)
+      TiebaSceneHaptics.fire("press")
+      scrollBothLayersToTop(animated: !TiebaReduceMotion.isEnabled)
     default:
       refreshFromFab()
     }
@@ -664,7 +674,8 @@ extension TiebaForumViewController {
   /// FAB 刷新：主表与当前子列表一起回顶 + 重拉当前分段（原实现还伪造 -60 偏移
   /// 强拉刷新控件，原生不必）。
   func refreshFromFab() {
-    scrollBothLayersToTop(animated: true)
+    guard !isUserRefresh else { return }
+    scrollBothLayersToTop(animated: !TiebaReduceMotion.isEnabled)
     animateRefreshGlyph()
     isUserRefresh = true
     load(tab: currentTab, page: 1)
@@ -674,8 +685,6 @@ extension TiebaForumViewController {
     guard fabHidden == false else { return }
     if fabPressActive == false {
       fabPressActive = true
-      // 原生 prominentGlass 自带按压反馈，不再手写缩放。
-      TiebaSceneHaptics.fire("press")
     }
   }
 

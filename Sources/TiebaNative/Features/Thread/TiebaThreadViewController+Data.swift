@@ -28,9 +28,11 @@ extension TiebaThreadViewController {
     cancelLoadTasks()
     reloadTask = Task { @MainActor [weak self] in
       defer {
-        if let self, generation == self.loadGeneration { self.isLoading = false }
-        self?.isUserRefresh = false
-        self?.list.endRefreshing()
+        if let self, generation == self.loadGeneration {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+        }
       }
       do {
         let page = try await TiebaThreadAPI.page(
@@ -113,6 +115,8 @@ extension TiebaThreadViewController {
   ) {
     guard generation == loadGeneration else { return }
     var trimmed = false
+    /// 400 条窗口裁剪会丢掉前部旧行；按内容身份捕获锚点，落地后还原阅读位置。
+    var trimAnchor: TiebaListContentAnchor?
     if replacing {
       // 整页替换：主贴只在 keepMain（切排序/只看楼主）时保持不变，可沿用其内容摘要；
       // 其余回复整批换新，清掉对应摘要缓存由后台按新内容重算（本地 patch 另行失效单行）。
@@ -123,11 +127,19 @@ extension TiebaThreadViewController {
       } else {
         lastPublishedFingerprints = [:]
       }
-      thread = page.thread ?? thread
+      if var incoming = page.thread {
+        if keepMain, let previous = thread {
+          if incoming.title.isEmpty { incoming.title = previous.title }
+          if incoming.authorId.isEmpty || incoming.authorId == "0" { incoming.authorId = previous.authorId }
+          if incoming.forumName.isEmpty { incoming.forumName = previous.forumName }
+          if incoming.forumAvatar.isEmpty { incoming.forumAvatar = previous.forumAvatar }
+        }
+        thread = incoming
+      }
       // 楼主楼恒按 floor == 1 定位；倒序/只看楼主时服务端可能整页都不回吐楼主楼，
       // 那就保留上一份钉住的主贴（换掉 = 主贴卡整块消失，用户实证"切排序主贴没了"）。
       if !keepMain,
-        let op = page.posts.first(where: { $0.floor == 1 }) ?? (postId == nil ? page.posts.first : nil)
+        let op = page.posts.first(where: { $0.floor == 1 }) ?? page.posts.first(where: { $0.id == page.thread?.firstPostId && !$0.id.isEmpty && $0.id != threadId })
       {
         mainPost = op
       }
@@ -137,7 +149,8 @@ extension TiebaThreadViewController {
         post.id.isEmpty || seen.insert(post.id).inserted
       }
     } else {
-      thread = page.thread ?? thread
+      // 翻页响应可能早于点赞请求，保留当前互动状态。
+      if thread == nil { thread = page.thread }
       // 服务端每页都会回吐楼主楼层：按 id 去重（主贴单独钉着，不进回复数组）。
       // 页内/跨页都去重，避免服务端重复下发同楼造成重复行。
       var seen = Set(posts.map(\.id))
@@ -147,6 +160,7 @@ extension TiebaThreadViewController {
       }
       posts.append(contentsOf: incoming)
       if posts.count > Self.maxPosts {
+        trimAnchor = list.captureContentScrollAnchor()
         posts = Array(posts.suffix(Self.maxPosts))
         // 裁尾丢头会整体前移既有行下标，而快照标识是位置身份 (pageKey#index)：必须视同
         // 整页替换（换页键重测），否则屏上 cell 还显旧楼、行内事件已指向别的楼。
@@ -183,12 +197,13 @@ extension TiebaThreadViewController {
       // 可见 GIF 从第 0 帧重播、滚动位置可能弹动）。
       // 同页键 + 行数变化走的是另一条路（TiebaKindListView.setPage 的 isSamePage 分支）：
       // diff 追加 + 可见行重配 → 页码等行内内容照样刷新，但 cell 不重建。
-      publishPage(fresh: (replacing && !keepMain) || trimmed)
+      publishPage(fresh: pageKey.isEmpty || (replacing && !keepMain) || trimmed, anchor: trimAnchor)
     }
     floatingBar.configure(
       hasAgree: thread?.hasAgree ?? false,
       zanNum: thread?.zanNum ?? 0,
       isCollected: isCollected,
+      collectionPending: collectionPending,
       palette: list.palette.base
     )
     recordVisitIfNeeded()
@@ -206,22 +221,20 @@ extension TiebaThreadViewController {
     #endif
   }
 
-  /// 后台测量结果盒：prepare 在 detached 上写、land 在主线程读；两者在**同一个 Task 内
-  /// 顺序 await**（写在前、读在后），不存在并发访问 —— 这是 @unchecked Sendable 的论据。
-  private final class PreparedThreadPage: @unchecked Sendable {
-    var models: [TiebaPostRowModel] = []
-    var posts: [TiebaThreadPost] = []
-    var identities: [TiebaRowDiff.Entry.Identity] = []
-    var fingerprints: [String: String] = [:]
-    var identityCache: [String: TiebaPostIdentityCacheEntry] = [:]
-    var postIds: [String] = []
-    var indexById: [String: Int] = [:]
+  private struct PreparedThreadPage: Sendable {
+    let models: [TiebaPostRowModel]
+    let posts: [TiebaThreadPost]
+    let identities: [TiebaRowDiff.Entry.Identity]
+    let fingerprints: [String: String]
+    let identityCache: [String: TiebaPostIdentityCacheEntry]
+    let postIds: [String]
+    let indexById: [String: Int]
   }
 
   /// 整页发布：后台一次把主贴 + 回复全部测量完成再落地，骨架保持到首屏完整内容就绪。
   /// 不做「主贴 + 前 4 楼先落地、其余楼层再追加」的两段发布——两段会让用户先看到
   /// 半页回复再闪一下补齐，骨架直出完整内容更稳。
-  func publishPage(fresh: Bool) {
+  func publishPage(fresh: Bool, anchor: TiebaListContentAnchor? = nil) {
     // 行来源 = 钉住的主贴（第 0 行）+ 回复；主贴卡与回复工具栏只挂在第 0 行上。
     // 不在主线程先拼整页 source，完整 source 留到后台 prepare 里拼。
     let mainSource = mainPost
@@ -245,7 +258,7 @@ extension TiebaThreadViewController {
       }
       return index == previousIds.count
     }()
-    let threadAuthorId = thread?.authorId ?? ""
+    let threadAuthorId = resolvedThreadAuthorId
     let forumName = thread?.forumName ?? ""
     let threadTitle = thread?.title ?? ""
     let mainId = mainPost?.id
@@ -253,6 +266,7 @@ extension TiebaThreadViewController {
     let heroThreadId = threadId
     let toolbar = toolbarModel()
     let preferences = TiebaPostPreferences.load()
+    let viewportHeight = view.safeAreaLayoutGuide.layoutFrame.height.rounded(.down)
     let blockFilter = TiebaPostBlockFilter.load()
     let palette = list.palette.base
     let accountUid = TiebaBackgroundSnapshot.shared.uid
@@ -267,10 +281,13 @@ extension TiebaThreadViewController {
     let previousToolbar = lastPublishedToolbar
     // 页码**不进**指纹：翻页只改工具栏那行文案，主贴行的行高/plan/正文都不变。
     // 进了指纹就是每翻一页把主贴卡重建 + 重测一次（正文一次完整 CoreText 排版）。
-    let toolbarFingerprint = "\(toolbar.replyNum)|\(toolbar.seeLz)|\(toolbar.sort.rawValue)"
-    let box = PreparedThreadPage()
-    let prepare: @Sendable (String, CGFloat) -> Void = { key, width in
-      guard !Task.isCancelled else { return }
+    // 三档排序文案等宽，选中态随 refreshToolbar 原位更新。
+    let toolbarFingerprint = "\(toolbar.replyNum)|\(totalPages)"
+    let revision = postRevision
+    let restoreAnchor = anchorRestorer(anchor)
+    let epoch = sessionEpoch
+    let prepare: @Sendable (String, CGFloat) -> PreparedThreadPage? = { key, width in
+      guard !Task.isCancelled else { return nil }
       let source: [TiebaThreadPost]
       if let mainSource {
         source = [mainSource] + postsSource
@@ -289,7 +306,7 @@ extension TiebaThreadViewController {
       var postIds: [String] = []
       var indexById: [String: Int] = [:]
       for post in source {
-        if Task.isCancelled { return }
+        if Task.isCancelled { return nil }
         // 主贴缺失（深链落中间页/切排序）时第 0 行不能顶替成主贴：它会被渲染成主贴卡
         //（放大头像、注入标题、挂主帖工具栏）并躲过下面的 hideBlocked 过滤 —— 与 apply() 同口径。
         let isMain = mainId.map { $0 == post.id } ?? false
@@ -310,19 +327,21 @@ extension TiebaThreadViewController {
         let previousFingerprint = cacheable ? previousFingerprints[post.id] : nil
         let fingerprint = previousFingerprint ?? TiebaPostRowFingerprint.make(post)
         if cacheable { fingerprints[post.id] = fingerprint }
+        // 主帖标题和讨论栏不在楼层数据里，但两者都能改变行高。
+        let rowFingerprint = isMain ? "\(fingerprint)|\(threadTitle)|\(toolbarFingerprint)|\(viewportHeight)" : fingerprint
         let identity: TiebaRowDiff.Entry.Identity
         if cacheable,
           let cached = previousIdentityCache[post.id],
-          cached.fingerprint == fingerprint, cached.context == identityContext
+          cached.fingerprint == rowFingerprint, cached.context == identityContext
         {
           identity = cached.identity
         } else {
-          identity = TiebaPostRowIdentity.make(post, fingerprint: fingerprint)
+          identity = TiebaPostRowIdentity.make(post, fingerprint: rowFingerprint)
         }
         identities.append(identity)
         if cacheable {
           identityCache[post.id] = TiebaPostIdentityCacheEntry(
-            fingerprint: fingerprint, context: identityContext, identity: identity
+            fingerprint: rowFingerprint, context: identityContext, identity: identity
           )
         }
         let canDelete = !accountUid.isEmpty && post.authorId == accountUid
@@ -332,6 +351,7 @@ extension TiebaThreadViewController {
            let prev = previousById[post.id],
            previousFingerprint == fingerprint,
            prev.isMain == isMain,
+           prev.viewportHeight == viewportHeight,
            prev.canDelete == canDelete,
            prev.threadAuthorId == threadAuthorId,
            prev.forumName == forumName,
@@ -358,7 +378,8 @@ extension TiebaThreadViewController {
           palette: palette,
           forumName: forumName,
           containerWidth: width,
-          title: threadTitle,
+          viewportHeight: viewportHeight,
+          title: isMain ? threadTitle : "",
           // 进帖转场的目标端：只有主贴卡参与配对（回复卡不配对，避免与
           // 列表里的行抢同一个 id）。
           heroThreadId: isMain ? heroThreadId : nil
@@ -367,17 +388,28 @@ extension TiebaThreadViewController {
         postIds.append(post.id)
         indexById[post.id] = models.count - 1
       }
-      if Task.isCancelled { return }
-      box.models = models
-      box.posts = kept
-      box.identities = identities
-      box.fingerprints = fingerprints
-      box.identityCache = identityCache
-      box.postIds = postIds
-      box.indexById = indexById
+      if Task.isCancelled { return nil }
+      return PreparedThreadPage(
+        models: models,
+        posts: kept,
+        identities: identities,
+        fingerprints: fingerprints,
+        identityCache: identityCache,
+        postIds: postIds,
+        indexById: indexById
+      )
     }
-    let land: @MainActor (String) -> Void = { [weak self] key in
-      guard let self else { return }
+    let land: @MainActor (String, PreparedThreadPage) -> Void = { [weak self] key, box in
+      guard let self, self.sessionEpoch == epoch else { return }
+      guard revision == self.postRevision else {
+        self.publish(fresh: false, anchor: self.list.captureContentScrollAnchor())
+        return
+      }
+      guard identityContext == TiebaPostRowFingerprint.identityContext else {
+        self.discardReuseMemoForAppearance()
+        self.publish(fresh: false, anchor: self.list.captureContentScrollAnchor())
+        return
+      }
       self.rowPosts = box.posts
       self.rowIdentities = box.identities
       self.rowIndexById = box.indexById
@@ -395,6 +427,7 @@ extension TiebaThreadViewController {
       TiebaKindRowPages.shared.publish(
         pageKey: key, kinds: Array(repeating: .post, count: box.models.count))
       self.list.setPage(pageKey: key, identities: box.identities)
+      restoreAnchor()
       if self.loadMoreAwaitingLand {
         self.loadMoreAwaitingLand = false
         self.isLoadingMore = false
@@ -405,14 +438,29 @@ extension TiebaThreadViewController {
       // 主贴行（下标 0）的模型实例没换，重配时 apply 直接返回 —— 页码必须显式只刷工具栏，
       // 否则翻页后工具栏还停在上一个页码。
       self.list.refreshToolbar(index: 0)
-      if self.pendingScrollRepliesToTop {
+      if let target = self.pendingReplyID, !target.isEmpty {
+        self.pendingReplyID = nil
         self.pendingScrollRepliesToTop = false
-        self.scrollListToTop(animated: false)
+        self.list.collectionView.layoutIfNeeded()
+        if let index = box.indexById[target] {
+          self.restoreReadingPosition(index: index, offset: 0)
+        } else {
+          TiebaStatusPill.shared.show(message: "该回复已删除或在当前筛选下不可见", style: .info)
+        }
+      } else if self.pendingScrollRepliesToTop {
+        self.pendingScrollRepliesToTop = false
+        if let main = box.models.first, let discussion = main.plan.toolbarFrame {
+          self.list.collectionView.layoutIfNeeded()
+          self.restoreReadingPosition(index: 0, offset: -discussion.minY)
+        } else {
+          self.scrollListToTop(animated: false)
+        }
         self.floatingBar.resetAtTop()
       }
+      self.updateForumReadingContext(scrollView: self.list.collectionView)
       self.refreshMediaVisibility()
     }
-    driver.publishPrepared(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
+    driver.publishPostRows(fresh: fresh, appendOnly: appendOnly, prepare: prepare, land: land)
   }
 
   /// 用容器宽预置 driver 的宽度闸门（首帧布局趟之前就位：数据先到时不必等布局再

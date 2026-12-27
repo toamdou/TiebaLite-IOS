@@ -28,12 +28,9 @@ public nonisolated struct TiebaSimpleRowPalette: @unchecked Sendable, Equatable 
     groupFill: TiebaSimpleRowPalette.adaptive(light: 0x787880, lightAlpha: 0.08,
                                               dark: 0xFFFFFF, darkAlpha: 0.08),
     surfaceSecondary: TiebaSimpleRowPalette.adaptive(light: 0xF2F2F7, dark: 0x1C1C1E),
-    textDisabled: TiebaSimpleRowPalette.adaptive(light: 0x3C3C43, lightAlpha: 0.2,
-                                                 dark: 0xEBEBF5, darkAlpha: 0.2),
-    success: TiebaSimpleRowPalette.adaptive(light: 0x34C759, dark: 0x30D158),
-    // 默认头像底是 secondarySystemBackground（浅色近白），原 `.white` 首字几乎不可见；
-    // 与 onTint 同口径按底色亮度动态选深/浅字。
-    textOnPrimary: TiebaChromeTheme.onTint(for: .secondarySystemBackground)
+    textDisabled: TiebaChromeTheme.default.metadataLabel,
+    success: TiebaSimpleRowPalette.adaptive(light: 0x007556, dark: 0x55DCB2),
+    textOnPrimary: TiebaChromeTheme.onTint(for: TiebaFeedRowPalette.default.avatarFallback)
   )
 
   /// 主题字典 → 色板；缺失/解析失败的键保留默认值（旧实现不下发时行为与

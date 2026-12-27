@@ -129,13 +129,13 @@ enum TiebaSearchAPI {
     keyword: String,
     page: Int,
     order: Int
-  ) async throws -> (hits: [ThreadHit], hasMore: Bool) {
+  ) async throws -> (hits: [ThreadHit], hasMore: Bool, cached: Bool) {
     let cacheContext = prepareThreadPageCache()
     let cacheKey = "\(cacheContext.account)\u{1F}\(keyword)\u{1F}\(page)\u{1F}\(order)" as NSString
     if let box = threadPageCache.object(forKey: cacheKey), box.isFresh,
       TiebaPageCache.currentAccountKey() == cacheContext.account
     {
-      return (box.hits, box.hasMore)
+      return (box.hits, box.hasMore, true)
     }
     let root = try await getJSON(
       path: "/mo/q/search/thread",
@@ -166,7 +166,7 @@ enum TiebaSearchAPI {
       account: cacheContext.account,
       generation: cacheContext.generation
     )
-    return (hits, hasMore)
+    return (hits, hasMore, false)
   }
 
   static func forums(keyword: String) async throws -> [ForumHit] {
@@ -303,14 +303,11 @@ enum TiebaSearchAPI {
       let compressed = small.isEmpty ? (src.isEmpty ? big : src) : small
       guard !compressed.isEmpty else { continue }
       let full = big.isEmpty ? (src.isEmpty ? small : src) : big
-      let rawW = TiebaSimpleRowParser.double(raw["width"]) ?? 300
-      let rawH = TiebaSimpleRowParser.double(raw["height"]) ?? 300
-      // 网络尺寸可能是 NaN/Inf/负数/超大值：先夹到有限正区间，避免沿宽高比与
-      // 布局几何传播成 NaN/Inf，最终让 UIKit 布局计算异常。
-      let safeW = rawW.isFinite && rawW > 0 ? min(rawW, 100_000) : 300
-      let safeH = rawH.isFinite && rawH > 0 ? min(rawH, 100_000) : 300
-      let finalW = safeW
-      let finalH = ratioFactor.map { safeW * $0 } ?? safeH
+      let size = TiebaMediaDimensions.validated(
+        TiebaSimpleRowParser.double(raw["width"]) ?? 0,
+        TiebaSimpleRowParser.double(raw["height"]) ?? 0)
+      let finalW = size.width
+      let finalH = ratioFactor.map { size.width * $0 } ?? size.height
       medias.append(TiebaTypedFeedMedia(
         src: compressed,
         smallSrc: full,

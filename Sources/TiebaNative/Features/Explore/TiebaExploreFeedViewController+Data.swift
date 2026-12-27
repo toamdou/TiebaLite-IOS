@@ -12,9 +12,8 @@ extension TiebaExploreFeedViewController {
       cancelPendingTopAnchorRefresh()
       list.endRefreshing()
       // 未登录不保留上一账号的关注流数据（状态层是透明覆盖层，旧行会透出来）。
-      items = []
+      replaceItems([])
       expandedIds = []
-      likeMirror = [:]
       pageTag = ""
       page = 1
       hasMore = false
@@ -34,7 +33,10 @@ extension TiebaExploreFeedViewController {
     isLoading = true
     isLoadingMore = false
     loadMoreAwaitingLand = false
-    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
+    (list.customHeaderView as? TiebaExploreRetryButton)?.setLoading(true)
+    if items.isEmpty { list.footerState = .hidden }
+    else if list.footerState == .retry { list.footerState = isUserRefresh ? .hidden : .loading }
+    else if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     lastLoadError = nil
     // 刷新期间保留旧内容（stale-while-revalidate）；只有完全无内容时才显示骨架。
     if items.isEmpty { showState(.loading) }
@@ -56,8 +58,11 @@ extension TiebaExploreFeedViewController {
           self.reload()
           return
         }
+        self.seedTask?.cancel()
+        self.seedTask = nil
+        self.list.customHeaderView = nil
         self.pageTag = result.pageTag
-        self.items = result.items
+        self.replaceItems(result.items)
         self.hasMore = result.hasMore && !result.items.isEmpty
         self.page = 2
         self.lastLoadedAt = Date()
@@ -67,6 +72,7 @@ extension TiebaExploreFeedViewController {
         TiebaFeedAPI.saveSnapshot(self.items, segment: self.segment.rawValue)
         self.publishFresh()
         if self.items.isEmpty {
+          self.list.footerState = .hidden
           self.cancelPendingTopAnchorRefresh()
           self.showState(self.emptyState, animated: true)
         } else {
@@ -85,15 +91,11 @@ extension TiebaExploreFeedViewController {
             animated: true
           )
         } else {
-          // 已有内容：保留列表，仅给可点的重试页脚 + 顶部错误药丸（离线/失败可重试）。
-          // 该页脚由刷新失败产生，点它要重试整页刷新而不是误触发下一页 loadMore。
-          self.list.footerState = .retry
-          self.footerRetryNeedsRefresh = true
+          self.showRefreshRetry()
           self.showList()
-          TiebaStatusPill.shared.show(
-            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
-            style: .error
-          )
+          if self.list.customHeaderView == nil {
+            TiebaStatusPill.shared.show(message: message, style: .error)
+          }
         }
         if self.isUserRefresh { TiebaSceneHaptics.fire("action-fail") }
       }
@@ -130,12 +132,38 @@ extension TiebaExploreFeedViewController {
         self.page = targetPage + 1
         self.pageTag = result.pageTag
         // 防重复行：跨页重复/抖动按 id 去重后再追加。
-        var seen = Set(self.items.map(\.id))
         let fresh = result.items.filter { item in
           guard !item.id.isEmpty else { return true }
-          return seen.insert(item.id).inserted
+          return self.itemIDs.insert(item.id).inserted
         }
-        if !fresh.isEmpty { self.items.append(contentsOf: fresh) }
+        if !fresh.isEmpty {
+          let previousRevision = self.itemsRevision
+          let previousCount = self.items.count
+          let previousLastId = self.items.last?.id
+          self.items.append(contentsOf: fresh)
+          self.itemsRevision &+= 1
+          let options = self.exploreRowOptions()
+          let forumStyle = self.exploreForumStyle()
+          if self.inputCache.isStructurallyAligned(
+            itemCount: previousCount,
+            firstItemId: self.items.first?.id,
+            lastItemId: previousLastId,
+            sourceRevision: previousRevision
+          ), self.inputCache.options == options, self.inputCache.forumStyle == forumStyle {
+            // 仅构造新增尾部输入；旧前缀直接复用（审计 §8.2）。
+            self.inputCache.append(
+              items: fresh,
+              options: options,
+              forumStyle: forumStyle,
+              scene: self.exploreScene(),
+              expandedIds: self.expandedIds,
+              openedThreadIds: self.openedThreadIds,
+              sourceRevision: self.itemsRevision
+            )
+          } else {
+            self.inputCache.invalidate()
+          }
+        }
         // 翻页空页（或全是重复行）直接收口，避免 has_more 失真时触底循环请求。
         self.hasMore = result.hasMore && !fresh.isEmpty
         self.loadMoreAwaitingLand = true
@@ -174,6 +202,7 @@ extension TiebaExploreFeedViewController {
   }
 
   func fetch(page: Int) async throws -> FetchResult {
+    let read = TiebaExploreLikes.Read()
     let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
     let loadType = page == 1 ? 1 : 2
     var result = FetchResult()
@@ -192,23 +221,22 @@ extension TiebaExploreFeedViewController {
       result.hasMore = page1.hasMore
       result.pageTag = page1.pageTag
     }
+    read.reconcile(&result.items)
     return result
   }
 
   /// 登录/切号/登出/冷启动快照回填：旧会话的推荐与关注动态一律作废，清空后重拉，
   /// 避免把上一账号的行留在屏上（也处理登录表单关闭后无 viewWillAppear 的情况）。
   func resetForSessionChange() {
+    openedThreadIds.removeAll()
     cancelAllLoads()
     cancelPendingTopAnchorRefresh()
     seedTask?.cancel()
     seedTask = nil
     list.endRefreshing()
-    items = []
+    replaceItems([])
+    list.footerState = .hidden
     expandedIds = []
-    likeMirror = [:]
-    for task in likeTasks.values { task.cancel() }
-    likeTasks.removeAll()
-    likeGeneration.removeAll()
     pageTag = ""
     page = 1
     hasMore = false
@@ -223,6 +251,7 @@ extension TiebaExploreFeedViewController {
     if segment == .concern, !isLoggedIn { return }
     seedTask?.cancel()
     let segmentRaw = segment.rawValue
+    let read = TiebaExploreLikes.Read()
     seedTask = Task { @MainActor [weak self] in
       let seed = await Task.detached(priority: .userInitiated) { () -> [TiebaTypedFeedItem]? in
         let snapshot = TiebaFeedAPI.cachedSnapshot(segment: segmentRaw)
@@ -234,14 +263,13 @@ extension TiebaExploreFeedViewController {
         return filtered.isEmpty ? nil : filtered
       }.value
       guard let self, !Task.isCancelled, self.loadGeneration == generation,
-        self.items.isEmpty, let seed, !seed.isEmpty
+        self.items.isEmpty, var seed, !seed.isEmpty
       else { return }
-      self.items = seed
+      read.reconcile(&seed)
+      if self.lastLoadError != nil { self.showRefreshRetry() }
+      self.replaceItems(seed)
       self.publishFresh()
       self.showList()
-      if let error = self.lastLoadError {
-        TiebaStatusPill.shared.show(message: error, style: .error)
-      }
     }
   }
 
@@ -249,6 +277,7 @@ extension TiebaExploreFeedViewController {
 
   func rowSignature() -> String {
     let options = TiebaTypedFeedRowOptions.current()
+    let imageLoadType = TiebaPreferenceSnapshot.string("imageLoadType") ?? "smart_origin"
     // 连续阅读面由行输入 forumStyle 固定开启（几何/外观随输入指纹变化，此处无需额外状态）。
     let filterAds = TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
@@ -256,6 +285,7 @@ extension TiebaExploreFeedViewController {
     let searchCardTwoLine = TiebaPreferenceSnapshot.bool("searchCardTwoLine", default: true)
     let cardContentFlush = TiebaPreferenceSnapshot.bool("cardContentFlush", default: true)
     return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
+      + "#\(imageLoadType)#\(options.disableImages)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)#\(expandedIds.count)"
       + "#\(searchCardTwoLine)#\(cardContentFlush)"
       + "#\(TiebaBlockStore.changeVersion)#\(filterAds)#\(filterDeleted)#\(filterReply)"
@@ -267,10 +297,10 @@ extension TiebaExploreFeedViewController {
     let signature = rowSignature()
     guard signature != lastRowSignature else { return }
     // 屏蔽表或过滤开关可能已在设置页/其它页面变化：缓存里的旧条目也要重过筛，不能只重排版。
-    items = TiebaFeedFilter.visible(
+    replaceItems(TiebaFeedFilter.visible(
       items,
       filterAds: TiebaPreferenceSnapshot.bool("filterAdThreads", default: true)
-    )
+    ))
     if items.isEmpty {
       publishFresh()
       cancelPendingTopAnchorRefresh()
@@ -295,6 +325,10 @@ extension TiebaExploreFeedViewController {
   }
 
   func publishFresh() {
+    if TiebaExploreLikes.mergePending(into: &items) {
+      itemsRevision &+= 1
+      inputCache.invalidate()
+    }
     lastRowSignature = rowSignature()
     driver.publishTypedFeed(
       fresh: true,
@@ -310,21 +344,66 @@ extension TiebaExploreFeedViewController {
       makeInputs: { [weak self] in self?.makeTypedInputs() ?? [] })
   }
 
-  func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
-    let options = TiebaTypedFeedRowOptions.current(
+  func exploreRowOptions() -> TiebaTypedFeedRowOptions {
+    TiebaTypedFeedRowOptions.current(
       closeMenuOptions: ["dislike", "block", "block-forum", "copy-title"],
       imageContextMenu: true,
       cardContextMenu: true
     )
-    return items.map { item in
-      TiebaTypedFeedRowInput(
-        item: item,
-        options: options,
-        expanded: expandedIds.contains(item.id),
-        // 统一连续阅读面：无独立卡面/阴影，16pt 左右边距、8pt 帖间距、行底 1px 细线，
-        // 复用现有 TiebaFeedRow* 几何（不另起渲染系统、不改数据/缓存/分页）。
-        forumStyle: true
-      )
+  }
+
+  func exploreForumStyle() -> Bool { TiebaListAppearance.isFlat }
+
+  func exploreScene() -> TiebaFeedScene {
+    segment == .personalized ? .recommendation : .following
+  }
+
+  /// items 被整体替换/删除后失效输入缓存，并自增代际让在途局部更新失配。
+  func invalidateInputCache() {
+    itemIDs = Set(items.lazy.map(\.id).filter { !$0.isEmpty })
+    itemsRevision &+= 1
+    inputCache.invalidate()
+  }
+
+  /// 整表 items 被替换/重筛后必须失效输入缓存。
+  private func replaceItems(_ newItems: [TiebaTypedFeedItem]) {
+    items = newItems
+    invalidateInputCache()
+  }
+
+  /// 局部字段更新前校验输入缓存是否仍与 items 对齐且偏好未变。
+  func canUpdateInputCacheInPlace() -> Bool {
+    inputCache.isStructurallyAligned(
+      itemCount: items.count,
+      firstItemId: items.first?.id,
+      lastItemId: items.last?.id,
+      sourceRevision: itemsRevision
+    ) && inputCache.options == exploreRowOptions()
+      && inputCache.forumStyle == exploreForumStyle()
+  }
+
+  func makeTypedInputs() -> [TiebaTypedFeedRowInput] {
+    let options = exploreRowOptions()
+    let forumStyle = exploreForumStyle()
+    if inputCache.canReuse(
+      itemCount: items.count,
+      firstItemId: items.first?.id,
+      lastItemId: items.last?.id,
+      sourceRevision: itemsRevision,
+      options: options,
+      forumStyle: forumStyle
+    ) {
+      return inputCache.inputs
     }
+    inputCache.replaceAll(
+      items: items,
+      options: options,
+      forumStyle: forumStyle,
+      scene: exploreScene(),
+      expandedIds: expandedIds,
+      openedThreadIds: openedThreadIds,
+      sourceRevision: itemsRevision
+    )
+    return inputCache.inputs
   }
 }

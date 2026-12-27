@@ -21,10 +21,13 @@ public final class TiebaRowPageDriver {
   private let keyPrefix: String
   private var pageSeq = 0
   private var lastWidth: CGFloat = 0
+  private var readingHeight: Double = 0
   /// 上次的强类型造行闭包：宽度变化（旋转/分屏）时用它以同页键重推。
   /// 调用方必须传 `[weak self]` 闭包，否则 page → driver → 闭包 → page 成环。
   private var lastMakeTypedInputs: (() -> [TiebaTypedFeedRowInput])?
   private var lastMakeTypedKindRows: (() -> [TiebaTypedKindRow])?
+  private var previousFeed: [TiebaTypedFeedRowInput] = []
+  private var feedVersion: (UInt64, UInt64) = (0, 0)
   private var lastTypedIdentities: [TiebaRowDiff.Entry.Identity] = []
   /// 上次发布带的"落地钩子"（搜索页的 reveal 用它）。与发布路径同生命周期：
   /// 宽度未就位而被推迟的那次发布，补发落地时也要补跑它 —— 否则首屏会停在隐藏状态。
@@ -100,6 +103,7 @@ public final class TiebaRowPageDriver {
     publishTask?.cancel()
     publishTask = nil
     publishSeq += 1
+    previousFeed = []
     lastMakeTypedInputs = nil
     lastMakeTypedKindRows = nil
     lastOnLanded = nil
@@ -138,6 +142,8 @@ public final class TiebaRowPageDriver {
   /// 而且重推现在**很便宜**：行级度量缓存键 = 内容身份，重推是"内容全命中 + 重建页索引"，
   /// 不再是整页 TextKit 重测 —— 这正是这道重复保险可以撤掉的直接原因。
   public func republishCurrentPage() {
+    // 正在发布的快照落地时也会修复缺行，避免缺行回调取消更新中的数据。
+    guard publishTask == nil || landedSeq == publishSeq else { return }
     if let prepared = lastPrepared {
       publishPrepared(
         fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
@@ -155,11 +161,19 @@ public final class TiebaRowPageDriver {
 
   /// 宿主 viewDidLayoutSubviews 调用。宽度量化后与上次不同才重推（同页键）：
   /// 首次拿到宽度时把 publish 早期暂存的请求补发。
-  public func updateWidth(_ width: CGFloat) {
+  public func updateWidth(_ width: CGFloat, readingHeight height: CGFloat? = nil,
+                          rebuildPrepared: (() -> Void)? = nil) {
     let quantized = TiebaLayout.quantize(width)
-    guard quantized != lastWidth else { return }
+    let previousHeight = readingHeight
+    if let height, height.isFinite, height > 0 { readingHeight = Double(height.rounded()) }
+    guard quantized != lastWidth || previousHeight != readingHeight else { return }
     lastWidth = quantized
     guard !pageKey.isEmpty else { return }
+    // 阅读页闭包捕获了视口高度和锚点，窗口变化时必须由宿主重新构建。
+    if quantized > 0, let rebuildPrepared {
+      rebuildPrepared()
+      return
+    }
     if let prepared = lastPrepared {
       publishPrepared(
         fresh: false, appendOnly: true, prepare: prepared.prepare, land: prepared.land)
@@ -205,6 +219,7 @@ public final class TiebaRowPageDriver {
     }
     guard !pageKey.isEmpty else { return }
     // 两条发布路径互斥：谁发布谁就把另一条的重推闭包清掉，避免宽度变化时回放到旧路径。
+    previousFeed = []
     lastMakeTypedInputs = nil
     lastMakeTypedKindRows = nil
     lastOnLanded = nil
@@ -254,16 +269,23 @@ public final class TiebaRowPageDriver {
     onLanded: (@MainActor () -> Void)? = nil,
     makeInputs: @escaping () -> [TiebaTypedFeedRowInput]
   ) {
+    let started = ProcessInfo.processInfo.systemUptime
     publishSeq += 1
     let seq = publishSeq
     cancelPublishTask()
-    let inputs = makeInputs()
+    let source = makeInputs()
+    let height = readingHeight
     lastMakeTypedInputs = makeInputs
     lastMakeTypedKindRows = nil
     lastOnLanded = onLanded
     lastPrepared = nil
     guard lastWidth > 0 else {
-      let identities = TiebaTypedFeedRowInput.identities(for: inputs)
+      previousFeed = []
+      let identities = TiebaTypedFeedRowInput.identities(for: source.map { input in
+        var row = input
+        row.options.readingHeight = height
+        return row
+      })
       let appendOnly = !lastTypedIdentities.isEmpty
         && TiebaTypedFeedRowInput.isPrefix(left: lastTypedIdentities, right: identities)
       if fresh, !appendOnly {
@@ -275,12 +297,28 @@ public final class TiebaRowPageDriver {
       return
     }
     let previous = lastTypedIdentities
+    let version = (TiebaTypography.textGeneration, TiebaListAppearance.generation)
+    let prior = version == feedVersion ? previousFeed : []
     let offscreen = list.isOffScreen
     let task = Task { @MainActor [weak self] in
       let identityWork = Task.detached(priority: offscreen ? .utility : .userInitiated) {
-        TiebaTypedFeedRowInput.identities(for: inputs)
+        var inputs = source
+        var ids: [TiebaRowDiff.Entry.Identity] = []
+        var seen: [UInt64: Int] = [:]
+        ids.reserveCapacity(source.count)
+        for index in source.indices {
+          if Task.isCancelled { break }
+          if inputs[index].options.readingHeight != height { inputs[index].options.readingHeight = height }
+          // 仅复用同版本、输入逐字段相等的指纹。重复内容的序号始终按新顺序累计。
+          let fp = prior.indices.contains(index) && previous.indices.contains(index) && prior[index] == inputs[index]
+            ? previous[index].fingerprint : inputs[index].stableFingerprint
+          let ordinal = seen[fp, default: 0]
+          seen[fp] = ordinal + 1
+          ids.append(.init(fingerprint: fp, ordinal: ordinal))
+        }
+        return (inputs, ids)
       }
-      let identities: [TiebaRowDiff.Entry.Identity] = await withTaskCancellationHandler {
+      let (inputs, identities) = await withTaskCancellationHandler {
         await identityWork.value
       } onCancel: {
         identityWork.cancel()
@@ -319,8 +357,13 @@ public final class TiebaRowPageDriver {
       #if DEBUG
       self.logReuseStatsIfNeeded()
       #endif
+      self.previousFeed = inputs
+      self.feedVersion = version
       self.lastTypedIdentities = identities
       self.list.setPage(pageKey: key, identities: identities)
+      TiebaPerformanceMetrics.shared.record("list.feed.publish",
+        duration: ProcessInfo.processInfo.systemUptime - started,
+        dimensions: ["rows": String(identities.count), "fresh": String(fresh)])
       onLanded?()
     }
     publishTask = task
@@ -329,12 +372,15 @@ public final class TiebaRowPageDriver {
   /// 纯强类型混合行族（.feed + .simple）发布通道：零 [String: Any]、零 @unchecked Sendable 装箱。
   public func publishTypedRows(
     fresh: Bool,
+    isColdLoad: Bool = false,
     onLanded: (@MainActor () -> Void)? = nil,
     makeRows: @escaping () -> [TiebaTypedKindRow]
   ) {
+    let started = ProcessInfo.processInfo.systemUptime
     publishSeq += 1
     let seq = publishSeq
     cancelPublishTask()
+    previousFeed = []
     let rows = makeRows()
     lastMakeTypedKindRows = makeRows
     lastMakeTypedInputs = nil
@@ -398,7 +444,10 @@ public final class TiebaRowPageDriver {
       self.logReuseStatsIfNeeded()
       #endif
       self.lastTypedIdentities = identities
-      self.list.setPage(pageKey: key, identities: identities)
+      self.list.setPage(pageKey: key, identities: identities, isColdLoad: isColdLoad)
+      TiebaPerformanceMetrics.shared.record("list.mixed.publish",
+        duration: ProcessInfo.processInfo.systemUptime - started,
+        dimensions: ["rows": String(identities.count), "cold": String(isColdLoad)])
       onLanded?()
     }
     publishTask = task

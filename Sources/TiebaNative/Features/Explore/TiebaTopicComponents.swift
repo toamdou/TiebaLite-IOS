@@ -1,4 +1,4 @@
-// 话题页专用视图片段（主卡 + 页内下划线分段 + 相关吧 + 加载骨架）。
+// 话题页专用视图片段（话题介绍、相关吧、讨论标题与加载骨架）。
 // 仅服务 TiebaTopicViewController；不动共享 FeedRow 默认行为，帖子列表仍走
 // TiebaKindListContentView 的 feed 行（与动态页同一行组件/同源）。
 import UIKit
@@ -22,9 +22,9 @@ struct TiebaTopicHeaderModel {
 
 // MARK: - 话题主卡页头
 
-/// 话题主卡（16 圆角中性表面 + 1px 细边）+ 页内下划线分段（单一真实档位「全部」）。
+/// 接口没有独立封面，以话题名称和说明构成随列表滚动的文字 Hero。
 /// 数据字段全部来自 TiebaTopicDetail / 路由真实 topicName：
-///   · 名称：22pt semibold（页面标题档）
+///   · 名称：完整换行
 ///   · 说明：最多 3 行截断；VoiceOver 读完整原文
 ///   · 元信息：仅展示真实 discussNum（接口无参与人数/帖子总数/排序维度，不编造）
 ///   · 相关吧：真实 relate_forum，轻量中性 chip，点按仍进吧
@@ -50,7 +50,7 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
   private let forumsScroll = UIScrollView()
   private let forumsRow = UIStackView()
   private var forumsHeightConstraint: NSLayoutConstraint?
-  private let tabBar = TiebaUnderlineTabBar()
+  private let discussionTitle = UILabel()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -127,8 +127,7 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
     let key = "\(Int(width.rounded()))|\(category.rawValue)|\(TiebaTypography.generation)|\(model.fingerprint)|\(traitCollection.displayScale)"
     if let cache = heightCache, cache.key == key { return cache.height }
     let margin = TiebaDesignSystem.Space.m
-    let padding = TiebaDesignSystem.Space.m
-    let textWidth = max(width - margin * 2 - padding * 2, 1)
+    let textWidth = max(width - margin * 2, 1)
     nameLabel.preferredMaxLayoutWidth = textWidth
     descLabel.preferredMaxLayoutWidth = textWidth
     let target = CGSize(width: width, height: UIView.layoutFittingCompressedSize.height)
@@ -175,14 +174,15 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
     cardView.addSubview(cardStack)
     let padding = TiebaDesignSystem.Space.m
     NSLayoutConstraint.activate([
-      cardStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: padding),
-      cardStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -padding),
+      cardStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+      cardStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
       cardStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: padding),
       cardStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -padding),
     ])
 
-    nameLabel.numberOfLines = 2
-    nameLabel.lineBreakMode = .byTruncatingTail
+    nameLabel.accessibilityTraits = .header
+    nameLabel.numberOfLines = 0
+    nameLabel.lineBreakMode = .byWordWrapping
     descLabel.numberOfLines = 3
     descLabel.lineBreakMode = .byTruncatingTail
     metaLabel.numberOfLines = 0
@@ -196,6 +196,7 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
     forumsTitleLabel.numberOfLines = 0
     forumsTitleLabel.lineBreakMode = .byWordWrapping
     forumsScroll.translatesAutoresizingMaskIntoConstraints = false
+    forumsScroll.scrollsToTop = false
     forumsScroll.showsHorizontalScrollIndicator = false
     forumsScroll.showsVerticalScrollIndicator = false
     forumsScroll.alwaysBounceHorizontal = false
@@ -225,13 +226,11 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
     forumsContainer.isHidden = true
     cardStack.addArrangedSubview(forumsContainer)
 
-    tabBar.translatesAutoresizingMaskIntoConstraints = false
-    tabBar.setItems(
-      [TiebaUnderlineTabItem(id: "all", title: "全部")],
-      selectedId: "all"
-    )
+    discussionTitle.text = "全部讨论"
+    discussionTitle.accessibilityTraits = .header
+    discussionTitle.numberOfLines = 0
     rootStack.addArrangedSubview(cardView)
-    rootStack.addArrangedSubview(tabBar)
+    rootStack.addArrangedSubview(discussionTitle)
   }
 
   private static func forumRowHeight() -> CGFloat {
@@ -266,20 +265,12 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
     for chip in forumChipViews {
       chip.applyTheme(palette: palette)
     }
-    tabBar.applyTheme()
-    applyCardSurface()
-  }
-
-  private func applyCardSurface() {
-    TiebaDesignSystem.Surface.applyCard(to: cardView, theme: .current, traits: traitCollection)
+    discussionTitle.textColor = palette.base.text
   }
 
   private func applyTypographyAndTheme() {
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-    nameLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.heading, weight: .semibold)
-    nameLabel.numberOfLines = ax ? 0 : 2
-    nameLabel.lineBreakMode = ax ? .byWordWrapping : .byTruncatingTail
+    nameLabel.font = TiebaSimpleText.font(size: 26, weight: .bold)
     descLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body, weight: .regular)
     descLabel.numberOfLines = ax ? 0 : 3
@@ -296,7 +287,7 @@ final class TiebaTopicPageHeaderView: UIView, TiebaKindListHeaderView {
     for chip in forumChipViews {
       chip.applyTypography()
     }
-    tabBar.refreshTypography()
+    discussionTitle.font = TiebaSimpleText.font(size: 19, weight: .semibold)
     applyColors()
   }
 }
@@ -425,7 +416,7 @@ final class TiebaTopicHeaderSkeletonView: UIView, TiebaKindListHeaderView {
 
   func applyPalette(_ palette: TiebaSimpleRowPalette) {
     _ = palette
-    TiebaDesignSystem.Surface.applyCard(to: cardView, theme: .current, traits: traitCollection)
+    cardView.backgroundColor = .clear
     for bone in boneViews {
       bone.backgroundColor = Self.boneColor
     }
@@ -507,8 +498,8 @@ final class TiebaTopicHeaderSkeletonView: UIView, TiebaKindListHeaderView {
     cardView.addSubview(cardStack)
     let padding = TiebaDesignSystem.Space.m
     NSLayoutConstraint.activate([
-      cardStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: padding),
-      cardStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -padding),
+      cardStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor),
+      cardStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor),
       cardStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: padding),
       cardStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -padding),
     ])
@@ -525,21 +516,15 @@ final class TiebaTopicHeaderSkeletonView: UIView, TiebaKindListHeaderView {
 
     tabContainer.translatesAutoresizingMaskIntoConstraints = false
     let tabBone = makeBone(height: 14)
-    let underlineBone = makeBone(height: 3)
     tabContainer.addSubview(tabBone)
-    tabContainer.addSubview(underlineBone)
     let tabHeight = tabContainer.heightAnchor.constraint(
       equalToConstant: max(48, ceil(TiebaUnderlineTabBar.barHeight(for: traitCollection))))
     tabHeightConstraint = tabHeight
     NSLayoutConstraint.activate([
       tabHeight,
-      // 与真实下划线分段对齐：首个「全部」文字随分段栏 16pt 内边距，指示线居中于文字下方。
-      tabBone.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor, constant: 16),
+      tabBone.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor),
       tabBone.centerYAnchor.constraint(equalTo: tabContainer.centerYAnchor),
-      tabBone.widthAnchor.constraint(equalToConstant: 32),
-      underlineBone.leadingAnchor.constraint(equalTo: tabContainer.leadingAnchor, constant: 20),
-      underlineBone.bottomAnchor.constraint(equalTo: tabContainer.bottomAnchor, constant: -5),
-      underlineBone.widthAnchor.constraint(equalToConstant: 24),
+      tabBone.widthAnchor.constraint(equalToConstant: 76),
     ])
     rootStack.addArrangedSubview(cardView)
     rootStack.addArrangedSubview(tabContainer)

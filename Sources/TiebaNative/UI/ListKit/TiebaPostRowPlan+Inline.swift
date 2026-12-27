@@ -5,6 +5,101 @@
 import UIKit
 
 extension TiebaPostRowPlan {
+  static func inlineHeight(_ image: TiebaThreadImage, width: CGFloat, viewportHeight: CGFloat) -> CGFloat {
+    guard image.width.isFinite, image.height.isFinite, image.width > 0, image.height > 0 else {
+      return min(220, ceil(width * 0.56))
+    }
+    if image.isTall || image.isLongPic {
+      let limit = TiebaPostRowLayout.longImageHeight
+      return viewportHeight > 0 ? min(limit, max(44, viewportHeight * 0.4)) : limit
+    }
+    return min(max(44, width / CGFloat(image.aspect)), TiebaPostRowLayout.singleImageMaxHeight)
+  }
+
+  mutating func layoutOrderedBody(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
+    // 过滤提示已在原位置进入文字块，正文不再整体测量。
+    state.blockGap = TiebaPostRowLayout.mediaGap
+    let x = state.contentX
+    let width = state.contentW
+    let collapsed = contentMaxLines > 0
+    var remaining = contentMaxLines
+    var previousImage = false
+    var mediaCount = 0
+    var frames: [CGRect] = []
+    for block in inputs.blocks {
+      if collapsed {
+        switch block {
+        case .image, .audio, .video:
+          contextTextTruncated = remaining == 0 || mediaCount > 0
+          mediaCount += 1
+        default: break
+        }
+        if contextTextTruncated { break }
+      }
+      switch block {
+      case .text(let raw):
+        guard let source = inputs.contentText, NSMaxRange(raw) <= source.length else { continue }
+        let part = source.attributedSubstring(from: raw)
+        let trimmed = part.string.trimmingCharacters(in: .newlines)
+        guard !trimmed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+        if collapsed && remaining == 0 { contextTextTruncated = true; break }
+        let local = (part.string as NSString).range(of: trimmed, options: .literal)
+        let text = part.attributedSubstring(from: local)
+        guard let layout = TiebaPostRowText.measureBodyLayout(text, width: width, maxLines: remaining, lineSpacing: contentLineSpacing) else { continue }
+        state.y += previousImage ? 14 : state.gap
+        let frame = CGRect(x: x, y: state.y, width: width, height: layout.size.height)
+        paragraphs.append(Paragraph(range: NSRange(location: raw.location + local.location, length: local.length), frame: frame, layout: layout, limit: remaining))
+        state.y = frame.maxY
+        state.gap = 8
+        if collapsed {
+          remaining = max(0, remaining - layout.lines.count)
+          contextTextTruncated = layout.truncated
+        }
+      case .image(let index):
+        // 图片池及查看器共用从零开始的原图序。折叠只截断后缀，不能跳号后再压紧。
+        guard inputs.images.indices.contains(index), index == frames.count + imagePlaceholderFrames.count else {
+          assertionFailure("正文图片索引与原文不一致")
+          continue
+        }
+        state.y += previousImage ? 5 : state.gap
+        let height: CGFloat = inputs.imagesHidden ? 44
+          : (collapsed ? 80 : Self.inlineHeight(inputs.images[index], width: width, viewportHeight: inputs.viewportHeight))
+        let frame = CGRect(x: x, y: state.y, width: width, height: height)
+        if inputs.imagesHidden { imagePlaceholderFrames.append(frame) }
+        else { frames.append(frame) }
+        state.y = frame.maxY
+        state.gap = 14
+        previousImage = true
+        continue
+      case .video(let video):
+        state.y += state.gap
+        let limit: CGFloat = collapsed ? 80 : TiebaPostRowLayout.singleImageMaxHeight
+        let height: CGFloat = inputs.videoPlaceholder == nil
+          ? min(max(width / CGFloat(max(video.aspect, 0.01)), 44), limit) : 44
+        let frame = CGRect(x: x, y: state.y, width: width, height: height)
+        if inputs.videoPlaceholder != nil { videoPlaceholderFrames.append(frame) }
+        else { videos.append((frame, video)) }
+        state.y = frame.maxY
+        state.gap = 14
+      case .audio(let src, let duration):
+        state.y += state.gap
+        let frame = CGRect(x: x, y: state.y, width: width, height: TiebaPostRowLayout.audioHeight)
+        audios.append((frame, src, duration))
+        state.y = frame.maxY
+        state.gap = 14
+      case .boundary: break
+      }
+      if contextTextTruncated { break }
+      previousImage = false
+    }
+    if let first = frames.first, let last = frames.last {
+      imagesFrame = first.union(last)
+      imageItemFrames = frames.map { $0.offsetBy(dx: -x, dy: -first.minY) }
+      imagesGrid = true // 固定坐标，禁用横向滚动。
+    }
+    layoutContextExpand(inputs, &state)
+  }
+
   /// 阶段 6/12：图片块（父楼缩略带 / 占位 / 单图 / 网格 / 横滑带；逐字搬运原件 init 原 632-728 行）。
   mutating func layoutInlineImages(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
     let isContext = state.isContext
@@ -62,10 +157,25 @@ extension TiebaPostRowPlan {
       flushGap()
       if inputs.images.count == 1 {
         let image = inputs.images[0]
-        let height = image.isTall
-          ? TiebaPostRowLayout.longImageHeight
-          : min(contentW / CGFloat(max(image.aspect, 0.01)), TiebaPostRowLayout.singleImageMaxHeight)
-        let frame = CGRect(x: contentX, y: y, width: contentW, height: max(height, 1))
+        // 只检查原始片段，过滤后的空串不能把带说明的图片提升为通边图。
+        let wideHeight = inputs.containerWidth / CGFloat(image.aspect)
+        edgeToEdgeImage = state.role == .hero && inputs.canLoadImages
+          && inputs.post.poll == nil && !image.isLongPic
+          && image.width.isFinite && image.height.isFinite && image.height > 0
+          && image.width >= Double(inputs.containerWidth) && (0.8...2.2).contains(image.aspect)
+          && wideHeight <= inputs.viewportHeight * 0.56 && inputs.containerWidth <= 680
+          && ![image.src, image.bigSrc, image.originSrc].contains { $0.lowercased().contains(".gif") }
+          && inputs.post.content.allSatisfy { segment in
+            switch segment {
+            case .image: return true
+            case .text(let text): return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            default: return false
+            }
+          }
+        let height = edgeToEdgeImage ? wideHeight
+          : Self.inlineHeight(image, width: contentW, viewportHeight: inputs.viewportHeight)
+        let frame = CGRect(x: edgeToEdgeImage ? 0 : contentX, y: y,
+                           width: edgeToEdgeImage ? inputs.containerWidth : contentW, height: max(height, 1))
         imagesFrame = frame
         imageItemFrames = [CGRect(origin: .zero, size: frame.size)]
       } else if inputs.imagesGrid {
@@ -76,7 +186,7 @@ extension TiebaPostRowPlan {
         //   · 只排 6 格是刻意收窄：贴吧单贴上限 9 张，7–9 张时 3×3 每格只有 ~110pt，
         //     图小到看不出内容，还不如 6 格 + "+3" 直接进大图查看器。
         let cells = min(inputs.images.count, TiebaPostRowLayout.gridMaxCells)
-        let columns = cells <= 2 ? cells : (cells <= 4 ? 2 : 3)
+        let columns = cells == 2 || cells == 4 ? 2 : 3
         let rows = (cells + columns - 1) / columns
         let spacing = TiebaPostRowLayout.gridSpacing
         let side = max(
@@ -112,62 +222,6 @@ extension TiebaPostRowPlan {
         imageItemFrames = frames
       }
       y += (imagesFrame?.height ?? 0)
-      gap = blockGap
-    }
-    state.y = y
-    state.gap = gap
-  }
-
-  /// 阶段 7/12：视频（逐字搬运原件 init 原 730-746 行）。
-  mutating func layoutInlineVideo(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
-    let isContext = state.isContext
-    let contentX = state.contentX
-    let contentW = state.contentW
-    let blockGap = state.blockGap
-    var y = state.y
-    var gap = state.gap
-    func flushGap() {
-      y += gap
-      gap = 0
-    }
-    // ── 视频 ──
-    if isContext == false, let video = inputs.video {
-      flushGap()
-      // 竖版视频按宽高比在宽列上能到上千 pt 高：上限同单图（520），横版 16:9 远在其下。
-      let height = min(
-        contentW / CGFloat(max(video.aspect, 0.01)),
-        TiebaPostRowLayout.singleImageMaxHeight
-      )
-      videoFrame = CGRect(x: contentX, y: y, width: contentW, height: max(height, 1))
-      y += max(height, 1)
-      gap = blockGap
-    } else if isContext == false, inputs.videoPlaceholder != nil {
-      flushGap()
-      videoPlaceholderFrame = CGRect(x: contentX, y: y, width: contentW, height: 40)
-      y += 40
-      gap = blockGap
-    }
-    state.y = y
-    state.gap = gap
-  }
-
-  /// 阶段 8/12：语音（逐字搬运原件 init 原 748-754 行）。
-  mutating func layoutInlineAudio(_ inputs: TiebaPostRowPlanInputs, _ state: inout LayoutContext) {
-    let isContext = state.isContext
-    let contentX = state.contentX
-    let contentW = state.contentW
-    let blockGap = state.blockGap
-    var y = state.y
-    var gap = state.gap
-    func flushGap() {
-      y += gap
-      gap = 0
-    }
-    // ── 语音 ──
-    if isContext == false, inputs.audio != nil {
-      flushGap()
-      audioFrame = CGRect(x: contentX, y: y, width: contentW, height: TiebaPostRowLayout.audioHeight)
-      y += TiebaPostRowLayout.audioHeight
       gap = blockGap
     }
     state.y = y
@@ -214,23 +268,37 @@ extension TiebaPostRowPlan {
         pollTitleFrame = CGRect(x: pollX, y: cursorY, width: pollW, height: height)
         cursorY += height + TiebaDesignSystem.Space.s
       }
-      for _ in poll.options {
+      for option in poll.options {
+        let detail = TiebaPostRowLayout.pollOptionDetailText(poll, option: option)
+        let detailWidth = ceil(TiebaSimpleText.singleLineWidth(detail, font: TiebaPostRowLayout.pollOptionDetailFont))
+        let labelWidth = max(1, pollW - 2 * TiebaPostRowLayout.pollOptionTextInset - 22
+          - TiebaPostRowLayout.pollOptionDetailGap - detailWidth)
+        let labelHeight = (option.text as NSString).boundingRect(
+          with: CGSize(width: labelWidth, height: .greatestFiniteMagnitude),
+          options: [.usesLineFragmentOrigin, .usesFontLeading],
+          attributes: [.font: TiebaPostRowLayout.pollOptionFont], context: nil).height
+        let height = max(TiebaPostRowLayout.pollOptionHeight, ceil(labelHeight) + 12)
         pollOptionFrames.append(CGRect(
           x: pollX,
           y: cursorY,
           width: pollW,
-          height: TiebaPostRowLayout.pollOptionHeight
+          height: height
         ))
-        cursorY += TiebaPostRowLayout.pollOptionHeight + TiebaPostRowLayout.pollOptionSpacing
+        cursorY += height + TiebaPostRowLayout.pollOptionSpacing
       }
       cursorY -= TiebaPostRowLayout.pollOptionSpacing
       let metaText = TiebaPostRowLayout.pollMetaText(poll)
       if metaText.isEmpty == false {
         let font = TiebaPostRowLayout.pollMetaFont
-        let metaHeight = max(ceil(font.lineHeight), TiebaPostRowLayout.pollMetaLineHeight)
+        let metaHeight = max(TiebaPostRowLayout.pollMetaLineHeight, ceil((metaText as NSString).boundingRect(
+          with: CGSize(width: max(1, pollW), height: .greatestFiniteMagnitude),
+          options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil).height))
         pollMetaFrame = CGRect(x: pollX, y: cursorY + 8, width: pollW, height: metaHeight)
         cursorY += 8 + metaHeight
       }
+      let submitHeight = max(44, ceil(TiebaPostRowLayout.actionFont.lineHeight) + 12)
+      pollSubmitFrame = CGRect(x: pollX, y: cursorY + 8, width: pollW, height: submitHeight)
+      cursorY += 8 + submitHeight
       let pollHeight = max(cursorY + pollPadding - cardTop, TiebaPostRowLayout.pollOptionHeight)
       pollCardFrame = CGRect(x: contentX, y: cardTop, width: contentW, height: pollHeight)
       y = cardTop + pollHeight

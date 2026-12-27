@@ -1,5 +1,4 @@
-// 图片长按预览：系统 context menu 的 previewProvider 内容（明亮圆角大图卡片，
-// 背景由系统压暗）。首帧用屏上缩略图，原图后台加载后就地淡入替换。
+// 图片长按预览：系统菜单负责外轮廓，深色底上先展示缩略图，再就地替换原图。
 import UIKit
 import Nuke
 import os
@@ -28,9 +27,11 @@ final class TiebaPhotoPreviewViewController: UIViewController {
     // 预览尺寸：宽不超过窗口宽 - 48，高按原图比例并给下方菜单留空间。
     // 无窗口（不可能：本菜单只在屏上创建）时按最窄机型 375pt 保守取值。
     let windowBounds = Self.activeWindowBounds() ?? CGRect(x: 0, y: 0, width: 375, height: 667)
-    let maxWidth = windowBounds.width - 48
+    let maxWidth = max(1, min(windowBounds.width - 48, TiebaLayout.maxContentWidth))
     let maxHeight = windowBounds.height * 0.62
-    let ratio = pixelWidth > 0 && pixelHeight > 0 ? pixelHeight / pixelWidth : 1
+    let thumbnailSize = initialImage?.size ?? CGSize(width: 1, height: 1)
+    let ratio = pixelWidth > 0 && pixelHeight > 0
+      ? pixelHeight / pixelWidth : Double(thumbnailSize.height / max(thumbnailSize.width, 1))
     var previewWidth = min(maxWidth, pixelWidth > 0 ? pixelWidth : 260)
     var previewHeight = previewWidth * ratio
     if previewHeight > maxHeight {
@@ -42,16 +43,13 @@ final class TiebaPhotoPreviewViewController: UIViewController {
 
     preferredContentSize = CGSize(width: previewWidth, height: previewHeight)
 
-    imageView.image = initialImage
-    imageView.contentMode = .scaleAspectFit
+    imageView.image = initialImage ?? UIImage(systemName: "photo")
+    imageView.tintColor = TiebaMediaVisual.secondaryGlyph
+    imageView.contentMode = initialImage == nil ? .center : .scaleAspectFit
     imageView.clipsToBounds = true
-    imageView.layer.cornerRadius = TiebaDesignSystem.Radius.card
-    imageView.layer.cornerCurve = .continuous
     imageView.backgroundColor = .clear
 
-    // 预览容器透明：只呈现图片本身的圆角卡片，不带系统材质底
-    view.isOpaque = false
-    view.backgroundColor = .clear
+    view.backgroundColor = .black
   }
 
   required init?(coder: NSCoder) {
@@ -87,6 +85,7 @@ final class TiebaPhotoPreviewViewController: UIViewController {
         )
         let image = try await TiebaNuke.pipeline.image(for: request)
         guard !Task.isCancelled, let self else { return }
+        self.imageView.contentMode = .scaleAspectFit
         guard !TiebaReduceMotion.isEnabled else {
           // 减少动态：直接落终态（不做过渡淡入）。
           self.imageView.image = image

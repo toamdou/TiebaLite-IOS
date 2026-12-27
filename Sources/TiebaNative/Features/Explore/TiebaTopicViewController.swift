@@ -1,12 +1,13 @@
 // 话题详情：数据 TiebaTopicAPI，列表 = TiebaKindListContentView 的 feed 行
 // （与动态页同一份 feed 行语言），滚动头 = TiebaTopicPageHeaderView
-// （中性主卡 + 唯一真实档位「全部」下划线分段 + 相关吧），加载态 = 同形骨架主卡 +
+// （话题介绍、相关吧和讨论标题），加载态 = 同形骨架 +
 // feed 行骨架；更多菜单只放真实动作（刷新 / 复制话题名称）；点赞/分享/屏蔽作者/
 // 长文展开/分页/预热全在原生。进入帖子经 TiebaReadingContextStore 记录话题上下文。
 import UIKit
 
 final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
-  var screenTitle: String? { topicName }
+  var screenTitle: String? { "话题" }
+  func screenPrimaryScrollView() -> UIScrollView? { list.collectionView }
 
   private enum StateHeaderKind {
     case skeleton
@@ -17,7 +18,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private let topicName: String
 
   private let list = TiebaKindListContentView()
-  /// 话题主卡 + 页内下划线分段（列表滚动头；数据只映射真实字段，不编造档位）。
+  /// 话题介绍与讨论标题随列表滚动。
   private let listHeader = TiebaTopicPageHeaderView()
   /// 导航栏「更多」：只放真实动作（刷新 / 复制话题名称）。
   private lazy var moreItem: UIBarButtonItem = {
@@ -55,7 +56,8 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var lastRowSignature = ""
   private var detail: TiebaTopicDetail?
   private var expandedIds: Set<String> = []
-  private var likeMirror: [String: Bool] = [:]
+  private var openedThreadIds: Set<String> = []
+  private let likes = TiebaExploreLikes()
   private var page = 1
   private var hasMore = false
   private var isLoading = false
@@ -71,9 +73,6 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private var paginationSeq = 0
   private var reloadTask: Task<Void, Never>?
   private var paginationTask: Task<Void, Never>?
-  /// 单行点赞串行队列：避免快速连点乱序回包把新状态回滚。
-  private var likeGeneration: [String: Int] = [:]
-  private var likeTasks: [String: Task<Void, Never>] = [:]
 
   init(topicId: String, name: String) {
     self.topicId = topicId
@@ -86,6 +85,10 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    likes.onChange = { [weak self] change in
+      guard let self, change.apply(to: &self.threads) else { return }
+      self.publishInPlace()
+    }
     applyPalette()
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.isHidden = true
@@ -152,7 +155,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     // 这个闭包本身就在主 actor 隔离域里（非 Sendable 闭包继承外层隔离），广播又是
     // queue: .main 投递，不需要 assumeIsolated 断言。
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+      "hideMedia", "imageLoadType", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
       TiebaListAppearance.key,
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     ]) { [weak self] in
@@ -210,9 +213,10 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func applyPalette() {
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaExploreSurface.listBackground
+    list.pageBackgroundOverride = TiebaExploreSurface.listBackground
     view.tintColor = TiebaChromeTheme.current.tint
-    stateView.backgroundColor = TiebaListAppearance.pageBackground
+    stateView.backgroundColor = TiebaExploreSurface.listBackground
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
     // 与动态页同一份中性内容色板（中性灰阶 + 唯一强调色，对比 ≥4.5:1）。
@@ -231,7 +235,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   /// 行指纹只含影响测量的偏好（与发现页同款；宽度由 driver 自己看守，不入指纹）。
   private func rowSignature() -> String {
     let options = TiebaTypedFeedRowOptions.current()
+    let imageLoadType = TiebaPreferenceSnapshot.string("imageLoadType") ?? "smart_origin"
     return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
+      + "#\(imageLoadType)#\(options.disableImages)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)"
       + "#\(expandedIds.count)#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
   }
@@ -244,6 +250,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   /// 翻页 footer 保持 .loading 到后台测量落地，避免发布异步窗口 spinner 提前消失。
   private func publishFeed(fresh: Bool) {
+    TiebaExploreLikes.mergePending(into: &threads)
     driver.publishTypedFeed(
       fresh: fresh,
       onLanded: { [weak self] in
@@ -276,10 +283,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   isolated deinit {
     reloadTask?.cancel()
     paginationTask?.cancel()
-    for task in likeTasks.values { task.cancel() }
   }
 
-  /// 出栈/关闭：取消在途首屏/翻页/点赞，避免网络与任务持有页面到离屏之后。
+  /// 出栈/关闭：取消在途首屏/翻页，避免网络与任务持有页面到离屏之后。
   private func cancelInFlightWork() {
     reloadTask?.cancel()
     reloadTask = nil
@@ -288,8 +294,6 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     isLoadingMore = false
     loadMoreAwaitingLand = false
     if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
-    for task in likeTasks.values { task.cancel() }
-    likeTasks.removeAll()
     driver.cancelPendingPublish()
   }
 
@@ -309,7 +313,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     isLoading = true
     isLoadingMore = false
     loadMoreAwaitingLand = false
-    if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
+    if threads.isEmpty { list.footerState = .hidden }
+    else if list.footerState == .retry { list.footerState = isUserRefresh ? .hidden : .loading }
+    else if list.footerState == .loading { list.footerState = hasMore ? .more : .none }
     if threads.isEmpty { showState(.loading) }
     reloadTask = Task { @MainActor [weak self] in
       guard let self else { return }
@@ -322,12 +328,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         }
       }
       do {
+        let read = TiebaExploreLikes.Read()
         let result = try await TiebaTopicAPI.detail(
           topicId: self.topicId, topicName: self.topicName, page: 1
         )
         guard !Task.isCancelled, generation == self.loadGeneration else { return }
         self.detail = result
         self.threads = self.visibleThreads(result.threads)
+        read.reconcile(&self.threads)
         self.hasMore = result.hasMore && !self.threads.isEmpty
         self.page = 2
         self.isLoadingMore = false
@@ -340,7 +348,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         self.lastRowSignature = self.rowSignature()
         self.footerRetryNeedsRefresh = false
         if self.threads.isEmpty {
-          self.list.footerState = .none
+          self.list.footerState = .hidden
           self.showEmpty()
         } else {
           self.list.footerState = self.hasMore ? .more : .none
@@ -353,7 +361,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         self.isLoadingMore = false
         self.loadMoreAwaitingLand = false
         if self.threads.isEmpty {
-          self.list.footerState = .none
+          self.list.footerState = .hidden
           self.showError(message)
         } else {
           // 保留旧内容：页脚换成可点的重试（点它重试整页刷新），再弹错误药丸。
@@ -394,6 +402,7 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         }
       }
       do {
+        let read = TiebaExploreLikes.Read()
         let result = try await TiebaTopicAPI.detail(
           topicId: self.topicId, topicName: self.topicName, page: targetPage
         )
@@ -401,10 +410,11 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         else { return }
         self.page = targetPage + 1
         var seen = Set(self.threads.map(\.id))
-        let fresh = self.visibleThreads(result.threads).filter { item in
+        var fresh = self.visibleThreads(result.threads).filter { item in
           guard !item.id.isEmpty else { return true }
           return seen.insert(item.id).inserted
         }
+        read.reconcile(&fresh)
         if !fresh.isEmpty { self.threads.append(contentsOf: fresh) }
         // 翻页空页（或全是重复行）直接收口，避免 has_more 失真时触底循环请求。
         self.hasMore = result.hasMore && !fresh.isEmpty
@@ -433,8 +443,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
         item: item,
         options: options,
         expanded: expandedIds.contains(item.id),
-        timeType: "create",
-        flushContent: true
+        timeType: TiebaFeedScene.following.timeType(read: openedThreadIds.contains(item.id)),
+        flushContent: true,
+        forumStyle: true
       )
     }
   }
@@ -629,10 +640,11 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     case .headerAction(let action, _):
       handleHeaderAction(action)
     case .reachEnd:
+      guard list.footerState == .more else { return }
       loadMore()
     case .footerTap:
+      guard list.footerState == .retry, !isLoading, !isLoadingMore else { return }
       if footerRetryNeedsRefresh {
-        footerRetryNeedsRefresh = false
         reload()
       } else {
         loadMore()
@@ -681,7 +693,9 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
     guard threads.indices.contains(index) else { return }
     let item = threads[index]
     switch region {
-    case "avatar":
+    case "avatar" where !item.forumName.isEmpty && !item.forumName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+      TiebaNavigator.shared.navigate(.forum(name: item.forumName))
+    case "avatar", "author":
       guard !item.authorId.isEmpty else { return }
       TiebaSceneHaptics.fire("press")
       TiebaNavigator.shared.navigate(.user(uid: item.authorId))
@@ -705,12 +719,17 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
       guard !item.hasImageMedia else { return }
       openThread(index)
     case "quote":
-      if let quoteId = item.originThread?.threadId, !quoteId.isEmpty {
+      guard item.originThread?.isDeleted != true else {
+        TiebaStatusPill.shared.show(message: "原帖已删除", style: .error)
+        return
+      }
+      let quoteId = item.exploreQuoteID
+      if !quoteId.isEmpty {
         TiebaSceneHaptics.fire("press")
         TiebaReadingContextStore.record(.topic(name: topicName), forThreadId: quoteId)
         TiebaNavigator.shared.navigate(.thread(id: quoteId))
       } else {
-        openThread(index)
+        TiebaStatusPill.shared.show(message: "原帖暂不可用", style: .error)
       }
     default:
       openThread(index)
@@ -735,12 +754,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   private func openThread(_ index: Int) {
     guard threads.indices.contains(index) else { return }
-    let id = threads[index].id
+    let target = threads[index].resolvedThreadTarget()
+    let id = target.threadId
     guard !id.isEmpty else { return }
     TiebaSceneHaptics.fire("press")
     // 只读上下文桥：让 Thread 页可展示「来自话题 · 话题名」（不改路由/协议）。
     TiebaReadingContextStore.record(.topic(name: topicName), forThreadId: id)
-    TiebaNavigator.shared.navigate(.thread(id: id))
+    TiebaNavigator.shared.navigate(.thread(id: id, postId: target.replyPostId))
+    if openedThreadIds.insert(id).inserted { publishInPlace() }
   }
 
   // MARK: - 导航更多菜单
@@ -768,93 +789,14 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
   private func shareThread(_ index: Int) {
     guard threads.indices.contains(index) else { return }
     let item = threads[index]
-    guard !item.id.isEmpty else { return }
-    TiebaSceneHaptics.fire("press")
-    let url = "https://tieba.baidu.com/p/\(item.id)"
-    let text = item.title.isEmpty ? url : "\(item.title)\n\(url)"
+    guard let text = item.exploreShareText else { return }
     TiebaShareSheet.present(text: text, from: self)
   }
 
   private func toggleLike(_ index: Int) {
     guard threads.indices.contains(index) else { return }
     let item = threads[index]
-    let id = item.id
-    guard !id.isEmpty else { return }
-    guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
-      TiebaNavigator.shared.navigate(.login)
-      return
-    }
-    let latest = likeMirror[id] ?? item.hasAgree
-    let next = !latest
-    likeMirror[id] = next
-    let generation = (likeGeneration[id] ?? 0) + 1
-    likeGeneration[id] = generation
-    TiebaSceneHaptics.fire("like")
-    applyLike(index, next)
-
-    let target = item.resolvedThreadTarget()
-    let threadId = target.threadId.isEmpty ? id : target.threadId
-    let knownFirstPostId = item.firstPostId
-    let previous = likeTasks[id]
-    likeTasks[id] = Task { @MainActor [weak self] in
-      if let previous { await previous.value }
-      guard let self, self.likeGeneration[id] == generation else { return }
-      defer {
-        if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
-      }
-      guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
-        threadId: threadId,
-        known: knownFirstPostId
-      ) else {
-        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
-        TiebaSceneHaptics.fire("action-fail")
-        self.likeMirror[id] = latest
-        if let current = self.threads.firstIndex(where: { $0.id == id }) {
-          self.applyLike(current, latest)
-        }
-        TiebaStatusPill.shared.show(
-          message: "点赞失败，请稍后重试",
-          style: .error
-        )
-        return
-      }
-      guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
-      do {
-        try await TiebaThreadActionAPI.setAgree(
-          threadId: threadId,
-          postId: likePostId,
-          agree: next
-        )
-        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(
-          message: next ? "点赞成功" : "已取消点赞", style: .success)
-      } catch {
-        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
-          TiebaStatusPill.shared.show(
-            message: next ? "点赞成功" : "已取消点赞", style: .success)
-          return
-        }
-        TiebaSceneHaptics.fire("action-fail")
-        self.likeMirror[id] = latest
-        if let current = self.threads.firstIndex(where: { $0.id == id }) {
-          self.applyLike(current, latest)
-        }
-        TiebaStatusPill.shared.show(
-          message: TiebaErrorCopy.message(for: error),
-          style: .error
-        )
-      }
-    }
-  }
-
-  private func applyLike(_ index: Int, _ liked: Bool) {
-    guard threads.indices.contains(index) else { return }
-    threads[index].hasAgree = liked
-    threads[index].zanNum = max(0, threads[index].zanNum + (liked ? 1 : -1))
-    publishFeed(fresh: false)
+    TiebaExploreLikes.toggle(item, displayed: list.feedModel(at: index), from: self)
   }
 
   private func blockAuthor(_ index: Int) {
@@ -888,16 +830,15 @@ final class TiebaTopicViewController: UIViewController, TiebaNativeScreen {
 
   private func visibleThreads(_ threads: [TiebaTypedFeedItem]) -> [TiebaTypedFeedItem] {
     let filter = TiebaPostBlockFilter.load()
-    guard !filter.isEmpty || !filter.users.isEmpty else { return threads }
+    let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
     return threads.filter { item in
-      if !filter.isEmpty {
-        if filter.isContentBlocked("\(item.title) \(item.abstractText)") { return false }
-      }
+      guard TiebaFeedFilter.isVisible(item, filterAds: false, filterDeleted: filterDeleted,
+        filterReply: false, filter: filter) else { return false }
       if !filter.users.isEmpty {
         let name = item.authorNameShow.isEmpty ? item.authorName : item.authorNameShow
         if filter.isUserBlocked(uid: item.authorId, name: name) { return false }
       }
       return true
-    }
+    }.map { TiebaFeedFilter.sanitized($0) }
   }
 }

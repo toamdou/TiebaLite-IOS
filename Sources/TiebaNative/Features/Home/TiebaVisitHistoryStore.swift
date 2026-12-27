@@ -171,6 +171,8 @@ enum TiebaVisitHistoryStore {
     authorPortrait: String = "",
     timestamp: Double? = nil
   ) async throws -> Int64 {
+    let account = TiebaBackgroundSnapshot.shared
+    let owner = account.bduss.isEmpty ? "" : account.uid
     let normalizedType = type == "forum" ? "forum" : "thread"
     let now = timestamp ?? Date().timeIntervalSince1970 * 1000
     let limit = maxRows
@@ -225,6 +227,20 @@ enum TiebaVisitHistoryStore {
         throw TiebaSQLiteError.statementFailed(detail)
       }
       let rowId = sqlite3_last_insert_rowid(db)
+      // 保留全局历史原有删除语义，首页只认能确定归属的访问。
+      if normalizedType == "forum", !owner.isEmpty {
+        for sql in [
+          "CREATE TABLE IF NOT EXISTS home_forum_owner (visit_id INTEGER PRIMARY KEY, uid TEXT NOT NULL)",
+          "CREATE TRIGGER IF NOT EXISTS home_forum_cleanup AFTER DELETE ON visit_history BEGIN DELETE FROM home_forum_owner WHERE visit_id = OLD.id; END",
+        ] {
+          if let detail = TiebaSQLiteCore.executeScript(db, sql) { throw TiebaSQLiteError.statementFailed(detail) }
+        }
+        if let detail = TiebaSQLiteCore.execute(db,
+          "INSERT INTO home_forum_owner (visit_id, uid) VALUES (?, ?)", bind: { statement in
+            sqlite3_bind_int64(statement, 1, rowId)
+            TiebaSQLiteCore.bind(statement, 2, owner)
+          }) { throw TiebaSQLiteError.statementFailed(detail) }
+      }
       for kind in ["thread", "forum"] {
         if let detail = TiebaSQLiteCore.execute(
           db,

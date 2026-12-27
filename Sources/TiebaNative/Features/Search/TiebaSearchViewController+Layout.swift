@@ -1,6 +1,4 @@
-// TiebaSearchViewController 的布局/外观片（重构版）：
-// 自建顶部容器（返回 + 搜索输入框 + 清除/取消 + 帖子/贴吧/用户分段）、
-// 结果摘要行（关键词 + 已显示数量 + 帖子排序 UIMenu）、历史覆盖层、结果列表/状态/骨架。
+// 导航栏下的系统分类分段、摘要与排序、历史覆盖层、结果列表与状态。
 import UIKit
 
 /// 固定高度顶栏/摘要行内的字体封顶：仍跟随 Dynamic Type 与界面字号，但不长到把
@@ -19,188 +17,24 @@ extension TiebaSearchViewController {
   // MARK: - 顶部容器
 
   func buildTopChrome() {
-    topChrome.backgroundColor = TiebaForumSurface.pageBackground
-    topChrome.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(topChrome)
-    topChrome.addLayoutGuide(topColumnGuide)
-
-    backButton.translatesAutoresizingMaskIntoConstraints = false
-    backButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      TiebaSceneHaptics.fire("press")
-      self.view.endEditing(true)
-      TiebaNavigator.shared.goBack()
-    }, for: .touchUpInside)
-
-    searchFieldBox.translatesAutoresizingMaskIntoConstraints = false
-    searchFieldBox.layer.cornerRadius = TiebaDesignSystem.Radius.media
-    searchFieldBox.layer.cornerCurve = .continuous
-    searchFieldBox.layer.borderWidth = TiebaDesignSystem.Surface.hairline
-
-    searchIcon.translatesAutoresizingMaskIntoConstraints = false
-    searchIcon.image = UIImage(
-      systemName: "magnifyingglass",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))
-    searchIcon.contentMode = .center
-    searchIcon.isAccessibilityElement = false
-
-    searchField.translatesAutoresizingMaskIntoConstraints = false
-    searchField.backgroundColor = .clear
-    searchField.borderStyle = .none
-    searchField.textColor = TiebaHomeAccessibleColor.primaryText
-
-    // 整个 44pt 搜索框（含图标/四周留白）都可点进输入，命中区不再只有 32pt 文字行。
-    let boxTap = UITapGestureRecognizer(target: self, action: #selector(handleSearchBoxTap))
-    boxTap.cancelsTouchesInView = false
-    searchFieldBox.addGestureRecognizer(boxTap)
-
-    clearButton.translatesAutoresizingMaskIntoConstraints = false
-    clearButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      TiebaSceneHaptics.fire("press")
-      self.searchField.text = ""
-      self.handleSearchTextChange("")
-      self.searchField.becomeFirstResponder()
-    }, for: .touchUpInside)
-
-    cancelButton.translatesAutoresizingMaskIntoConstraints = false
-    cancelButton.addAction(UIAction { [weak self] _ in
-      guard let self else { return }
-      TiebaSceneHaptics.fire("press")
-      let text = (self.searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-      if text.isEmpty {
-        self.view.endEditing(true)
-        TiebaNavigator.shared.goBack()
-        return
-      }
-      self.clearSearchQuery(resign: true)
-    }, for: .touchUpInside)
-
-    scopeControl.accessibilityLabel = "搜索分类"
+    scopeControl.translatesAutoresizingMaskIntoConstraints = false
+    scopeControl.selectedSegmentIndex = activeTab.rawValue
     scopeControl.addTarget(self, action: #selector(handleScopeControlChange), for: .valueChanged)
-    scopeControl.setSelectedSegmentIndex(Tab.thread.rawValue, animated: false, notify: false)
-
-    topHairline.translatesAutoresizingMaskIntoConstraints = false
-    topHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
-    topHairline.isUserInteractionEnabled = false
-
-    topChrome.addSubview(backButton)
-    topChrome.addSubview(searchFieldBox)
-    searchFieldBox.addSubview(searchIcon)
-    searchFieldBox.addSubview(searchField)
-    searchFieldBox.addSubview(clearButton)
-    topChrome.addSubview(cancelButton)
-    topChrome.addSubview(scopeControl)
-    topChrome.addSubview(topHairline)
-
-    let columnFill = topColumnGuide.widthAnchor.constraint(
-      equalTo: topChrome.widthAnchor, constant: -TiebaDesignSystem.Space.m * 2)
-    columnFill.priority = UILayoutPriority(999)
-    let fieldHeight = searchFieldBox.heightAnchor.constraint(equalToConstant: 44)
-    searchFieldBoxHeightConstraint = fieldHeight
-
+    view.addSubview(scopeControl)
+    let safe = view.safeAreaLayoutGuide
+    let inset = TiebaDesignSystem.Space.m * 2
+    let fill = scopeControl.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -inset)
+    fill.priority = UILayoutPriority(999)
     NSLayoutConstraint.activate([
-      topChrome.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      topChrome.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      topChrome.topAnchor.constraint(equalTo: view.topAnchor),
-
-      topColumnGuide.centerXAnchor.constraint(equalTo: topChrome.centerXAnchor),
-      // 连续结果行自带 16pt 行内边距：顶栏内容列 = 700 − 32，与行文字左缘对齐。
-      topColumnGuide.widthAnchor.constraint(
-        lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - TiebaDesignSystem.Space.m * 2),
-      columnFill,
-      topColumnGuide.leadingAnchor.constraint(
-        greaterThanOrEqualTo: topChrome.leadingAnchor, constant: TiebaDesignSystem.Space.m),
-
-      backButton.leadingAnchor.constraint(equalTo: topColumnGuide.leadingAnchor),
-      backButton.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
-      backButton.widthAnchor.constraint(equalToConstant: 44),
-      backButton.heightAnchor.constraint(equalToConstant: 44),
-
-      searchFieldBox.leadingAnchor.constraint(
-        equalTo: backButton.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
-      searchFieldBox.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
-      fieldHeight,
-
-      cancelButton.leadingAnchor.constraint(
-        equalTo: searchFieldBox.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
-      cancelButton.trailingAnchor.constraint(equalTo: topColumnGuide.trailingAnchor),
-      cancelButton.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
-      cancelButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-      cancelButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
-
-      searchIcon.leadingAnchor.constraint(
-        equalTo: searchFieldBox.leadingAnchor, constant: TiebaDesignSystem.Space.ms),
-      searchIcon.centerYAnchor.constraint(equalTo: searchFieldBox.centerYAnchor),
-      searchIcon.widthAnchor.constraint(equalToConstant: 18),
-      searchIcon.heightAnchor.constraint(equalToConstant: 18),
-
-      searchField.leadingAnchor.constraint(
-        equalTo: searchIcon.trailingAnchor, constant: TiebaDesignSystem.Space.xs),
-      searchField.trailingAnchor.constraint(equalTo: clearButton.leadingAnchor),
-      searchField.centerYAnchor.constraint(equalTo: searchFieldBox.centerYAnchor),
-      searchField.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
-
-      clearButton.trailingAnchor.constraint(
-        equalTo: searchFieldBox.trailingAnchor, constant: -TiebaDesignSystem.Space.xxs),
-      clearButton.centerYAnchor.constraint(equalTo: searchFieldBox.centerYAnchor),
-      clearButton.widthAnchor.constraint(equalToConstant: 44),
-      clearButton.heightAnchor.constraint(equalToConstant: 44),
-
-      scopeControl.leadingAnchor.constraint(equalTo: topColumnGuide.leadingAnchor),
-      scopeControl.trailingAnchor.constraint(equalTo: topColumnGuide.trailingAnchor),
-      scopeControl.topAnchor.constraint(
-        equalTo: backButton.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
-      scopeControl.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
-
-      topChrome.bottomAnchor.constraint(equalTo: scopeControl.bottomAnchor),
-
-      topHairline.leadingAnchor.constraint(equalTo: topChrome.leadingAnchor),
-      topHairline.trailingAnchor.constraint(equalTo: topChrome.trailingAnchor),
-      topHairline.bottomAnchor.constraint(equalTo: topChrome.bottomAnchor),
-      topHairline.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Surface.hairline),
+      scopeControl.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
+      scopeControl.topAnchor.constraint(equalTo: safe.topAnchor, constant: TiebaDesignSystem.Space.s),
+      scopeControl.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth - inset),
+      fill,
     ])
-    applyTopChromeTypography()
     applyTopChromeColors()
-    updateClearButton()
   }
 
   func applyTopChromeTypography() {
-    searchField.font = searchChromeFont(
-      size: TiebaDesignSystem.Typography.body, weight: .regular, maximum: 22)
-    var backConfig = UIButton.Configuration.plain()
-    backConfig.image = UIImage(
-      systemName: "chevron.left",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
-    backConfig.contentInsets = .zero
-    backConfig.baseForegroundColor = TiebaHomeAccessibleColor.primaryText
-    backButton.configuration = backConfig
-    backButton.accessibilityLabel = "返回"
-    backButton.accessibilityHint = "返回上一页"
-
-    var clearConfig = UIButton.Configuration.plain()
-    clearConfig.image = UIImage(
-      systemName: "xmark.circle.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .regular))
-    clearConfig.contentInsets = .zero
-    clearConfig.baseForegroundColor = TiebaHomeAccessibleColor.tertiaryIcon
-    clearButton.configuration = clearConfig
-    clearButton.accessibilityLabel = "清除搜索内容"
-
-    var cancelConfig = UIButton.Configuration.plain()
-    cancelConfig.title = "取消"
-    cancelConfig.baseForegroundColor = TiebaHomeAccessibleColor.brandForeground
-    cancelConfig.contentInsets = NSDirectionalEdgeInsets(
-      top: 0, leading: TiebaDesignSystem.Space.s, bottom: 0, trailing: 0)
-    cancelConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var outgoing = incoming
-      outgoing.font = searchChromeFont(
-        size: TiebaDesignSystem.Typography.action, weight: .medium, maximum: 20)
-      return outgoing
-    }
-    cancelButton.configuration = cancelConfig
-    cancelButton.accessibilityLabel = "取消搜索"
-
     summaryLabel.font = searchChromeFont(
       size: TiebaDesignSystem.Typography.footnote, weight: .regular, maximum: 18)
     rebuildSortMenu()
@@ -208,23 +42,16 @@ extension TiebaSearchViewController {
 
   func applyTopChromeColors() {
     let page = TiebaForumSurface.pageBackground
-    topChrome.backgroundColor = page
-    searchFieldBox.backgroundColor = TiebaAccessibleColors.elevatedSurface
-    searchFieldBox.layer.borderColor = UIColor.separator.withAlphaComponent(0.16).cgColor
-    searchIcon.tintColor = TiebaHomeAccessibleColor.tertiaryIcon
-    searchField.textColor = TiebaHomeAccessibleColor.primaryText
-    searchField.tintColor = TiebaChromeTheme.current.tint
+    searchController.searchBar.tintColor = TiebaChromeTheme.current.tint
     summaryBar.backgroundColor = page
     summaryLabel.textColor = TiebaHomeAccessibleColor.secondaryText
     summaryHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.08)
-    topHairline.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
     historyView.backgroundColor = page
     list.backgroundColor = page
     // 连续阅读面（帖子 forumStyle / 吧、人透明行）统一页面底，容器与回弹底同色；
     // 贴吧/用户简单行共享底部细分割线（与帖子行发丝线同一节奏）。
     list.pageBackgroundOverride = page
     list.showsSimpleRowHairlines = true
-    scopeControl.applyTheme()
     applyTopChromeTypography()
   }
 
@@ -279,7 +106,7 @@ extension TiebaSearchViewController {
     NSLayoutConstraint.activate([
       summaryBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       summaryBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      summaryBar.topAnchor.constraint(equalTo: topChrome.bottomAnchor),
+      summaryBar.topAnchor.constraint(equalTo: scopeControl.bottomAnchor, constant: TiebaDesignSystem.Space.s),
       height,
 
       summaryColumnGuide.centerXAnchor.constraint(equalTo: summaryBar.centerXAnchor),
@@ -317,16 +144,15 @@ extension TiebaSearchViewController {
         title: option.title,
         state: order == option.value ? .on : .off
       ) { [weak self] _ in
-        guard let self, order != option.value else { return }
+        guard let self, order != option.value, !keyword.isEmpty, activeTab == .thread,
+          searchField.markedTextRange == nil else { return }
+        cancelActiveSearch()
+        guard order != option.value else { return }
+        pendingSortRollback = order
         order = option.value
         rebuildSortMenu()
         updateSummaryBar(animated: false)
-        UIAccessibility.post(notification: .announcement, argument: "已\(option.title)排序")
-        if !keyword.isEmpty {
-          // 改排序 = 同词重搜：保留旧结果 + 轻量加载指示，同时取消旧搜索/预取任务。
-          cancelActiveSearch()
-          runSearch(reset: true)
-        }
+        runSearch(reset: true)
       }
     }
     sortButton.menu = UIMenu(title: "排序", children: actions)
@@ -353,17 +179,17 @@ extension TiebaSearchViewController {
     sortButton.configuration = config
   }
 
-  /// 摘要行：搜索“关键词” + 诚实数量（已加载数量，协议无 total 不伪造总数）。
+  /// 仅展示已加载数量，协议未提供总数。
   /// 始终显示在结果/空/错态上方；历史覆盖层覆盖其上方，关闭后布局零跳动。
   func updateSummaryBar(animated: Bool = false) {
     guard isViewLoaded else { return }
     let show = hasSearched
     if summaryBar.isHidden == show { summaryBar.isHidden = !show }
-    let target = show ? 44.0 : 0.0
+    let target: CGFloat = show ? max(44, ceil(summaryLabel.font.lineHeight) + 12,
+      sortButton.intrinsicContentSize.height) : 0
     if let constraint = summaryHeightConstraint, abs(constraint.constant - target) > 0.5 {
       constraint.constant = target
     }
-    let kw = keyword
     let countText: String
     if currentCount == 0, case .loading = currentState {
       countText = "正在搜索"
@@ -372,7 +198,7 @@ extension TiebaSearchViewController {
     } else {
       countText = "已显示 \(currentCount) 条"
     }
-    summaryLabel.text = "搜索“\(kw)” · \(countText)"
+    summaryLabel.text = countText
     let isThread = activeTab == .thread
     if sortButton.isHidden == isThread { sortButton.isHidden = !isThread }
     if inlineLoadingVisible {
@@ -382,26 +208,29 @@ extension TiebaSearchViewController {
       if inlineLoadingIndicator.isAnimating { inlineLoadingIndicator.stopAnimating() }
       inlineLoadingIndicator.isHidden = true
     }
-    updateClearButton()
-  }
-
-  func updateClearButton() {
-    let empty = (searchField.text ?? "").isEmpty
-    if clearButton.isHidden != empty { clearButton.isHidden = empty }
   }
 
   // MARK: - 内容区
 
   func buildContent() {
-    for subview in [stateView, skeletonView, list, historyView] as [UIView] {
+    for subview in [stateView, skeletonView, list, historyView, queryPrompt] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
     stateView.isHidden = true
     skeletonView.isHidden = true
     list.isHidden = true
-    historyView.isHidden = false
+    historyView.isHidden = true
+    queryPrompt.text = "输入关键词搜索帖子、贴吧或用户"
+    queryPrompt.numberOfLines = 0
+    queryPrompt.textAlignment = .center
+    queryPrompt.textColor = .secondaryLabel
+    queryPrompt.font = .preferredFont(forTextStyle: .subheadline)
+    queryPrompt.adjustsFontForContentSizeCategory = true
     NSLayoutConstraint.activate([
+      queryPrompt.topAnchor.constraint(equalTo: scopeControl.bottomAnchor, constant: 32),
+      queryPrompt.leadingAnchor.constraint(equalTo: scopeControl.leadingAnchor),
+      queryPrompt.trailingAnchor.constraint(equalTo: scopeControl.trailingAnchor),
       stateView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       stateView.topAnchor.constraint(equalTo: summaryBar.bottomAnchor),
@@ -419,7 +248,7 @@ extension TiebaSearchViewController {
 
       historyView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       historyView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      historyView.topAnchor.constraint(equalTo: topChrome.bottomAnchor),
+      historyView.topAnchor.constraint(equalTo: scopeControl.bottomAnchor, constant: TiebaDesignSystem.Space.s),
       historyView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
   }
@@ -429,7 +258,7 @@ extension TiebaSearchViewController {
   /// 当前显示偏好的指纹：行选项、外观档与字号世代任一变化都要重发行与建议区。
   func preferenceSignature() -> String {
     let options = TiebaTypedFeedRowOptions.current()
-    return "\(options.fontScale)#\(options.hideMedia)#\(options.showIpLocation)"
+    return "\(options.fontScale)#\(options.hideMedia)#\(options.disableImages)#\(options.showIpLocation)"
       + "#\(options.showBothUsername)#\(options.timestampStyle)#\(options.imageGridLayout)"
       + "#\(TiebaListAppearance.generation)#\(TiebaTypography.generation)"
   }
@@ -457,7 +286,6 @@ extension TiebaSearchViewController {
     view.backgroundColor = TiebaForumSurface.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     applyTopChromeColors()
-    scopeControl.applyTheme()
     list.palette = TiebaChromePalette.listPalette()
     list.backgroundColor = TiebaForumSurface.pageBackground
     stateView.isDark = TiebaChromeTheme.current.dark
@@ -473,14 +301,20 @@ extension TiebaSearchViewController {
 
   // MARK: - 编辑态 / 覆盖层
 
+  func updateQueryPrompt() {
+    let empty = (searchField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    queryPrompt.isHidden = hasSearched || !history.isEmpty || !empty
+    historyView.isHidden = !queryPrompt.isHidden || (hasSearched && !searchField.isFirstResponder)
+  }
+
   /// 聚焦/输入时以不透明覆盖层连续淡入历史/联想（200ms；Reduce Motion 直接终态）；
   /// 已提交后覆盖层叠在结果列表之上，结果列表状态与滚动位置完整保留。
   func updateChrome() {
     let editing = searchField.isFirstResponder
     let showHistory = !hasSearched || editing
+    let wasHidden = historyView.isHidden
+    updateQueryPrompt()
     if showHistory {
-      let wasHidden = historyView.isHidden
-      historyView.isHidden = false
       view.bringSubviewToFront(historyView)
       if wasHidden {
         if hasSearched, !TiebaReduceMotion.isEnabled, view.window != nil {
@@ -499,15 +333,10 @@ extension TiebaSearchViewController {
         historyView.alpha = 1
       }
       updateSummaryBar(animated: false)
-      updateClearButton()
       return
     }
-    if !historyView.isHidden {
-      historyView.isHidden = true
-      historyView.alpha = 1
-    }
+    historyView.alpha = 1
     updateSummaryBar(animated: false)
-    updateClearButton()
     if let currentState {
       showState(currentState)
     } else {
@@ -632,6 +461,10 @@ extension TiebaSearchViewController {
   // MARK: - 动作辅助
 
   @objc func handleScopeControlChange() {
+    guard searchField.markedTextRange == nil else {
+      scopeControl.selectedSegmentIndex = activeTab.rawValue
+      return
+    }
     handleScopeChange(scopeControl.selectedSegmentIndex)
   }
 
@@ -651,7 +484,7 @@ extension TiebaSearchViewController {
   func forceSwitchTabAndSearch(_ tab: Tab) {
     cancelActiveSearch()
     activeTab = tab
-    scopeControl.setSelectedSegmentIndex(tab.rawValue, animated: true, notify: false)
+    scopeControl.selectedSegmentIndex = tab.rawValue
     searchedTabs.remove(tab)
     updateChrome()
     guard hasSearched, !keyword.isEmpty else { return }
@@ -659,8 +492,8 @@ extension TiebaSearchViewController {
   }
 
   /// 清除输入并回到初始历史态（取消/清除共用）。
-  func clearSearchQuery(resign: Bool) {
-    searchField.text = ""
+  func clearSearchQuery() {
+    searchController.searchBar.text = ""
     cancelActiveSearch()
     cancelUIDMatch()
     resetForClearedQuery()
@@ -669,8 +502,7 @@ extension TiebaSearchViewController {
     remoteSuggestions = []
     suggestions = []
     activeTab = .thread
-    scopeControl.setSelectedSegmentIndex(Tab.thread.rawValue, animated: false, notify: false)
-    if resign { searchField.resignFirstResponder() }
+    scopeControl.selectedSegmentIndex = Tab.thread.rawValue
     // 立刻清掉直接搜索行/旧联想，不等异步历史重读回来（否则覆盖层会残留旧关键词行）。
     refreshSuggestionDisplay()
     refreshHistory()

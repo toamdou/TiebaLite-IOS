@@ -73,8 +73,18 @@ extension TiebaSimpleRowModel {
         contentWidth - avatarSize - gap - (showsChevron ? chevronSize + gap : 0),
         0
       )
+      let badgePaddingH = number(row.badgePaddingH, 5)
+      let badgePaddingV = number(row.badgePaddingV, 1)
+      let badgeSpacing = number(row.badgeSpacing, 6)
+      let badgeBlock = makeBlock(
+        text: row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : row.badge,
+        width: max(textWidth * 0.5 - 2 * badgePaddingH, 0),
+        sizeOverride: row.badgeSize, weightOverride: row.badgeWeight, lineHeightOverride: row.badgeLineHeight,
+        fallbackSize: 10, fallbackWeight: 700
+      )
+      let reserved = badgeBlock.map { min(textWidth * 0.5, $0.singleLineWidth + badgePaddingH * 2) + badgeSpacing } ?? 0
       let titleBlock = makeBlock(
-        text: row.title, width: textWidth,
+        text: row.title, width: max(textWidth - reserved, 0),
         sizeOverride: row.titleSize, weightOverride: row.titleWeight, lineHeightOverride: row.titleLineHeight,
         fallbackSize: 14, fallbackWeight: 600
       )
@@ -83,12 +93,7 @@ extension TiebaSimpleRowModel {
         sizeOverride: row.subtitleSize, weightOverride: row.subtitleWeight, lineHeightOverride: row.subtitleLineHeight,
         fallbackSize: 11, fallbackWeight: 400
       )
-      let badgeBlock = makeBlock(
-        text: row.badge, width: textWidth,
-        sizeOverride: row.badgeSize, weightOverride: row.badgeWeight, lineHeightOverride: row.badgeLineHeight,
-        fallbackSize: 10, fallbackWeight: 700
-      )
-      let textHeight = (titleBlock?.height ?? 0)
+      let textHeight = max(titleBlock?.height ?? 0, badgeBlock.map { $0.height + badgePaddingV * 2 } ?? 0)
         + (subtitleBlock.map { subtitleMarginTop + $0.height } ?? 0)
       let measuredHeight = borderWidth * 2 + marginV * 2 + paddingV * 2
         + max(avatarSize, textHeight) + bottomMargin
@@ -126,10 +131,10 @@ extension TiebaSimpleRowModel {
           badgeBlock: badgeBlock,
           badgeTextColor: color(row.colors.badgeColor, nil),
           badgeBackgroundColor: color(row.colors.badgeBg, nil),
-          badgePaddingH: number(row.badgePaddingH, 5),
-          badgePaddingV: number(row.badgePaddingV, 1),
+          badgePaddingH: badgePaddingH,
+          badgePaddingV: badgePaddingV,
           badgeRadius: number(row.badgeRadius, 8),
-          badgeSpacing: number(row.badgeSpacing, 6),
+          badgeSpacing: badgeSpacing,
           typeIconSize: 13,
           bodyGap: 3,
           headerGap: 8
@@ -179,9 +184,9 @@ extension TiebaSimpleRowModel {
         fallbackSize: 11, fallbackWeight: 400
       )
       var bodyHeight = (titleBlock?.height ?? 0)
-      bodyHeight += bodyGap + (contentBlock?.height ?? 0)
+      if let contentBlock { bodyHeight += bodyGap + contentBlock.height }
       if let threadBlock { bodyHeight += bodyGap + threadBlock.height }
-      bodyHeight += bodyGap + (timeBlock?.height ?? 0)
+      if let timeBlock { bodyHeight += bodyGap + timeBlock.height }
       let measuredHeight = borderWidth * 2 + marginV * 2 + paddingV * 2
         + max(avatarSize, bodyHeight) + bottomMargin
       self.init(
@@ -190,7 +195,9 @@ extension TiebaSimpleRowModel {
         variant: variant,
         containerWidth: width,
         measuredHeight: measuredHeight,
-        accessibilityLabel: row.a11y,
+        accessibilityLabel: row.a11y.isEmpty
+          ? [row.name, row.content, row.threadTitle, row.time].filter { !$0.isEmpty }.joined(separator: "，")
+          : row.a11y,
         marginH: marginH,
         bottomMargin: bottomMargin,
         gap: gap,
@@ -235,15 +242,12 @@ extension TiebaSimpleRowModel {
       let chipPaddingV = number(row.chipPaddingV, 2)
       let contentWidth = max(width - marginH * 2, 0)
       let chipBlock = makeBlock(
-        text: row.count, width: contentWidth,
+        text: row.count, width: max(contentWidth * 0.5 - chipPaddingH * 2, 0),
         sizeOverride: row.countSize, weightOverride: row.countWeight, lineHeightOverride: row.countLineHeight,
         fallbackSize: 11, fallbackWeight: 600
       )
-      let chipTextWidth = chipBlock.map {
-        TiebaSimpleText.singleLineWidth($0.text, font: $0.font)
-      } ?? 0
-      let chipTotalWidth = chipTextWidth > 0 ? chipTextWidth + chipPaddingH * 2 : 0
-      let titleWidth = max(contentWidth - (chipTotalWidth > 0 ? chipTotalWidth + 8 : 0), 0)
+      let chipTotalWidth = chipBlock.map { min(contentWidth * 0.5, $0.singleLineWidth + chipPaddingH * 2) } ?? 0
+      let titleWidth = max(contentWidth - dotSize.width - dotSpacing - (chipTotalWidth > 0 ? chipTotalWidth + 8 : 0), 0)
       let titleBlock = makeBlock(
         text: row.title, width: titleWidth,
         sizeOverride: row.titleSize, weightOverride: row.titleWeight, lineHeightOverride: row.titleLineHeight,
@@ -252,7 +256,7 @@ extension TiebaSimpleRowModel {
       let lineBase = max(
         dotSize.height,
         titleBlock?.height ?? 0,
-        (chipBlock?.height ?? 0) + chipPaddingV * 2
+        chipBlock.map { $0.height + chipPaddingV * 2 } ?? 0
       )
       let measuredHeight = topSpacing + lineBase + bottomMargin
       let a11y = row.a11y.isEmpty ? (titleBlock?.text ?? "") : row.a11y

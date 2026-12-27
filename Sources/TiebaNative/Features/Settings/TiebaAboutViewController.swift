@@ -224,11 +224,12 @@ final class TiebaAboutViewController: TiebaSettingsPageController {
     }
 
     let infoSection = makeSettingsSection(
-      title: nil,
+      title: "许可与隐私",
       footer: nil,
-      card: TiebaSettingsCardView(rows: [
-        versionRow, changelogRow, licensesRow, privacyRow, feedbackRow,
-      ])
+      card: TiebaSettingsCardView(rows: [licensesRow, privacyRow])
+    )
+    let feedbackSection = makeSettingsSection(
+      title: "反馈", footer: nil, card: TiebaSettingsCardView(rows: [feedbackRow])
     )
 
     let unlocked = TiebaHiddenFeature.isUnlocked
@@ -249,7 +250,7 @@ final class TiebaAboutViewController: TiebaSettingsPageController {
     let status = service.status
     let release = service.release
     let checking = status == .checking
-    var updateRows: [UIView] = []
+    var updateRows: [UIView] = [versionRow, changelogRow]
     let checkRow = TiebaSettingsActionRow()
     checkRow.configure(
       title: checking ? "正在检查…" : "检查更新",
@@ -257,6 +258,7 @@ final class TiebaAboutViewController: TiebaSettingsPageController {
       style: .brand,
       showsChevron: false
     )
+    checkRow.setRowEnabled(!checking)
     checkRow.onTap = { [weak self] in self?.handleCheck() }
     updateRows.append(checkRow)
     if status == .done, let release {
@@ -292,12 +294,12 @@ final class TiebaAboutViewController: TiebaSettingsPageController {
       updateRows.append(openReleaseRow)
     }
     let updateSection = makeSettingsSection(
-      title: "更新",
+      title: "版本与更新",
       footer: Self.updateFooter,
       card: TiebaSettingsCardView(rows: updateRows)
     )
 
-    return [heroSection, infoSection, hiddenSection, updateSection]
+    return [heroSection, updateSection, infoSection, feedbackSection, hiddenSection]
   }
 
   private func hiddenSubtitle(unlocked: Bool) -> String {

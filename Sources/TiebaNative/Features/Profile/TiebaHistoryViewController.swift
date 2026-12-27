@@ -1,19 +1,111 @@
-// 浏览记录：页内下划线分段（贴子记录 / 经过贴吧）+ 右上角清除全部 +
-// 日期分组（今天/昨天/更早）的连续 feed 行列表；左滑删除走系统
+// 浏览历史：帖子与贴吧分段、按访问日期分组、右上角清除全部。
+// 左滑删除走系统
 // UISwipeActionsConfiguration，图片长按菜单（保存/分享照片）+ 原生查看器。
 //
 // 数据 = 全 App 唯一 SQLite 的 visit_history 表（TiebaVisitHistoryStore）；
 // 帖记录的多图 / 作者信息按可见区间懒回填（pbPage），只补空字段写回 DB。
 import UIKit
+import CryptoKit
+
+/// 只记服务端确认的永久错误。与本地访问记录共用 KV，重启后也不回显旧标题。
+@MainActor
+enum TiebaUnavailableThreads {
+  static let changed = Notification.Name("TiebaUnavailableThreads.changed")
+  private static let storageKey = "@tiebalite:unavailable_thread_digests_v1"
+  private static let writes = DispatchQueue(label: "com.tiebalite.unavailable-threads", qos: .utility)
+  private static var records: Set<String> = []
+  private static var loaded = false
+
+  static func prepare() async {
+    guard !loaded else { return }
+    let key = storageKey
+    let saved = await Task.detached(priority: .userInitiated) {
+      TiebaKvStore.shared.get(key: key) ?? ""
+    }.value
+    guard !loaded else { return }
+    records.formUnion(saved.split(separator: "\n").map(String.init))
+    loaded = true
+  }
+
+  private static func digest(_ id: String) -> String {
+    let identity = "\(TiebaBackgroundSnapshot.shared.uid):\(id)"
+    return Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
+  }
+
+  static func contains(_ id: String) -> Bool {
+    !records.isEmpty && records.contains(digest(id))
+  }
+
+  static func mark(_ id: String) {
+    guard !id.isEmpty, records.insert(digest(id)).inserted else { return }
+    let snapshot = records
+    let key = storageKey
+    writes.async {
+      try? TiebaKvStore.shared.set(key: key, value: snapshot.joined(separator: "\n"))
+    }
+    TiebaVisitHistoryStore.removeFavoriteImages(tid: id)
+    NotificationCenter.default.post(name: changed, object: id)
+  }
+}
+
+// 只用已落地的行映射捕获位置。标题行不作锚点，删除后优先找最近的存续记录。
+@MainActor
+struct TiebaRecordAnchor {
+  let keys: [String?]
+  let index: Int
+  let offset: CGFloat
+
+  static func capture(_ list: TiebaKindListContentView, keys: [String?]) -> Self? {
+    let cv = list.collectionView
+    let top = cv.contentOffset.y + cv.adjustedContentInset.top
+    guard top > 0.5, !list.isTouchInteractionActive else { return nil }
+    for path in cv.indexPathsForVisibleItems.sorted() where keys.indices.contains(path.item) && keys[path.item] != nil {
+      guard let frame = cv.layoutAttributesForItem(at: path)?.frame, frame.maxY > top else { continue }
+      return Self(keys: keys, index: path.item, offset: frame.minY - top)
+    }
+    return nil
+  }
+
+  func restore(_ list: TiebaKindListContentView, keys current: [String?]) {
+    guard !list.isTouchInteractionActive, !current.isEmpty else { return }
+    let cv = list.collectionView
+    cv.layoutIfNeeded()
+    var positions: [String: Int] = [:]
+    for (i, key) in current.enumerated() { if let key { positions[key] = i } }
+    for distance in 0..<keys.count {
+      for i in [index + distance, index - distance] where keys.indices.contains(i) {
+        guard let key = keys[i], let target = positions[key], target < list.currentItemCount,
+          let frame = cv.layoutAttributesForItem(at: IndexPath(item: target, section: 0))?.frame else { continue }
+        let minY = -cv.adjustedContentInset.top
+        let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+        let y = min(maxY, max(minY, frame.minY + minY - max(offset, 1 - frame.height)))
+        if abs(cv.contentOffset.y - y) > 0.5 {
+          list.withoutScrollCallbacks { cv.contentOffset.y = y }
+        }
+        return
+      }
+    }
+  }
+}
+
+func tiebaRecordTime(_ action: String, milliseconds: Double) -> String {
+  let text = TiebaPreferenceSnapshot.string("timestampStyle") == "absolute"
+    ? TiebaTimeText.absolute(ms: milliseconds) : TiebaTimeText.relative(ms: milliseconds)
+  return text.isEmpty ? action + "时间未知" : action + "于 " + text
+}
 
 final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
-  var screenTitle: String? { "浏览记录" }
+  var screenTitle: String? { "浏览历史" }
 
   private let list = TiebaKindListContentView()
+  private let undoBar = TiebaListUndoBar()
+  private var pendingDeletion: [TiebaHistoryEntry] = []
+  private var deletionOrder: [Int64] = []
+  private var writing = false
   private let topBar = UIView()
   private let segmented = TiebaProfileUnderlineSegmentedControl(items: [
-    TiebaProfileUnderlineSegmentedControl.Item(title: "贴子记录", value: "thread"),
-    TiebaProfileUnderlineSegmentedControl.Item(title: "经过贴吧", value: "forum"),
+    TiebaProfileUnderlineSegmentedControl.Item(title: "帖子", value: "thread"),
+    TiebaProfileUnderlineSegmentedControl.Item(title: "贴吧", value: "forum"),
   ])
   private let topHairline = TiebaProfileHairlineView()
   private let stateView = UIContentUnavailableView(configuration: .loading())
@@ -35,13 +127,20 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     item.isEnabled = false
     return item
   }()
-  var screenRightBarItems: [UIBarButtonItem]? { [clearItem] }
+  private lazy var selectItem = UIBarButtonItem(
+    title: "选择", style: .plain, target: self, action: #selector(selectEntries))
+  var screenRightBarItems: [UIBarButtonItem]? { entries.isEmpty ? [clearItem] : [clearItem, selectItem] }
 
   private var topBarHeight: NSLayoutConstraint?
   private var contentSizeRegistration: UITraitChangeRegistration?
   private var appearanceObservation: TiebaPreferenceObservation?
 
   /// "thread" | "forum"
+  private var pendingReveal = false
+  private var landedKeys: [String?] = []
+  private var layoutSize = CGSize.zero
+  private var resizeAnchor: TiebaRecordAnchor?
+  private var tabAnchors: [String: TiebaRecordAnchor] = [:]
   private var activeTab: String
   private var entries: [TiebaHistoryEntry] = []
   /// 页面行 = 行字典 + 该行指向的条目（分组标题行/占位行为 nil）。单一数组，
@@ -56,8 +155,11 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
   private var pageRows: [PageRow] = []
   private var expandedKeys: Set<String> = []
+  private var viewer = TiebaBackgroundSnapshot.shared.uid
   private var backfillExtra: [String: HistoryBackfill] = [:]
   private var backfillBusy: Set<String> = []
+  private var temporarilyUnavailable: Set<String> = []
+  private var blockedSources: Set<String> = []
   private var backfillFailedAt: [String: Int] = [:]
   /// 回填任务队列（最多 2 并发）与停留防抖：避免可见行逐个发整帖请求的风暴。
   private var backfillPending: [TiebaHistoryEntry] = []
@@ -107,6 +209,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     applyPalette()
     buildTopBar()
     configureEmptyState()
+    list.collectionView.panGestureRecognizer.addTarget(self, action: #selector(recordPan(_:)))
     list.onListEvent = { [weak self] event in self?.handleEvent(event) }
     list.swipeActions = Self.swipeActions
     stateView.isHidden = true
@@ -123,11 +226,25 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       emptyView.topAnchor.constraint(equalTo: emptyHost.topAnchor),
       emptyView.bottomAnchor.constraint(equalTo: emptyHost.bottomAnchor),
     ])
-    for subview in [topBar, list, stateView, skeletonView, emptyHost] as [UIView] {
+    undoBar.isHidden = true
+    undoBar.onUndo = { [weak self] in self?.undoDeletion() }
+    undoBar.onExpiry = { [weak self] in self?.commitDeletion() }
+    undoBar.onVisibilityChange = { [weak self] in
+      guard let self else { return }
+      self.view.bringSubviewToFront(self.undoBar)
+      self.applyInsets()
+    }
+    for subview in [topBar, list, stateView, skeletonView, emptyHost, undoBar] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
       view.addSubview(subview)
     }
+    let width = undoBar.widthAnchor.constraint(equalTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24)
+    width.priority = .defaultHigh
     NSLayoutConstraint.activate([
+      width,
+      undoBar.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.floatingMaxWidth),
+      undoBar.centerXAnchor.constraint(equalTo: view.safeAreaLayoutGuide.centerXAnchor),
+      undoBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
       topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
       topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -155,7 +272,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       controller.handleContentSizeChange()
     }
     appearanceObservation = TiebaPreferenceChange.observe(keys: [
-      TiebaListAppearance.key,
+      TiebaListAppearance.key, "hideMedia", "imageLoadType", "imageGridLayout", "cardContentFlush", "timestampStyle",
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     ]) { [weak self] in
       self?.handleContentSizeChange()
@@ -166,10 +283,89 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       name: UIApplication.didEnterBackgroundNotification,
       object: nil
     )
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(sessionChanged), name: TiebaSession.didChangeNotification, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(invalidated(_:)),
+      name: TiebaUnavailableThreads.changed, object: nil)
+    NotificationCenter.default.addObserver(self, selector: #selector(dateChanged),
+      name: UIApplication.significantTimeChangeNotification, object: nil)
+    reload()
+  }
+
+  private var blockVersion = TiebaBlockStore.changeVersion
+
+  override func viewWillAppear(_ animated: Bool) {
+    super.viewWillAppear(animated)
+    guard blockVersion != TiebaBlockStore.changeVersion else { return }
+    blockVersion = TiebaBlockStore.changeVersion
+    blockedSources.removeAll()
+    guard !entries.isEmpty else { return }
+    cancelBackfill()
+    list.collectionView.alpha = 0
+    list.collectionView.accessibilityElementsHidden = true
+    publishMutation(captureListAnchor())
+  }
+
+  private var scrollGeneration = 0
+
+  @objc private func recordPan(_ gesture: UIPanGestureRecognizer) {
+    guard gesture.state == .began else { return }
+    scrollGeneration += 1
+    resizeAnchor = nil
+  }
+
+  @objc private func dateChanged() {
+    guard !entries.isEmpty, !isLoadingRows else { return }
+    publishMutation(captureListAnchor())
+  }
+
+  @objc private func invalidated(_ note: Notification) {
+    guard let id = note.object as? String else { return }
+    temporarilyUnavailable.remove(id)
+    redactSource(id)
+  }
+
+  private func redactSource(_ id: String) {
+    backfillExtra[id] = nil
+    guard activeTab == "thread", entries.contains(where: { $0.threadId == id }) else { return }
+    if presentedViewController is TiebaRecordSelectionNavigationController {
+      presentedViewController?.dismiss(animated: false)
+    }
+    list.collectionView.alpha = 0
+    list.collectionView.accessibilityElementsHidden = true
+    publishMutation(captureListAnchor())
+  }
+
+  @objc private func sessionChanged() {
+    guard viewer != TiebaBackgroundSnapshot.shared.uid else { return }
+    viewer = TiebaBackgroundSnapshot.shared.uid
+    tabAnchors.removeAll()
+    landedKeys = []
+    resizeAnchor = nil
+    driver.discardPendingPublish()
+    list.isHidden = true
+    list.scrollToTop(animated: false)
+    pendingDeletion = []
+    deletionOrder = []
+    undoBar.hide()
+    entries = []
+    pageRows = []
+    syncClearItem()
+    cancelBackfill()
+    backfillExtra.removeAll()
+    backfillFailedAt.removeAll()
+    temporarilyUnavailable.removeAll()
+    blockedSources.removeAll()
+    expandedKeys.removeAll()
+    if let selection = presentedViewController as? UINavigationController,
+      selection.viewControllers.first is TiebaProfileSelectionController {
+      selection.dismiss(animated: false)
+    }
     reload()
   }
 
   @objc private func handleAppDidEnterBackground() {
+    commitDeletion()
     // 后台取消投机回填请求；可见内容已在本地，回前台后滚动会重新排队。
     cancelBackfill()
   }
@@ -177,15 +373,17 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private func handleContentSizeChange() {
     guard isViewLoaded else { return }
     TiebaTypography.invalidateForSystemContentSizeCategoryChange()
+    undoBar.applyTypography()
     segmented.refreshTypography()
     updateTopBarHeight()
     view.setNeedsLayout()
     guard !isLoadingRows else { return }
+    applyPalette()
     let anchor = captureListAnchor()
     rebuildRows()
     publish(fresh: true, onLanded: { [weak self] in
       guard let self else { return }
-      DispatchQueue.main.async { self.restoreListAnchor(anchor) }
+      self.restoreListAnchor(anchor)
     })
   }
 
@@ -193,7 +391,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     super.viewDidLayoutSubviews()
     applyInsets()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
-    driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
+    let height = list.bounds.height - list.contentInsetTop - view.safeAreaInsets.bottom
+    let width = list.bounds.width - list.horizontalInset * 2
+    let size = CGSize(width: TiebaLayout.quantize(width), height: height.rounded())
+    if size != layoutSize, width > 0, height > 0 {
+      layoutSize = size
+      resizeAnchor = TiebaRecordAnchor.capture(list, keys: landedKeys)
+    }
+    driver.updateWidth(width, readingHeight: height)
   }
 
   override func viewSafeAreaInsetsDidChange() {
@@ -207,11 +412,15 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     if (isLoadingRows || reloadInterrupted), reloadTask == nil {
       reloadInterrupted = false
       reload()
+    } else if activeTab == "thread", reloadTask == nil {
+      let visible = list.collectionView.indexPathsForVisibleItems.map(\.item)
+      if let first = visible.min(), let last = visible.max() { backfillVisible(start: first, end: last) }
     }
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
+    commitDeletion()
     if reloadTask != nil { reloadInterrupted = true }
     reloadTask?.cancel()
     reloadTask = nil
@@ -231,7 +440,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   /// 底部 = insets.bottom + Space.l，保证末行能滚到悬浮底栏之上。
   private func applyInsets() {
     let top = TiebaDesignSystem.Space.xxs
-    let bottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l
+    let extra = undoBar.isHidden ? 0 : undoBar.requiredHeight(forWidth: min(TiebaLayout.floatingMaxWidth, view.safeAreaLayoutGuide.layoutFrame.width - 24)) + 16
+    let bottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.l + extra
     list.contentInsetTop = top
     list.contentInsetBottom = bottom
     let indicatorInsets = UIEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
@@ -249,6 +459,12 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     }
     segmented.translatesAutoresizingMaskIntoConstraints = false
     topBar.addSubview(segmented)
+    let clock = UIImageView(image: UIImage(systemName: "clock.fill"))
+    clock.translatesAutoresizingMaskIntoConstraints = false
+    clock.tintColor = TiebaMenuIcon.history.descriptor.color.background
+    clock.contentMode = .scaleAspectFit
+    clock.isAccessibilityElement = false
+    topBar.addSubview(clock)
     let contentGuide = UILayoutGuide()
     topBar.addLayoutGuide(contentGuide)
     let height = topBar.heightAnchor.constraint(
@@ -263,7 +479,11 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       contentGuide.trailingAnchor.constraint(
         lessThanOrEqualTo: topBar.trailingAnchor, constant: -TiebaProfileMetrics.pageMargin),
 
-      segmented.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      clock.leadingAnchor.constraint(equalTo: contentGuide.leadingAnchor),
+      clock.centerYAnchor.constraint(equalTo: segmented.centerYAnchor),
+      clock.widthAnchor.constraint(equalToConstant: 20),
+      clock.heightAnchor.constraint(equalToConstant: 20),
+      segmented.leadingAnchor.constraint(equalTo: clock.trailingAnchor, constant: 12),
       segmented.trailingAnchor.constraint(equalTo: contentGuide.trailingAnchor),
       segmented.topAnchor.constraint(equalTo: topBar.topAnchor),
       segmented.bottomAnchor.constraint(
@@ -284,7 +504,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   private func configureEmptyState() {
     if activeTab == "thread" {
       emptyView.configure(
-        icon: "clock.arrow.circlepath",
+        icon: "clock.fill",
+        iconTint: .systemBlue,
         title: "还没有浏览记录",
         subtitle: "浏览过的帖子会出现在这里",
         buttonTitle: "去逛动态",
@@ -296,7 +517,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       }
     } else {
       emptyView.configure(
-        icon: "building.2",
+        icon: "clock.fill",
+        iconTint: .systemBlue,
         title: "还没有逛吧记录",
         subtitle: "访问过的贴吧会出现在这里",
         buttonTitle: "去逛动态",
@@ -319,6 +541,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     let seq = loadSeq
     let tab = activeTab
     cancelBackfill()
+    pendingReveal = false
     isLoadingRows = entries.isEmpty
     if isLoadingRows {
       // 首次加载且无记录：骨架（同形日期标题 + feed 卡片）
@@ -330,21 +553,22 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     }
     reloadTask = Task { @MainActor [weak self] in
       do {
+        await TiebaUnavailableThreads.prepare()
+        try Task.checkCancellation()
         let items = try await TiebaVisitHistoryStore.list(type: tab)
         guard let self, !Task.isCancelled, seq == self.loadSeq, tab == self.activeTab else { return }
         self.reloadTask = nil
-        self.entries = items
+        let anchor = self.tabAnchors[tab] ?? self.captureListAnchor()
+        let hidden = Set(self.pendingDeletion.map(\.rowId))
+        self.entries = self.normalizeDates(items.filter { !hidden.contains($0.rowId) })
         self.isLoadingRows = false
         self.list.endRefreshing()
         self.syncClearItem()
         self.rebuildRows()
         // 新页真正落地后再让位：避免切分段时旧分段残留行先被 reveal 出来。
-        self.publish(fresh: true, onLanded: { [weak self] in
-          guard let self else { return }
-          self.list.revealWhenReady {
-            self.setPresentation(.list, animated: true)
-          }
-        })
+        self.pendingReveal = true
+        self.tabAnchors[tab] = anchor
+        self.publish(fresh: true)
         self.ensureAvatars()
       } catch {
         guard let self, !Task.isCancelled, seq == self.loadSeq, tab == self.activeTab else { return }
@@ -391,29 +615,32 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     syncEmptyHost()
   }
 
+  private func normalizeDates(_ items: [TiebaHistoryEntry]) -> [TiebaHistoryEntry] {
+    items.map { entry in
+      var item = entry
+      if (946_684_800..<10_000_000_000).contains(item.timestamp) { item.timestamp *= 1000 }
+      if TiebaTimeText.absolute(ms: item.timestamp).isEmpty { item.timestamp = 0 }
+      return item
+    }.sorted { $0.timestamp > $1.timestamp }
+  }
+
   private func grouped(_ items: [TiebaHistoryEntry]) -> [(title: String, items: [TiebaHistoryEntry])] {
     let calendar = Calendar.current
-    let now = Date()
-    let todayStart = calendar.startOfDay(for: now).timeIntervalSince1970 * 1000
-    // 用日历减一天而不是固定 86_400_000：夏令时切换日昨天不是 24 小时前，
-    // 固定差值会把昨天 0 点后的记录误分到「更早」（或把前天末尾算进「昨天」）。
-    let yesterdayDate = calendar.date(byAdding: .day, value: -1, to: now) ?? now
-    let yesterdayStart = calendar.startOfDay(for: yesterdayDate).timeIntervalSince1970 * 1000
-    var today: [TiebaHistoryEntry] = []
-    var yesterday: [TiebaHistoryEntry] = []
-    var earlier: [TiebaHistoryEntry] = []
-    for item in items {
-      if item.timestamp >= todayStart {
-        today.append(item)
-      } else if item.timestamp >= yesterdayStart {
-        yesterday.append(item)
-      } else {
-        earlier.append(item)
-      }
+    let days = Dictionary(grouping: items) { item -> Date in
+      guard item.timestamp > 0 else { return .distantPast }
+      return calendar.startOfDay(for: Date(timeIntervalSince1970: item.timestamp / 1000))
     }
-    return [("今天", today), ("昨天", yesterday), ("更早", earlier)]
-      .filter { !$0.1.isEmpty }
-      .map { (title: $0.0, items: $0.1) }
+    let formatter = DateFormatter()
+    formatter.calendar = calendar
+    formatter.setLocalizedDateFormatFromTemplate("yMMMd")
+    return days.keys.sorted(by: >).map { day in
+      let title: String
+      if day == .distantPast { title = "日期未知" }
+      else if calendar.isDateInToday(day) { title = "今天" }
+      else if calendar.isDateInYesterday(day) { title = "昨天" }
+      else { title = formatter.string(from: day) }
+      return (title: title, items: days[day] ?? [])
+    }
   }
 
   /// 分组标题行（12/600/16、上 Space.s 下 Space.xs、无色条），弱文字轻量分组。
@@ -434,9 +661,40 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     ))
   }
 
+  private func isBlocked(_ entry: TiebaHistoryEntry) -> Bool {
+    guard entry.type == "thread" else { return false }
+    let filter = TiebaPostBlockFilter.load()
+    return blockedSources.contains(entry.threadId) || filter.isUserBlocked(uid: "", name: entry.authorName) || filter.isContentBlocked(entry.title)
+  }
+
+  private func mayBackfill(_ entry: TiebaHistoryEntry) -> Bool {
+    entry.type == "thread" && !entry.threadId.isEmpty
+      && !TiebaUnavailableThreads.contains(entry.threadId) && !isBlocked(entry)
+  }
+
+  private func isUnavailable(_ entry: TiebaHistoryEntry) -> Bool {
+    entry.type == "thread" && (!mayBackfill(entry) || temporarilyUnavailable.contains(entry.threadId))
+  }
+
+  private func unavailableTitle(_ entry: TiebaHistoryEntry) -> String {
+    if isBlocked(entry) { return "帖子已屏蔽" }
+    return temporarilyUnavailable.contains(entry.threadId) ? "帖子暂不可用" : "帖子已失效"
+  }
+
   private func entryRow(_ entry: TiebaHistoryEntry) -> TiebaTypedKindRow {
+    let visit = tiebaRecordTime("访问", milliseconds: entry.timestamp)
+    if isUnavailable(entry) {
+      return .feed(TiebaTypedFeedRowInput(
+        item: TiebaTypedFeedItem(
+          id: entry.id, threadId: entry.threadId, isDeleted: true,
+          title: unavailableTitle(entry), abstractText: "点按删除这条浏览记录 · " + visit, authorName: "浏览历史"),
+        options: .current(closeMenuOptions: [], imageContextMenu: false, cardContextMenu: false, hideActions: true),
+        timeType: "create", flushContent: true))
+    }
     let extra = entry.threadId.isEmpty ? nil : backfillExtra[entry.threadId]
-    let media = extra?.mediaList ?? []
+    let images = extra?.mediaList ?? []
+    let disabled = TiebaPreferenceSnapshot.string("imageLoadType") == "all_no"
+    let showCount = disabled && !images.isEmpty && !TiebaPreferenceSnapshot.bool("hideMedia", default: false)
     let cachedAvatar = TiebaForumAvatarCache.shared.cached(
       key: TiebaForumAvatarCache.key(forumId: entry.forumId, forumName: entry.forumName) ?? ""
     )
@@ -444,17 +702,14 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     let item = TiebaTypedFeedItem(
       id: isForumRow ? "forum-\(entry.id)" : entry.id,
       threadId: isForumRow ? "" : entry.threadId,
-      title: isForumRow ? "" : entry.title,
-      abstractText: "",
+      title: isForumRow ? "" : (entry.title.isEmpty ? "帖子 \(entry.threadId)" : entry.title),
+      abstractText: showCount ? visit + " · \(images.count) 张图片" : visit,
       forumId: entry.forumId,
       forumName: isForumRow ? "" : entry.forumName,
       forumAvatar: isForumRow ? "" : (extra?.forumAvatar ?? cachedAvatar),
       authorName: isForumRow ? (entry.forumName.isEmpty ? "未知" : entry.forumName) : entry.authorName,
       authorPortrait: isForumRow ? (entry.avatar.isEmpty ? cachedAvatar : entry.avatar) : entry.authorPortrait,
-      lastTime: entry.timestamp,
-      // 吧行与帖行统一按访问时间展示相对时间（meta 行「· 刚刚」），不再用无意义副标题。
-      createTime: entry.timestamp,
-      mediaList: media,
+      mediaList: disabled || TiebaPreferenceSnapshot.bool("hideMedia", default: false) ? [] : images,
       showForumPill: !isForumRow
     )
     let options = TiebaTypedFeedRowOptions.current(
@@ -476,50 +731,48 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     "\(entry.type)-\(entry.threadId.isEmpty ? entry.forumName : entry.threadId)-\(entry.timestamp)"
   }
 
-  private struct ListAnchor {
-    let index: Int
-    let screenOffset: CGFloat
-  }
+  private typealias ListAnchor = TiebaRecordAnchor
 
-  /// 记录首个可见行的屏幕位置：同页合并重推（回填/头像补齐）后按绝对位置还原，
-  /// 避免行高变化导致可见内容整体跳动；绝对位置口径对内部锚点补偿幂等，不会叠加两次。
   private func captureListAnchor() -> ListAnchor? {
-    let collectionView = list.collectionView
-    guard collectionView.window != nil,
-      let first = collectionView.indexPathsForVisibleItems.min(by: { $0.item < $1.item }),
-      let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(at: first)
-    else { return nil }
-    return ListAnchor(
-      index: first.item,
-      screenOffset: attrs.frame.minY - collectionView.contentOffset.y
-    )
+    ListAnchor.capture(list, keys: landedKeys)
   }
 
   private func restoreListAnchor(_ anchor: ListAnchor?) {
-    guard let anchor else { return }
-    let collectionView = list.collectionView
-    guard !collectionView.isDragging, !collectionView.isDecelerating,
-      !collectionView.isTracking
-    else { return }
-    collectionView.layoutIfNeeded()
-    guard anchor.index >= 0, anchor.index < list.currentItemCount,
-      let attrs = collectionView.collectionViewLayout.layoutAttributesForItem(
-        at: IndexPath(item: anchor.index, section: 0)
-      )
-    else { return }
-    let targetY = attrs.frame.minY - anchor.screenOffset
-    guard abs(collectionView.contentOffset.y - targetY) > 0.5 else { return }
-    list.withoutScrollCallbacks {
-      collectionView.setContentOffset(
-        CGPoint(x: collectionView.contentOffset.x, y: targetY),
-        animated: false
-      )
-    }
+    anchor?.restore(list, keys: landedKeys)
   }
 
   private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
-    driver.publishTypedRows(fresh: fresh, onLanded: onLanded) { [weak self] in
-      self?.pageRows.map(\.row) ?? []
+    let scroll = scrollGeneration
+    var completed = false
+    driver.publishTypedRows(fresh: fresh || driver.pageKey.isEmpty, onLanded: { [weak self] in
+      guard let self else { return }
+      let resize = self.resizeAnchor
+      self.resizeAnchor = nil
+      guard !completed else {
+        resize?.restore(self.list, keys: self.landedKeys)
+        return
+      }
+      completed = true
+      self.landedKeys = self.pageRows.map { $0.entry?.dedupeKey }
+      self.list.collectionView.alpha = 1
+      self.list.collectionView.accessibilityElementsHidden = false
+      if self.pendingReveal {
+        self.pendingReveal = false
+        let anchor = self.tabAnchors.removeValue(forKey: self.activeTab)
+        if scroll == self.scrollGeneration { self.restoreListAnchor(anchor) }
+        // 空页也必须结束骨架。头像或字号重推可以接替首次发布。
+        self.setPresentation(.list, animated: true)
+      } else if scroll == self.scrollGeneration {
+        onLanded?()
+      }
+    }) { [weak self] in
+      guard let self else { return [] }
+      let height = Double(min(360, max(1, self.layoutSize.height)))
+      return self.pageRows.map { page in
+        guard case .feed(var input) = page.row else { return page.row }
+        input.options.readingHeight = height
+        return .feed(input)
+      }
     }
   }
 
@@ -528,7 +781,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     let seq = loadSeq
     let epoch = backfillEpoch
     let pending = TiebaForumAvatarCache.entries(
-      from: entries.map { (forumId: $0.forumId, forumName: $0.forumName) }
+      from: entries.filter { !isUnavailable($0) }.map { (forumId: $0.forumId, forumName: $0.forumName) }
     )
     guard !pending.isEmpty else { return }
     TiebaForumAvatarCache.shared.ensure(entries: pending) { [weak self] in
@@ -552,10 +805,8 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       self.rebuildRows()
       self.publish(fresh: false, onLanded: { [weak self] in
         guard let self else { return }
-        DispatchQueue.main.async {
-          guard self.loadSeq == seq, self.backfillEpoch == epoch else { return }
-          self.restoreListAnchor(anchor)
-        }
+        guard self.loadSeq == seq, self.backfillEpoch == epoch else { return }
+        self.restoreListAnchor(anchor)
       })
     }
     coalescedRepublishWork = work
@@ -608,7 +859,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     for entry in candidates {
       let threadId = entry.threadId
       guard entry.type == "thread", !threadId.isEmpty, currentIds.contains(threadId),
-        backfillExtra[threadId] == nil, !backfillBusy.contains(threadId),
+        mayBackfill(entry), backfillExtra[threadId] == nil, !backfillBusy.contains(threadId),
         !backfillPendingIds.contains(threadId),
         now - (backfillFailedAt[threadId] ?? 0) >= 30_000
       else { continue }
@@ -625,7 +876,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       let entry = backfillPending.removeFirst()
       let threadId = entry.threadId
       backfillPendingIds.remove(threadId)
-      guard backfillExtra[threadId] == nil, !backfillBusy.contains(threadId) else { continue }
+      guard mayBackfill(entry), backfillExtra[threadId] == nil, !backfillBusy.contains(threadId) else { continue }
       backfillBusy.insert(threadId)
       backfillActive += 1
       let seq = loadSeq
@@ -649,13 +900,19 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       let page = try await TiebaThreadAPI.page(
         threadId: threadId, page: 1, postId: nil, seeLz: false, sort: .asc
       )
-      guard !Task.isCancelled, loadSeq == seq, backfillEpoch == epoch else { return }
-      // 服务端正常响应但数据里没有 thread（被屏蔽/审核中的帖）：**同样写 30 秒退避**。
-      // 改前这里直接 return，不留任何标记 —— 该行每次重新进入可视区间都重发一轮
-      // /c/f/pb/page 整帖首页请求（用户在其附近滚动几秒就是几十次全帖请求，零节流）；
-      // throw 路径本来就有退避，这里与它同待遇。
-      guard let thread = page.thread else {
+      guard !Task.isCancelled, mayBackfill(entry), loadSeq == seq, backfillEpoch == epoch else { return }
+      // 空响应可能仍在审核。隐藏快照，允许稍后重试，不写永久标记。
+      guard let thread = page.thread, thread.id.isEmpty || thread.id == threadId else {
         backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
+        if temporarilyUnavailable.insert(threadId).inserted { redactSource(threadId) }
+        return
+      }
+      temporarilyUnavailable.remove(threadId)
+      let filter = TiebaPostBlockFilter.load()
+      if filter.isUserBlocked(uid: thread.authorId, name: thread.authorName)
+        || filter.isContentBlocked(thread.title) {
+        blockedSources.insert(threadId)
+        redactSource(threadId)
         return
       }
       let images = (page.posts.first?.images ?? []).map { image in
@@ -689,6 +946,10 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     } catch {
       if Task.isCancelled { return }
       guard loadSeq == seq, backfillEpoch == epoch else { return }
+      if TiebaErrorAvailability.isPermanent(error) {
+        TiebaUnavailableThreads.mark(threadId)
+        return
+      }
       backfillFailedAt[threadId] = Int(Date().timeIntervalSince1970 * 1000)
     }
   }
@@ -696,6 +957,12 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 事件
 
   private func handleEvent(_ event: TiebaKindListEvent) {
+    switch event {
+    case .rowTap(let index, _, _), .swipeAction(let index, _), .mediaAction(let index, _, _, _, _):
+      guard landedKeys.indices.contains(index), pageRows.indices.contains(index),
+        let key = landedKeys[index], pageRows[index].entry?.dedupeKey == key else { return }
+    default: break
+    }
     switch event {
     case .refreshRequested:
       TiebaSceneHaptics.fire("toggle")
@@ -706,7 +973,6 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
       guard action == "delete",
         pageRows.indices.contains(index), let entry = pageRows[index].entry
       else { return }
-      TiebaSceneHaptics.fire("destructive")
       promptDelete(entry)
     case .mediaAction(let index, _, let action, let url, let originURL):
       handleMediaAction(index: index, action: action, url: url, originURL: originURL)
@@ -719,6 +985,10 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private func handleRowTap(index: Int, region: String) {
     guard pageRows.indices.contains(index), let entry = pageRows[index].entry else { return }
+    if isUnavailable(entry) {
+      promptDelete(entry)
+      return
+    }
     if entry.type == "forum" {
       openForum(entry.forumName)
       return
@@ -742,14 +1012,18 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     let source = (originURL.flatMap { $0.isEmpty ? nil : $0 }) ?? url ?? ""
     guard !source.isEmpty else { return }
     guard pageRows.indices.contains(index) else { return }
-    let forumName = pageRows[index].entry?.forumName ?? ""
+    guard let entry = pageRows[index].entry, !isUnavailable(entry) else { return }
+    guard backfillExtra[entry.threadId]?.mediaList.contains(where: {
+      $0.src == source || $0.originSrc == source || $0.smallSrc == source
+    }) == true else { return }
+    let forumName = entry.forumName
     switch action {
     case "save-image":
       TiebaFeedImageActions.save(url: source, forumName: forumName, presenter: self)
     case "share-image":
       TiebaFeedImageActions.share(
         url: source, forumName: forumName, presenter: self,
-        sourceRect: CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        sourceRect: list.collectionView.recordShareAnchor(index: index, in: view)
       )
     default:
       break
@@ -779,34 +1053,103 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   // MARK: - 删除 / 清空 / 分段
 
   private func promptDelete(_ entry: TiebaHistoryEntry) {
-    guard presentedViewController == nil else { return }
-    TiebaDestructiveConfirm.present(
-      title: "删除记录",
-      message: "确定要删除这条浏览记录吗？",
-      confirmTitle: "删除",
-      from: self
-    ) { [weak self] in
-      self?.delete(entry)
+    guard presentedViewController == nil, !writing, entries.contains(where: { $0.rowId == entry.rowId }) else { return }
+    if pendingDeletion.isEmpty { deletionOrder = entries.map(\.rowId) }
+    pendingDeletion.append(entry)
+    let anchor = captureListAnchor()
+    entries.removeAll { $0.rowId == entry.rowId }
+    publishMutation(anchor)
+    undoBar.show(text: "已移出 \(pendingDeletion.count) 条记录", actionLabel: "撤销移出历史记录")
+  }
+
+  private func publishMutation(_ anchor: ListAnchor?) {
+    syncClearItem()
+    rebuildRows()
+    publish(fresh: true) { [weak self] in self?.restoreListAnchor(anchor) }
+  }
+
+  private func takePendingDeletion() -> () -> Void {
+    let staged = pendingDeletion
+    let originalOrder = deletionOrder
+    pendingDeletion = []
+    deletionOrder = []
+    undoBar.hide()
+    return { [weak self] in
+      guard let self, !staged.isEmpty else { return }
+      let anchor = self.captureListAnchor()
+      let existing = Set(self.entries.map(\.rowId))
+      let order = Dictionary(uniqueKeysWithValues: originalOrder.enumerated().map { ($0.element, $0.offset) })
+      self.entries.append(contentsOf: staged.filter { !existing.contains($0.rowId) })
+      self.entries.sort { (order[$0.rowId] ?? -1) < (order[$1.rowId] ?? -1) }
+      self.publishMutation(anchor)
     }
   }
 
-  private func delete(_ entry: TiebaHistoryEntry) {
-    let seq = loadSeq
+  override var keyCommands: [UIKeyCommand]? {
+    guard !pendingDeletion.isEmpty, presentedViewController == nil else { return super.keyCommands }
+    return [UIKeyCommand(input: "z", modifierFlags: .command, action: #selector(undoDeletion))]
+  }
+
+  @objc private func undoDeletion() {
+    guard !pendingDeletion.isEmpty else { return }
+    let restore = takePendingDeletion()
+    restore()
+    UIAccessibility.post(notification: .announcement, argument: "已恢复浏览记录")
+  }
+
+  private func commitDeletion() {
+    guard !pendingDeletion.isEmpty else { return }
+    let ids = pendingDeletion.map(\.rowId)
+    delete(rowIds: ids)
+  }
+
+  @objc private func selectEntries() {
+    guard !writing else { return }
+    let owner = viewer
+    let snapshot = entries
+    let tab = activeTab
+    guard !snapshot.isEmpty else { return }
+    let rows = snapshot.map { entry in
+      let date = tiebaRecordTime("访问", milliseconds: entry.timestamp)
+      if isUnavailable(entry) {
+        return TiebaProfileSelectionController.Row(title: unavailableTitle(entry), subtitle: "可删除记录 · " + date)
+      }
+      return TiebaProfileSelectionController.Row(
+        title: entry.type == "forum" ? entry.forumName : (entry.title.isEmpty ? entry.threadId : entry.title),
+        subtitle: entry.type == "forum" ? date : [entry.forumName, entry.authorName, date].filter { !$0.isEmpty }.joined(separator: " · "))
+    }
+    let selection = TiebaProfileSelectionController(rows: rows, actionTitle: "删除记录") { [weak self] indices in
+      guard let self, self.activeTab == tab, owner == self.viewer else { return }
+      let ids = indices.map { snapshot[$0].rowId } + self.pendingDeletion.map(\.rowId)
+      self.delete(rowIds: ids)
+    }
+    present(TiebaRecordSelectionNavigationController(rootViewController: selection), animated: true)
+  }
+
+  private func delete(rowIds: [Int64]) {
+    guard !writing, !rowIds.isEmpty else { return }
+    let restore = takePendingDeletion()
+    writing = true
+    let owner = viewer
     let tab = activeTab
     Task { @MainActor [weak self] in
+      defer { self?.writing = false }
+      guard owner == TiebaBackgroundSnapshot.shared.uid else { return }
       do {
-        try await TiebaVisitHistoryStore.remove(rowIds: [entry.rowId])
-        guard let self, !Task.isCancelled, self.loadSeq == seq, self.activeTab == tab else { return }
-        self.entries.removeAll { $0.rowId == entry.rowId }
-        self.syncClearItem()
-        // 已发布页仍持有被删项 → 必须换页键重推（同页键只重配可见行）。
-        self.rebuildRows()
-        self.publish(fresh: true)
+        try await TiebaVisitHistoryStore.remove(rowIds: rowIds)
+        guard let self, !Task.isCancelled, self.viewer == owner, self.activeTab == tab else { return }
+        if self.reloadTask != nil { self.reload(); return }
+        let anchor = self.captureListAnchor()
+        let deleted = Set(rowIds)
+        self.entries.removeAll { deleted.contains($0.rowId) }
+        self.publishMutation(anchor)
+        guard self.viewIfLoaded?.window != nil else { return }
         UIAccessibility.post(notification: .announcement, argument: "已删除记录")
         TiebaSceneHaptics.fire("action-success")
       } catch {
-        guard let self, !Task.isCancelled, self.loadSeq == seq, self.activeTab == tab else { return }
-        self.showError(TiebaErrorCopy.message(for: error))
+        guard let self, !Task.isCancelled, self.viewer == owner, self.activeTab == tab else { return }
+        restore()
+        if self.viewIfLoaded?.window != nil { self.showError("删除失败。" + TiebaErrorCopy.message(for: error)) }
         self.reload()
       }
     }
@@ -814,36 +1157,50 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
 
   private func switchTab(_ next: String) {
     guard next != activeTab else { return }
+    commitDeletion()
     TiebaSceneHaptics.fire("segment")
+    if presentedState == .list, !pendingReveal { tabAnchors[activeTab] = captureListAnchor() }
+    landedKeys = []
+    resizeAnchor = nil
     activeTab = next
     configureEmptyState()
     list.scrollToTop(animated: false)
     entries = []
+    pageRows = []
+    driver.discardPendingPublish()
     syncClearItem()
-    rebuildRows()
-    publish(fresh: true)
+    setPresentation(.loading, animated: false)
     reload()
   }
 
   @objc private func handleClearAll() {
-    guard !entries.isEmpty, presentedViewController == nil else { return }
+    guard !entries.isEmpty, presentedViewController == nil, !writing else { return }
     let tabForMessage = activeTab
-    TiebaSceneHaptics.fire("destructive")
+    let owner = viewer
     TiebaDestructiveConfirm.present(
       title: "清空记录",
-      message: "确定要清空所有\(tabForMessage == "thread" ? "贴子" : "贴吧")记录吗？此操作不可恢复。",
+      message: "确定要清空所有\(tabForMessage == "thread" ? "帖子" : "贴吧")记录吗？此操作不可恢复。",
       confirmTitle: "清空",
       from: self
     ) { [weak self] in
-      guard let self else { return }
+      guard let self, self.viewer == owner, self.activeTab == tabForMessage, !self.writing else { return }
+      let restore = self.takePendingDeletion()
+      self.writing = true
       let tab = self.activeTab
-      let seq = self.loadSeq
       Task { @MainActor [weak self] in
+        defer { self?.writing = false }
+        guard owner == TiebaBackgroundSnapshot.shared.uid else { return }
         do {
           try await TiebaVisitHistoryStore.clear(type: tab)
           guard let self, !Task.isCancelled,
-            self.activeTab == tab, self.loadSeq == seq
+            self.activeTab == tab, self.viewer == owner
           else { return }
+          self.reloadTask?.cancel()
+          self.reloadTask = nil
+          self.loadSeq += 1
+          self.list.endRefreshing()
+          self.cancelBackfill()
+          self.tabAnchors[tab] = nil
           self.entries = []
           self.clearItem.isEnabled = false
           (self.parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
@@ -853,9 +1210,11 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
           TiebaSceneHaptics.fire("action-success")
         } catch {
           guard let self, !Task.isCancelled,
-            self.activeTab == tab, self.loadSeq == seq
+            self.activeTab == tab, self.viewer == owner
           else { return }
-          self.showError(TiebaErrorCopy.message(for: error))
+          restore()
+          self.showError("清空失败。" + TiebaErrorCopy.message(for: error))
+          self.reload()
         }
       }
     }
@@ -884,6 +1243,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     if shouldShow {
       view.bringSubviewToFront(emptyHost)
     }
+    if !undoBar.isHidden { view.bringSubviewToFront(undoBar) }
   }
 
   /// 原子状态交接：目标视图先置顶并淡入覆盖旧视图，动画完成时才隐藏旧视图，
@@ -938,15 +1298,21 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func showError(_ message: String) {
-    guard presentedViewController == nil else { return }
-    let alert = UIAlertController(title: "错误", message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "好", style: .default))
+    guard viewIfLoaded?.window != nil else { return }
+    TiebaSceneHaptics.fire("action-fail")
+    guard presentedViewController == nil else {
+      UIAccessibility.post(notification: .announcement, argument: message)
+      return
+    }
+    let alert = UIAlertController(title: "历史记录更新未完成", message: message, preferredStyle: .alert)
+    alert.addAction(UIAlertAction(title: "好", style: .cancel))
     present(alert, animated: true)
   }
 
   /// 列表色板跟导航壳主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
   /// 主题变化（含跟随系统时的实时切换）→ 重取主题重刷自绘色（页面底色/列表色板/状态 tint）。
   func screenThemeDidChange() {
+    undoBar.applyTheme()
     applyPalette()
   }
 
@@ -954,6 +1320,7 @@ final class TiebaHistoryViewController: UIViewController, TiebaNativeScreen {
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     list.palette = TiebaChromePalette.listPalette()
+    list.refreshVisibleRowsSurface()
     stateView.tintColor = TiebaChromeTheme.current.tint
     segmented.applyTheme()
     emptyView.applyTheme()
@@ -1018,7 +1385,7 @@ final class TiebaHistorySkeletonView: TiebaProfileSkeletonContainerView {
       stack.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.s),
       stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor),
-      stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -TiebaDesignSystem.Space.l),
+
     ])
     let fillWidth = guide.widthAnchor.constraint(
       equalTo: widthAnchor, constant: -TiebaProfileMetrics.pageMargin * 2)

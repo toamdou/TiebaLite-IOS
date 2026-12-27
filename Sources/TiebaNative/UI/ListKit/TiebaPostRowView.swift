@@ -12,38 +12,17 @@ import Nuke
 import NukeExtensions
 
 /// Forum/Thread 阅读面共用的无障碍色与 surface token。
-/// 元信息/次级图标不使用 tertiaryLabel（白底约 1.7:1）：默认 62% label，
-/// Increase Contrast 提到 82%，两种都满足 4.5:1（小字）与 3:1（图标）。
 enum TiebaAccessibleColors {
   static let surfaceRadius: CGFloat = TiebaDesignSystem.Radius.card
 
-  static let metadata: UIColor = UIColor { traits in
-    let alpha: CGFloat = traits.accessibilityContrast == .high
-      ? 0.88
-      : (traits.userInterfaceStyle == .dark ? 0.60 : 0.55)
-    return UIColor.label.resolvedColor(with: traits).withAlphaComponent(alpha)
-  }
+  static let metadata = TiebaChromeTheme.default.metadataLabel
 
   static let icon: UIColor = metadata
 
   /// 楼中楼预览的内嵌面：只比页面高一层，不画边、不画线。
-  static let nestedSurface: UIColor = UIColor { traits in
-    if traits.userInterfaceStyle == .dark {
-      return UIColor.white.withAlphaComponent(traits.accessibilityContrast == .high ? 0.10 : 0.055)
-    }
-    return UIColor(red: 0.968, green: 0.968, blue: 0.976, alpha: 1)
-  }
+  static var nestedSurface: UIColor { TiebaChromeTheme.current.nestedSurface }
 
-  /// 亮色 = white；暗色 = elevated secondary（Increase Contrast 再上提一档），
-  /// 不靠黑底+黑阴影或灰描边制造边界。
-  static let elevatedSurface: UIColor = UIColor { traits in
-    guard traits.userInterfaceStyle == .dark else {
-      return UIColor.systemBackground.resolvedColor(with: traits)
-    }
-    return traits.accessibilityContrast == .high
-      ? UIColor.tertiarySystemBackground.resolvedColor(with: traits)
-      : UIColor.secondarySystemBackground.resolvedColor(with: traits)
-  }
+  static var elevatedSurface: UIColor { TiebaChromeTheme.current.elevatedSurface }
 }
 
 // MARK: - 帖子卡视图
@@ -58,11 +37,8 @@ final class TiebaPostRowView: UIView {
 
   let cardView = UIView()
   var avatarView: TiebaForumAvatarView?
-  /// 主贴元信息行（吧名 · 作者 · 时间）：可点作者；替代旧 hero 大头像列。
+  /// 主帖作者信息区与头像共用个人主页入口。
   let heroMetaControl = TiebaPostHitControl(frame: .zero)
-  let heroMetaLabel = UILabel()
-  /// 连续回复行左缘的轻关系竖线（仅楼中楼 compactReply 子回复）。
-  let railView = UIView()
   let titleLabel = UILabel()
   let nameLabel = UILabel()
   let metaLabel = UILabel()
@@ -78,12 +54,19 @@ final class TiebaPostRowView: UIView {
   let pollCardView = UIView()
   let pollTitleLabel = UILabel()
   let pollMetaLabel = UILabel()
+  let pollSubmit = UIButton(type: .system)
   var pollOptionViews: [TiebaPollOptionControl] = []
   let avatarControl = TiebaPostHitControl(frame: .zero)
   let likeControl = UIControl()
   // [显示] 正文 = TextNode 渲染（移植自上游 Display/Source/TextNode.swift 的排版/绘制路径）：
   // 行高/行距/截断/配色全部由 plan 的行距因子 + TextNode 排版决定，逐项与系统排版对拍（见 27 号文档）。
   // 选择、链接按压高亮、无障碍元素都读**同一份 cachedLayout** —— 几何与绘制同源，没有第二套排版。
+  struct ParagraphViews {
+    let node: TiebaImmediateTextNode
+    let selection: TiebaTextSelectionNode
+    let links: UIView
+  }
+  var paragraphViews: [ParagraphViews] = []
   let textNode = TiebaImmediateTextNode()
   /// 选择层（长按选词 / 拖手柄改选 / 编辑菜单）：叠在正文之上，命中与否由它自己的 hitTest 决定。
   var textSelectionNode: TiebaTextSelectionNode?
@@ -100,8 +83,7 @@ final class TiebaPostRowView: UIView {
   /// 主贴标题的长按菜单（标题是 UILabel，不走正文的 TextNode 选择层，单独挂一套）。
   var titleMenu: UIMenu?
   var titleMenuInteraction: UIEditMenuInteraction?
-  /// 回复行「长按空白处」菜单（用户要求：替代回复右上角的 ⋯ 按钮）：
-  /// 只对 role == .reply 生效，命中范围内避开正文/媒体/操作控件。
+  /// 空白处菜单避开正文、媒体和操作控件。
   var rowBlankMenu: UIMenu?
   var rowBlankMenuInteraction: UIEditMenuInteraction?
   var rowBlankPressRecognizer: UILongPressGestureRecognizer?
@@ -111,19 +93,19 @@ final class TiebaPostRowView: UIView {
   let imageScrollView = UIScrollView()
   // TiebaGIFImageView：GIF 档由 TiebaGIFPlayer 逐帧渲染，静态档当普通 UIImageView 用。
   var imageViews: [TiebaGIFImageView] = []
+  var imageCaptions: [UILabel] = []
+  var failedImages = Set<Int>()
   var imagePlaceholderViews: [TiebaPostPlaceholderView] = []
-  let videoPlaceholderView = TiebaPostPlaceholderView()
+  var videoPlaceholderViews: [TiebaPostPlaceholderView] = []
   let imageBadge = UILabel()
   /// GIF 角标（对齐 Kotlin 版：GIF 图右下角小黑标；.feed 行已有同款）。
   /// [修复④a] **每张图各一个角标**：原来整行共用 `gifBadge` 一个 label，一行多图时后亮的角标会覆盖
   /// 前一个的位置（用户实测的「有的有有的没有」）。改为一图一标，挂在图自己的视图上。
   var gifBadges: [ObjectIdentifier: UILabel] = [:]
-  var videoView: TiebaInlineVideoView?
-  var audioView: TiebaAudioPillView?
+  var videoViews: [TiebaInlineVideoView] = []
+  var audioViews: [TiebaAudioPillView] = []
   let subPostsControl = TiebaPostHitControl(frame: .zero)
-  /// 楼中楼引用区：无独立卡片底/圆角，仅左侧 2pt 关系细线 + 引用文字。
   let subPostsBox = UIView()
-  let subPostsRail = UIView()
   // 楼中楼预览同样是 TextNode：两行截断（truncationType = .end，与 UILabel 的 byTruncatingTail 同口径）。
   // 名字不再单独一个 UILabel —— 它与冒号、正文合成同一条富文本（见 TiebaPostRowText.subPostLine），
   // 否则两个排版引擎在同一行盒里的首行基线会差出一两个点。
@@ -170,8 +152,7 @@ final class TiebaPostRowView: UIView {
     applyFlatSurface()
     clipsToBounds = true
     buildSubviews()
-    // 长按空白菜单/标题菜单按角色与标题是否存在在 apply 时按需安装：
-    // 回复行没有标题、hero 行没有空白菜单，避免每个新 cell 预建无用交互与手势。
+    // 空白菜单和标题菜单在 apply 时按需安装。
     // E7：正文链接的 VoiceOver 树只在旁白开启时构建；开关切换时补建/清空一次。
     // 通知改由列表容器统一监听后分发到在屏行（此前每个楼层各挂一条 observer，
     // 预取/复用的行也各自占一次主队列回调）。
@@ -195,6 +176,7 @@ final class TiebaPostRowView: UIView {
     guard window != nil, let model else { return }
     let plan = model.plan
     layoutPoll(model: model, plan: plan)
+    updateReadingOrder()
     extendImageLoadWindow(offsetX: imageScrollView.contentOffset.x)
   }
 
@@ -283,6 +265,10 @@ final class TiebaPostPillButton: UIButton {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // UIButton 懒加载的 imageView/titleLabel 会插到 pill 下方（imageView 甚至直接
+    // 被旧顺序压在底色下），箭头只剩文字：每次布局把 pill 压到最底层，再按
+    // 「标题 + 4pt 间距 + 箭头」整体几何居中，避免系统按钮旧边距把内容推偏。
+    sendSubviewToBack(pill)
     let fontLine = titleLabel?.font.lineHeight ?? 16
     let visualHeight = min(bounds.height, max(30, ceil(fontLine) + 10))
     let nextFrame = CGRect(
@@ -307,6 +293,37 @@ final class TiebaPostPillButton: UIButton {
     pill.layer.shadowRadius = 0
     pill.layer.shadowOffset = .zero
     pill.layer.shadowPath = nil
+    layoutPillContent()
+  }
+
+  /// 标题与箭头作为一组在药丸内水平居中（箭头始终在标题右侧）。
+  private func layoutPillContent() {
+    guard bounds.width > 0, bounds.height > 0, let titleLabel else { return }
+    let titleSize = titleLabel.sizeThatFits(bounds.size)
+    let titleWidth = ceil(titleSize.width)
+    let titleHeight = ceil(titleSize.height)
+    let image = imageView?.image
+    let imageSize = image?.size ?? .zero
+    let hasImage = image != nil && imageSize.width > 0.5
+    let gap: CGFloat = hasImage ? 4 : 0
+    let totalWidth = titleWidth + gap + (hasImage ? ceil(imageSize.width) : 0)
+    let startX = max((bounds.width - totalWidth) / 2, 0)
+    titleLabel.frame = CGRect(
+      x: startX,
+      y: (bounds.height - titleHeight) / 2,
+      width: titleWidth,
+      height: titleHeight
+    )
+    if hasImage, let imageView {
+      imageView.frame = CGRect(
+        x: startX + titleWidth + gap,
+        y: (bounds.height - imageSize.height) / 2,
+        width: ceil(imageSize.width),
+        height: ceil(imageSize.height)
+      )
+      bringSubviewToFront(imageView)
+    }
+    bringSubviewToFront(titleLabel)
   }
 }
 
@@ -331,7 +348,8 @@ enum TiebaViewHosts {
 /// 行视图会隐藏投票卡与踩按钮 —— 绝不出现点了没反应的死按钮。
 @MainActor
 protocol TiebaPostRowInlineActionHost: AnyObject {
-  func postRow(_ row: TiebaPostRowView, didRequestPollVoteFor postId: String, optionIndex: Int)
+  func pollSelection(for postId: String) -> (choices: Set<Int>, pending: Bool)
+  func postRow(_ row: TiebaPostRowView, didRequestPollVoteFor postId: String, optionIndex: Int?)
   func postRow(_ row: TiebaPostRowView, didRequestDisagreeFor postId: String)
 }
 
@@ -358,8 +376,8 @@ final class TiebaPollOptionControl: UIControl {
     fillLayer.fillColor = UIColor.clear.cgColor
     layer.addSublayer(fillLayer)
     titleLabel.font = TiebaPostRowLayout.pollOptionFont
-    titleLabel.numberOfLines = 1
-    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.numberOfLines = 0
+    titleLabel.lineBreakMode = .byWordWrapping
     addSubview(titleLabel)
     detailLabel.font = TiebaPostRowLayout.pollOptionDetailFont
     detailLabel.numberOfLines = 1
@@ -411,11 +429,11 @@ final class TiebaPollOptionControl: UIControl {
     poll: TiebaThreadPoll,
     option: TiebaThreadPollOption,
     palette: TiebaFeedRowPalette,
-    interactive: Bool
+    chosen: Bool, interactive: Bool
   ) {
     optionIndex = option.index
-    fillRatio = poll.ratio(of: option)
-    isChosen = poll.hasVoted(option.index)
+    fillRatio = poll.displayTotal > 0 ? CGFloat(poll.ratio(of: option)) : 0
+    isChosen = chosen
     // 字体按当前 Dynamic Type 现取（computed 变量有缓存），复用控件跨字号档也能同步。
     titleLabel.font = TiebaPostRowLayout.pollOptionFont
     detailLabel.font = TiebaPostRowLayout.pollOptionDetailFont
@@ -443,6 +461,7 @@ final class TiebaPollOptionControl: UIControl {
     isUserInteractionEnabled = interactive
     accessibilityLabel = TiebaPostRowLayout.pollOptionAccessibilityText(poll, option: option)
     accessibilityTraits = isChosen ? [.button, .selected] : .button
+    if !interactive { accessibilityTraits.insert(.notEnabled) }
     setNeedsLayout()
   }
 }

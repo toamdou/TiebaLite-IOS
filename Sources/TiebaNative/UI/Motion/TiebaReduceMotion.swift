@@ -28,7 +28,9 @@ enum TiebaReduceMotion {
     /// @MainActor：所有调用方都在主线程，用 assumeIsolated 显式声明该前提
     /// （若真被后台线程误用应当 crash，而不是静默读到错值）。
     nonisolated static var isEnabled: Bool {
-        MainActor.assumeIsolated { UIAccessibility.isReduceMotionEnabled }
+        MainActor.assumeIsolated {
+            UIAccessibility.isReduceMotionEnabled || UIAccessibility.prefersCrossFadeTransitions
+        }
     }
 
     /// 降级淡入淡出时长：0.15s（= TiebaAnimationDuration.fastFade 那一档）。
@@ -37,7 +39,9 @@ enum TiebaReduceMotion {
 
     /// 装饰性动效是否允许播放（RM 开启时 false）。
     /// 与 TiebaDecorationAnimationGate（滚动性能闸门）是**两件事**：那个管"滚动太快"，这个管"用户不要动"。
-    nonisolated static var allowsDecorations: Bool { !isEnabled }
+    nonisolated static var allowsDecorations: Bool {
+        !isEnabled && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
 
     /// 纯淡入淡出：把任意闭包（应当只改 alpha / 颜色这类无位移属性）用 0.15s easeInOut 播完。
     /// RM 关闭时同样是 0.15s —— 需要"没有位移的过渡"时本来就应该用它，而不是硬凑一个弹簧。

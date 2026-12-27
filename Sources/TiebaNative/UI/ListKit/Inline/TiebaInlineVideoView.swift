@@ -2,7 +2,13 @@
 
 import AVFoundation
 import AVKit
+import NukeExtensions
 import UIKit
+
+extension Notification.Name {
+  /// 列表滚动/惯性减速停稳事件（替代 0.1s/0.2s 轮询，驱动视频自动播放）。
+  static let tiebaScrollDidSettle = Notification.Name("TiebaScrollDidSettle")
+}
 
 // MARK: - 视频块（poster → 点击后内嵌 AVPlayerViewController，系统控制条）
 
@@ -43,8 +49,9 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
   private var isVisible = true
   private var mediaKey = ""
   private var mediaToken: TiebaThreadMediaCoordinator.Token?
-  /// 自动播放的延迟建播放器任务（等惯性滚动停稳，见 scheduleAutoplayIfNeeded）。
-  private var pendingAutoplayWork: DispatchWorkItem?
+  /// 事件驱动自动播放等待态（布局就绪 / 滚动停稳），不再使用定时轮询。
+  private var waitingForLayout = false
+  private var waitingForScrollSettle = false
   /// 音频会话登记 id（按实例唯一，避免同 URL 多视图互相覆盖）。
   private let audioSessionId = "video:\(UUID().uuidString)"
 
@@ -177,9 +184,23 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     center.addObserver(
       self,
       selector: #selector(handleAppWillEnterForeground),
-      name: UIApplication.willEnterForegroundNotification,
+      name: UIApplication.didBecomeActiveNotification,
       object: nil
     )
+    center.addObserver(
+      self,
+      selector: #selector(handleScrollDidSettle(_:)),
+      name: .tiebaScrollDidSettle,
+      object: nil
+    )
+    center.addObserver(
+      self,
+      selector: #selector(handleThermalStateChange),
+      name: TiebaPerformanceCenter.stateDidChange,
+      object: nil
+    )
+    center.addObserver(self, selector: #selector(handleThermalStateChange),
+      name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -216,12 +237,13 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     if mediaKey == nextKey {
       let nextAutoplay = preferences.videoAutoplay
       self.video = video
-      if isPlaying || autoplay == nextAutoplay {
+      if autoplay == nextAutoplay {
         return
       }
       autoplay = nextAutoplay
       if !autoplay {
         cancelPendingAutoplay()
+        if !userStarted { pause() }
       } else {
         scheduleAutoplayIfNeeded()
       }
@@ -241,9 +263,12 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     self.autoplay = preferences.videoAutoplay
     mediaKey = nextKey
     showCover()
-    tiebaPostLoadImage(
-      TiebaPhotoItem.normalizedURL(video.poster),
-      maxPixel: max(bounds.width, 320) * max(traitCollection.displayScale, 1),
+    let edge = max(bounds.width, 320) * max(traitCollection.displayScale, 1)
+    loadImage(
+      with: TiebaPhotoItem.normalizedURL(video.poster).map {
+        TiebaNuke.listRequest(url: $0, maxPixel: edge, mode: .fill)
+      },
+      options: TiebaNuke.options(processor: nil),
       into: posterView
     )
     mediaToken = TiebaThreadMediaCoordinator.shared.register(
@@ -272,35 +297,45 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
           !TiebaReduceMotion.isEnabled,
           !ProcessInfo.processInfo.isLowPowerModeEnabled,
           TiebaNuke.allowsOpportunisticNetworkWork,
+          TiebaPerformanceCenter.currentSnapshot().actions.videoAutoplay < .restricted,
           UIApplication.shared.applicationState == .active,
           TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
-    // 行还没上屏（预取期 bounds 为零/无 window）：等下一次 runloop 再看，别提前建播放器。
-    guard bounds.width > 1, let window else {
-      let work = DispatchWorkItem { [weak self] in
-        self?.pendingAutoplayWork = nil
-        self?.scheduleAutoplayIfNeeded()
-      }
-      pendingAutoplayWork = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: work)
+    // 行还没上屏（预取期 bounds 为零/无 window）：等 layoutSubviews / didMoveToWindow 事件。
+    guard bounds.width > 1, bounds.height > 1, let window else {
+      waitingForLayout = true
       return
     }
-    // 惯性滚动中：每 0.2s 探一次「停稳」，停稳那一刻才真正建播放器。
+    // 惯性滚动中：等 scrollViewDidEndDecelerating / didEndDragging 的停稳事件。
     let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
-    if TiebaDecelerationGuard.isDeceleratingScrollView(at: center, in: window) {
-      let work = DispatchWorkItem { [weak self] in
-        self?.pendingAutoplayWork = nil
-        self?.scheduleAutoplayIfNeeded()
-      }
-      pendingAutoplayWork = work
-      DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+    if TiebaDecelerationGuard.isDeceleratingScrollView(at: center, in: window)
+      || tiebaVisibleFractionInWindow < 0.5 {
+      waitingForScrollSettle = true
       return
     }
     startPlayback()
   }
 
   private func cancelPendingAutoplay() {
-    pendingAutoplayWork?.cancel()
-    pendingAutoplayWork = nil
+    waitingForLayout = false
+    waitingForScrollSettle = false
+  }
+
+  @objc private func handleScrollDidSettle(_ notification: Notification) {
+    if let viewport = notification.object as? UIScrollView, !isDescendant(of: viewport) { return }
+    if isPlaying, !userStarted, !tiebaIsVisibleInWindow { pause() }
+    guard waitingForScrollSettle else { return }
+    waitingForScrollSettle = false
+    scheduleAutoplayIfNeeded()
+  }
+
+  @objc private func handleThermalStateChange() {
+    if TiebaPerformanceCenter.currentSnapshot().actions.videoAutoplay >= .restricted
+      || ProcessInfo.processInfo.isLowPowerModeEnabled || TiebaReduceMotion.isEnabled {
+      cancelPendingAutoplay()
+      if isPlaying, !userStarted { pause() }
+    } else {
+      resumeIfNeeded()
+    }
   }
 
   func prepareForReuse() {
@@ -314,6 +349,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     teardownPlayer()
     mediaKey = ""
     video = nil
+    cancelRequest(for: posterView)
     posterView.image = nil
     userStarted = false
     isVisible = true
@@ -324,6 +360,10 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if waitingForLayout, bounds.width > 1, bounds.height > 1, window != nil {
+      waitingForLayout = false
+      scheduleAutoplayIfNeeded()
+    }
     posterView.frame = bounds
     let playSide = TiebaMediaVisual.videoPlayButtonSide
     playButtonBackground.frame = CGRect(
@@ -375,7 +415,11 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     guard subview === playerController?.view else { return }
     subview.frame = bounds
     if !isPlaying, player != nil {
-      DispatchQueue.main.async { [weak self] in self?.finishPlayback() }
+      let generation = playbackGeneration
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.playbackGeneration == generation else { return }
+        self.finishPlayback()
+      }
     }
   }
 
@@ -434,7 +478,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
   }
 
   private func startPlayback() {
-    guard !isPlaying, let video else { return }
+    guard !isPlaying, let video, window != nil, let host = TiebaViewHosts.viewController(for: self) else { return }
     guard let url = TiebaImageURL.normalized(video.src) else { return }
     isPlaying = true
     isAccessibilityElement = false
@@ -475,13 +519,16 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
       object: item,
       queue: .main
     ) { [weak self] _ in
-      Task { @MainActor in self?.handlePlaybackEnded() }
+      Task { @MainActor in
+        guard let self, self.playbackGeneration == generation else { return }
+        self.handlePlaybackEnded()
+      }
     }
     let controller = AVPlayerViewController()
     controller.player = player
     controller.showsPlaybackControls = true
     controller.view.backgroundColor = .black
-    if let host = TiebaViewHosts.viewController(for: self) {
+    do {
       host.addChild(controller)
       controller.view.frame = bounds
       controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -511,10 +558,12 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
       self.progressObserver = nil
     }
     let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+    let generation = playbackGeneration
     progressObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) {
       [weak self] time in
       Task { @MainActor in
-        self?.updateProgress(time: time)
+        guard let self, self.playbackGeneration == generation else { return }
+        self.updateProgress(time: time)
       }
     }
   }
@@ -666,6 +715,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
 
   /// 图片查看器等模态关闭后恢复：仅模态打开时正在播的实例会走到这里。
   private func resumeFromModalIfNeeded() {
+    guard userStarted else { resumeIfNeeded(); return }
     guard !isPlaying, video != nil, window != nil,
           UIApplication.shared.applicationState == .active,
           TiebaThreadMediaCoordinator.shared.isVisible(key: mediaKey) else { return }
@@ -677,6 +727,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     super.didMoveToWindow()
     if window == nil {
       cancelPendingAutoplay()
+      if !userStarted { pause() }
     } else {
       resumeIfNeeded()
     }
@@ -739,6 +790,8 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
       self.endObserver = nil
     }
     player?.pause()
+    player?.replaceCurrentItem(with: nil)
+    playerController?.player = nil
     playerController?.willMove(toParent: nil)
     playerController?.view.removeFromSuperview()
     playerController?.removeFromParent()

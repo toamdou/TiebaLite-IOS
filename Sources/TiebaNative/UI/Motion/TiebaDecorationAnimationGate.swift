@@ -37,6 +37,13 @@ enum TiebaDecorationAnimationGate {
     /// 装饰性动效的**合成**判据：既要滚动不忙，也要用户没开 Reduce Motion。
     static var shouldPlayDecorative: Bool { isEnabled && TiebaReduceMotion.allowsDecorations }
 
+    static let visibilityNotifications: [Notification.Name] = [
+        UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+        UIApplication.didBecomeActiveNotification, UIAccessibility.reduceMotionStatusDidChangeNotification,
+        UIAccessibility.prefersCrossFadeTransitionsStatusDidChange, .NSProcessInfoPowerStateDidChange,
+        TiebaMotionWiring.decorationGateDidChange,
+    ]
+
     // MARK: 驱动
 
     /// 从 scrollView 采样速度并更新闸门（推荐在主列表的 scrollViewDidScroll 里调）。

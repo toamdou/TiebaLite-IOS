@@ -1,5 +1,5 @@
 // 微光（shimmer）做成**顶层高光带**：一条横向渐变（透明 → 亮 → 透明）盖在内容之上，
-// 只对 position.x 加一条无限循环的动画 —— 全程在 Render Server 上跑，主线程不参与逐帧。
+// 只对 position.x 加一条限时动画，主线程不参与逐帧。
 //
 // 移植自上游 submodules/ShimmeringMask/Sources/ShimmeringMaskView.swift:36-41（三档 alpha）、
 // :68-81（travelDelta = containerWidth + gradientWidth，additive position.x，repeatCount = .infinity）。
@@ -22,6 +22,10 @@ final class TiebaShimmerMaskView: UIView {
   private let highlightLayer = CAGradientLayer()
   private let baseAlpha: CGFloat
   private let duration: Double
+  private var waitStarted: CFTimeInterval?
+  private var wakeup: Task<Void, Never>?
+  private static let startDelay: CFTimeInterval = 0.15
+  private static let waitLimit: CFTimeInterval = 5
   /// 光带宽度。上游由调用方按内容尺寸给，这里按自身宽度取一个比例。
   var gradientWidth: CGFloat = 90 {
     didSet { if gradientWidth != oldValue { setNeedsLayout() } }
@@ -51,48 +55,40 @@ final class TiebaShimmerMaskView: UIView {
     highlightLayer.isHidden = true
     // 占位/装饰层绝不拦截触摸（相关吧胶囊等可点控件的头像区仍可点击）。
     isUserInteractionEnabled = false
+    accessibilityElementsHidden = true
+    clipsToBounds = true
     addSubview(contentView)
     // 基线与高光是一对：未真正播放扫光时保持内容 1.0 原始亮度，避免静态占位永久发灰。
     contentView.alpha = 1
     layer.addSublayer(highlightLayer)
-    // M-B ①：甩动闸门变化时重新评估（进入高速滚动 → 停扫光；滚停 → 恢复）。
-    // 只在甩动状态真变化时收到一次，不是每帧回调，主线程零负担。
-    // Reduce Motion 变化同样要重新评估（关掉设置后恢复扫光 / 打开后立刻停）。
     NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleDecorationGateChange),
-      name: TiebaMotionWiring.decorationGateDidChange,
-      object: nil
+      self, selector: #selector(thermalChanged),
+      name: ProcessInfo.thermalStateDidChangeNotification, object: nil
     )
-    // 应用前后台切换：进入后台停扫光，回到前台且仍可见才恢复。
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleDecorationGateChange),
-      name: UIApplication.didEnterBackgroundNotification,
-      object: nil
-    )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleDecorationGateChange),
-      name: UIApplication.didBecomeActiveNotification,
-      object: nil
-    )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleDecorationGateChange),
-      name: UIAccessibility.reduceMotionStatusDidChangeNotification,
-      object: nil
-    )
-    NotificationCenter.default.addObserver(
-      self,
-      selector: #selector(handleDecorationGateChange),
-      name: .NSProcessInfoPowerStateDidChange,
-      object: nil
-    )
+    for name in TiebaDecorationAnimationGate.visibilityNotifications {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(handleDecorationGateChange), name: name, object: nil
+      )
+    }
   }
 
   deinit {
+    wakeup?.cancel()
     NotificationCenter.default.removeObserver(self)
+  }
+
+  @objc nonisolated private func thermalChanged() {
+    Task { @MainActor [weak self] in self?.updateAnimation() }
+  }
+
+  private func scheduleUpdate(after seconds: CFTimeInterval) {
+    guard wakeup == nil else { return }
+    wakeup = Task { @MainActor [weak self] in
+      try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+      guard !Task.isCancelled, let self else { return }
+      self.wakeup = nil
+      self.updateAnimation()
+    }
   }
 
   /// 甩动/滚停切换：updateAnimation 内部会按 TiebaDecorationAnimationGate.shouldPlayDecorative
@@ -136,10 +132,26 @@ final class TiebaShimmerMaskView: UIView {
   /// M-B ①：滚动轴最多 120Hz，甩动期这条无限循环扫光是最不值得看的装饰 ⇒ 统一问闸门，
   /// 不自己拼 Reduce Motion 判断（allowsDecorativeMotion 已含 RM）。
   private func updateAnimation() {
-    let shouldRun = hasVisibleHierarchy() && !isSuspended
+    // 仅复用、隐藏或离窗结束一次等待。滚动、热态和布局变化不能重置上限。
+    let now = CACurrentMediaTime()
+    if window == nil || isHidden || isSuspended {
+      waitStarted = nil
+      wakeup?.cancel()
+      wakeup = nil
+    } else if waitStarted == nil {
+      waitStarted = now
+    }
+    let elapsed = now - (waitStarted ?? now)
+    let remaining = Self.waitLimit - elapsed
+    let thermal = ProcessInfo.processInfo.thermalState
+    let eligible = waitStarted != nil && remaining > 0 && hasVisibleHierarchy()
+      && thermal != .serious && thermal != .critical
       && TiebaMotionWiring.allowsDecorativeMotion
-      && !ProcessInfo.processInfo.isLowPowerModeEnabled
       && UIApplication.shared.applicationState == .active
+    let shouldRun = eligible && elapsed >= Self.startDelay
+    if eligible {
+      scheduleUpdate(after: shouldRun ? remaining : Self.startDelay - elapsed)
+    }
     guard shouldRun else {
       // 停扫（Reduce Motion / 低电量 / 甩动闸门 / 后台/不可见/挂起）必须同时
       // 撤销高光并把被压暗的内容恢复原亮度；下次 run 再重新降到 baseAlpha。
@@ -158,17 +170,17 @@ final class TiebaShimmerMaskView: UIView {
     animation.toValue = bounds.width + gradientWidth * 1.5
     animation.duration = duration
     animation.timingFunction = CAMediaTimingFunction(name: .easeOut)
-    animation.repeatCount = .infinity
+    animation.repeatDuration = remaining
     highlightLayer.add(animation, forKey: "shimmer")
   }
 
   /// 真正在屏：挂窗 + 尺寸有效 + 全祖先链未隐藏 + 与窗口可视区相交（滚出屏幕/预取离屏的
-  /// 占位不再让渲染服务器空扫无限循环）。窗口外的零尺寸占位直接判不可见。
+  /// 占位不再让渲染服务器空扫）。窗口外的零尺寸占位直接判不可见。
   private func hasVisibleHierarchy() -> Bool {
     guard let window, bounds.width > 1, bounds.height > 1 else { return false }
     var node: UIView? = self
     while let current = node {
-      if current.isHidden { return false }
+      if current.isHidden || current.alpha <= 0.01 { return false }
       node = current.superview
     }
     return convert(bounds, to: window).intersects(window.bounds)

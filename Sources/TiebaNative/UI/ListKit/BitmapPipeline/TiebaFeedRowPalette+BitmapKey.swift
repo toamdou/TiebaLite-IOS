@@ -107,14 +107,16 @@ private final class TiebaFeedRowPaletteFingerprintCache: @unchecked Sendable {
   }
 }
 
-/// 参与动态色解析的外观档字段（只取真正会影响解析结果的三个维度）。
+/// 弹层和普通页面可能在同一深浅档使用不同的系统分组色。
 private struct TiebaFeedRowPaletteTraitsSignature: Equatable {
   let userInterfaceStyle: UIUserInterfaceStyle
+  let userInterfaceLevel: UIUserInterfaceLevel
   let accessibilityContrast: UIAccessibilityContrast
   let displayGamut: UIDisplayGamut
 
   init(_ traits: UITraitCollection) {
     userInterfaceStyle = traits.userInterfaceStyle
+    userInterfaceLevel = traits.userInterfaceLevel
     accessibilityContrast = traits.accessibilityContrast
     displayGamut = traits.displayGamut
   }

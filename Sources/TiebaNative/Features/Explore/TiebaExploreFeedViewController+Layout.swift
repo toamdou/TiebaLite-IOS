@@ -8,9 +8,8 @@ import UIKit
 
 extension TiebaExploreFeedViewController {
   func applyInsets() {
-    // 列表全屏出血（topAnchor == view.topAnchor），静止位必须让出状态栏 + 顶栏高度，
-    // 再加 8pt 呼吸感；否则首卡会被顶栏遮挡（下拉刷新临时撑大 inset 会掩盖它）。
-    let top = max(view.safeAreaInsets.top, chromeTopInset) + TiebaExploreSurface.pageTopInset
+    // 父页已计入系统导航和分段，首行自身提供顶部留白。
+    let top = max(view.safeAreaInsets.top, chromeTopInset)
     let bottom = view.safeAreaInsets.bottom + TiebaExploreSurface.pageBottomExtra
     list.contentInsetTop = top
     list.contentInsetBottom = bottom
@@ -20,7 +19,7 @@ extension TiebaExploreFeedViewController {
       list.collectionView.verticalScrollIndicatorInsets = indicatorInsets
     }
     // 状态内容区让出固定顶栏（空/错/登录态在剩余区域内排版，AX 大字号滚动不钻到栏下）。
-    let stateTop = max(view.safeAreaInsets.top, chromeTopInset)
+    let stateTop = top
     if let stateTopConstraint, abs(stateTopConstraint.constant - stateTop) > 0.5 {
       stateTopConstraint.constant = stateTop
     }
@@ -42,11 +41,10 @@ extension TiebaExploreFeedViewController {
     list.palette = palette
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
-    // 推荐/关注统一连续阅读面：行模型自身（forumStyle）已带 16pt 页面边距，
-    // 列表不再额外内缩，避免出现 32pt 双倍边距；iPad 居中由行容器宽度 + 列表列宽负责。
+    // 两档的页面边距均由行模型计算，列表不重复内缩。
     if list.horizontalInset != 0 { list.horizontalInset = 0 }
-    // 页面底与 forumStyle 行同一真源（不受卡片/扁平档切换影响，避免底色断层）。
-    list.pageBackgroundOverride = TiebaForumSurface.pageBackground
+    list.pageBackgroundOverride = TiebaExploreSurface.listBackground
+    feedSkeleton.refreshColors()
   }
 
   /// 入场动画开关（现读偏好；批次判定在列表内，见 endEntranceBatch）。
@@ -68,6 +66,10 @@ extension TiebaExploreFeedViewController {
   /// D2-3：空/错态不再把列表整体隐藏（那会把下拉刷新一起藏掉）；改为覆盖层 + 触摸穿透，
   /// 列表始终在底下接收下拉手势，状态区由 stateView 绘制（等价于 backgroundView 行为）。
   func showState(_ state: TiebaState, animated: Bool = false) {
+    if items.isEmpty {
+      list.customHeaderView = nil
+      list.footerState = .hidden
+    }
     listVisibilityGeneration += 1
     if case .loading = state {
       // 加载态：独立连续阅读骨架（stateView 隐藏，避免通用 spinner/卡片骨架混入）；
@@ -108,7 +110,26 @@ extension TiebaExploreFeedViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
+    guard !isLoading else { return }
     reload()
+  }
+
+  func showRefreshRetry() {
+    footerRetryNeedsRefresh = true
+    guard list.isAtTop || list.customHeaderView is TiebaExploreRetryButton else {
+      list.footerState = .retry
+      return
+    }
+    list.footerState = .hidden
+    let button = list.customHeaderView as? TiebaExploreRetryButton ?? TiebaExploreRetryButton(frame: .zero)
+    button.setLoading(false)
+    button.accessibilityHint = lastLoadError
+    guard list.customHeaderView == nil else { return }
+    button.addAction(UIAction { [weak self] _ in
+      guard let self, self.footerRetryNeedsRefresh, !self.isLoading else { return }
+      self.reload()
+    }, for: .touchUpInside)
+    list.customHeaderView = button
   }
 
   func showList() {
@@ -215,6 +236,35 @@ extension TiebaExploreFeedViewController {
       if let scrollView = firstScrollView(in: subview) { return scrollView }
     }
     return nil
+  }
+}
+
+final class TiebaExploreRetryButton: UIButton, TiebaKindListHeaderView {
+  var onAction: ((TiebaKindListHeaderAction, [String: Any]) -> Void)?
+
+  func setLoading(_ loading: Bool) {
+    isEnabled = !loading
+    if loading { accessibilityHint = nil }
+    var style = UIButton.Configuration.plain()
+    style.title = loading ? "正在刷新" : "刷新失败，点此重试"
+    style.titleLineBreakMode = .byWordWrapping
+    style.titleAlignment = .center
+    style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var attributes = incoming
+      attributes.font = UIFont.preferredFont(forTextStyle: .subheadline)
+      return attributes
+    }
+    configuration = style
+  }
+
+  func applyPalette(_ palette: TiebaSimpleRowPalette) { tintColor = TiebaChromeTheme.current.tint }
+
+  func headerHeight(forWidth width: CGFloat) -> CGFloat {
+    let font = UIFont.preferredFont(forTextStyle: .subheadline)
+    let size = ("刷新失败，点此重试" as NSString).boundingRect(
+      with: CGSize(width: max(1, width - 40), height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font], context: nil)
+    return max(44, ceil(size.height) + 20)
   }
 }
 

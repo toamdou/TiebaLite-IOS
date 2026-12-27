@@ -36,7 +36,7 @@ final class TiebaDislikeSheetViewController: UIViewController {
 
   private let onSubmit: (String) -> Void
   private let chromeTitle = "为什么不想看这条内容"
-  private let chromeSubtitle = "可多选，我们会减少这类内容的推荐"
+  private let chromeSubtitle: String
   private var chrome: TiebaSheetChromeView?
   private var rowsById: [String: TiebaSheetRowControl] = [:]
   private var submitButton: TiebaSheetPrimaryButton?
@@ -44,7 +44,10 @@ final class TiebaDislikeSheetViewController: UIViewController {
   private var submitted = false
   private var cancelled = false
 
-  init(onSubmit: @escaping (String) -> Void) {
+  init(summary: String = "", onSubmit: @escaping (String) -> Void) {
+    let text = summary.trimmingCharacters(in: .whitespacesAndNewlines)
+    let preview = text.isEmpty ? "" : "「\(text.prefix(32))\(text.count > 32 ? "…" : "")」\n"
+    chromeSubtitle = preview + "原因可多选。减少推荐不会屏蔽作者。"
     self.onSubmit = onSubmit
     super.init(nibName: nil, bundle: nil)
     // 默认保持原有中等高度（紧凑），内容超高或大字号时可上拉 large + 列表自身滚动。
@@ -79,7 +82,7 @@ final class TiebaDislikeSheetViewController: UIViewController {
     ])
     self.chrome = chrome
 
-    let submit = TiebaSheetPrimaryButton(title: "提交", iconName: "hand.thumbsdown.fill")
+    let submit = TiebaSheetPrimaryButton(title: "减少此类推荐", iconName: "hand.thumbsdown.fill")
     submit.onTap = { [weak self] in self?.handleSubmit() }
     chrome.setPrimaryButton(submit)
     submitButton = submit

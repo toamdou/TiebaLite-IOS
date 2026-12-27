@@ -105,11 +105,9 @@ extension TiebaFeedRowView {
     alpha = 1
     layer.opacity = 1
     layer.transform = CATransform3DIdentity
-    likeIconPopLayer?.removeAllAnimations()
-    likeCountPopLayer?.removeAllAnimations()
     menuButton.layer.removeAllAnimations()
     for item in actionItems {
-      item.alpha = 1
+      item.backgroundColor = .clear
       item.layer.removeAllAnimations()
     }
     // 复用/换行时把在途的延迟蓄力一并作废，否则会在别的行上突然震一下。
@@ -188,25 +186,18 @@ extension TiebaFeedRowView {
     onMenuAction?(action)
   }
 
-  /// 操作栏按压（UIControl 跟踪）：三键统一 0.45 透明度；点赞另外承担蓄力
-  /// 触觉（延迟启动）与 heart 弹簧 pop（1→1.35→1）。动作语义不在这里发——
-  /// cell 的整卡点击照常命中 region=action，由上层定夺。
+  // 按下只高亮当前按钮。状态和计数由页面受理操作后一起更新。
   @objc func handleActionTouchDown(_ control: UIControl) {
-    control.alpha = 0.45
-    guard control === actionItems[2] else { return }
-    playLikePop()
+    control.backgroundColor = .tertiarySystemFill
+    guard control === actionItems[2], !TiebaBackgroundSnapshot.shared.bduss.isEmpty else { return }
     scheduleLikeCharge()
   }
 
-  /// 抬手 / 拖出按钮 / 滚动抢走 touch / 手势取消：一律复位反馈并停震。
   @objc func handleActionTouchEnd(_ control: UIControl) {
-    control.alpha = 1
+    control.backgroundColor = .clear
     guard control === actionItems[2] else { return }
     cancelPendingLikeCharge()
     endLikeCharge()
-    // 松手强制回 1（旧实现 onPressOut 的 MOMENTUM 写入）：不依赖序列自动续跑，
-    // 否则点赞乐观更新引发的行重配可能让 pop 停在 1.35。
-    springLikeIcon(to: 1, key: "tieba.likePopSettle")
   }
 
   /// 蓄力触觉延迟启动：手指只是滑过按钮（随即 touchCancel）不能震；令牌
@@ -241,69 +232,11 @@ extension TiebaFeedRowView {
     TiebaHaptics.stopContinuousPlayer(playerId: TiebaFeedRowHapticIds.likeCharge)
   }
 
-  /// 实时触觉档位 → 强度缩放；nil = 该效果已关闭（off），默认适中（0.8）。
+  /// 实时触觉档位 → 强度缩放；未指定或关闭时不启动连续反馈。
   /// 档位表与 TiebaSceneHaptics.realtimeScale 一致（那边只暴露 imageLiftPop）。
   /// 解析结果按偏好原始串缓存，偏好变更自动失效（主线程长按不再每次跑 JSON）。
   private func likeChargeScale() -> Double? {
     TiebaLikeChargeStyleCache.scale()
-  }
-
-  /// 点赞 pop：1→1.35（damping 12 / stiffness 380 / mass 0.6）→ 1（MOMENTUM）。
-  /// Reduce Motion 直接跳过（旧实现 reduceMotion 分支同语义）。
-  private func playLikePop() {
-    guard !TiebaReduceMotion.isEnabled, let layer = likeIconPopLayer else { return }
-    tiebaPlaySpring(
-      on: layer,
-      host: self,
-      property: .scale,
-      from: 1,
-      to: 1.35,
-      spring: TiebaFeedRowMotion.likePop,
-      key: "tieba.likePop"
-    ) { [weak self] in
-      self?.springLikeIcon(to: 1, key: "tieba.likePopSettle")
-    }
-  }
-
-  /// 用 MOMENTUM 弹簧把 heart 拉回原尺寸（打断在途 pop 时从呈现值出发）。
-  private func springLikeIcon(to value: CGFloat, key: String) {
-    guard let layer = likeIconPopLayer else { return }
-    tiebaPlaySpring(
-      on: layer,
-      host: self,
-      property: .scale,
-      from: TiebaAnimatedProperty.scale.current(of: layer),
-      to: value,
-      spring: TiebaFeedRowMotion.momentum,
-      key: key
-    )
-  }
-
-  /// 计数跳动（旧实现 numPop）：计数文案变化时 1→1.28→1（damping 11 / stiffness 320
-  /// / mass 0.5，回落用 MOMENTUM）。计数由上层权威模型驱动，原生只在变化时补动画；
-  /// Reduce Motion 直接跳过（旧实现同判据）。
-  func playLikeCountBump() {
-    guard !TiebaReduceMotion.isEnabled, let layer = likeCountPopLayer else { return }
-    tiebaPlaySpring(
-      on: layer,
-      host: self,
-      property: .scale,
-      from: 1,
-      to: 1.28,
-      spring: TiebaFeedRowMotion.countBump,
-      key: "tieba.countBump"
-    ) { [weak self] in
-      guard let self, let layer = self.likeCountPopLayer else { return }
-      tiebaPlaySpring(
-        on: layer,
-        host: self,
-        property: .scale,
-        from: 1.28,
-        to: 1,
-        spring: TiebaFeedRowMotion.momentum,
-        key: "tieba.countBumpSettle"
-      )
-    }
   }
 }
 
@@ -443,9 +376,9 @@ private enum TiebaLikeChargeStyleCache {
     guard let raw,
           let data = raw.data(using: .utf8),
           let table = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    else { return 0.8 }
+    else { return nil }
     switch table[TiebaFeedRowHapticIds.likeCharge] as? String {
-    case "off": return nil
+    case nil, "off": return nil
     case "light": return 0.55
     case "strong": return 1
     default: return 0.8

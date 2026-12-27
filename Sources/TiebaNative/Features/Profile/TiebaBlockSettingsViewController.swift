@@ -48,6 +48,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
   private weak var whitelistSwitch: UISwitch?
 
   private var activeTab: Tab = .keyword
+  private var drafts: [Tab: (text: String, regex: Bool, whitelist: Bool)] = [:]
   private var words: [TiebaBlockedWord] = []
   private var users: [TiebaBlockedUser] = []
   private var input = ""
@@ -65,17 +66,58 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
   private var removeTask: Task<Void, Never>?
   private var dislikeAvatarWork: DispatchWorkItem?
   private var needsRebuildAfterCancel = false
+  private var deferredRebuild = false
+  private var viewer = TiebaSession.activeUid
+
+  override var keyCommands: [UIKeyCommand]? {
+    [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(endInput))]
+  }
+
+  @objc private func endInput() {
+    guard presentedViewController == nil else { return }
+    if inputField?.isFirstResponder == true { view.endEditing(true) }
+    else { _ = TiebaNavigator.shared.goBack() }
+  }
+
+  override func accessibilityPerformEscape() -> Bool {
+    guard presentedViewController == nil else { return false }
+    endInput()
+    return true
+  }
+
+  @objc private func sessionChanged() {
+    guard viewer != TiebaSession.activeUid else { return }
+    viewer = TiebaSession.activeUid
+    removeTask?.cancel()
+    dislikeAvatarWork?.cancel()
+    removingUid = nil
+    blacklist = []
+    dislikeForums = []
+    deferredRebuild = false
+    view.endEditing(true)
+    drafts.removeAll()
+    input = ""
+    inputErrorText = ""
+    isRegex = false
+    isWhitelist = false
+    words = TiebaBlockStore.words()
+    users = TiebaBlockStore.users()
+    loadBlacklist()
+    loadDislikeForums()
+    rebuildContent(preservingOffset: false)
+  }
 
   override func viewDidLoad() {
     super.viewDidLoad()
     // 本地数据先就绪，首帧直接按当前分段构建。
     words = TiebaBlockStore.words()
     users = TiebaBlockStore.users()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
     additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.m
     buildLayout()
     let center = NotificationCenter.default
+    center.addObserver(self, selector: #selector(sessionChanged), name: TiebaSession.didChangeNotification, object: nil)
     center.addObserver(
       self,
       selector: #selector(handleKeyboardFrameChange(_:)),
@@ -141,7 +183,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
 
   private func buildLayout() {
     topBar.translatesAutoresizingMaskIntoConstraints = false
-    topBar.backgroundColor = TiebaListAppearance.pageBackground
+    topBar.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.addSubview(topBar)
     topBar.addSubview(segmented)
     topBar.addSubview(topHairline)
@@ -245,11 +287,13 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
     guard next != activeTab else { return }
     TiebaSceneHaptics.fire("segment")
     view.endEditing(true)
+    drafts[activeTab] = (inputField?.text ?? input, isRegex, isWhitelist)
     activeTab = next
-    input = ""
+    let draft = drafts.removeValue(forKey: next)
+    input = draft?.text ?? ""
     inputErrorText = ""
-    isRegex = false
-    isWhitelist = false
+    isRegex = draft?.regex ?? false
+    isWhitelist = draft?.whitelist ?? false
     view.layoutIfNeeded()
     rebuildContent(preservingOffset: false)
     if activeTab == .forums, case .loaded = dislikeState {
@@ -261,8 +305,18 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
 
   private func rebuildContent(preservingOffset: Bool) {
     guard isViewLoaded else { return }
+    if preservingOffset, inputField?.markedTextRange != nil {
+      deferredRebuild = true
+      return
+    }
+    deferredRebuild = false
     let offset = scrollView.contentOffset.y
     let wasEditing = inputField?.isFirstResponder == true
+    let selection = inputField.flatMap { field -> NSRange? in
+      guard field.text == input, let range = field.selectedTextRange else { return nil }
+      return NSRange(location: field.offset(from: field.beginningOfDocument, to: range.start),
+                     length: field.offset(from: range.start, to: range.end))
+    }
     themeAppliers.removeAll()
     for subview in contentStack.arrangedSubviews {
       contentStack.removeArrangedSubview(subview)
@@ -291,7 +345,12 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
       scrollView.setContentOffset(CGPoint(x: 0, y: target), animated: false)
     }
     if wasEditing {
-      DispatchQueue.main.async { [weak self] in self?.inputField?.becomeFirstResponder() }
+      inputField?.becomeFirstResponder()
+      if let field = inputField, let selection,
+        let start = field.position(from: field.beginningOfDocument, offset: selection.location),
+        let end = field.position(from: start, offset: selection.length) {
+        field.selectedTextRange = field.textRange(from: start, to: end)
+      }
     }
   }
 
@@ -357,7 +416,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
     field.smartDashesType = .no
     field.delegate = self
     field.accessibilityLabel = activeTab == .keyword ? "屏蔽关键词" : "用户ID"
-    field.addTarget(self, action: #selector(handleInputChanged), for: .editingChanged)
+    field.addTarget(self, action: #selector(handleInputChanged(_:)), for: .editingChanged)
     surface.addSubview(field)
     NSLayoutConstraint.activate([
       field.leadingAnchor.constraint(
@@ -622,7 +681,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
       ])
       appendSection(
         title: "已屏蔽用户（\(users.count)）",
-        footer: "长按用户可移除。",
+        footer: nil,
         views: [card]
       )
     }
@@ -772,9 +831,9 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
   }
 
   func screenThemeDidChange() {
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
-    topBar.backgroundColor = TiebaListAppearance.pageBackground
+    topBar.backgroundColor = TiebaChromeTheme.current.groupedBackground
     segmented.applyTheme()
     topHairline.applyTheme()
     for apply in themeAppliers { apply() }
@@ -783,13 +842,26 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
 
   // MARK: - 输入 / 添加
 
-  @objc private func handleInputChanged() {
-    input = inputField?.text ?? ""
+  @objc private func handleInputChanged(_ field: UITextField) {
+    guard field === inputField, field.markedTextRange == nil else { return }
+    input = field.text ?? ""
+    if deferredRebuild {
+      DispatchQueue.main.async { [weak self, weak field] in
+        guard let self, let field, field === self.inputField, self.deferredRebuild else { return }
+        self.rebuildContent(preservingOffset: true)
+      }
+    }
     if !inputErrorText.isEmpty {
       inputErrorText = ""
       inputErrorLabel?.text = nil
       inputErrorLabel?.isHidden = true
     }
+  }
+
+  func textFieldDidEndEditing(_ textField: UITextField) {
+    // 取消候选词时可能没有最后一次 editingChanged。
+    guard deferredRebuild, textField === inputField else { return }
+    handleInputChanged(textField)
   }
 
   private func showInputError(_ message: String) {
@@ -803,6 +875,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
   }
 
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    guard textField === inputField, textField.markedTextRange == nil else { return false }
     if activeTab == .keyword {
       add()
     } else {
@@ -821,11 +894,12 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
     guard let surface = inputSurface, surface.window != nil else { return }
     let rect = surface.convert(surface.bounds, to: scrollView)
       .insetBy(dx: 0, dy: -TiebaDesignSystem.Space.m)
-    scrollView.scrollRectToVisible(rect, animated: animated)
+    scrollView.scrollRectToVisible(rect, animated: animated && !TiebaReduceMotion.isEnabled)
   }
 
   private func add() {
-    let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard viewer == TiebaSession.activeUid, let inputField, inputField.markedTextRange == nil else { return }
+    let raw = (inputField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     guard !raw.isEmpty else {
       showInputError(activeTab == .keyword ? "请输入屏蔽关键词" : "请输入用户ID")
       return
@@ -875,8 +949,10 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
     isRegex = false
     isWhitelist = false
     TiebaSceneHaptics.fire("action-success")
-    view.endEditing(true)
     rebuildContent(preservingOffset: true)
+    ensureInputVisible(animated: false)
+    UIAccessibility.post(notification: .layoutChanged, argument: self.inputField)
+    UIAccessibility.post(notification: .announcement, argument: activeTab == .keyword ? "已添加屏蔽词" : "已屏蔽用户")
   }
 
   // MARK: - 本地移除
@@ -884,12 +960,14 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
   /// 旧版 ConfirmationDialog 语义不变：标题「移除屏蔽项」+「确定要移除此屏蔽项吗？」+
   /// 删除（低饱和红危险确认）/取消；统一走 TiebaDestructiveConfirm。
   private func promptRemoveLocal(_ id: String) {
+    let owner = viewer
     TiebaDestructiveConfirm.present(
       title: "移除屏蔽项",
       message: "确定要移除此屏蔽项吗？",
       confirmTitle: "删除",
       from: self
     ) { [weak self] in
+      guard self?.viewer == owner else { return }
       self?.removeLocal(id)
     }
   }
@@ -907,6 +985,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
       }
       TiebaSceneHaptics.fire("action-success")
       rebuildContent(preservingOffset: true)
+      UIAccessibility.post(notification: .announcement, argument: isWord ? "已移除屏蔽词" : "已移除屏蔽用户")
     } catch {
       TiebaSceneHaptics.fire("action-fail")
       presentAlert("删除失败", message(for: error))
@@ -916,6 +995,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
   // MARK: - 云端黑名单 / 屏蔽吧
 
   private func promptRemoveBlacklist(uid: String) {
+    let owner = viewer
     guard removingUid == nil, let user = blacklist.first(where: { $0.uid == uid }) else { return }
     TiebaDestructiveConfirm.present(
       title: "解除云端黑名单",
@@ -923,13 +1003,13 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
       confirmTitle: "解除",
       from: self
     ) { [weak self] in
+      guard self?.viewer == owner else { return }
       self?.removeBlacklist(uid)
     }
   }
 
   private func removeBlacklist(_ uid: String) {
     guard removingUid == nil else { return }
-    TiebaSceneHaptics.fire("destructive")
     removingUid = uid
     rebuildContent(preservingOffset: true)
     removeTask?.cancel()
@@ -939,6 +1019,7 @@ final class TiebaBlockSettingsViewController: UIViewController, TiebaNativeScree
         guard let self, !Task.isCancelled else { return }
         self.blacklist.removeAll { $0.uid == uid }
         TiebaSceneHaptics.fire("action-success")
+        UIAccessibility.post(notification: .announcement, argument: "已解除云端黑名单")
       } catch {
         guard let self, !Task.isCancelled else { return }
         TiebaSceneHaptics.fire("action-fail")
@@ -1118,7 +1199,7 @@ final class TiebaBlockInputSurfaceView: UIView {
 
 // MARK: - 开关行（正则 / 白名单）
 
-final class TiebaBlockToggleRowView: UIView {
+final class TiebaBlockToggleRowView: UIControl {
   let toggle = UISwitch()
   private let label = UILabel()
   private let separator = TiebaProfileHairlineView()
@@ -1143,6 +1224,8 @@ final class TiebaBlockToggleRowView: UIView {
     toggle.onTintColor = TiebaChromeTheme.current.tint
     toggle.accessibilityLabel = title
     toggle.addTarget(self, action: #selector(handleToggle), for: .valueChanged)
+    isAccessibilityElement = false
+    addTarget(self, action: #selector(toggleRow), for: .touchUpInside)
     addSubview(toggle)
     separator.isHidden = !showsSeparator
     addSubview(separator)
@@ -1175,6 +1258,12 @@ final class TiebaBlockToggleRowView: UIView {
     label.textColor = .label
     toggle.onTintColor = TiebaChromeTheme.current.tint
     separator.applyTheme()
+  }
+
+  @objc private func toggleRow() {
+    guard toggle.isEnabled else { return }
+    toggle.setOn(!toggle.isOn, animated: !TiebaReduceMotion.isEnabled)
+    handleToggle()
   }
 
   @objc private func handleToggle() {
@@ -1354,8 +1443,8 @@ final class TiebaBlockWordChip: UIView {
   private let onRemove: () -> Void
 
   private static let labelLeading: CGFloat = 12
-  private static let trailingReserve: CGFloat = 38
-  private static let deleteWidth: CGFloat = 36
+  private static let trailingReserve: CGFloat = 46
+  private static let deleteWidth: CGFloat = 44
   private static let verticalPadding: CGFloat = 20
   private static var font: UIFont {
     TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .regular)
@@ -1384,6 +1473,7 @@ final class TiebaBlockWordChip: UIView {
       for: .normal)
     deleteButton.tintColor = TiebaSelectionTone.secondaryText
     deleteButton.accessibilityLabel = "移除屏蔽词 \(accessibilityLabel)"
+    deleteButton.isPointerInteractionEnabled = true
     deleteButton.addTarget(self, action: #selector(handleRemove), for: .touchUpInside)
     addSubview(deleteButton)
 
@@ -1473,14 +1563,12 @@ final class TiebaBlockWordChip: UIView {
   }
 
   @objc private func handleRemove() {
-    TiebaSceneHaptics.fire("destructive")
     onRemove()
   }
 
   @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
     guard gesture.state == .began else { return }
     TiebaSceneHaptics.fire("press")
-    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
     onRemove()
   }
 }
@@ -1501,6 +1589,20 @@ final class TiebaBlockLocalUserRowView: UIView, UIContextMenuInteractionDelegate
     let username = (user.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     let title = username.isEmpty ? user.uid : username
     let detail = username.isEmpty ? "" : "UID \(user.uid)"
+    let remove = UIButton(type: .system)
+    remove.setTitle("移除", for: .normal)
+    remove.accessibilityLabel = "移除屏蔽用户\(title)"
+    remove.translatesAutoresizingMaskIntoConstraints = false
+    remove.setContentCompressionResistancePriority(.required, for: .horizontal)
+    remove.addAction(UIAction { [weak self] _ in self?.onRemove?() }, for: .touchUpInside)
+    addSubview(remove)
+    NSLayoutConstraint.activate([
+      remove.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+      remove.centerYAnchor.constraint(equalTo: centerYAnchor),
+      remove.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      remove.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      remove.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 4),
+    ])
     avatar.translatesAutoresizingMaskIntoConstraints = false
     avatar.configure(url: "", initial: String(title.prefix(1)))
     addSubview(avatar)
@@ -1536,8 +1638,7 @@ final class TiebaBlockLocalUserRowView: UIView, UIContextMenuInteractionDelegate
       avatar.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
       textStack.leadingAnchor.constraint(
         equalTo: avatar.trailingAnchor, constant: TiebaDesignSystem.Space.ms),
-      textStack.trailingAnchor.constraint(
-        equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      textStack.trailingAnchor.constraint(equalTo: remove.leadingAnchor, constant: -8),
       textStack.centerYAnchor.constraint(equalTo: centerYAnchor),
       textStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
       textStack.bottomAnchor.constraint(

@@ -133,6 +133,12 @@ enum TiebaForumAPI {
   /// 直接报「响应解析失败」（用户报的 bug）。改成走 `/c/f/forum/getforumdetail`：
   /// 与本 App 其它接口同一条 proto 通道（frsPage 同款），字段完备（含热度文本）。
   static func detail(forumId: String) async throws -> TiebaForumDetail {
+    try await TiebaHttpClient.withReadBudget(seconds: 20) {
+      try await fetchDetail(forumId: forumId)
+    }
+  }
+
+  private static func fetchDetail(forumId: String) async throws -> TiebaForumDetail {
     guard let info = try await protoForumInfo(forumId: forumId) else {
       throw TiebaForumAPIError.invalidResponse
     }
@@ -169,6 +175,7 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
+    try TiebaHttpClient.checkReadBudget()
     let response = try Tieba_GetForumDetail_GetForumDetailResponse(serializedBytes: data)
     try assertSuccess(response.hasError ? response.error : nil)
     guard response.hasData, response.data.hasForumInfo else { return nil }
@@ -180,7 +187,9 @@ enum TiebaForumAPI {
   /// `/mo/q/forumRuleDetail` 与吧详情同命运（返回 error_page），web 降级路径已删：
   /// 留着只会把 proto 的真实错误盖成「响应解析失败」。
   static func rules(forumId: String) async throws -> TiebaForumRules? {
-    try await protoRules(forumId: forumId)
+    try await TiebaHttpClient.withReadBudget(seconds: 20) {
+      try await protoRules(forumId: forumId)
+    }
   }
 
   private static func protoRules(forumId: String) async throws -> TiebaForumRules? {
@@ -196,7 +205,7 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
-    return try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumRules? in
+    return try await decodeRead { () throws -> TiebaForumRules? in
       let response = try Tieba_ForumRuleDetail_ForumRuleDetailResponse(serializedBytes: data)
       try assertSuccess(response.hasError ? response.error : nil)
       let info = response.hasData ? response.data : Tieba_ForumRuleDetail_ForumRuleDetailResponseData()
@@ -221,7 +230,7 @@ enum TiebaForumAPI {
       }
       guard !rules.title.isEmpty || !rules.preface.isEmpty || !rules.sections.isEmpty else { return nil }
       return rules
-    }.value
+    }
   }
 
   /// PbContent → 段（type: 1 链接 / 3·20 图片 / 10 换行，其余按文本）。
@@ -268,6 +277,12 @@ enum TiebaForumAPI {
   // MARK: - 吧务团队（proto）
 
   static func bawuTeam(forumId: String) async throws -> TiebaBawuTeam {
+    try await TiebaHttpClient.withReadBudget(seconds: 20) {
+      try await fetchBawuTeam(forumId: forumId)
+    }
+  }
+
+  private static func fetchBawuTeam(forumId: String) async throws -> TiebaBawuTeam {
     let data = try await protoPost(
       path: "/c/f/forum/getBawuInfo",
       cmd: "301007",
@@ -280,7 +295,7 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
-    return try await Task.detached(priority: .userInitiated) { () throws -> TiebaBawuTeam in
+    return try await decodeRead { () throws -> TiebaBawuTeam in
       let response = try Tieba_GetBawuInfo_GetBawuInfoResponse(serializedBytes: data)
       try assertSuccess(response.hasError ? response.error : nil)
       guard response.hasData, response.data.hasBawuTeamInfo else { return TiebaBawuTeam() }
@@ -313,7 +328,7 @@ enum TiebaForumAPI {
         return TiebaBawuTeam.Role(name: roleName, members: members)
       }
       return result
-    }.value
+    }
   }
 
   /// 吧务角色英文枚举值归一化为中文展示名（中文原名原样透传）。
@@ -401,11 +416,16 @@ enum TiebaForumAPI {
   }
 
   static func members(forumId: String) async throws -> TiebaForumMembers {
+    try await TiebaHttpClient.withReadBudget(seconds: 20) {
+      try await fetchMembers(forumId: forumId)
+    }
+  }
+
+  private static func fetchMembers(forumId: String) async throws -> TiebaForumMembers {
     // 吧务名单完整版（含全部吧主/小吧主等）与成员分组并行拉取：getMemberInfo 的
     // 「吧务管理团队」组常常只回预览条目（例如 5 条），完整名单在 getBawuInfo。
     // 失败不影响成员页主体（best effort）。
-    let bawuTask = Task { try? await bawuTeam(forumId: forumId) }
-    defer { bawuTask.cancel() }
+    async let team = try? bawuTeam(forumId: forumId)
     let data = try await protoPost(
       path: "/c/f/forum/getMemberInfo",
       cmd: "301004",
@@ -418,7 +438,7 @@ enum TiebaForumAPI {
       wrapper.data = request
       return wrapper
     }
-    let decoded = try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumMembers in
+    let decoded = try await decodeRead { () throws -> TiebaForumMembers in
       let response = try Tieba_GetMemberInfo_GetMemberInfoResponse(serializedBytes: data)
       try assertSuccess(response.hasError ? response.error : nil)
       guard response.hasData else { return TiebaForumMembers() }
@@ -492,9 +512,9 @@ enum TiebaForumAPI {
         )
       }
       return result
-    }.value
+    }
     var result = decoded
-    if !result.groups.isEmpty, let team = await bawuTask.value {
+    if !result.groups.isEmpty, let team = await team {
       mergeBawuTeam(team, into: &result.groups)
     }
     return result
@@ -712,6 +732,7 @@ enum TiebaForumAPI {
     retryBudget: TimeInterval = 20,
     makeRequest: (Tieba_CommonRequest) -> R
   ) async throws -> Data {
+    try TiebaHttpClient.checkReadBudget()
     let snapshot = TiebaBackgroundSnapshot.shared
     guard let url = URL(string: "https://tiebac.baidu.com\(path)?cmd=\(cmd)") else {
       throw TiebaForumAPIError.invalidURL
@@ -741,55 +762,82 @@ enum TiebaForumAPI {
       headers[TiebaHttpClient.coalescingKeyHeader] = coalescingKey
     }
     let protoData = try makeRequest(commonRequest(clientVersion: clientVersion)).serializedData()
-    // 只读通道的有限重试（本文件调用点全是读：frsPage/pbPage/个人主页/信息流/
-    // 吧详情/吧规/吧务/成员/黑名单）：切网瞬间、地铁里的一次抖动不再直接把页面
-    // 打成"加载失败"。写接口走 postForm + 签名，**绝不能**重试（非幂等），
-    // 需要时显式传 allowsRetry: false。
-    // 只重试"没到服务端"与"服务端 5xx"两类；4xx/业务错误立即上抛。
-    // 取消必须原样传播（不能 try? 吞掉 sleep 的 CancellationError 后继续重试）；
-    // 总预算 retryBudget 限制最坏等待（首次 15s + 剩余预算内至多一次短超时重试）。
-    let started = DispatchTime.now().uptimeNanoseconds
-    func elapsedSeconds() -> TimeInterval {
-      Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+    func send() async throws -> Data {
+      try await TiebaNativeClient.shared.postProto(
+        urlString: url.absoluteString,
+        headers: headers,
+        formFields: formFields,
+        protoData: protoData,
+        skipSign: true,
+        requestId: "native-forum-\(UUID().uuidString)",
+        timeout: 15
+      )
     }
-    var attempt = 0
-    while true {
+    guard allowsRetry else {
       try Task.checkCancellation()
-      do {
-        let elapsed = elapsedSeconds()
-        let remaining = retryBudget - elapsed
-        let timeout = attempt == 0 ? 15 : max(1, min(15, remaining))
-        return try await TiebaNativeClient.shared.postProto(
-          urlString: url.absoluteString,
-          headers: headers,
-          formFields: formFields,
-          protoData: protoData,
-          skipSign: true,
-          requestId: "native-forum-\(UUID().uuidString)",
-          timeout: timeout
-        )
-      } catch {
-        if error is CancellationError { throw error }
-        if let clientError = error as? TiebaClientError, case .cancelled = clientError {
-          throw CancellationError()
+      return try await send()
+    }
+    return try await retryForumRead(retryBudget: retryBudget, send: send)
+  }
+
+  private static func retryForumRead(
+    retryBudget: TimeInterval, send: () async throws -> Data
+  ) async throws -> Data {
+    return try await TiebaHttpClient.withReadBudget(seconds: retryBudget) {
+      var attempt = 0
+      while true {
+        try TiebaHttpClient.checkReadBudget()
+        do {
+          return try await send()
+        } catch {
+          try propagateReadTermination(error)
+          guard attempt < 2, shouldRetryRead(error) else { throw error }
+          let delay = (attempt == 0 ? 0.3 : 0.9) + Double.random(in: 0...0.25)
+          attempt += 1
+          // 外层可能有更短的截止时间。分段退避使等待期间也能及时退出。
+          let end = ProcessInfo.processInfo.systemUptime + delay
+          while true {
+            try TiebaHttpClient.checkReadBudget()
+            let remaining = end - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { break }
+            try await Task.sleep(nanoseconds: UInt64(min(remaining, 0.05) * 1_000_000_000))
+          }
         }
-        if Task.isCancelled { throw CancellationError() }
-        attempt += 1
-        guard allowsRetry, attempt <= 2, shouldRetryRead(error) else { throw error }
-        let remaining = retryBudget - elapsedSeconds()
-        guard remaining > 0 else { throw error }
-        // 300ms、900ms + 抖动：多页面同时重试不会叠成一个尖峰。
-        let base = attempt == 1 ? 0.3 : 0.9
-        let delay = base + Double.random(in: 0...0.25)
-        guard delay < remaining else { throw error }
-        try Task.checkCancellation()
-        try await Task.sleep(nanoseconds: UInt64(max(delay, 0) * 1_000_000_000))
-        try Task.checkCancellation()
       }
     }
   }
 
-  /// 只读请求是否值得重试：传输层错误（未连上/超时/连接中断）与服务端 5xx。
+  static func propagateReadTermination(_ error: Error) throws {
+    if error is CancellationError { throw error }
+    if let client = error as? TiebaClientError, case .cancelled = client {
+      throw CancellationError()
+    }
+    let ns = error as NSError
+    if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorCancelled { throw CancellationError() }
+    try TiebaHttpClient.checkReadBudget()
+    if ns.domain == NSURLErrorDomain, ns.code == NSURLErrorTimedOut { throw error }
+  }
+
+  // 结构化子任务继承 TaskLocal 截止时间和父任务取消；解码仍在后台执行。
+  static func decodeRead<T: Sendable>(
+    priority: TaskPriority = .userInitiated,
+    _ decode: @escaping @Sendable () throws -> T
+  ) async throws -> T {
+    try TiebaHttpClient.checkReadBudget()
+    return try await withThrowingTaskGroup(of: T.self) { group in
+      group.addTask(priority: priority) {
+        try TiebaHttpClient.checkReadBudget()
+        let result = try decode()
+        try TiebaHttpClient.checkReadBudget()
+        return result
+      }
+      guard let value = try await group.next() else { throw CancellationError() }
+      try TiebaHttpClient.checkReadBudget()
+      return value
+    }
+  }
+
+  /// 只读请求是否值得重试：传输层错误（未连上/连接中断）与服务端 5xx。
   ///
   /// 两个历史坑（perf.txt: 重试）：
   /// - 本文件 proto 通道走 `TiebaHttpClient.sendData`，非 2xx 抛的是
@@ -807,9 +855,10 @@ enum TiebaForumAPI {
     if let apiError = error as? TiebaForumAPIError, case .http(let status) = apiError {
       return status >= 500
     }
-    if let urlError = error as? URLError {
-      switch urlError.code {
-      case .timedOut, .cannotConnectToHost, .networkConnectionLost,
+    let ns = error as NSError
+    if ns.domain == NSURLErrorDomain {
+      switch URLError.Code(rawValue: ns.code) {
+      case .cannotConnectToHost, .networkConnectionLost,
         .dnsLookupFailed, .cannotFindHost, .secureConnectionFailed:
         return true
       default:
@@ -1036,6 +1085,7 @@ extension TiebaForumAPI {
   /// SWR 回源轻量校验：只扫描顶层外壳的 error(1) / data(2) 字段，不解码
   /// thread_list/user_list（避免后台回源把整页 protobuf 再解一遍）。
   static func validateFrsPageEnvelope(_ data: Data) throws {
+    try TiebaHttpClient.checkReadBudget()
     var reader = TiebaProtoReader(data)
     var hasData = false
     var errorCode: Int32 = 0
@@ -1075,6 +1125,7 @@ extension TiebaForumAPI {
     page: Int,
     forumName: String
   ) throws -> FrsPageDecoded {
+    try TiebaHttpClient.checkReadBudget()
     let response: Tieba_FrsPage_FrsPageResponse
     do {
       response = try Tieba_FrsPage_FrsPageResponse(serializedBytes: data)
@@ -1101,6 +1152,7 @@ extension TiebaForumAPI {
     var threads: [TiebaTypedFeedItem] = []
     threads.reserveCapacity(payload.threadList.count)
     for thread in payload.threadList {
+      try TiebaHttpClient.checkReadBudget()
       guard !thread.hasAlaInfo else { continue }
       threads.append(typedThread(thread, forum: forum, forumName: forumName, userMap: userMap))
     }
@@ -1288,8 +1340,8 @@ extension TiebaForumAPI {
         src: src,
         smallSrc: smallSrc,
         originSrc: originSrc.isEmpty ? src : originSrc,
-        width: media.width == 0 ? 300 : Double(media.width),
-        height: media.height == 0 ? 300 : Double(media.height),
+        width: Double(media.width),
+        height: Double(media.height),
         isLongPic: media.isLongPic == 1,
         showOriginalBtn: media.showOriginalBtn == 1
       )
@@ -1306,7 +1358,9 @@ extension TiebaForumAPI {
             .map { $0.text.isEmpty ? $0.c : $0.text }
             .joined()
             .tiebaWithoutReplacementCharacters,
-          isDeleted: thread.originThreadInfo.isDeleted != 0
+          isDeleted: thread.originThreadInfo.isDeleted != 0,
+          authorId: thread.originThreadInfo.author.id > 0 ? String(thread.originThreadInfo.author.id) : nil,
+          authorName: thread.originThreadInfo.author.name
         )
       : nil
 

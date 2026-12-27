@@ -1,4 +1,4 @@
-// 「消息」tab 根屏：顶部原生标题「消息」+ 页内轻量分段（回复/提到/收到的赞）
+// 「消息」tab 根屏：顶部原生标题「消息」+ 系统分段（回复/提到/收到的赞）
 // + 三页常驻列表（各自保留滚动位置，横滑跟手切换）+ 聚焦刷新未读计数。
 // 未登录/鉴权中走状态视图；深链 tiebalite://notifications/N 选段。
 import UIKit
@@ -6,7 +6,7 @@ import UIKit
 final class TiebaNotificationsViewController: UIViewController, TiebaTabReselectable,
   TiebaTabRouteParamReceiving, TiebaNativeScreen
 {
-  /// 页内轻量分段：三项标题 + 真实未读徽章 + 2pt 平滑下划线（无系统 segmented / 玻璃胶囊）。
+  /// 系统分段与横滑分页共用同一索引。
   lazy var tabBar: TiebaMessageTabBar = makeTabBar()
   let container = UIView()
   let stateView = TiebaStateContentView()
@@ -81,7 +81,7 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
     return item
   }()
   var screenRightBarItems: [UIBarButtonItem]? {
-    guard TiebaUserAPI.isLoggedIn else { return nil }
+    guard !TiebaMessageCaches.currentUID().isEmpty else { return nil }
     return [privateMessageBarItem]
   }
 
@@ -98,11 +98,6 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
         self?.reloadCurrent()
       }
     }
-    pager.dataSource = self
-    pager.delegate = self
-    pager.view.translatesAutoresizingMaskIntoConstraints = false
-    addChild(pager)
-    container.addSubview(pager.view)
     // 页内分段在安全区顶部；容器从分段栏下缘开始铺到底（三页内容各自留底部安全区）。
     for subview in [container, stateView, tabBar] as [UIView] {
       subview.translatesAutoresizingMaskIntoConstraints = false
@@ -126,18 +121,12 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       container.trailingAnchor.constraint(equalTo: view.trailingAnchor),
       container.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
       container.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-      pager.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-      pager.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-      pager.view.topAnchor.constraint(equalTo: container.topAnchor),
-      pager.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
       stateView.topAnchor.constraint(equalTo: safe.topAnchor),
       stateView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
     ])
     TiebaMessageSurface.pinStateColumn(stateView, in: view)
     tabBar.updateCounts(latestCounts)
-    pager.didMove(toParent: self)
-    pager.setViewControllers([pages[0]] as [UIViewController], direction: .forward, animated: false)
-    current = pages[0]
+    installPager()
     applyLoginState()
     if let pendingIndex {
       self.pendingIndex = nil
@@ -149,9 +138,10 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       forName: TiebaSession.didChangeNotification, object: nil, queue: .main
     ) { [weak self] _ in
       MainActor.assumeIsolated {
-        guard let self, self.isOnScreen else { return }
+        guard let self else { return }
+        TiebaUserAPI.refreshLoginSnapshot()
         self.applyLoginState()
-        guard TiebaUserAPI.isLoggedIn else { return }
+        guard self.isOnScreen, TiebaUserAPI.isLoggedIn else { return }
         self.requestShow(self.activeIndex)
         self.refreshCounts()
       }
@@ -171,6 +161,31 @@ final class TiebaNotificationsViewController: UIViewController, TiebaTabReselect
       }
     }
     foregroundObserver = TiebaPreferenceObservation(observer: foregroundToken)
+  }
+
+  // 换号时连同系统分页器的预加载页和未结束的横滑一起丢弃。
+  func installPager() {
+    if pager.parent === self {
+      pager.delegate = nil
+      pager.dataSource = nil
+      pager.willMove(toParent: nil)
+      pager.view.removeFromSuperview()
+      pager.removeFromParent()
+      cachedPagerScrollView = nil
+      pager = UIPageViewController(transitionStyle: .scroll, navigationOrientation: .horizontal)
+    }
+    pager.dataSource = self
+    pager.delegate = self
+    addChild(pager)
+    pager.view.translatesAutoresizingMaskIntoConstraints = false
+    container.addSubview(pager.view)
+    NSLayoutConstraint.activate([
+      pager.view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+      pager.view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+      pager.view.topAnchor.constraint(equalTo: container.topAnchor),
+      pager.view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+    ])
+    pager.didMove(toParent: self)
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -293,16 +308,18 @@ extension TiebaNotificationsViewController: UIPageViewControllerDelegate {
     _ pageViewController: UIPageViewController,
     willTransitionTo pendingViewControllers: [UIViewController]
   ) {
+    guard pageViewController === pager else { return }
     structureTransitionInFlight = true
   }
 
-  /// 手势翻页落地：同步当前页 → 指示器从「手指拖到的连续位置」滑到最终段 → 排空挂起意图。
+  /// 横滑结束后同步当前页与系统分段，再处理挂起的切页请求。
   func pageViewController(
     _ pageViewController: UIPageViewController,
     didFinishAnimating finished: Bool,
     previousViewControllers: [UIViewController],
     transitionCompleted completed: Bool
   ) {
+    guard previousViewControllers.contains(where: { old in pages.contains { $0 === old } }) else { return }
     if completed,
       let page = pageViewController.viewControllers?.first as? TiebaMessagePage,
       let index = pages.firstIndex(where: { ($0 as AnyObject) === (page as AnyObject) }) {
@@ -312,7 +329,7 @@ extension TiebaNotificationsViewController: UIPageViewControllerDelegate {
       page.loadIfNeeded()
       page.handleBecameVisible()
     }
-    // completed = false（没拖过半、松手弹回）时连续位置停在半路，这一句负责滑回原位。
+    // 手势取消时仍选中原页。
     selectSegment(activeIndex, animated: true)
     finishStructureTransition()
   }

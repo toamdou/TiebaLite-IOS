@@ -47,11 +47,13 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   private let stateView = TiebaStateContentView()
   private let statusLabel = UILabel()
 
-  private static let avatarSize: CGFloat = 64
+  private static let avatarSize: CGFloat = 60
   private let avatarView = TiebaForumAvatarView(size: TiebaUserCardViewController.avatarSize)
   private let nameLabel = UILabel()
   private let subtitleLabel = UILabel()
   private let roleLabel = UILabel()
+  private let introLabel = UILabel()
+  private var introTask: Task<Void, Never>?
 
   private let levelCard = UIView()
   private let levelValueLabel = UILabel()
@@ -61,10 +63,10 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
 
   private lazy var statRow = TiebaStatColumnsRow(
     valueFont: TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.title, weight: .semibold),
+      size: 20, weight: .semibold),
     labelFont: TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.caption, weight: .regular),
-    separator: .fixed(height: TiebaDesignSystem.Space.m)
+    separator: .fixed(height: 0)
   )
 
   private let primaryButton = UIButton(type: .system)
@@ -137,9 +139,11 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     else { return }
     loadTask?.cancel()
     loadTask = nil
+    introTask?.cancel()
   }
 
   isolated deinit {
+    introTask?.cancel()
     loadTask?.cancel()
     statusHideWorkItem?.cancel()
   }
@@ -206,7 +210,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     headerText.axis = .vertical
     headerText.spacing = TiebaDesignSystem.Space.xxs
     nameLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.title,
+      size: 22,
       weight: .semibold
     )
     nameLabel.adjustsFontForContentSizeCategory = true
@@ -240,6 +244,12 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     header.addArrangedSubview(avatarView)
     header.addArrangedSubview(headerText)
     contentStack.addArrangedSubview(header)
+    introLabel.font = TiebaSimpleText.font(size: 15, weight: .regular)
+    introLabel.adjustsFontForContentSizeCategory = true
+    introLabel.numberOfLines = 3
+    introLabel.textColor = .secondaryLabel
+    introLabel.isHidden = true
+    contentStack.addArrangedSubview(introLabel)
 
     // 等级卡：Lv / 头衔 / 经验进度（无数据整卡隐藏）。主卡表面 = 16 圆角 + 细边框。
     TiebaDesignSystem.Surface.applyCard(to: levelCard)
@@ -427,10 +437,24 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
         self.render(card)
         self.stateView.isHidden = true
         self.contentStack.isHidden = false
+        self.loadIntro()
       } catch {
         guard let self, !Task.isCancelled else { return }
         self.showFailure(message: TiebaErrorCopy.message(for: error))
       }
+    }
+  }
+
+  private func loadIntro() {
+    let uid = effectiveUid
+    guard !uid.isEmpty else { return }
+    introTask?.cancel()
+    introTask = Task { @MainActor [weak self] in
+      guard let profile = try? await TiebaProfileAPI.profile(uid: uid),
+        !Task.isCancelled, let self, self.effectiveUid == uid, profile.uid == uid else { return }
+      let intro = profile.intro.trimmingCharacters(in: .whitespacesAndNewlines)
+      self.introLabel.text = intro
+      self.introLabel.isHidden = intro.isEmpty
     }
   }
 
@@ -463,9 +487,10 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     }
     avatarView.configure(
       url: TiebaSimpleRowParser.avatarURL(rawPortrait)?.absoluteString ?? "",
-      initial: displayName
+      initial: String(displayName.prefix(1))
     )
     nameLabel.text = displayName
+    blockButton.isHidden = effectiveUid.isEmpty || effectiveUid == TiebaBackgroundSnapshot.shared.uid
     let name = (card?.forumName.isEmpty == false ? card?.forumName : nil) ?? forumName
     subtitleLabel.text = name.isEmpty ? "吧内资料" : "\(name)吧"
     if let role = card?.roleName, !role.isEmpty {
@@ -581,7 +606,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
   }
 
   private func toggleBlock() {
-    guard !userUid.isEmpty, !effectiveUid.isEmpty else { return }
+    guard !userUid.isEmpty, !effectiveUid.isEmpty, effectiveUid != TiebaBackgroundSnapshot.shared.uid else { return }
     guard TiebaUserAPI.isLoggedIn else {
       let alert = UIAlertController(title: "提示", message: "请先登录后再拉黑", preferredStyle: .alert)
       alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -629,7 +654,7 @@ final class TiebaUserCardViewController: UIViewController, TiebaNativeScreen {
     configuration.imagePadding = TiebaDesignSystem.Space.xs
     configuration.cornerStyle = .fixed
     configuration.background.cornerRadius = TiebaDesignSystem.Radius.media
-    configuration.baseForegroundColor = blocked ? .secondaryLabel : TiebaChromeTheme.current.tint
+    configuration.baseForegroundColor = blocked ? TiebaChromeTheme.current.tint : .systemRed
     blockButton.configuration = configuration
   }
 

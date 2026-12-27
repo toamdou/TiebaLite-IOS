@@ -9,6 +9,14 @@ import Nuke
 extension TiebaKindListContentView {
 
   public func setPage(pageKey: String, identities: [TiebaRowDiff.Entry.Identity] = []) {
+    setPage(pageKey: pageKey, identities: identities, isColdLoad: false)
+  }
+
+  /// 缓存、恢复位置及来源未知的快照一律直出。仅由知道数据来源的调用方标记冷加载。
+  public func setPage(
+    pageKey: String, identities: [TiebaRowDiff.Entry.Identity] = [], isColdLoad: Bool
+  ) {
+    entrancePending = false
     let previousItemCount = itemCount
     let previousIdentities = currentIdentities
     self.currentIdentities = identities
@@ -26,7 +34,8 @@ extension TiebaKindListContentView {
     }
     if !isSamePage {
       // 在显页保活：换页即换绑，旧页立刻交还给 LRU。
-      TiebaRowPagePins.shared.unpin(previousKey)
+      missingVisibleRowKeys.removeAll()
+      releaseRowPins()
       syncPagePin()
       // 记住的行高是"上一页的行"的：换页必须清，否则新页的第 i 行会顶着旧页第 i 行的高度。
       rememberedHeights.removeAll(keepingCapacity: true)
@@ -42,6 +51,14 @@ extension TiebaKindListContentView {
       lastVisibleRange = nil
     }
     endRefreshing()
+    scheduleVisibleRangeUpdate()
+    if !missingVisibleRowKeys.isEmpty {
+      let live = Set(identities)
+      missingVisibleRowKeys = missingVisibleRowKeys.filter { live.contains($0.identity) && $0.width == itemWidth }
+      if previousIdentities != identities {
+        DispatchQueue.main.async { [weak self] in self?.recoverMissingVisibleRowsIfNeeded() }
+      }
+    }
     // 行数取自页记录（[精简] 优先本列表自持的 currentPage）：度量被 LRU 淘汰时仍要画出
     // 等量占位行（行高走兜底），不能靠度量缓存的行数。
     let count = currentPage?.count ?? 0
@@ -51,6 +68,15 @@ extension TiebaKindListContentView {
        previousPageKinds == currentPage?.kinds,
        identities.count == count, previousIdentities.count == count,
        identities == previousIdentities {
+      if itemWidth != lastReconfiguredWidth {
+        reconfigureSamePageItems()
+      } else {
+        recoverMissingVisibleRowsIfNeeded()
+      }
+      if frameHeightCache?.authoritative.contains(false) == true {
+        frameHeightCache = nil
+        refreshGeometry()
+      }
       flushPendingReveal()
       lastReconfiguredWidth = itemWidth
       return
@@ -116,8 +142,10 @@ extension TiebaKindListContentView {
     itemCount = count
     if !entrancePlayed, count > 0 {
       entrancePlayed = true
-      if entranceAnimationEnabled {
+      if isColdLoad, entranceAnimationEnabled, tiebaIsOnScreen, !isTouchInteractionActive,
+         TiebaMotionWiring.allowsDecorativeMotion {
         entrancePending = true
+        endEntranceBatch()
       }
     }
     var snapshot = NSDiffableDataSourceSnapshot<Int, TiebaKindItem>()
@@ -219,6 +247,52 @@ extension TiebaKindListContentView {
     return currentIdentities[index]
   }
 
+  private static let retryButtonTag = 0x544252
+
+  func recordBinding(_ item: TiebaKindItem, cell: UICollectionViewCell, success: Bool) {
+    cell.contentView.viewWithTag(Self.retryButtonTag)?.removeFromSuperview()
+    guard item.pageKey == pageKey else { return }
+    let key = MissingRowKey(width: itemWidth, pageKey: pageKey, identity: item.identity)
+    if success {
+      missingVisibleRowKeys.remove(key)
+      return
+    }
+    let retry = UIButton(type: .system)
+    retry.tag = Self.retryButtonTag
+    retry.setTitle("加载失败，点击重试", for: .normal)
+    retry.frame = cell.contentView.bounds
+    retry.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    retry.addAction(UIAction { [weak self, weak cell] _ in
+      guard let self, let cell, let path = self.collectionView.indexPath(for: cell),
+            self.dataSource.itemIdentifier(for: path) == item else { return }
+      self.onPageDataMissing?()
+    }, for: .touchUpInside)
+    cell.contentView.addSubview(retry)
+    guard missingVisibleRowKeys.insert(key).inserted, !isRecoveringMissingRows else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.missingVisibleRowKeys.contains(key), self.itemWidth == key.width else { return }
+      self.notifyPageDataMissing()
+    }
+  }
+
+  func recoverMissingVisibleRowsIfNeeded() {
+    guard !isRecoveringMissingRows, !missingVisibleRowKeys.isEmpty else { return }
+    var snapshot = dataSource.snapshot()
+    let visible = collectionView.indexPathsForVisibleItems.compactMap { path -> TiebaKindItem? in
+      guard let item = dataSource.itemIdentifier(for: path), item.pageKey == pageKey,
+            contentIdentity(at: path.item) == item.identity,
+            missingVisibleRowKeys.contains(MissingRowKey(width: itemWidth, pageKey: pageKey, identity: item.identity))
+      else { return nil }
+      return item
+    }
+    guard !visible.isEmpty else { return }
+    isRecoveringMissingRows = true
+    snapshot.reconfigureItems(visible)
+    dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
+      self?.isRecoveringMissingRows = false
+    }
+  }
+
   // MARK: 缺页自愈
 
   /// 发现**行内容确实没有测**（全局度量失效 / 换了宽度还没测完 / 页面发布晚到）：请宿主
@@ -274,6 +348,7 @@ extension TiebaKindListContentView {
     let width = itemWidth
     if width != lastReconfiguredWidth {
       lastReconfiguredWidth = width
+      scheduleVisibleRangeUpdate()
       if itemCount > 0 { reconfigureSamePageItems() }
     }
     let count = pageRowCount
@@ -295,9 +370,8 @@ extension TiebaKindListContentView {
   /// 位置查询保留：没传内容身份的路径（帖子页、旧调用方）行为不变。
   func simpleModel(at index: Int, width: CGFloat) -> TiebaSimpleRowModel? {
     guard !pageKey.isEmpty else { return nil }
-    if let identity = contentIdentity(at: index),
-       let row = TiebaSimpleRowMetrics.shared.row(identity: identity, containerWidth: width) {
-      return row
+    if let identity = contentIdentity(at: index), let sub = subIndex(at: index) {
+      return TiebaSimpleRowMetrics.shared.ensureRow(identity: identity, pageKey: pageKey, index: sub, containerWidth: width)
     }
     guard let sub = subIndex(at: index) else { return nil }
     return TiebaSimpleRowMetrics.shared.row(pageKey: pageKey, containerWidth: width, index: sub)
@@ -312,9 +386,8 @@ extension TiebaKindListContentView {
   /// 位置分支是与 TiebaFeedRowView 完全相同的查询（行视图只拿得到 pageKey/下标）。
   func feedModel(at index: Int, width: CGFloat) -> TiebaFeedRowModel? {
     guard !pageKey.isEmpty else { return nil }
-    if let identity = contentIdentity(at: index),
-       let row = TiebaRowMetrics.shared.feedRow(identity: identity, containerWidth: width) {
-      return row
+    if let identity = contentIdentity(at: index), let sub = subIndex(at: index) {
+      return TiebaRowMetrics.shared.ensureFeedRow(identity: identity, pageKey: pageKey, index: sub, containerWidth: width)
     }
     guard let sub = subIndex(at: index) else { return nil }
     return TiebaRowMetrics.shared.feedRow(pageKey: pageKey, index: sub)
@@ -344,11 +417,17 @@ extension TiebaKindListContentView {
   }
 
   func rowFamilyFeedModel(at index: Int, width: CGFloat) -> TiebaFeedRowModel? {
-    feedModel(at: index, width: width)
+    if let identity = contentIdentity(at: index) {
+      return TiebaRowMetrics.shared.feedRow(identity: identity, containerWidth: width)
+    }
+    return feedModel(at: index, width: width)
   }
 
   func rowFamilySimpleModel(at index: Int, width: CGFloat) -> TiebaSimpleRowModel? {
-    simpleModel(at: index, width: width)
+    if let identity = contentIdentity(at: index) {
+      return TiebaSimpleRowMetrics.shared.row(identity: identity, containerWidth: width)
+    }
+    return simpleModel(at: index, width: width)
   }
 
   func rowFamilySubIndex(at index: Int) -> Int? {

@@ -20,17 +20,6 @@ final class TiebaPhotoBrowserPillView: UIView {
   /// 单层深色半透明底（查看器/列表悬浮提示；2026-12 规范移除玻璃材质与阴影）。
   private let backgroundView = UIView()
 
-  /// B1 进场动画的键（hide / 复用前要摘掉，否则会带着在途动画）。
-  private static let entranceKey = "tieba.pill.entrance"
-
-  /// 进场关键帧数组静态缓存：缓动在采样时烘好，每次入场只建 CAKeyframeAnimation。
-  private static let entranceOpacityValues = TiebaBakedKeyframes.numbers(
-    from: 0.0, to: 1.0, count: 10, easing: .easeOutStrong)
-  private static let entranceTranslationValues = TiebaBakedKeyframes.numbers(
-    from: 8.0, to: 0.0, count: 10, easing: .easeOut)
-  private static let entranceScaleValues = TiebaBakedKeyframes.numbers(
-    from: 0.94, to: 1.0, count: 10, easing: .easeInEaseOut)
-
   /// 进度回调合并到 ~30Hz（最新值覆盖旧值），避免每个网络进度事件都触发布局/图层更新。
   private static let progressFlushInterval: CFTimeInterval = 1.0 / 30.0
 
@@ -165,14 +154,13 @@ final class TiebaPhotoBrowserPillView: UIView {
     hideWorkItem?.cancel()
     hideWorkItem = nil
     cancelPendingProgressFlush()
-    layer.removeAllAnimations()
     progressBaseText = text
     displayedPercent = nil
     label.text = text
     accessibilityLabel = text
     statusNode.isHidden = false
     // nil = 不确定进度（准备分享这类拿不到 fraction 的阶段）→ 自己转圈。
-    let clampedProgress = progress.map { min(max($0, 0), 1) }
+    let clampedProgress = progress.flatMap { $0.isFinite ? min(max($0, 0), 1) : nil }
     if let clampedProgress {
       let percent = min(100, max(0, Int((clampedProgress * 100).rounded(.down))))
       displayedPercent = percent
@@ -184,7 +172,7 @@ final class TiebaPhotoBrowserPillView: UIView {
       value: clampedProgress.map { CGFloat($0) },
       cancelEnabled: false,
       appearance: nil,
-      animateRotation: true
+      animateRotation: !TiebaReduceMotion.isEnabled
     ))
     progressFraction = clampedProgress
     progressTrack.isHidden = (clampedProgress == nil)
@@ -195,34 +183,16 @@ final class TiebaPhotoBrowserPillView: UIView {
     playEntrance()
   }
 
-  /// B1 落地：进场不再是一条 0.18s 的纯淡入（所有属性一根曲线 —— 看起来像"贴纸"），
-  /// 而是**三条属性各走各的节奏**：透明度先到位、位移先快后慢、缩放最后收尾；
-  /// 三者共用同一个 duration，全部 .linear 播放（缓动在生成数组时就烘好了）。
-  /// 模型值保持终态（alpha 1 / identity），动画只作用于 presentation —— 与 TiebaEntrance 同一约定。
   private func playEntrance() {
-    alpha = 1
-    layer.removeAnimation(forKey: Self.entranceKey)
-    guard !TiebaReduceMotion.isEnabled else { return }
-    let duration = TiebaAnimationDuration.stateChange
-    let group = CAAnimationGroup()
-    let opacity = CAKeyframeAnimation(keyPath: "opacity")
-    opacity.values = Self.entranceOpacityValues
-    let translation = CAKeyframeAnimation(keyPath: "transform.translation.y")
-    translation.values = Self.entranceTranslationValues
-    let scale = CAKeyframeAnimation(keyPath: "transform.scale")
-    scale.values = Self.entranceScaleValues
-    group.animations = [opacity, translation, scale]
-    group.duration = duration
-    // 模型值已经是终态，动画起播前用 backwards 填首帧 —— 避免"第一帧闪一下终态"。
-    group.fillMode = .backwards
-    group.timingFunction = CAMediaTimingFunction(name: .linear)
-    TiebaAnimationFrameRate.align(group, to: self)
-    layer.add(group, forKey: Self.entranceKey)
+    // 结果替换进度时沿用当前显示状态，打断旧的淡出。
+    layer.removeAnimation(forKey: "opacity")
+    UIView.performWithoutAnimation { self.alpha = 1 }
   }
 
   /// 进度更新：高频回调先合并到 ~30Hz（最新值覆盖），真正落 UI 时只在整数百分比
   /// 变化时改文案/失效布局，进度条宽度直接写 progressFill 帧，不整块 setNeedsLayout。
   func update(progress: Double) {
+    guard progressBaseText != nil, progress.isFinite else { return }
     let clamped = min(max(progress, 0), 1)
     pendingProgress = clamped
     let now = CACurrentMediaTime()
@@ -286,7 +256,7 @@ final class TiebaPhotoBrowserPillView: UIView {
       CGFloat(clamped),
       cancelEnabled: false,
       appearance: nil,
-      animateRotation: true)
+      animateRotation: !TiebaReduceMotion.isEnabled)
     if needsLayout {
       setNeedsLayout()
       invalidateIntrinsicContentSize()
@@ -317,7 +287,6 @@ final class TiebaPhotoBrowserPillView: UIView {
     hideWorkItem?.cancel()
     hideWorkItem = nil
     cancelPendingProgressFlush()
-    layer.removeAllAnimations()
     progressBaseText = nil
     displayedPercent = nil
     // 成功 = 0→1 的勾选描边（TiebaStatusCheckContext 在 init 里就起描边）；失败 = 感叹号图标。
@@ -346,13 +315,12 @@ final class TiebaPhotoBrowserPillView: UIView {
   }
 
   func hide() {
+    progressBaseText = nil
     generation &+= 1
     let token = generation
     hideWorkItem?.cancel()
     hideWorkItem = nil
     cancelPendingProgressFlush()
-    // 在途的进场关键帧必须先摘：否则淡出期间它还按自己的曲线写 opacity，会把淡出拉回去。
-    layer.removeAnimation(forKey: Self.entranceKey)
     TiebaMotionSpec.animate(
       .snappy,
       motion: {},

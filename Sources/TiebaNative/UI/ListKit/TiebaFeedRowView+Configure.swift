@@ -2,6 +2,27 @@ import UIKit
 import Nuke
 import NukeExtensions
 
+private final class TiebaFeedManualImageLabel: UILabel {}
+
+private extension TiebaFeedRowMediaItemView {
+  func showManualImageEntry(_ text: String?) {
+    let existing = subviews.first { $0 is TiebaFeedManualImageLabel } as? TiebaFeedManualImageLabel
+    guard let text else {
+      existing?.removeFromSuperview()
+      return
+    }
+    let label = existing ?? TiebaFeedManualImageLabel(frame: bounds)
+    label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    label.font = .preferredFont(forTextStyle: .footnote)
+    label.adjustsFontSizeToFitWidth = true
+    label.textAlignment = .center
+    label.textColor = .label
+    label.text = text
+    label.isAccessibilityElement = false
+    if existing == nil { addSubview(label) }
+  }
+}
+
 extension TiebaFeedRowView {
   // MARK: - apply / 复位
 
@@ -24,7 +45,13 @@ extension TiebaFeedRowView {
       return
     }
     // 行宽变了（旋转/分屏）→ 图片下采样目标也变：按换行复位，重发图片。
-    if sameRow, model?.containerWidth != fetched.containerWidth {
+    if sameRow, let old = model, old !== fetched,
+      old.disableImages != fetched.disableImages || old.containerWidth != fetched.containerWidth
+        || old.threadId != fetched.threadId
+        || old.plan.mediaFrame?.size != fetched.plan.mediaFrame?.size
+        || old.plan.mediaItemFrames != fetched.plan.mediaItemFrames
+        || old.mediaIsGrid != fetched.mediaIsGrid || old.videoPosterURL != fetched.videoPosterURL
+        || !old.media.elementsEqual(fetched.media, by: { $0.url == $1.url }) {
       sameRow = false
     }
     if sameRow {
@@ -45,11 +72,15 @@ extension TiebaFeedRowView {
   func resetContent() {
     guard !isContentResetClean else { return }
     isContentResetClean = true
+    for item in actionItems where item.isTracking { item.cancelTracking(with: nil) }
+    for item in actionItems { item.backgroundColor = .clear }
     cancelRequest(for: avatarView)
     cancelRequest(for: chipAvatarView)
     for item in stripItems {
+      item.feedRetryButton?.removeFromSuperview()
       item.prepareForReuse()
     }
+    singleMediaView.feedRetryButton?.removeFromSuperview()
     singleMediaView.prepareForReuse()
     avatarView.image = nil
     chipAvatarView.image = nil
@@ -68,8 +99,6 @@ extension TiebaFeedRowView {
     accessibilityElements = nil
     // 旧行位图/文本画布一并清掉：滚动中复用若走后台烘焙，绝不能让上一行位图残留在新行上。
     textCanvas.clear()
-    lastRenderedThreadId = nil
-    displayedLikeCount = nil
   }
 
   /// 块级可见性复位（不动图片与横滑带的在途任务/滚动位置）：
@@ -290,18 +319,23 @@ extension TiebaFeedRowView {
 
     // 头像：首字色块在下、图片在上（图片命中即盖住首字，无需回调切显隐）。
     avatarInitialLabel.text = String(model.avatarInitial.prefix(2)).uppercased()
-    // 紧凑头部：24pt 头像 + 12pt 圆角（落在叶子视图上，零离屏渲染）。
-    let avatarRadius = TiebaFeedRowLayout.avatarCornerRadius
+    if model.isForumIdentity {
+      TiebaForumAvatarView.styleInitial(avatarInitialLabel, text: model.displayName)
+    } else {
+      avatarInitialLabel.backgroundColor = palette.avatarFallback
+      avatarInitialLabel.textColor = TiebaChromeTheme.onTint(for: palette.avatarFallback)
+    }
+    let avatarRadius = model.geometry.scene.avatarSize / 2
     if avatarView.layer.cornerRadius != avatarRadius {
       avatarView.layer.cornerRadius = avatarRadius
       avatarInitialLabel.layer.cornerRadius = avatarRadius
     }
     avatarView.isHidden = false
-    if !isSameRowReconfigure || loadedAvatarURL != model.avatarURL {
+    if !model.disableImages && (!isSameRowReconfigure || loadedAvatarURL != model.avatarURL) {
       loadedAvatarURL = model.avatarURL
       tiebaLoadRowImage(
         url: model.avatarURL,
-        maxPixel: TiebaFeedRowLayout.avatarSize * max(traitCollection.displayScale, 1),
+        maxPixel: model.geometry.scene.avatarSize * max(traitCollection.displayScale, 1),
         into: avatarView
       )
     }
@@ -389,16 +423,19 @@ extension TiebaFeedRowView {
         item.isHidden = false
         item.palette = palette
         item.configure(
-          media: media,
+          // 不向图片控件传递 URL，避免它在配置时启动 GIF HEAD 探测。
+          media: model.disableImages ? nil : media,
           isVideoPoster: false,
           remainingCount: index == shown - 1 ? model.media.count - shown : 0,
           cornerRadius: cellRadius,
-          contentMode: .scaleAspectFill,
+          contentMode: .scaleAspectFit,
           imageContextMenu: model.showsImageContextMenu,
           contextMenuIndex: index,
           onMenuAction: mediaMenuHandler,
           onPreviewCommit: mediaOpenHandler
         )
+        let overflow = index == shown - 1 && model.media.count > shown
+        item.showManualImageEntry(model.disableImages && !overflow ? "查看图片" : nil)
       }
       // 图片请求整段一次做完（只解可见 + 2 格，其余随横滑补，见 extendStripLoadWindow）。
       if !isSameRow {
@@ -411,33 +448,20 @@ extension TiebaFeedRowView {
       singleMediaView.isHidden = false
       singleMediaView.palette = palette
       singleMediaView.configure(
-        media: media,
+        media: model.disableImages ? nil : media,
         isVideoPoster: model.showsVideoPoster,
         remainingCount: 0,
         cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
-        contentMode: .scaleAspectFill,
+        contentMode: .scaleAspectFit,
         imageContextMenu: model.showsImageContextMenu,
         contextMenuIndex: 0,
         onMenuAction: mediaMenuHandler,
         onPreviewCommit: mediaOpenHandler
       )
-      if !isSameRow {
-        let height = model.singleMediaHeight ?? 0
-        if height > 0 {
-          // fit 显示档：位图 = 显示框像素（容器已去 clipsToBounds，圆角交给
-          // 叶子 UIImageView 的 layer.cornerRadius + masksToBounds 硬件裁切）。
-          singleMediaView.loadDisplay(
-            url: url,
-            targetSize: CGSize(width: model.bodyColumnWidth, height: height),
-            cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
-            scale: scale
-          )
-        } else {
-          singleMediaView.load(
-            url: url,
-            maxPixel: model.geometry.contentWidth * scale
-          )
-        }
+      singleMediaView.showManualImageEntry(model.disableImages && !model.showsVideoPoster
+        ? (media?.isLong == true ? "点按查看长图" : "点按查看图片") : nil)
+      if !model.disableImages && !isSameRow {
+        singleMediaView.load(url: url, maxPixel: model.mediaMaxPixel(scale: scale))
       }
     }
   }
@@ -458,14 +482,14 @@ extension TiebaFeedRowView {
   private func configureChip(with model: TiebaFeedRowModel) {
     guard model.showsForumChip else { return }
     chipView.isHidden = false
-    chipLabel.text = "\(model.forumName)吧"
+    chipLabel.text = model.forumName.hasSuffix("吧") ? model.forumName : "\(model.forumName)吧"
     chipLabel.font = model.geometry.fonts.chipText
     chipLabel.textColor = palette.onChip
     chipLabel.isHidden = false
     chipInitialLabel.text = String(model.forumChipInitial.prefix(2)).uppercased()
     chipInitialLabel.textColor = palette.onChip
     chipInitialLabel.backgroundColor = palette.card
-    if !isSameRowReconfigure || loadedChipAvatarURL != model.forumAvatarURL {
+    if !model.disableImages && (!isSameRowReconfigure || loadedChipAvatarURL != model.forumAvatarURL) {
       loadedChipAvatarURL = model.forumAvatarURL
       tiebaLoadRowImage(
         url: model.forumAvatarURL,
@@ -478,13 +502,6 @@ extension TiebaFeedRowView {
   private func configureActions(with model: TiebaFeedRowModel) {
     guard model.showsActions else { return }
     let fonts = model.geometry.fonts.actionText
-    // 计数跳动判据与旧实现 numPop 相同：同一帖（threadId 不变）的数值变化且新值
-    // > 0（首帧/换帖不播——旧实现的 prevCountRef 初值即当前值、复用行重新挂载）。
-    let sameThread = lastRenderedThreadId != nil && lastRenderedThreadId == model.threadId
-    let shouldBumpCount = sameThread
-      && displayedLikeCount != nil
-      && displayedLikeCount != model.likeCount
-      && model.likeCount > 0
     for (index, item) in actionItems.enumerated() {
       item.isHidden = false
       let icon: String
@@ -510,15 +527,6 @@ extension TiebaFeedRowView {
         font: fonts,
         iconSize: model.geometry.actionIconSize
       )
-      if index == 2 {
-        likeIconPopLayer = item.iconLayer
-        likeCountPopLayer = item.labelLayer
-      }
-    }
-    lastRenderedThreadId = model.threadId
-    displayedLikeCount = model.likeCount
-    if shouldBumpCount {
-      playLikeCountBump()
     }
   }
 
@@ -568,7 +576,7 @@ extension TiebaFeedRowView {
     }
     composed.append(TiebaFeedRowLayout.makeAttributed(
       text: model.titleText,
-      font: fonts.title,
+      font: attributed.attribute(.font, at: attributed.length - 1, effectiveRange: nil) as? UIFont ?? fonts.title,
       color: .label,
       lineHeight: lineHeights.title
     ))
@@ -625,6 +633,7 @@ extension TiebaFeedRowView {
     guard scrollView === stripScrollView, !stripFrames.isEmpty else { return }
     // 横滑把新格带进视口 → 补发它们的图片（幂等：已发过的不再发）。
     extendStripLoadWindow(offsetX: scrollView.contentOffset.x)
+    updateAccessibilityElements()
     let center = scrollView.contentOffset.x + scrollView.bounds.width / 2
     var index = 0
     for (i, frame) in stripFrames.enumerated() {
@@ -646,10 +655,10 @@ extension TiebaFeedRowView {
   /// 2 格是横滑余量：正常速度横滑时下一格已经在位，不会看到占位块。没进窗口的
   /// 格保持占位底色（与"图还没到"同观感）。
   ///
-  /// 显示尺寸取帧计划里这一格的真实尺寸：宽图会被 plan 钳到 300pt，按未钳的
-  /// stripHeight×aspect 取图会多解一倍像素，且 fit 档在 aspectFill 视图里还会被放大（糊）。
+  /// 按格子的长边下采样，保持原始构图。
   private func extendStripLoadWindow(offsetX: CGFloat) {
-    guard let model, let mediaFrame = model.plan.mediaFrame, mediaFrame.width > 0 else { return }
+    guard let model, !model.disableImages,
+      let mediaFrame = model.plan.mediaFrame, mediaFrame.width > 0 else { return }
     let frames = model.plan.mediaItemFrames
     guard !frames.isEmpty else { return }
     var first = frames.count
@@ -668,12 +677,7 @@ extension TiebaFeedRowView {
             model.media.indices.contains(index)
       else { continue }
       let media = model.media[index]
-      stripItems[index].loadDisplay(
-        url: media.url,
-        targetSize: frames[index].size,
-        cornerRadius: TiebaFeedRowLayout.cardMediaCornerRadius,
-        scale: scale
-      )
+      stripItems[index].load(url: media.url, maxPixel: model.mediaMaxPixel(at: index, scale: scale))
     }
   }
 }

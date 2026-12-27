@@ -9,11 +9,7 @@ import NukeExtensions
 
 // MARK: - 页面级缓存（本批行专用；与 TiebaRowMetrics 并列）
 
-/// 页索引键 =（pageKey, 容器宽度）：**只剩位置**，每行存的是它的**内容键**。
-/// [精简] 原键直接挂 Page(rows:)：位置即内容，整页一被 LRU 挤掉这些行的测量就跟着没了
-///（→ 兜底高 / 缺页自愈 / 在显页 pin）。行内容改走 TiebaRowStore（键 = 内容身份 + 量化
-/// 宽度，同一行内容跨页命中同一份测量），本索引只给位置查询、行数与顺序用。
-/// 宽度仍是键的一部分：多个列表各自的宽度互不清页（与 TiebaRowMetrics 同一纪律）。
+/// 分宽度保存输入与高度，重模型按内容身份和量化宽度跨页复用。
 public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   public static let shared = TiebaSimpleRowMetrics()
 
@@ -28,11 +24,16 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaSimpleRowModel>(maxRows: 512)
 
   /// 强类型通用行源（零 [String: Any] 路径专用，支持换宽同步补测）。
-  private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedSimpleRow>(maxRows: 512)
+  private struct Page {
+    let keys: [TiebaRowCacheKey]
+    let inputs: [TiebaTypedSimpleRow]
+    let heights: [CGFloat]
+    var count: Int { keys.count }
+    var indices: Range<Int> { keys.indices }
+    subscript(index: Int) -> TiebaRowCacheKey { keys[index] }
+  }
 
-  /// 页索引缓存（LRU + 在显页跳过）：四族度量缓存共用 TiebaPageStore。
-  /// [精简] 预算 8 → 32 页：索引不含几何、很轻，位置查询不该因为别的屏又插了几页就查不到。
-  private let pages = TiebaPageStore<PageKey, [TiebaRowCacheKey]>(
+  private let pages = TiebaPageStore<PageKey, Page>(
     maxPages: 32,
     pinKey: { $0.pageKey }
   )
@@ -53,7 +54,6 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   /// 内存告警：只裁掉最久未用的行 / 页索引，保留最近读过的行与在显页。
   func clearMemoryCache() {
     rows.trim(to: 64)
-    typedRaws.trim(to: 64)
     pages.evictUnpinned(keepingRecent: 2)
   }
 
@@ -78,17 +78,41 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
   ) {
     guard let width = gate(pageKey: pageKey, containerWidth: containerWidth), !inputs.isEmpty else { return }
     let keys = identities.map { TiebaRowCacheKey(identity: $0, width: width) }
-    for (offset, identity) in identities.enumerated() where offset < inputs.count {
-      typedRaws.insert(inputs[offset], forKey: identity)
+    guard keys.count == inputs.count else { return }
+    let page = PageKey(pageKey: pageKey, width: width)
+    let previous = pages.value(forKey: page)
+    var heights: [CGFloat] = []
+    heights.reserveCapacity(keys.count)
+    for (index, key) in keys.enumerated() {
+      if Task.isCancelled { return }
+      if let previous, previous.indices.contains(index), previous[index] == key {
+        heights.append(previous.heights[index])
+        continue
+      }
+      if let cached = rows.value(forKey: key) {
+        heights.append(cached.measuredHeight)
+        continue
+      }
+      let model = TiebaSimpleRowModel(pageKey: pageKey, index: index, typed: inputs[index], containerWidth: width)
+      heights.append(model.measuredHeight)
+      // 首屏与追加后缀保留重模型，长页中段只存输入和权威高度。
+      if keys.count <= 512 || index < 32 || index >= keys.count - 32 {
+        rows.insert(model, forKey: key)
+      }
     }
-    _ = self.rows.resolve(Array(inputs.enumerated()), keys: keys) { pair in
-      TiebaSimpleRowModel(pageKey: pageKey, index: pair.offset, typed: pair.element, containerWidth: width)
-    }
-    publish(pageKey: pageKey, width: width, index: keys)
+    guard !Task.isCancelled else { return }
+    pages.publish(Page(keys: keys, inputs: inputs, heights: heights), forKey: page)
+  }
+
+  func preparedHeight(pageKey: String, width: CGFloat, index: Int, identity: TiebaRowDiff.Entry.Identity) -> CGFloat? {
+    guard let page = pages.value(forKey: PageKey(pageKey: pageKey, width: TiebaLayout.quantize(width))),
+          page.indices.contains(index), page[index].identity == identity else { return nil }
+    return page.heights[index]
   }
 
   public func rowHeight(pageKey: String, containerWidth: CGFloat, index: Int) -> CGFloat? {
-    row(pageKey: pageKey, containerWidth: containerWidth, index: index)?.measuredHeight
+    guard let page = pages.value(forKey: PageKey(pageKey: pageKey, width: TiebaLayout.quantize(containerWidth))), page.indices.contains(index) else { return nil }
+    return page.heights[index]
   }
 
   /// 取行模型（位置 → 内容键 → 行内容存储）。
@@ -129,15 +153,29 @@ public nonisolated final class TiebaSimpleRowMetrics: @unchecked Sendable {
     guard width > 0 else { return nil }
     let key = TiebaRowCacheKey(identity: identity, width: width)
     if let cached = rows.value(forKey: key) { return cached }
-    guard let typed = typedRaws.value(forKey: identity) else { return nil }
+    let page = pages.value(forKey: PageKey(pageKey: pageKey, width: width))
+      ?? pages.newest { $0.pageKey == pageKey }
+    guard let page, page.indices.contains(index), page[index].identity == identity else { return nil }
+    let typed = page.inputs[index]
     let model = TiebaSimpleRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
     rows.insert(model, forKey: key)
     return model
   }
 
-  private func publish(pageKey: String, width: CGFloat, index: [TiebaRowCacheKey]) {
-    pages.publish(index, forKey: PageKey(pageKey: pageKey, width: width))
+  /// 可见窗口保护：在显行永不参与 512 行预算淘汰，避免长列表滚动缺行白屏。
+  private let pinLock = NSLock()
+  private var visibleKeys: [UUID: [TiebaRowCacheKey]] = [:]
+
+  func setPinnedIdentities(_ identities: [TiebaRowDiff.Entry.Identity], width: CGFloat, owner: UUID) {
+    let keys = identities.map { TiebaRowCacheKey(identity: $0, width: TiebaLayout.quantize(width)) }
+    pinLock.withLock {
+      guard visibleKeys[owner] ?? [] != keys else { return }
+      visibleKeys[owner] = keys.isEmpty ? nil : keys
+      rows.setPinnedKeys(visibleKeys.values.joined())
+    }
   }
+
+
 }
 
 // MARK: - 行视图
@@ -157,6 +195,31 @@ public final class TiebaSimpleRowView: UIView {
   }
 
   private var model: TiebaSimpleRowModel?
+  // 搜索词属于当前结果页。同一条用户/吧记录可跨查询共享测量缓存。
+  private var highlightQuery = ""
+
+  private func updateSearchHighlight() {
+    var query = ""
+    if showsBottomHairline, model?.variant == .user {
+      var responder = next
+      while let current = responder {
+        if let search = current as? TiebaSearchViewController {
+          query = search.keyword
+          break
+        }
+        responder = current.next
+      }
+    }
+    guard query != highlightQuery else { return }
+    highlightQuery = query
+    labelTextCache.removeAll(keepingCapacity: true)
+    refreshTextColors()
+  }
+
+  public override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil { updateSearchHighlight() }
+  }
 
   /// 连续简单行底部分割线（默认 false = 存量列表绘制完全不变）。
   /// 搜索页的贴吧/用户结果由宿主开启，与帖子 forumStyle 行共享同一细线口径。
@@ -200,7 +263,10 @@ public final class TiebaSimpleRowView: UIView {
   /// 色板变化由 palette.didSet 负责 applyPalette，这里重做只会白取消重发头像、
   /// 重建文本属性串并触发一次多余布局。
   public func apply(model: TiebaSimpleRowModel?) {
-    if let model, self.model === model { return }
+    if let model, self.model === model {
+      updateSearchHighlight()
+      return
+    }
     self.model = model
     resetContent()
     guard let model else {
@@ -384,6 +450,7 @@ public final class TiebaSimpleRowView: UIView {
 
   private func resetContent() {
     cancelRequest(for: avatarView)
+    highlightQuery = ""
     labelTextCache.removeAll(keepingCapacity: true)
     authorHitFrames.removeAll(keepingCapacity: true)
     avatarView.image = nil
@@ -567,6 +634,17 @@ public final class TiebaSimpleRowView: UIView {
       value: color ?? palette.base.text,
       range: NSRange(location: 0, length: mutable.length)
     )
+    if !highlightQuery.isEmpty, label === titleLabel || label === subtitleLabel {
+      let source = mutable.string as NSString
+      var start = 0
+      while start < source.length {
+        let range = source.range(of: highlightQuery, options: [.caseInsensitive, .widthInsensitive],
+          range: NSRange(location: start, length: source.length - start))
+        guard range.location != NSNotFound, range.length > 0 else { break }
+        mutable.addAttribute(.foregroundColor, value: TiebaHomeAccessibleColor.brandForeground, range: range)
+        start = NSMaxRange(range)
+      }
+    }
     label.attributedText = mutable
     label.isHidden = false
     labelTextCache[key] = LabelTextCacheKey(attributed: block.attributed, color: color)
@@ -594,6 +672,7 @@ public final class TiebaSimpleRowView: UIView {
       bottomHairline.isHidden = true
       return
     }
+    updateSearchHighlight()
     cardView.frame = model.cardFrame
     if showsBottomHairline {
       let thickness = 1 / max(traitCollection.displayScale, 1)
@@ -647,30 +726,32 @@ public final class TiebaSimpleRowView: UIView {
     }
     let textX = avatarFrame.maxX + model.gap
     let textWidth = max(textRight - textX, 0)
-    let titleHeight = model.titleBlock?.height ?? 0
+    let titleHeight = max(model.titleBlock?.height ?? 0,
+      model.badgeBlock.map { $0.height + model.badgePaddingV * 2 } ?? 0)
     let subtitleHeight = model.subtitleBlock.map { model.subtitleMarginTop + $0.height } ?? 0
     var y = content.midY - (titleHeight + subtitleHeight) / 2
     // 等级徽章内联在标题右侧（bawu userNameRow：Text + 6pt gap + 徽章）。
     var badgeWidth: CGFloat = 0
     if let badge = model.badgeBlock {
-      badgeWidth = badge.singleLineWidth + model.badgePaddingH * 2
+      badgeWidth = min(textWidth * 0.5, badge.singleLineWidth + model.badgePaddingH * 2)
     }
     if let title = model.titleBlock {
       let titleWidth = max(textWidth - (badgeWidth > 0 ? badgeWidth + model.badgeSpacing : 0), 0)
-      titleLabel.frame = CGRect(x: textX, y: y, width: titleWidth, height: title.height)
+      titleLabel.frame = CGRect(x: textX, y: y + (titleHeight - title.height) / 2, width: titleWidth, height: title.height)
       if let badge = model.badgeBlock, badgeWidth > 0 {
         let badgeHeight = badge.height + model.badgePaddingV * 2
         badgeView.frame = CGRect(
           x: textX + titleWidth + model.badgeSpacing,
-          y: y + (title.height - badgeHeight) / 2,
+          y: y + (titleHeight - badgeHeight) / 2,
           width: badgeWidth,
           height: badgeHeight
         )
         badgeView.layer.cornerRadius = model.badgeRadius
         badgeView.layer.cornerCurve = .continuous
-        badgeLabel.frame = badgeView.bounds
+        badgeLabel.textAlignment = .center
+        badgeLabel.frame = badgeView.bounds.insetBy(dx: min(model.badgePaddingH, badgeWidth / 2), dy: model.badgePaddingV)
       }
-      y = titleLabel.frame.maxY
+      y += titleHeight
     }
     if let subtitle = model.subtitleBlock {
       subtitleLabel.frame = CGRect(
@@ -736,7 +817,7 @@ public final class TiebaSimpleRowView: UIView {
       timeLabel.frame = CGRect(x: bodyX, y: y, width: bodyWidth, height: time.height)
     }
     // 作者点击区 = 头像 + 昵称（旧实现里两个可点容器的并集；点其余部分进帖子）。
-    authorHitFrames = [avatarView.frame, titleLabel.frame]
+    authorHitFrames = model.titleBlock == nil ? [avatarView.frame] : [avatarView.frame, titleLabel.frame]
   }
 
   private func layoutSection(_ model: TiebaSimpleRowModel) {
@@ -759,7 +840,7 @@ public final class TiebaSimpleRowView: UIView {
 
     var chipWidth: CGFloat = 0
     if let chip = model.countChipBlock {
-      chipWidth = chip.singleLineWidth + model.countChipPaddingH * 2
+      chipWidth = min(contentWidth * 0.5, chip.singleLineWidth + model.countChipPaddingH * 2)
       let chipHeight = chip.height + model.countChipPaddingV * 2
       countChipView.frame = CGRect(
         x: contentX + contentWidth - chipWidth,
@@ -769,7 +850,8 @@ public final class TiebaSimpleRowView: UIView {
       )
       countChipView.layer.cornerRadius = model.countChipRadius
       countChipView.layer.cornerCurve = .continuous
-      countChipLabel.frame = countChipView.bounds
+      countChipLabel.textAlignment = .center
+      countChipLabel.frame = countChipView.bounds.insetBy(dx: min(model.countChipPaddingH, chipWidth / 2), dy: model.countChipPaddingV)
     }
     if let title = model.titleBlock {
       let titleX = dotX + model.sectionDotSize.width + model.sectionDotSpacing

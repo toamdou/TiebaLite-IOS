@@ -22,7 +22,12 @@ enum TiebaUIAutopilot {
 
   static func startIfNeeded() {
     let env = ProcessInfo.processInfo.environment
-    guard env["TIEBA_UI_TEST"] == "1", env["TIEBA_UI_AUTOSCROLL"] == "1" else { return }
+    guard env["TIEBA_UI_TEST"] == "1" else { return }
+    if env["TIEBA_UI_BITMAP_CHECK"] == "1" {
+      let result = TiebaFeedBitmapStore.checkBitmapRelease() ? "PASS" : "FAIL"
+      FileHandle.standardOutput.write(Data("[SELF-CHECK] bitmap release \(result)\n".utf8))
+    }
+    guard env["TIEBA_UI_AUTOSCROLL"] == "1" else { return }
     let delay = max(0, Double(env["TIEBA_UI_AUTOSCROLL_DELAY"] ?? "") ?? 3.0)
     let steps = max(0, Int(env["TIEBA_UI_AUTOSCROLL_STEPS"] ?? "") ?? 8)
     let interval = max(0.05, Double(env["TIEBA_UI_AUTOSCROLL_INTERVAL"] ?? "") ?? 1.0)

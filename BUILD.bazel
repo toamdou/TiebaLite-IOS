@@ -36,6 +36,7 @@ ios_application(
         "BackgroundTasks",
         "CoreGraphics",
         "ImageIO",
+        "MetricKit",
         "Security",
         "UIKit",
     ],

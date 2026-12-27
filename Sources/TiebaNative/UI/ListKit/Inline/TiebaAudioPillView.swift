@@ -9,6 +9,22 @@ private enum TiebaAudioDownloader {
   /// 单个语音文件上限：超过即拒绝下载，避免长按菜单被用来拉超大文件拖垮内存/磁盘。
   static let maxAudioBytes: Int64 = 50 * 1024 * 1024
 
+  private final class SizeGuard: NSObject, URLSessionDownloadDelegate {
+    let exceeded = TiebaMutex(false)
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
+                    totalBytesExpectedToWrite: Int64) {
+      guard max(totalBytesWritten, totalBytesExpectedToWrite) > TiebaAudioDownloader.maxAudioBytes else { return }
+      exceeded.withLock { $0 = true }
+      downloadTask.cancel()
+    }
+
+    // 临时文件由 async download(for:delegate:) 返回给调用方。
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
+                    didFinishDownloadingTo location: URL) {}
+  }
+
   /// 全 App 共用一条下载会话（连接/TLS 复用），注入贴吧防盗链 Referer。
   /// URLSession 自身线程安全；用 nonisolated(unsafe) 表达「静态共享句柄无并发可变状态」。
   static let session: URLSession = {
@@ -35,31 +51,32 @@ private enum TiebaAudioDownloader {
     var request = URLRequest(url: source)
     request.setValue(TiebaNuke.referer, forHTTPHeaderField: "Referer")
     request.timeoutInterval = 30
-    let (tempURL, response) = try await session.download(for: request)
+    let sizeGuard = SizeGuard()
+    let tempURL: URL
+    let response: URLResponse
+    do {
+      (tempURL, response) = try await session.download(for: request, delegate: sizeGuard)
+    } catch {
+      try Task.checkCancellation()
+      if sizeGuard.exceeded.withLock({ $0 }) { throw URLError(.dataLengthExceedsMaximum) }
+      throw error
+    }
+    defer { try? FileManager.default.removeItem(at: tempURL) }
+    try Task.checkCancellation()
     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-      try? FileManager.default.removeItem(at: tempURL)
       throw URLError(.badServerResponse)
     }
-    if http.expectedContentLength > maxAudioBytes {
-      try? FileManager.default.removeItem(at: tempURL)
-      throw URLError(.dataLengthExceedsMaximum)
-    }
-    if let values = try? tempURL.resourceValues(forKeys: [.fileSizeKey]),
-       let size = values.fileSize,
-       Int64(size) > maxAudioBytes {
-      try? FileManager.default.removeItem(at: tempURL)
+    guard !sizeGuard.exceeded.withLock({ $0 }), http.expectedContentLength <= maxAudioBytes,
+          let size = try tempURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+          Int64(size) <= maxAudioBytes else {
       throw URLError(.dataLengthExceedsMaximum)
     }
     let fileManager = FileManager.default
     if fileManager.fileExists(atPath: destination.path) {
       try? fileManager.removeItem(at: destination)
     }
-    do {
-      try fileManager.moveItem(at: tempURL, to: destination)
-    } catch {
-      try? fileManager.removeItem(at: tempURL)
-      throw error
-    }
+    try Task.checkCancellation()
+    try fileManager.moveItem(at: tempURL, to: destination)
     return destination
   }
 }
@@ -88,6 +105,8 @@ final class TiebaAudioPillView: UIView {
   private var rate = 1.0
   private(set) var isActive = false
   private var mediaKey = ""
+  private var audioSessionId = UUID().uuidString
+  private var playerGeneration: UInt64 = 0
   private var mediaToken: TiebaThreadMediaCoordinator.Token?
   /// 长按下载音频的在途任务（视图离屏/复用/释放时取消）。
   private var downloadTask: Task<Void, Never>?
@@ -128,8 +147,11 @@ final class TiebaAudioPillView: UIView {
     actionButton.accessibilityLabel = "语音消息"
     actionButton.accessibilityHint = "播放音频，长按可下载音频"
     actionButton.accessibilityCustomActions = [
+      UIAccessibilityCustomAction(name: "后退 10 秒") { [weak self] _ in self?.skip(-10) ?? false },
+      UIAccessibilityCustomAction(name: "前进 10 秒") { [weak self] _ in self?.skip(10) ?? false },
       UIAccessibilityCustomAction(name: "下载音频") { [weak self] _ in
-        self?.download()
+        guard let self, self.downloadTask == nil, TiebaImageURL.normalized(self.src) != nil else { return false }
+        self.download()
         return true
       }
     ]
@@ -203,7 +225,7 @@ final class TiebaAudioPillView: UIView {
       TiebaThreadMediaCoordinator.shared.unregister(token: mediaToken)
     }
     if !mediaKey.isEmpty {
-      TiebaAudioSession.unregister(id: mediaKey)
+      TiebaAudioSession.unregister(id: audioSessionId)
     }
     player?.pause()
     if let timeObserver { player?.removeTimeObserver(timeObserver) }
@@ -236,6 +258,10 @@ final class TiebaAudioPillView: UIView {
     }
     if self.src != src {
       cancelDownload()
+      isScrubbing = false
+      scrubStart = nil
+      rate = 1
+      updateRate()
       if isActive || player != nil {
         pause()
         teardown()
@@ -247,9 +273,11 @@ final class TiebaAudioPillView: UIView {
       self.mediaToken = nil
     }
     if !mediaKey.isEmpty {
-      TiebaAudioSession.unregister(id: mediaKey)
+      TiebaAudioSession.unregister(id: audioSessionId)
     }
+    audioSessionId = UUID().uuidString
     self.src = src
+    updateRate()
     fallbackDuration = duration
     mediaKey = "a:\(src)"
     applyPalette(palette)
@@ -262,10 +290,10 @@ final class TiebaAudioPillView: UIView {
       modalResume: { [weak self] in self?.resumeFromModalIfNeeded() }
     )
     TiebaAudioSession.register(
-      id: mediaKey,
+      id: audioSessionId,
       isPlaying: { [weak self] in self?.isActive ?? false },
       pause: { [weak self] in self?.pause() },
-      resume: { [weak self] in self?.play() }
+      resume: { [weak self] in self?.resumeFromModalIfNeeded() }
     )
     setNeedsLayout()
   }
@@ -291,7 +319,7 @@ final class TiebaAudioPillView: UIView {
     } else if !mediaKey.isEmpty {
       TiebaThreadMediaCoordinator.shared.unregister(key: mediaKey)
     }
-    TiebaAudioSession.unregister(id: mediaKey)
+    TiebaAudioSession.unregister(id: audioSessionId)
     teardown()
     src = ""
     mediaKey = ""
@@ -379,6 +407,7 @@ final class TiebaAudioPillView: UIView {
   }
 
   @objc private func handleTap() {
+    guard isActive || TiebaImageURL.normalized(src) != nil else { return }
     TiebaSceneHaptics.fire("toggle")
     if isActive {
       pause()
@@ -425,7 +454,7 @@ final class TiebaAudioPillView: UIView {
       if !skipUpdate {
         applyScrub(deltaX: location.x - start.x, multiplier: multiplier)
       }
-    case .ended, .cancelled:
+    case .ended, .cancelled, .failed:
       guard let start = scrubStart else { return }
       scrubStart = nil
       if recognizer.state == .ended {
@@ -473,8 +502,25 @@ final class TiebaAudioPillView: UIView {
     player.seek(to: CMTime(seconds: waveform.progress * total, preferredTimescale: 600))
   }
 
+  private func skip(_ seconds: Double) -> Bool {
+    guard !isScrubbing, let url = TiebaImageURL.normalized(src) else { return false }
+    let actual = player?.currentItem?.duration.seconds ?? 0
+    let total = actual.isFinite && actual > 0 ? actual : fallbackDuration
+    guard total.isFinite, total > 0 else { return false }
+    let current = player?.currentTime().seconds ?? 0
+    guard current.isFinite else { return false }
+    let target = min(total, max(0, current + seconds))
+    guard target != current else { return false }
+    ensurePlayer(url: url)
+    player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+    update(time: target, duration: total)
+    UIAccessibility.post(notification: .announcement, argument: actionButton.accessibilityValue)
+    return true
+  }
+
   /// 倍速落点（1x / 1.5x）+ 菜单勾选态刷新。
   private func updateRate() {
+    let owner = audioSessionId
     rateButton.setTitle(rate == 1 ? "1x" : "1.5x", for: .normal)
     rateButton.accessibilityLabel = "播放速度"
     rateButton.accessibilityValue = rate == 1 ? "1x" : "1.5x"
@@ -483,8 +529,14 @@ final class TiebaAudioPillView: UIView {
       title: "播放速度",
       options: .singleSelection,
       children: [
-        UIAction(title: "1x", state: rate == 1 ? .on : .off) { [weak self] _ in self?.setRate(1) },
-        UIAction(title: "1.5x", state: rate == 1.5 ? .on : .off) { [weak self] _ in self?.setRate(1.5) },
+        UIAction(title: "1x", state: rate == 1 ? .on : .off) { [weak self] _ in
+          guard let self, self.audioSessionId == owner, self.isActive else { return }
+          self.setRate(1)
+        },
+        UIAction(title: "1.5x", state: rate == 1.5 ? .on : .off) { [weak self] _ in
+          guard let self, self.audioSessionId == owner, self.isActive else { return }
+          self.setRate(1.5)
+        },
       ]
     )
   }
@@ -503,12 +555,15 @@ final class TiebaAudioPillView: UIView {
     guard player == nil else { return }
     let player = AVPlayer(url: url)
     self.player = player
+    playerGeneration &+= 1
+    let generation = playerGeneration
     timeObserver = player.addPeriodicTimeObserver(
       forInterval: CMTime(seconds: 0.5, preferredTimescale: 600),
       queue: .main
     ) { [weak self] time in
       Task { @MainActor in
-        guard let self, let item = self.player?.currentItem, !self.isScrubbing else { return }
+        guard let self, self.playerGeneration == generation,
+              let item = self.player?.currentItem, !self.isScrubbing else { return }
         let total = item.duration.isNumeric ? item.duration.seconds : self.fallbackDuration
         self.update(time: time.seconds, duration: total)
       }
@@ -518,7 +573,10 @@ final class TiebaAudioPillView: UIView {
       object: player.currentItem,
       queue: .main
     ) { [weak self] _ in
-      Task { @MainActor in self?.handleEnded() }
+      Task { @MainActor in
+        guard let self, self.playerGeneration == generation else { return }
+        self.handleEnded()
+      }
     }
   }
 
@@ -571,6 +629,7 @@ final class TiebaAudioPillView: UIView {
   }
 
   private func teardown() {
+    playerGeneration &+= 1
     if let timeObserver {
       player?.removeTimeObserver(timeObserver)
       self.timeObserver = nil

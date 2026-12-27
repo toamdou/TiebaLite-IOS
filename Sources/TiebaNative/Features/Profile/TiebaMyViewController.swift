@@ -1,26 +1,18 @@
-// 「我的」tab 根屏（个人中心）：
-//   · 资料主卡（账号 + 三列统计合并，未登录同布局登录引导卡）
-//   · 快捷功能两列网格（一键签到 / 我的收藏 / 浏览历史 / 关注的吧，中性图标 + 真实状态副标题）
-//   · 内容管理 / 系统设置收敛为简洁纵向列表（section 小标题 12–13 弱文字）
-//
-// 视觉口径：页面底 + 16 圆角细边主卡（无玻璃 / 无大面积渐变 / 无多色图标墙），
-// 圆角只用 6 / 10 / 16，间距只用 2 / 4 / 8 / 12 / 16 / 24 / 32，字号走 TiebaDesignSystem.Typography。
+// 「我的」：身份与统计、常用入口、内容管理、系统设置。
 // 保留：登录/切号刷新、资料请求并发与代际保护、RenderedSnapshot 防无效重绘、
 // 滚动锚点、tab 重选、下拉刷新、底部安全区/悬浮底栏留白、iPad 700 居中、主题/字号刷新。
 import UIKit
 
 /// 快捷入口 / 列表行快照（Equatable，用于 RenderedSnapshot 防无效重绘）。
 private struct MenuRow: Equatable {
-  let id: String
+  let icon: TiebaMenuIcon
   let title: String
-  let subtitle: String
-  let icon: String
+  var status: String? = nil
 }
 
 final class TiebaMyViewController: UIViewController, TiebaTabReselectable, TiebaNativeScreen {
   private enum Section: Int, CaseIterable, Equatable {
     case account
-    case stats
     case common
     case content
     case system
@@ -33,6 +25,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   /// 根屏沿用系统导航栏 + 「我的」标题，内容自动让位到导航栏之下。
   var screenTitle: String? { "我的" }
+
+  func screenPrimaryScrollView() -> UIScrollView? { scrollView }
 
   private var account: TiebaAccountProfile?
   private var profile: TiebaUserProfile?
@@ -61,14 +55,6 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   /// 已构建视图的主题刷新闭包（主题切换/显式 tint 变化时统一重刷按钮/卡片）。
   private var themeAppliers: [() -> Void] = []
 
-  private var visibleSections: [Section] {
-    visibleSections(for: loggedIn)
-  }
-
-  private func visibleSections(for loggedIn: Bool) -> [Section] {
-    loggedIn ? Section.allCases : [.account, .common, .content, .system]
-  }
-
   /// 上次真正渲染到视图树里的内容快照：viewWillAppear / 资料刷新 / 主题变化都先比对，
   /// 内容相同就不重建视图（保住滚动位置、避免每次出现闪一下）。
   private struct RenderedSnapshot: Equatable {
@@ -89,7 +75,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    navigationItem.largeTitleDisplayMode = .always
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
     buildLayout()
     let token = NotificationCenter.default.addObserver(
@@ -105,7 +92,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     }
     sessionObserver = TiebaPreferenceObservation(observer: token)
     appearanceObservation = TiebaPreferenceChange.observe(keys: [
-      TiebaListAppearance.key,
+      TiebaListAppearance.key, "hideMedia", "imageLoadType",
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     ]) { [weak self] in
       self?.handleAppearanceChange()
@@ -181,7 +168,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
 
   private func buildLayout() {
     scrollView.translatesAutoresizingMaskIntoConstraints = false
-    scrollView.backgroundColor = TiebaListAppearance.pageBackground
+    scrollView.backgroundColor = TiebaChromeTheme.current.groupedBackground
     scrollView.alwaysBounceVertical = true
     scrollView.keyboardDismissMode = .onDrag
     view.addSubview(scrollView)
@@ -244,8 +231,8 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   /// 主题底色 / 主色 / 刷新控件着色统一入口。
   private func applyThemeChrome() {
     let theme = TiebaChromeTheme.current
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    scrollView.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = theme.groupedBackground
+    scrollView.backgroundColor = theme.groupedBackground
     view.tintColor = theme.tint
     refreshControl.tintColor = theme.tint
   }
@@ -432,12 +419,12 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   private func introText() -> String {
-    let intro = Self.firstNonEmpty(profile?.intro, account?.intro) ?? ""
-    return intro.isEmpty ? "这个人很懒，还没有填写简介" : intro
+    let intro = profile?.intro ?? account?.intro ?? ""
+    return intro.trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
   private func avatarURL() -> String {
-    let portrait = Self.firstNonEmpty(profile?.portrait, account?.portrait) ?? ""
+    let portrait = profile?.portrait ?? account?.portrait ?? ""
     return TiebaSimpleRowParser.avatarURL(portrait)?.absoluteString ?? ""
   }
 
@@ -489,46 +476,37 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
   }
 
   private func buildCommonRows(loggedIn: Bool) -> [MenuRow] {
-    let signSubtitle: String
-    let forumSubtitle: String
-    if loggedIn, let forums = TiebaFollowedForums.currentSnapshot(), !forums.isEmpty {
+    let forums = loggedIn ? TiebaFollowedForums.currentSnapshot() : nil
+    var signStatus: String? = loggedIn ? nil : "登录后签到"
+    if loggedIn, let forums = TiebaFollowedForums.freshSnapshot(), !forums.isEmpty {
       let signed = forums.filter(\.isSign).count
-      signSubtitle = signed >= forums.count ? "今日已全签" : "已签 \(signed)/\(forums.count)"
-      forumSubtitle = "\(forums.count) 个吧"
-    } else {
-      signSubtitle = loggedIn ? "每日签到" : "登录后签到"
-      forumSubtitle = loggedIn ? "已关注" : "去逛贴吧"
+      signStatus = signed == forums.count ? "今日已全签" : "已签 \(signed)/\(forums.count)"
     }
     return [
-      MenuRow(id: "oksign", title: "一键签到", subtitle: signSubtitle, icon: "checkmark.seal"),
-      MenuRow(id: "threadstore", title: "我的收藏", subtitle: "帖子书签", icon: "bookmark"),
-      MenuRow(id: "history", title: "浏览历史", subtitle: "最近看过", icon: "clock"),
-      MenuRow(id: "forums", title: "关注的吧", subtitle: forumSubtitle, icon: "square.grid.2x2"),
+      MenuRow(icon: .okSign, title: "一键签到", status: signStatus),
+      MenuRow(icon: .threadstore, title: "我的收藏"),
+      MenuRow(icon: .history, title: "浏览历史"),
+      MenuRow(icon: .forums, title: "关注的吧", status: forums.map { "\($0.count) 个吧" }),
     ]
   }
 
   private func buildContentRows(loggedIn: Bool, uid: String) -> [MenuRow] {
     var rows: [MenuRow] = []
     if loggedIn, !uid.isEmpty {
-      rows += [
-        MenuRow(id: "threads", title: "我的帖子", subtitle: "", icon: "doc.text"),
-        MenuRow(id: "editProfile", title: "编辑资料", subtitle: "", icon: "pencil"),
-      ]
+      rows.append(MenuRow(icon: .threads, title: "我的帖子"))
     }
-    rows.append(
-      MenuRow(id: "blockSettings", title: "屏蔽管理", subtitle: "屏蔽词、用户与贴吧", icon: "hand.raised")
-    )
+    rows.append(MenuRow(icon: .block, title: "屏蔽管理"))
     return rows
   }
 
   private func buildSystemRows(loggedIn: Bool) -> [MenuRow] {
     var rows: [MenuRow] = []
     if loggedIn {
-      rows.append(MenuRow(id: "account", title: "账号管理", subtitle: "", icon: "person.2"))
+      rows.append(MenuRow(icon: .account, title: "账号管理", status: "已登录"))
     }
     rows += [
-      MenuRow(id: "settings", title: "通用设置", subtitle: "浏览、帖子与内容偏好", icon: "gearshape"),
-      MenuRow(id: "about", title: "关于 贴吧Lite", subtitle: "", icon: "info.circle"),
+      MenuRow(icon: .settings, title: "通用设置"),
+      MenuRow(icon: .about, title: "关于贴吧 Lite", status: "v\(TiebaReleaseAPI.currentVersion())"),
     ]
     return rows
   }
@@ -569,18 +547,15 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     let profileCard = makeProfileCard()
     addSection(.account, title: nil, content: profileCard, topSpacing: 0)
 
-    let quickGrid = TiebaMyQuickGridView(items: commonRows)
-    quickGrid.onSelect = { [weak self] id in self?.handleRowPress(id) }
-    themeAppliers.append { [weak quickGrid] in quickGrid?.applyTheme() }
-    addSection(.common, title: "快捷功能", content: quickGrid, topSpacing: TiebaDesignSystem.Space.l)
+    addSection(.common, title: "常用功能", content: makeListCard(commonRows), topSpacing: 20)
 
     if !contentRows.isEmpty {
       let card = makeListCard(contentRows)
-      addSection(.content, title: "内容管理", content: card, topSpacing: TiebaDesignSystem.Space.l)
+      addSection(.content, title: "内容管理", content: card, topSpacing: 20)
     }
     if !systemRows.isEmpty {
       let card = makeListCard(systemRows)
-      addSection(.system, title: "系统设置", content: card, topSpacing: TiebaDesignSystem.Space.l)
+      addSection(.system, title: "系统设置", content: card, topSpacing: 20)
     }
   }
 
@@ -597,7 +572,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       stats: isLoggedIn ? statValues() : []
     )
     card.onOpenProfile = { [weak self] in self?.handleCardTap() }
-    card.onEditProfile = { [weak self] in self?.handleRowPress("editProfile") }
+    card.onEditProfile = { [weak self] in self?.handleRowPress(.editProfile) }
     card.onLogin = { [weak self] in self?.handleCardTap() }
     card.onStatTap = { [weak self] index in self?.handleStatTap(index) }
     themeAppliers.append { [weak card] in card?.applyTheme() }
@@ -623,13 +598,12 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
       let control = TiebaProfileRowControl()
       control.configure(
         title: row.title,
-        subtitle: row.subtitle.isEmpty ? nil : row.subtitle,
-        icon: row.icon.isEmpty ? nil : row.icon,
+        icon: row.icon,
+        trailingText: row.status,
         showsChevron: true,
         showsSeparator: index < rows.count - 1
       )
-      let id = row.id
-      control.onTap = { [weak self] in self?.handleRowPress(id) }
+      control.onTap = { [weak self] in self?.handleRowPress(row.icon) }
       themeAppliers.append { [weak control] in control?.applyTheme() }
       stack.addArrangedSubview(control)
     }
@@ -650,7 +624,7 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     guard !sectionViews.isEmpty, scrollView.bounds.height > 0 else { return raw }
     let contentY = offset + scrollView.adjustedContentInset.top
     var result = raw
-    for section in visibleSections {
+    for section in Section.allCases {
       guard let sectionView = sectionViews[section] else { continue }
       let minY = contentStack.frame.minY + sectionView.frame.minY
       if minY <= contentY + 0.5 {
@@ -733,45 +707,23 @@ final class TiebaMyViewController: UIViewController, TiebaTabReselectable, Tieba
     present(nav, animated: true)
   }
 
-  private func handleRowPress(_ id: String) {
+  private func handleRowPress(_ id: TiebaMenuIcon) {
     let uid = account?.uid ?? TiebaUserAPI.uid
-    let routes: [String: TiebaRoute] = [
-      "threads": .user(uid: uid, tab: "threads"),
-      "editProfile": .editProfile,
-      "blockSettings": .blockSettings,
-      "account": .account,
-      "settings": .settings,
-      "about": .settingsAbout,
-    ]
-    if id == "oksign" {
-      TiebaSceneHaptics.fire("press")
-      if TiebaUserAPI.isLoggedIn {
-        TiebaNavigator.shared.navigate(.settingsOKSign)
-      } else {
-        TiebaNavigator.shared.navigate(.login)
-      }
-      return
+    let route: TiebaRoute
+    switch id {
+    case .threads: route = .user(uid: uid, tab: "threads")
+    case .editProfile: route = .editProfile
+    case .block: route = .blockSettings
+    case .account: route = .account
+    case .settings: route = .settings
+    case .about: route = .settingsAbout
+    case .okSign: route = TiebaUserAPI.isLoggedIn ? .settingsOKSign : .login
+    case .threadstore: route = .threadstore
+    case .history: route = .history()
+    case .forums:
+      route = TiebaUserAPI.isLoggedIn && !uid.isEmpty ? .user(uid: uid, tab: "forums") : .index
+    default: return
     }
-    if id == "threadstore" {
-      TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.threadstore)
-      return
-    }
-    if id == "history" {
-      TiebaSceneHaptics.fire("press")
-      TiebaNavigator.shared.navigate(.history())
-      return
-    }
-    if id == "forums" {
-      TiebaSceneHaptics.fire("press")
-      if TiebaUserAPI.isLoggedIn, !uid.isEmpty {
-        TiebaNavigator.shared.navigate(.user(uid: uid, tab: "forums"))
-      } else {
-        TiebaNavigator.shared.navigate(.index)
-      }
-      return
-    }
-    guard let route = routes[id] else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(route)
   }
@@ -789,16 +741,15 @@ private final class TiebaMyProfileCardView: UIView {
   private let isLoggedIn: Bool
   private let card = TiebaProfileCardView(surface: .primary)
   private let identityControl = UIControl()
-  private let avatarView = TiebaForumAvatarView(size: 64)
-  private let placeholderView = TiebaProfileAvatarPlaceholderView(size: 64)
+  private let avatarView = TiebaForumAvatarView(size: 76)
+  private let placeholderView = TiebaProfileAvatarPlaceholderView(size: 60)
   private let nameLabel = UILabel()
   private let handleLabel = UILabel()
   private let introLabel = UILabel()
-  private let editButton = TiebaProfileButtons.make(
-    title: "编辑资料", systemImage: "pencil", style: .secondary)
+  private let editButton = UIButton(type: .system)
+  private let statsRow = UIStackView()
   private let loginButton = TiebaProfileButtons.make(
     title: "登录百度账号", systemImage: "person.crop.circle", style: .primary)
-  private var statColumns: [TiebaMyStatColumn] = []
 
   init(
     loggedIn: Bool,
@@ -838,6 +789,7 @@ private final class TiebaMyProfileCardView: UIView {
     ])
 
     configureName(name)
+    applyTheme()
     if loggedIn {
       buildLoggedIn(
         handle: handle, intro: intro, avatarURL: avatarURL, initial: initial, stats: stats,
@@ -853,11 +805,11 @@ private final class TiebaMyProfileCardView: UIView {
   private func configureName(_ name: String) {
     nameLabel.text = name
     nameLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.titleLarge, weight: .semibold)
+      size: isLoggedIn ? 27 : 22, weight: .semibold)
     nameLabel.adjustsFontForContentSizeCategory = true
     nameLabel.textColor = .label
-    nameLabel.numberOfLines = 0
-    nameLabel.lineBreakMode = .byWordWrapping
+    nameLabel.numberOfLines = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 0 : 2
+    nameLabel.lineBreakMode = .byTruncatingTail
     nameLabel.setContentCompressionResistancePriority(.required, for: .vertical)
   }
 
@@ -871,11 +823,12 @@ private final class TiebaMyProfileCardView: UIView {
   ) {
     avatarView.translatesAutoresizingMaskIntoConstraints = false
     avatarView.isAccessibilityElement = false
-    avatarView.configure(url: avatarURL, initial: initial)
+    card.installIdentityBackground(for: avatarView)
+    avatarView.configure(url: TiebaProfileCardView.allowsPortrait ? avatarURL : "", initial: initial)
 
     handleLabel.text = handle
     handleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+      size: 13, weight: .regular)
     handleLabel.adjustsFontForContentSizeCategory = true
     handleLabel.textColor = TiebaSelectionTone.secondaryText
     handleLabel.numberOfLines = 0
@@ -891,15 +844,15 @@ private final class TiebaMyProfileCardView: UIView {
     introLabel.lineBreakMode = .byTruncatingTail
     introLabel.isHidden = intro.isEmpty
 
-    let textStack = UIStackView(arrangedSubviews: [nameLabel, handleLabel, introLabel])
+    let textStack = UIStackView(arrangedSubviews: [nameLabel, handleLabel])
     textStack.axis = .vertical
     textStack.alignment = .fill
     textStack.spacing = TiebaDesignSystem.Space.xxs
     textStack.isUserInteractionEnabled = false
 
     let identityRow = UIStackView(arrangedSubviews: [avatarView, textStack])
-    identityRow.axis = .horizontal
-    identityRow.alignment = .top
+    identityRow.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+    identityRow.alignment = identityRow.axis == .vertical ? .leading : .center
     identityRow.spacing = TiebaDesignSystem.Space.ms
     identityRow.isUserInteractionEnabled = false
     identityRow.translatesAutoresizingMaskIntoConstraints = false
@@ -915,33 +868,33 @@ private final class TiebaMyProfileCardView: UIView {
     ])
     identityControl.addTarget(self, action: #selector(handleIdentity), for: .touchUpInside)
     identityControl.isAccessibilityElement = true
-    identityControl.accessibilityTraits = .button
-    identityControl.accessibilityLabel = [nameLabel.text ?? "", intro].filter { !$0.isEmpty }
+    identityControl.accessibilityTraits = [.button, .header]
+    identityControl.accessibilityLabel = [nameLabel.text ?? "", handle, intro].filter { !$0.isEmpty }
       .joined(separator: "，")
     identityControl.accessibilityHint = "打开个人主页"
 
-    content.addArrangedSubview(identityControl)
-    content.setCustomSpacing(TiebaDesignSystem.Space.ms, after: identityControl)
-
+    editButton.accessibilityLabel = "编辑资料"
+    editButton.setImage(UIImage(systemName: TiebaMenuIcon.editProfile.descriptor.symbol), for: .normal)
     editButton.addTarget(self, action: #selector(handleEdit), for: .touchUpInside)
-    let editHolder = UIView()
-    editHolder.translatesAutoresizingMaskIntoConstraints = false
-    editHolder.addSubview(editButton)
     NSLayoutConstraint.activate([
-      editButton.leadingAnchor.constraint(equalTo: editHolder.leadingAnchor),
-      editButton.topAnchor.constraint(equalTo: editHolder.topAnchor),
-      editButton.bottomAnchor.constraint(equalTo: editHolder.bottomAnchor),
-      editButton.trailingAnchor.constraint(lessThanOrEqualTo: editHolder.trailingAnchor),
-      editButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 108),
+      editButton.widthAnchor.constraint(equalToConstant: 44),
+      editButton.heightAnchor.constraint(equalToConstant: 44),
     ])
-    content.addArrangedSubview(editHolder)
-    content.setCustomSpacing(TiebaDesignSystem.Space.ms, after: editHolder)
+    let header = UIStackView(arrangedSubviews: [identityControl, editButton])
+    header.alignment = .center
+    header.spacing = 8
+    content.addArrangedSubview(header)
+    content.setCustomSpacing(12, after: header)
+    if !intro.isEmpty {
+      introLabel.isAccessibilityElement = false
+      content.addArrangedSubview(introLabel)
+      content.setCustomSpacing(12, after: introLabel)
+    }
 
     let hairline = TiebaProfileHairlineView()
     content.addArrangedSubview(hairline)
     content.setCustomSpacing(TiebaDesignSystem.Space.xs, after: hairline)
 
-    let statsRow = UIStackView()
     statsRow.axis = .horizontal
     statsRow.alignment = .fill
     statsRow.distribution = .fillEqually
@@ -953,10 +906,18 @@ private final class TiebaMyProfileCardView: UIView {
       let value = stats.indices.contains(index) ? stats[index] : "0"
       column.configure(value: value)
       column.onTap = { [weak self] in self?.onStatTap?(index) }
-      statColumns.append(column)
       statsRow.addArrangedSubview(column)
     }
     content.addArrangedSubview(statsRow)
+    updateStatLayout()
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
+      (card: TiebaMyProfileCardView, _: UITraitCollection) in card.updateStatLayout()
+    }
+  }
+
+  private func updateStatLayout() {
+    statsRow.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      ? .vertical : .horizontal
   }
 
   private func buildLoggedOut(intro: String, content: UIStackView) {
@@ -966,7 +927,7 @@ private final class TiebaMyProfileCardView: UIView {
     let subtitleLabel = UILabel()
     subtitleLabel.text = intro
     subtitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
+      size: 13, weight: .regular)
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = TiebaSelectionTone.secondaryText
     subtitleLabel.numberOfLines = 0
@@ -986,15 +947,27 @@ private final class TiebaMyProfileCardView: UIView {
     content.addArrangedSubview(header)
     content.setCustomSpacing(TiebaDesignSystem.Space.m, after: header)
 
-    loginButton.addTarget(self, action: #selector(handleLogin), for: .touchUpInside)
     content.addArrangedSubview(loginButton)
+    content.isUserInteractionEnabled = false
+    content.accessibilityElementsHidden = true
+    let login = UIButton(type: .custom)
+    login.translatesAutoresizingMaskIntoConstraints = false
+    login.accessibilityLabel = "登录百度账号"
+    login.accessibilityHint = intro
+    login.addTarget(self, action: #selector(handleLogin), for: .touchUpInside)
+    card.addSubview(login)
+    NSLayoutConstraint.activate([
+      login.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+      login.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+      login.topAnchor.constraint(equalTo: card.topAnchor),
+      login.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+    ])
   }
 
   func applyTheme() {
     card.applyTheme()
     if isLoggedIn {
-      TiebaProfileButtons.configure(
-        editButton, title: "编辑资料", systemImage: "pencil", style: .secondary)
+      editButton.tintColor = TiebaMenuIcon.editProfile.descriptor.color.background
     } else {
       placeholderView.applyTheme()
       TiebaProfileButtons.configure(
@@ -1015,7 +988,7 @@ private final class TiebaMyProfileCardView: UIView {
   }
 }
 
-// MARK: - 三列统计（值 17 semibold 等宽数字 + 标签 12 弱文字，整列 44+ 命中）
+// MARK: - 三列统计（值 20 semibold 等宽数字 + 标签 12 弱文字，整列 44+ 命中）
 
 private final class TiebaMyStatColumn: UIControl {
   var onTap: (() -> Void)?
@@ -1035,7 +1008,7 @@ private final class TiebaMyStatColumn: UIControl {
     accessibilityLabel = title
 
     valueLabel.font = TiebaFont.tabular(
-      TiebaSimpleText.font(size: TiebaDesignSystem.Typography.title, weight: .semibold))
+      TiebaSimpleText.font(size: 20, weight: .semibold))
     valueLabel.adjustsFontForContentSizeCategory = true
     valueLabel.textColor = .label
     valueLabel.textAlignment = .center
@@ -1044,7 +1017,7 @@ private final class TiebaMyStatColumn: UIControl {
 
     titleLabel.text = title
     titleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.meta, weight: .regular)
+      size: 13, weight: .regular)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = TiebaSelectionTone.secondaryText
     titleLabel.textAlignment = .center
@@ -1090,200 +1063,7 @@ private final class TiebaMyStatColumn: UIControl {
   }
 }
 
-// MARK: - 快捷功能两列网格（中性图标 + 标题 + 真实状态副标题）
-
-private final class TiebaMyQuickGridView: UIView {
-  var onSelect: ((String) -> Void)?
-
-  private let card = TiebaProfileCardView(surface: .primary)
-  private var cells: [TiebaMyQuickCell] = []
-
-  init(items: [MenuRow]) {
-    super.init(frame: .zero)
-    translatesAutoresizingMaskIntoConstraints = false
-    addSubview(card)
-    card.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      card.leadingAnchor.constraint(equalTo: leadingAnchor),
-      card.trailingAnchor.constraint(equalTo: trailingAnchor),
-      card.topAnchor.constraint(equalTo: topAnchor),
-      card.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
-
-    let rows = UIStackView()
-    rows.axis = .vertical
-    rows.alignment = .fill
-    rows.spacing = 0
-    rows.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(rows)
-    NSLayoutConstraint.activate([
-      rows.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-      rows.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-      rows.topAnchor.constraint(equalTo: card.topAnchor),
-      rows.bottomAnchor.constraint(equalTo: card.bottomAnchor),
-    ])
-
-    var index = 0
-    var rowNumber = 0
-    while index < items.count {
-      let leftItem = items[index]
-      let rightItem = index + 1 < items.count ? items[index + 1] : nil
-      let leftCell = makeCell(leftItem)
-      let row = UIStackView()
-      row.axis = .horizontal
-      row.alignment = .fill
-      row.spacing = 0
-      row.translatesAutoresizingMaskIntoConstraints = false
-      row.addArrangedSubview(leftCell)
-
-      let divider = UIView()
-      divider.translatesAutoresizingMaskIntoConstraints = false
-      divider.backgroundColor = TiebaSelectionTone.hairline
-      divider.widthAnchor.constraint(equalToConstant: TiebaProfileMetrics.hairline).isActive = true
-      if let rightItem {
-        let rightCell = makeCell(rightItem)
-        row.addArrangedSubview(divider)
-        row.addArrangedSubview(rightCell)
-        leftCell.widthAnchor.constraint(equalTo: rightCell.widthAnchor).isActive = true
-      } else {
-        let filler = UIView()
-        filler.translatesAutoresizingMaskIntoConstraints = false
-        row.addArrangedSubview(divider)
-        row.addArrangedSubview(filler)
-        leftCell.widthAnchor.constraint(equalTo: filler.widthAnchor).isActive = true
-      }
-      if rowNumber > 0 {
-        rows.addArrangedSubview(makeHorizontalSeparator())
-      }
-      rows.addArrangedSubview(row)
-      rowNumber += 1
-      index += 2
-    }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  private func makeHorizontalSeparator() -> UIView {
-    let separator = TiebaProfileHairlineView()
-    return separator
-  }
-
-  private func makeCell(_ item: MenuRow) -> TiebaMyQuickCell {
-    let cell = TiebaMyQuickCell(item: item)
-    cell.onTap = { [weak self] id in self?.onSelect?(id) }
-    cells.append(cell)
-    return cell
-  }
-
-  func applyTheme() {
-    card.applyTheme()
-    for cell in cells { cell.applyTheme() }
-  }
-}
-
-private final class TiebaMyQuickCell: UIControl {
-  var onTap: ((String) -> Void)?
-
-  private let itemID: String
-  private let iconView = UIImageView()
-  private let titleLabel = UILabel()
-  private let subtitleLabel = UILabel()
-
-  init(item: MenuRow) {
-    self.itemID = item.id
-    super.init(frame: .zero)
-    translatesAutoresizingMaskIntoConstraints = false
-    backgroundColor = .clear
-    isAccessibilityElement = true
-    accessibilityTraits = .button
-    accessibilityLabel = [item.title, item.subtitle].filter { !$0.isEmpty }
-      .joined(separator: "，")
-
-    iconView.translatesAutoresizingMaskIntoConstraints = false
-    iconView.contentMode = .scaleAspectFit
-    iconView.isUserInteractionEnabled = false
-    iconView.image = UIImage(
-      systemName: item.icon,
-      withConfiguration: UIImage.SymbolConfiguration(
-        pointSize: 19, weight: .regular))
-
-    titleLabel.text = item.title
-    titleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .medium)
-    titleLabel.adjustsFontForContentSizeCategory = true
-    titleLabel.textColor = .label
-    titleLabel.numberOfLines = 0
-    titleLabel.lineBreakMode = .byWordWrapping
-
-    subtitleLabel.text = item.subtitle
-    subtitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.meta, weight: .regular)
-    subtitleLabel.adjustsFontForContentSizeCategory = true
-    subtitleLabel.textColor = TiebaSelectionTone.secondaryText
-    subtitleLabel.numberOfLines = 0
-    subtitleLabel.lineBreakMode = .byWordWrapping
-    subtitleLabel.isHidden = item.subtitle.isEmpty
-
-    let iconHolder = UIView()
-    iconHolder.translatesAutoresizingMaskIntoConstraints = false
-    iconHolder.isUserInteractionEnabled = false
-    iconHolder.addSubview(iconView)
-    NSLayoutConstraint.activate([
-      iconView.leadingAnchor.constraint(equalTo: iconHolder.leadingAnchor),
-      iconView.topAnchor.constraint(equalTo: iconHolder.topAnchor),
-      iconView.bottomAnchor.constraint(equalTo: iconHolder.bottomAnchor),
-      iconView.trailingAnchor.constraint(lessThanOrEqualTo: iconHolder.trailingAnchor),
-      iconView.widthAnchor.constraint(equalToConstant: 22),
-      iconView.heightAnchor.constraint(equalToConstant: 22),
-    ])
-
-    let stack = UIStackView(arrangedSubviews: [iconHolder, titleLabel, subtitleLabel])
-    stack.axis = .vertical
-    stack.alignment = .fill
-    stack.spacing = 0
-    stack.isUserInteractionEnabled = false
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    stack.setCustomSpacing(TiebaDesignSystem.Space.s, after: iconHolder)
-    stack.setCustomSpacing(TiebaDesignSystem.Space.xxs, after: titleLabel)
-    addSubview(stack)
-    NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      stack.trailingAnchor.constraint(
-        equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 88),
-    ])
-    applyTheme()
-    addTarget(self, action: #selector(handleTap), for: .touchUpInside)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  func applyTheme() {
-    iconView.tintColor = TiebaSelectionTone.secondaryText
-    titleLabel.textColor = .label
-    subtitleLabel.textColor = TiebaSelectionTone.secondaryText
-    if !isHighlighted { backgroundColor = .clear }
-  }
-
-  override var isHighlighted: Bool {
-    didSet {
-      guard oldValue != isHighlighted else { return }
-      backgroundColor = isHighlighted
-        ? TiebaChromeTheme.current.surface(.secondary) : .clear
-    }
-  }
-
-  @objc private func handleTap() {
-    TiebaSceneHaptics.fire("press")
-    onTap?(itemID)
-  }
-}
-
-// MARK: - 专属骨架（结构与最终布局一致：资料主卡 + 快捷网格 2×2 + 两段纵向列表）
+// MARK: - 身份与菜单骨架
 
 private final class TiebaMySkeletonView: TiebaProfileSkeletonContainerView {
   override init(frame: CGRect) {
@@ -1324,16 +1104,15 @@ private final class TiebaMySkeletonView: TiebaProfileSkeletonContainerView {
     stack.addArrangedSubview(makeProfileCardSkeleton())
     stack.setCustomSpacing(TiebaDesignSystem.Space.l, after: stack.arrangedSubviews.last!)
 
-    // 2. 快捷功能占位：section 小标题 + 2×2 网格卡片
-    stack.addArrangedSubview(leftBarHolder(width: 64, height: 12))
-    stack.setCustomSpacing(TiebaDesignSystem.Space.s, after: stack.arrangedSubviews.last!)
-    stack.addArrangedSubview(makeQuickGridSkeleton())
-    stack.setCustomSpacing(TiebaDesignSystem.Space.l, after: stack.arrangedSubviews.last!)
+    stack.addArrangedSubview(leftBarHolder(width: 72, height: 12))
+    stack.setCustomSpacing(8, after: stack.arrangedSubviews.last!)
+    stack.addArrangedSubview(makeListCardSkeleton(count: 4))
+    stack.setCustomSpacing(20, after: stack.arrangedSubviews.last!)
 
     // 3. 列表占位：section 小标题 + 两行列表卡片
     stack.addArrangedSubview(leftBarHolder(width: 72, height: 12))
     stack.setCustomSpacing(TiebaDesignSystem.Space.s, after: stack.arrangedSubviews.last!)
-    stack.addArrangedSubview(makeListCardSkeleton())
+    stack.addArrangedSubview(makeListCardSkeleton(count: 2))
   }
 
   @available(*, unavailable)
@@ -1421,9 +1200,9 @@ private final class TiebaMySkeletonView: TiebaProfileSkeletonContainerView {
       content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
     ])
 
-    let avatar = makeBone(radius: 32)
-    avatar.widthAnchor.constraint(equalToConstant: 64).isActive = true
-    avatar.heightAnchor.constraint(equalToConstant: 64).isActive = true
+    let avatar = makeBone(radius: 38)
+    avatar.widthAnchor.constraint(equalToConstant: 76).isActive = true
+    avatar.heightAnchor.constraint(equalToConstant: 76).isActive = true
 
     let texts = UIStackView()
     texts.axis = .vertical
@@ -1431,17 +1210,15 @@ private final class TiebaMySkeletonView: TiebaProfileSkeletonContainerView {
     texts.spacing = TiebaDesignSystem.Space.s
     texts.addArrangedSubview(leftBarHolder(width: 132, height: 20))
     texts.addArrangedSubview(leftBarHolder(width: 84, height: 12))
-    texts.addArrangedSubview(fullBarHolder(height: 13))
-    texts.addArrangedSubview(fullBarHolder(height: 13, trailingInset: 64))
 
     let identityRow = UIStackView(arrangedSubviews: [avatar, texts])
     identityRow.axis = .horizontal
-    identityRow.alignment = .top
+    identityRow.alignment = .center
     identityRow.spacing = TiebaDesignSystem.Space.ms
     content.addArrangedSubview(identityRow)
     content.setCustomSpacing(TiebaDesignSystem.Space.ms, after: identityRow)
 
-    content.addArrangedSubview(leftBarHolder(width: 108, height: 44, radius: TiebaDesignSystem.Radius.media))
+    content.addArrangedSubview(fullBarHolder(height: 13, trailingInset: 64))
     content.setCustomSpacing(TiebaDesignSystem.Space.ms, after: content.arrangedSubviews.last!)
 
     content.addArrangedSubview(fullBarHolder(height: TiebaProfileMetrics.hairline, radius: 0))
@@ -1475,81 +1252,26 @@ private final class TiebaMySkeletonView: TiebaProfileSkeletonContainerView {
     return card
   }
 
-  private func makeQuickGridSkeleton() -> UIView {
+  private func makeListCardSkeleton(count: Int) -> UIView {
     let card = registerSkeletonCard(TiebaProfileCardView(surface: .primary))
     let content = UIStackView()
     content.axis = .vertical
-    content.alignment = .fill
-    content.spacing = TiebaDesignSystem.Space.ms
     content.translatesAutoresizingMaskIntoConstraints = false
     card.addSubview(content)
     NSLayoutConstraint.activate([
-      content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
-      content.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
-      content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
+      content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 16),
+      content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+      content.topAnchor.constraint(equalTo: card.topAnchor),
+      content.bottomAnchor.constraint(equalTo: card.bottomAnchor),
     ])
-    for _ in 0..<2 {
-      let row = UIStackView()
-      row.axis = .horizontal
-      row.alignment = .fill
-      row.distribution = .fillEqually
-      row.spacing = TiebaDesignSystem.Space.ms
-      for _ in 0..<2 {
-        let cell = UIStackView()
-        cell.axis = .vertical
-        cell.alignment = .fill
-        cell.spacing = TiebaDesignSystem.Space.s
-        cell.addArrangedSubview(leftBarHolder(width: 22, height: 22, radius: TiebaDesignSystem.Radius.micro))
-        cell.addArrangedSubview(leftBarHolder(width: 72, height: 14))
-        cell.addArrangedSubview(leftBarHolder(width: 96, height: 11))
-        row.addArrangedSubview(cell)
-      }
-      content.addArrangedSubview(row)
-    }
-    return card
-  }
-
-  private func makeListCardSkeleton() -> UIView {
-    let card = registerSkeletonCard(TiebaProfileCardView(surface: .primary))
-    let content = UIStackView()
-    content.axis = .vertical
-    content.alignment = .fill
-    content.spacing = TiebaDesignSystem.Space.ms
-    content.translatesAutoresizingMaskIntoConstraints = false
-    card.addSubview(content)
-    NSLayoutConstraint.activate([
-      content.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      content.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
-      content.topAnchor.constraint(equalTo: card.topAnchor, constant: TiebaDesignSystem.Space.m),
-      content.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -TiebaDesignSystem.Space.m),
-    ])
-    for _ in 0..<2 {
-      let row = UIView()
-      row.translatesAutoresizingMaskIntoConstraints = false
-      let icon = makeBone(radius: TiebaDesignSystem.Radius.media)
+    for _ in 0..<count {
+      let icon = makeBone(radius: TiebaDesignSystem.Radius.icon)
       icon.widthAnchor.constraint(equalToConstant: 30).isActive = true
       icon.heightAnchor.constraint(equalToConstant: 30).isActive = true
-      let title = makeBar(height: 14, radius: TiebaDesignSystem.Radius.micro)
-      title.widthAnchor.constraint(equalToConstant: 128).isActive = true
-      let subtitle = makeBar(height: 11, radius: TiebaDesignSystem.Radius.micro)
-      subtitle.widthAnchor.constraint(equalToConstant: 176).isActive = true
-      row.addSubview(icon)
-      row.addSubview(title)
-      row.addSubview(subtitle)
-      NSLayoutConstraint.activate([
-        icon.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-        icon.centerYAnchor.constraint(equalTo: row.centerYAnchor),
-        icon.topAnchor.constraint(greaterThanOrEqualTo: row.topAnchor),
-        icon.bottomAnchor.constraint(lessThanOrEqualTo: row.bottomAnchor),
-        title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: TiebaDesignSystem.Space.ms),
-        title.topAnchor.constraint(equalTo: row.topAnchor),
-        title.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
-        subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-        subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
-        subtitle.bottomAnchor.constraint(equalTo: row.bottomAnchor),
-        subtitle.trailingAnchor.constraint(lessThanOrEqualTo: row.trailingAnchor),
-      ])
+      let row = UIStackView(arrangedSubviews: [icon, leftBarHolder(width: 92, height: 16)])
+      row.spacing = 12
+      row.alignment = .center
+      row.heightAnchor.constraint(equalToConstant: 52).isActive = true
       content.addArrangedSubview(row)
     }
     return card

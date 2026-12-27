@@ -45,15 +45,16 @@ enum TiebaInteractivePopGuard {
     return false
   }
 
-  /// 横向可滚动且确实能向右滑回上一页（contentOffset.x > 0）才屏蔽返回。
-  /// 留 1pt 容差，避免等宽容器（含 0.5pt 舍入）被误判。
-  /// 典型场景：JXPaging 容器在首个吧时 offset.x == 0，右滑无页可切，应放行返回手势；
-  /// 在后续吧（offset.x > 0）时才由横滑容器接管。
+  /// 只在当前返回方向仍有真实可滚距离时让位，回弹不计为额外一页。
   private static func blocksPop(_ scrollView: UIScrollView) -> Bool {
-    guard scrollView.isScrollEnabled else { return false }
-    let overflow = scrollView.contentSize.width - scrollView.bounds.width
-    guard overflow > 1 else { return false }
-    return scrollView.contentOffset.x > 0.5
+    guard scrollView.isScrollEnabled, scrollView.panGestureRecognizer.isEnabled else { return false }
+    let inset = scrollView.adjustedContentInset
+    let start = -inset.left
+    let end = scrollView.contentSize.width + inset.right - scrollView.bounds.width
+    guard end - start > 1 else { return false }
+    let offset = min(end, max(start, scrollView.contentOffset.x))
+    return scrollView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+      ? end - offset > 0.5 : offset - start > 0.5
   }
 
 }

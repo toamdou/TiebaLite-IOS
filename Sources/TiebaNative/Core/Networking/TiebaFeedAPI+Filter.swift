@@ -7,9 +7,25 @@ enum TiebaFeedFilter {
     let filter = TiebaPostBlockFilter.load()
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
     let filterReply = TiebaPreferenceSnapshot.bool("filterReplyFeedCards", default: true)
-    return items.filter { item in
-      isVisible(item, filterAds: filterAds, filterDeleted: filterDeleted, filterReply: filterReply, filter: filter)
+    return items.compactMap { item in
+      guard isVisible(item, filterAds: filterAds, filterDeleted: filterDeleted, filterReply: filterReply, filter: filter) else { return nil }
+      return sanitized(item)
     }
+  }
+
+  static func sanitized(_ item: TiebaTypedFeedItem) -> TiebaTypedFeedItem {
+    guard item.isDeleted || item.originThread?.isDeleted == true else { return item }
+    var result = item
+    result.mediaList = []
+    result.videoPoster = ""
+    result.isVideo = false
+    result.originThread = item.isDeleted ? nil : TiebaTypedOriginThread(isDeleted: true)
+    result.isShareThread = !item.isDeleted
+    result.title = item.isDeleted ? "帖子已删除" : ""
+    if item.isDeleted || result.abstractText == item.originThread?.contentText || result.abstractText == item.originThread?.title {
+      result.abstractText = ""
+    }
+    return result
   }
 
   static func isVisible(
@@ -25,9 +41,12 @@ enum TiebaFeedFilter {
     if !filter.isEmpty {
       let text = "\(item.title) \(item.abstractText)"
       if filter.isContentBlocked(text) { return false }
+      if let origin = item.originThread, filter.isContentBlocked("\(origin.title) \(origin.contentText)") { return false }
     }
     if !filter.users.isEmpty {
       if filter.isUserBlocked(uid: item.authorId, name: item.authorName) { return false }
+      if let origin = item.originThread,
+         filter.isUserBlocked(uid: origin.authorId ?? "", name: origin.authorName ?? "") { return false }
     }
     return true
   }

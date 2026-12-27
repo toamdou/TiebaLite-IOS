@@ -54,7 +54,7 @@ extension TiebaSearchViewController {
         TiebaNavigator.shared.navigate(.forum(name: thread.item.forumName))
       case "action":
         switch actionIndex {
-        case 1: shareThread(thread)
+        case 1: shareThread(thread, index: index)
         case 2: toggleLike(thread, index: index)
         default: openThread(thread)
         }
@@ -128,7 +128,7 @@ extension TiebaSearchViewController {
         url: source,
         forumName: forumName,
         presenter: self,
-        sourceRect: CGRect(x: view.bounds.midX, y: view.bounds.maxY - 40, width: 1, height: 1)
+        sourceRect: list.shareAnchor(row: index, in: view) ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
       )
     }
   }
@@ -143,19 +143,26 @@ extension TiebaSearchViewController {
   }
 
   private func submitDislike(_ hit: TiebaSearchAPI.ThreadHit, index: Int, ids: String) {
-    guard !hit.id.isEmpty else { return }
+    guard !hit.id.isEmpty, activeTab == .thread, threadHits.indices.contains(index),
+      threadHits[index].id == hit.id else { return }
+    let owner = TiebaBackgroundSnapshot.shared.uid
+    let sequence = requestSeq
     let forumId = hit.item.forumId
     Task { @MainActor [weak self] in
+      guard owner == TiebaBackgroundSnapshot.shared.uid else { return }
       do {
         try await TiebaFeedAPI.submitDislike(
           threadId: hit.id,
           dislikeIds: ids,
           forumId: forumId
         )
+        guard let self, owner == TiebaBackgroundSnapshot.shared.uid,
+          self.requestSeq == sequence, self.activeTab == .thread,
+          let current = self.threadHits.firstIndex(where: { $0.id == hit.id }) else { return }
         TiebaSceneHaptics.fire("action-success")
-        guard let self else { return }
-        // 先折叠再删（旧实现的折叠 id + 360ms 兜底）：下面卡片等新快照补位。
-        self.list.collapseRowThen(atIndex: index) {
+        self.list.collapseRowThen(atIndex: current) {
+          guard owner == TiebaBackgroundSnapshot.shared.uid,
+            self.requestSeq == sequence, self.activeTab == .thread else { return }
           self.threadHits.removeAll { $0.id == hit.id }
           if self.threadHits.isEmpty {
             self.showState(self.emptyResultState())
@@ -164,12 +171,14 @@ extension TiebaSearchViewController {
           }
         }
       } catch {
+        guard let self, owner == TiebaBackgroundSnapshot.shared.uid,
+          self.requestSeq == sequence, self.activeTab == .thread, self.viewIfLoaded?.window != nil else { return }
         TiebaSceneHaptics.fire("action-fail")
         let message = TiebaErrorCopy.message(for: error)
         TiebaStatusPill.shared.show(
           message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
           style: .error,
-          in: self?.view
+          in: self.view
         )
       }
     }
@@ -181,10 +190,11 @@ extension TiebaSearchViewController {
     TiebaNavigator.shared.navigate(.thread(id: hit.id))
   }
 
-  private func shareThread(_ hit: TiebaSearchAPI.ThreadHit) {
+  private func shareThread(_ hit: TiebaSearchAPI.ThreadHit, index: Int) {
     let url = "https://tieba.baidu.com/p/\(hit.id)"
     let title = hit.item.title
-    TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self)
+    TiebaShareSheet.present(text: title.isEmpty ? url : "\(title)\n\(url)", from: self,
+                            sourceRect: list.shareAnchor(row: index, in: view))
   }
 
   private func toggleLike(_ hit: TiebaSearchAPI.ThreadHit, index: Int) {
@@ -194,6 +204,8 @@ extension TiebaSearchViewController {
       TiebaNavigator.shared.navigate(.login)
       return
     }
+    guard likeTasks[id] == nil else { return }
+    let owner = TiebaBackgroundSnapshot.shared.uid
     let latest = likeMirror[id] ?? hit.item.hasAgree
     let next = !latest
     likeMirror[id] = next
@@ -204,44 +216,36 @@ extension TiebaSearchViewController {
     let target = hit.item.resolvedThreadTarget()
     let threadId = target.threadId.isEmpty ? id : target.threadId
     let knownFirstPostId = hit.item.firstPostId
-    let previous = likeTasks[id]
     likeTasks[id] = Task { @MainActor [weak self] in
-      // 同一行串行发送；只有最后一次点按负责回包/回滚，避免乱序响应把新状态拨回去。
-      if let previous { await previous.value }
       guard let self, self.likeGeneration[id] == generation else { return }
       defer {
         if self.likeGeneration[id] == generation { self.likeTasks[id] = nil }
       }
+      guard !Task.isCancelled, owner == TiebaBackgroundSnapshot.shared.uid else { return }
       guard let likePostId = await TiebaThreadActionAPI.resolveThreadFirstPostId(
         threadId: threadId,
         known: knownFirstPostId
       ) else {
-        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
+        guard !Task.isCancelled, self.likeGeneration[id] == generation, owner == TiebaBackgroundSnapshot.shared.uid else { return }
         self.likeMirror[id] = latest
         if let current = self.threadHits.firstIndex(where: { $0.id == id }) {
           self.applyLike(current, latest)
         }
-        TiebaSceneHaptics.fire("action-fail")
         TiebaStatusPill.shared.show(
           message: "点赞失败，请稍后重试", style: .error, in: self.view
         )
         return
       }
-      guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
+      guard !Task.isCancelled, self.likeGeneration[id] == generation, owner == TiebaBackgroundSnapshot.shared.uid else { return }
       do {
         try await TiebaThreadActionAPI.setAgree(
           threadId: threadId, postId: likePostId, agree: next
         )
-        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
-        TiebaSceneHaptics.fire("action-success")
-        TiebaStatusPill.shared.show(message: next ? "点赞成功" : "已取消点赞", style: .success, in: self.view)
       } catch {
-        guard !Task.isCancelled, self.likeGeneration[id] == generation else { return }
-        if let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
-          TiebaSceneHaptics.fire("action-success")
+        guard !Task.isCancelled, self.likeGeneration[id] == generation, owner == TiebaBackgroundSnapshot.shared.uid else { return }
+        if next, let vmError = error as? TiebaViewModelError, vmError.message.contains("点过赞") {
           return
         }
-        TiebaSceneHaptics.fire("action-fail")
         self.likeMirror[id] = latest
         if let current = self.threadHits.firstIndex(where: { $0.id == id }) {
           self.applyLike(current, latest)
@@ -257,8 +261,11 @@ extension TiebaSearchViewController {
 
   private func applyLike(_ index: Int, _ liked: Bool) {
     guard threadHits.indices.contains(index) else { return }
-    threadHits[index].item.hasAgree = liked
-    threadHits[index].item.zanNum = max(0, threadHits[index].item.zanNum + (liked ? 1 : -1))
+    let id = threadHits[index].id
+    for row in threadHits.indices where threadHits[row].id == id && threadHits[row].item.hasAgree != liked {
+      threadHits[row].item.hasAgree = liked
+      threadHits[row].item.zanNum = max(0, threadHits[row].item.zanNum + (liked ? 1 : -1))
+    }
     publish(fresh: false)
   }
 
@@ -288,23 +295,16 @@ extension TiebaSearchViewController {
   }
 }
 
-// MARK: - 搜索输入框事件（自建顶部容器）
+// MARK: - 搜索输入框事件
 
-extension TiebaSearchViewController: UITextFieldDelegate {
-  @objc func handleSearchBoxTap() {
-    if !searchField.isFirstResponder {
-      searchField.becomeFirstResponder()
-    }
+extension TiebaSearchViewController: UISearchBarDelegate, UISearchControllerDelegate {
+  func didPresentSearchController(_ searchController: UISearchController) {
+    searchField.becomeFirstResponder()
   }
 
-  @objc func handleSearchFieldEditingChanged() {
-    // 中文/日文等输入法组合期间（markedTextRange != nil）不触发联想请求，避免把尚未确认的
-    // 拼音片段当成搜索词发给服务端；组合结束后的 editingChanged 会带最终文本再次进入。
-    if searchField.markedTextRange != nil {
-      updateClearButton()
-      return
-    }
-    handleSearchTextChange(searchField.text ?? "")
+  func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+    guard searchField.markedTextRange == nil else { return }
+    handleSearchTextChange(searchText)
   }
 
   func handleSearchTextChange(_ searchText: String) {
@@ -319,21 +319,40 @@ extension TiebaSearchViewController: UITextFieldDelegate {
     updateChrome()
     scheduleSuggestions(for: searchText)
     refreshSuggestionDisplay()
-    updateClearButton()
   }
 
-  func textFieldDidBeginEditing(_ textField: UITextField) {
+  func searchBarTextDidBeginEditing(_ searchBar: UISearchBar) {
     updateChrome()
     refreshSuggestionDisplay()
   }
 
-  func textFieldDidEndEditing(_ textField: UITextField) {
+  func searchBarTextDidEndEditing(_ searchBar: UISearchBar) {
     updateChrome()
   }
 
-  func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-    textField.resignFirstResponder()
-    commit(textField.text ?? "")
-    return false
+  func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+    commit(searchBar.text ?? "")
+  }
+
+  func searchBarCancelButtonClicked(_ searchBar: UISearchBar) {
+    if hasSearched, !keyword.isEmpty {
+      suggestTask?.cancel()
+      cancelUIDMatch()
+      searchBar.text = keyword
+      returnAfterSearchDismissal = false
+      return
+    }
+    returnAfterSearchDismissal = (searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    clearSearchQuery()
+  }
+
+  func didDismissSearchController(_ searchController: UISearchController) {
+    if returnAfterSearchDismissal {
+      returnAfterSearchDismissal = false
+      if navigationController?.topViewController === parent { TiebaNavigator.shared.goBack() }
+      return
+    }
+    if hasSearched { searchController.searchBar.text = keyword }
+    updateChrome()
   }
 }

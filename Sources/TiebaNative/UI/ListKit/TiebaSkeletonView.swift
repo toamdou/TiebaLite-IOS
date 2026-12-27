@@ -59,15 +59,14 @@ enum TiebaSkeletonVariant: String {
 
 /// 卡片行几何（外边距/内距/头像/内容列/操作栏）**直接引用 TiebaFeedRowLayout**，
 /// 不在本文件另抄一套；这里只放骨架独有的圆角/间距/post 卡几何。
-/// 2026-12 视觉规范：圆角只用 6/10/16 token，间距只用 4/8/12/16 网格。
 private enum TiebaSkeletonMetrics {
   /// 小控件/条块圆角统一 6pt（Radius.micro）。
   static let chipRadius: CGFloat = TiebaDesignSystem.Radius.micro
   /// 卡面圆角 = TiebaFeedRowLayout.cardRadius（扁平档 0 / 卡片档 Radius.card=16）。
   static var cardRadius: CGFloat { TiebaFeedRowLayout.cardRadius }
-  /// 大图块是图片/内嵌媒体：统一 10pt（Radius.media），不做旧式 24 大圆。
+  /// 大图块沿用真实媒体的圆角。
   static let cardLargeRadius: CGFloat = TiebaDesignSystem.Radius.media
-  /// 媒体块圆角 = 信息流媒体圆角（扁平档 10 / 卡片档 concentric 推导）。
+  /// 媒体块圆角与信息流同步。
   static var mediaRadius: CGFloat { TiebaFeedRowLayout.cardMediaCornerRadius }
   /// 列表行距（SkeletonList list gap = 12，Space.ms）。
   static let listGap: CGFloat = TiebaDesignSystem.Space.ms
@@ -180,6 +179,9 @@ final class TiebaSkeletonBoneView: UIView {
     layer.cornerRadius = radius
     layer.cornerCurve = .continuous
     layer.masksToBounds = true
+    accessibilityElementsHidden = true
+    isUserInteractionEnabled = false
+    shimmer.isHidden = true
     shimmer.contentsGravity = .resize
     // 斜向扫过：旋转 -18°。旋转是合成阶段的事，不会让纹理重新栅格化。
     shimmer.transform = CATransform3DMakeRotation(-0.32, 0, 0, 1)
@@ -191,7 +193,10 @@ final class TiebaSkeletonBoneView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard bounds.width > 0, bounds.height > 0 else { return }
+    guard bounds.width > 0, bounds.height > 0 else {
+      stopSweep()
+      return
+    }
     // 光带比骨块宽一倍：渐变图里的高光核心只占 16%，拉伸后 ≈ 骨块宽的 32%（与改造前同宽）。
     // 高度溢出 2.2 倍：旋转后仍能盖满四角，不会在上下边缘露出缺口。
     let bandWidth = max(bounds.width * 2, 32)
@@ -202,15 +207,15 @@ final class TiebaSkeletonBoneView: UIView {
     // 尺寸没变就别碰图层：首屏会走多趟布局（安全区内白、media 高度约束），
     // 以前每趟都 remove+add 一次无限动画 ⇒ 每趟都从起点重扫，肉眼看到的就是
     // "扫光一顿一顿"。只有尺寸真的变了才重算起止点。
-    guard sizeChanged || !isShimmering else { return }
+    guard sizeChanged || !isShimmering || shimmer.isHidden else { return }
     CATransaction.begin()
     // 裸 CALayer 改 bounds/position 会带 0.25s 隐式动画，和 position.x 的关键帧
     // 同时作用在同一属性族上会互相拉扯 —— 显式关掉。
     CATransaction.setDisableActions(true)
     shimmer.bounds = CGRect(x: 0, y: 0, width: bandWidth, height: bandHeight)
-    // 扫光中 x 由关键帧驱动，这里只对齐 y，别把动画位置写回去。
+    // 模型值始终在画外，延迟期间和停播后都不留下亮斑。
     shimmer.position = CGPoint(
-      x: isShimmering ? shimmer.position.x : bounds.midX,
+      x: -bandWidth,
       y: bounds.midY
     )
     CATransaction.commit()
@@ -234,16 +239,45 @@ final class TiebaSkeletonBoneView: UIView {
     guard on != isShimmering || (on && delay != shimmerDelay) else { return }
     isShimmering = on
     shimmerDelay = delay
-    shimmer.removeAnimation(forKey: "sweep")
-    guard on else { return }
-    if shimmer.contents == nil {
-      refreshShimmerColors()
+    if on {
+      _ = Self.visibilityObservers
+      Self.requested.add(self)
+      startSweep()
+    } else {
+      Self.requested.remove(self)
+      stopSweep()
     }
-    startSweep()
   }
 
-  /// 纯合成扫光：`position.x` 从骨块左外侧走到右外侧，末段停住形成两次之间的间隔。
+  // 搜索、消息等页面也单独使用骨块。共享一组监听，保留宿主的播放意图。
+  private static let requested = NSHashTable<TiebaSkeletonBoneView>.weakObjects()
+  private static let visibilityObservers = TiebaDecorationAnimationGate.visibilityNotifications.map { name in
+    NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+      MainActor.assumeIsolated {
+        for bone in TiebaSkeletonBoneView.requested.allObjects { bone.startSweep() }
+      }
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if isShimmering { startSweep() }
+  }
+
+  private func stopSweep() {
+    shimmer.removeAnimation(forKey: "sweep")
+    shimmer.isHidden = true
+  }
+
   private func startSweep() {
+    guard isShimmering, window != nil, !bounds.isEmpty, !shimmer.bounds.isEmpty,
+          UIApplication.shared.applicationState == .active,
+          TiebaMotionWiring.allowsDecorativeMotion else {
+      stopSweep()
+      return
+    }
+    if shimmer.contents == nil { refreshShimmerColors() }
+    shimmer.isHidden = false
     shimmer.removeAnimation(forKey: "sweep")
     let band = shimmer.bounds.width
     let start = -band / 2
@@ -323,7 +357,9 @@ final class TiebaSkeletonCellView: UIView {
       }
     }
     // 动态色转 CGColor 后不随外观走：首帧解析 + trait 真变时重解析。
-    styleRegistration = registerForTraitChanges([UITraitUserInterfaceStyle.self]) {
+    styleRegistration = registerForTraitChanges([
+      UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self, UITraitDisplayScale.self,
+    ]) {
       (view: TiebaSkeletonCellView, _) in
       view.refreshBorderColors()
       view.refreshShimmerColors()
@@ -397,7 +433,6 @@ final class TiebaSkeletonCellView: UIView {
     view.backgroundColor = cardColor
     view.layer.cornerRadius = radius
     view.layer.cornerCurve = .continuous
-    view.layer.borderWidth = TiebaSkeletonMetrics.hairline(for: traitCollection)
     view.translatesAutoresizingMaskIntoConstraints = false
     borderSurfaces.append(view)
     return view
@@ -407,6 +442,8 @@ final class TiebaSkeletonCellView: UIView {
   private func refreshBorderColors() {
     let color = borderColor.resolvedColor(with: traitCollection).cgColor
     for surface in borderSurfaces {
+      surface.layer.borderWidth = traitCollection.accessibilityContrast == .high
+        ? TiebaSkeletonMetrics.hairline(for: traitCollection) : 0
       surface.layer.borderColor = color
     }
   }
@@ -899,19 +936,6 @@ final class TiebaSkeletonCellView: UIView {
       ),
     ])
 
-    if compact {
-      let rail = makeBlock(radius: TiebaPostRowLayout.relationRailWidth / 2)
-      addSubview(rail)
-      NSLayoutConstraint.activate([
-        rail.leadingAnchor.constraint(
-          equalTo: avatar.leadingAnchor,
-          constant: -TiebaDesignSystem.Space.s
-        ),
-        rail.topAnchor.constraint(equalTo: avatar.topAnchor),
-        rail.widthAnchor.constraint(equalToConstant: TiebaPostRowLayout.relationRailWidth),
-        rail.bottomAnchor.constraint(equalTo: column.bottomAnchor),
-      ])
-    }
   }
 
   /// 楼中楼首格：父楼 16pt 上下文主卡（头像 36 / 正文列 48 + 「展开全文」位置省略）+
@@ -1046,14 +1070,14 @@ final class TiebaSkeletonCellView: UIView {
     headerRow.axis = .horizontal
     headerRow.alignment = .center
     headerRow.spacing = TiebaDesignSystem.Space.ms
-    let avatar = makeForumBar(height: 56, width: 56, radius: 28)
+    let side = TiebaForumHeaderMetrics.avatarSize
+    let avatar = makeForumBar(height: side, width: side, radius: side / 2)
     let titleColumn = UIStackView()
     titleColumn.axis = .vertical
     titleColumn.alignment = .leading
     titleColumn.spacing = 6
-    titleColumn.addArrangedSubview(makeForumBar(height: 20, width: 100))
-    titleColumn.addArrangedSubview(makeForumBar(height: 12, width: 84))
-    titleColumn.addArrangedSubview(makeForumBar(height: 12, width: 68))
+    titleColumn.addArrangedSubview(makeForumBar(height: 24, width: 100))
+    titleColumn.addArrangedSubview(makeForumBar(height: 13, width: 128))
     titleColumn.setContentHuggingPriority(.defaultLow, for: .horizontal)
     titleColumn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     let actions = UIStackView()
@@ -1062,26 +1086,12 @@ final class TiebaSkeletonCellView: UIView {
     actions.spacing = TiebaDesignSystem.Space.s
     actions.setContentHuggingPriority(.required, for: .horizontal)
     actions.setContentCompressionResistancePriority(.required, for: .horizontal)
-    actions.addArrangedSubview(makeForumBar(height: 32, width: 48))
-    actions.addArrangedSubview(makeForumBar(height: 32, width: 48))
+    actions.addArrangedSubview(makeForumBar(height: 36, width: 64, radius: 18))
     headerRow.addArrangedSubview(avatar)
     headerRow.addArrangedSubview(titleColumn)
     headerRow.addArrangedSubview(actions)
     stack.addArrangedSubview(headerRow)
 
-    // 简介两行占位（最多 2 行）
-    let intro = UIStackView()
-    intro.axis = .vertical
-    intro.alignment = .leading
-    intro.spacing = 6
-    let introLine1 = makeForumBar(height: 12)
-    intro.addArrangedSubview(introLine1)
-    introLine1.widthAnchor.constraint(equalTo: intro.widthAnchor).isActive = true
-    let introLine2 = makeForumBar(height: 12)
-    intro.addArrangedSubview(introLine2)
-    introLine2.widthAnchor.constraint(equalTo: intro.widthAnchor, multiplier: 0.64)
-      .isActive = true
-    stack.addArrangedSubview(intro)
     return stack
   }
 
@@ -1351,14 +1361,7 @@ final class TiebaSkeletonList: UIView {
       stack.topAnchor.constraint(equalTo: topAnchor),
     ])
     let center = NotificationCenter.default
-    for name in [
-      UIApplication.didEnterBackgroundNotification,
-      UIApplication.willEnterForegroundNotification,
-      UIApplication.didBecomeActiveNotification,
-      UIAccessibility.reduceMotionStatusDidChangeNotification,
-      TiebaMotionWiring.decorationGateDidChange,
-      .NSProcessInfoPowerStateDidChange,
-    ] {
+    for name in TiebaDecorationAnimationGate.visibilityNotifications {
       center.addObserver(self, selector: #selector(handleVisibilitySignal), name: name, object: nil)
     }
     rebuild()
@@ -1403,12 +1406,13 @@ final class TiebaSkeletonList: UIView {
       lastLaidOutWidth = bounds.width
       applyInsets()
     }
+    updatePulse()
   }
 
   private var lastLaidOutWidth: CGFloat = 0
 
   private func rebuild() {
-    isPulsing = false
+    stopPulse()
     for view in stack.arrangedSubviews {
       stack.removeArrangedSubview(view)
       view.removeFromSuperview()
@@ -1448,7 +1452,6 @@ final class TiebaSkeletonList: UIView {
     let shouldRun = TiebaMotionWiring.allowsDecorativeMotion
       && !isSuspended
       && !isHidden
-      && !ProcessInfo.processInfo.isLowPowerModeEnabled
       && UIApplication.shared.applicationState == .active
       && hasVisibleHierarchy
     guard shouldRun else {
@@ -1467,6 +1470,7 @@ final class TiebaSkeletonList: UIView {
 
   /// 停止：撤销动画。Reduce Motion / 不可见的静态占位值就是骨块底色本身。
   private func stopPulse() {
+    guard isPulsing else { return }
     isPulsing = false
     for cell in pulseHosts {
       cell.setShimmering(false)
@@ -1475,10 +1479,11 @@ final class TiebaSkeletonList: UIView {
 
   /// 窗口 + 全祖先链都未 hidden 才算可见（宿主可能隐藏的是外层容器）。
   private var hasVisibleHierarchy: Bool {
-    guard tiebaIsOnScreen else { return false }
+    guard tiebaIsOnScreen, let window, !bounds.isEmpty,
+          convert(bounds, to: window).intersects(window.bounds) else { return false }
     var node: UIView? = self
     while let current = node {
-      if current.isHidden { return false }
+      if current.isHidden || current.alpha <= 0.01 { return false }
       node = current.superview
     }
     return true

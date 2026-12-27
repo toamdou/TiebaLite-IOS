@@ -35,7 +35,13 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
 
   var topics: [TiebaFeedAPI.Hot.Topic] = []
   var tabs: [TiebaFeedAPI.Hot.Tab] = []
-  var threads: [TiebaFeedAPI.Hot.Thread] = []
+  // 本地屏蔽只移除行，排名在下一次成功刷新时才更新。
+  struct RankedThread {
+    let rank: Int
+    let thread: TiebaFeedAPI.Hot.Thread
+    var item: TiebaTypedFeedItem { thread.item }
+  }
+  var threads: [RankedThread] = []
   var activeTab = "all"
   var isReloading = false
   /// 请求代号：加载中点第二个分类时旧响应必须丢弃（否则列表停在旧 tab）。
@@ -55,7 +61,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaExploreSurface.listBackground
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
     stateView.onButtonPress = { [weak self] _ in self?.reload() }
@@ -112,10 +118,13 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
       TiebaTypography.bodySizeKey,
       TiebaTypography.uiSizeKey,
       TiebaTypography.followsBodyKey,
+      "hideMedia", "imageLoadType", "imageDarkenWhenNight",
       TiebaListAppearance.key,
     ]) { [weak self] in
       MainActor.assumeIsolated {
         self?.reloadForTypographyChangeIfNeeded()
+        self?.refreshVisibleHotRanks()
+        self?.collectionView.collectionViewLayout.invalidateLayout()
       }
     }
     showState(.loading)
@@ -133,6 +142,7 @@ final class TiebaHotListViewController: UIViewController, TiebaTabReselectable {
     let width = collectionView.bounds.width
     if abs(width - lastLayoutWidth) > 0.5 {
       lastLayoutWidth = width
+      refreshVisibleHotRanks()
       collectionView.collectionViewLayout.invalidateLayout()
     }
   }

@@ -90,6 +90,10 @@ open class JXPagingView: UIView {
     /// 主表通过 contentInset.top 从导航栏下方起排且内容可滚到导航栏背后时，
     /// 用它在「子列表首行落到安全区下方」处停住页头，而不是让首行顶到屏幕最顶被导航栏盖住。
     public var mainTableHeaderCollapseInsetTop: CGFloat = 0
+    /// 子列表全屏出血：列表容器上探到屏幕顶，内容经 collectionView.contentInset.top
+    /// 让出吸顶栏 + 安全区；用于让列表内容从系统导航栏/吸顶栏背后滚过（系统滚动边缘材质）。
+    /// 开启后调用方负责给每个子列表设置顶部 contentInset（= 安全区顶 + 吸顶栏高）。
+    public var listExtendsUnderPinHeader: Bool = false
     public var isListHorizontalScrollEnabled = true {
         didSet {
             listContainerView.scrollView.isScrollEnabled = isListHorizontalScrollEnabled
@@ -392,11 +396,27 @@ extension JXPagingView: UITableViewDataSource, UITableViewDelegate {
         let cell = tableView.dequeueReusableCell(withIdentifier: cellIdentifier, for: indexPath)
         cell.selectionStyle = .none
         cell.backgroundColor = UIColor.clear
+        cell.clipsToBounds = false
+        cell.contentView.clipsToBounds = false
         if listContainerView.superview != cell.contentView {
             cell.contentView.addSubview(listContainerView)
         }
-        if listContainerView.frame != cell.bounds {
-            listContainerView.frame = cell.bounds
+        let targetFrame: CGRect
+        if listExtendsUnderPinHeader {
+            let extend = CGFloat(pinSectionHeaderVerticalOffset)
+                + pinSectionHeaderHeight()
+                + mainTableHeaderCollapseInsetTop
+            targetFrame = CGRect(
+                x: 0,
+                y: -extend,
+                width: bounds.width,
+                height: bounds.height
+            )
+        } else {
+            targetFrame = cell.bounds
+        }
+        if listContainerView.frame != targetFrame {
+            listContainerView.frame = targetFrame
         }
         return cell
     }

@@ -1,4 +1,4 @@
-// 广场首页（内容导航）：浅标题 + 一张主卡（签到排行）+ 轻量「吧列表」入口。
+// 广场首页按找吧和签到排行组织，分类直接复用吧列表的筛选项。
 //
 // 只呈现现有真实能力：
 //   · 主卡 → 签到排行（TiebaSignRankViewController）
@@ -9,13 +9,17 @@ import UIKit
 final class TiebaSquareHomeView: UIView {
   var onOpenRank: (() -> Void)?
   var onOpenForums: (() -> Void)?
+  var onCategory: ((String) -> Void)?
+  private let categories = UIStackView()
+  private let modules = UIStackView()
+  private weak var lastEntry: UIControl?
+  var returnFocus: UIControl { lastEntry ?? forumsRow }
 
-  private let scrollView = UIScrollView()
+  let scrollView = UIScrollView()
   private let contentStack = UIStackView()
   private let topSpacer = UIView()
   private var topSpacerHeight: NSLayoutConstraint?
   private let titleLabel = UILabel()
-  private let subtitleLabel = UILabel()
   private let rankCard = TiebaSquareHomeRankCard(frame: .zero)
   private let sectionLabel = UILabel()
   private let forumsRow = TiebaSquareHomeForumsRow(frame: .zero)
@@ -58,18 +62,40 @@ final class TiebaSquareHomeView: UIView {
     let spacerHeight = topSpacer.heightAnchor.constraint(equalToConstant: 0)
     topSpacerHeight = spacerHeight
 
-    for label in [titleLabel, subtitleLabel, sectionLabel] {
+    for label in [titleLabel, sectionLabel] {
       label.translatesAutoresizingMaskIntoConstraints = false
     }
-    titleLabel.text = "广场"
+    titleLabel.text = "按兴趣找吧"
     titleLabel.numberOfLines = 0
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.accessibilityTraits = .header
-    subtitleLabel.text = "找吧 · 签到排行"
-    subtitleLabel.numberOfLines = 0
-    subtitleLabel.adjustsFontForContentSizeCategory = true
-    subtitleLabel.textColor = TiebaSquarePalette.metaText
-    sectionLabel.text = "找吧"
+    categories.distribution = .fillEqually
+    categories.spacing = TiebaDesignSystem.Space.s
+    let titles = TiebaSquareForumListViewController.discoveryCategories
+    let symbols = ["游戏": "gamecontroller", "娱乐": "film", "生活": "leaf", "数码": "desktopcomputer"]
+    for title in titles where titles.count >= 2 {
+      let button = UIButton(type: .system)
+      var style = UIButton.Configuration.plain()
+      style.image = symbols[title].flatMap { UIImage(systemName: $0) }
+      style.imagePlacement = .top
+      style.imagePadding = TiebaDesignSystem.Space.xs
+      style.contentInsets = .init(top: 10, leading: 6, bottom: 10, trailing: 6)
+      style.title = title
+      button.configuration = style
+      button.accessibilityLabel = title
+      button.layer.cornerCurve = .continuous
+      button.layer.cornerRadius = TiebaDesignSystem.Radius.micro
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+      button.accessibilityHint = "查看该分类的贴吧"
+      button.addAction(UIAction { [weak self, weak button] _ in
+        self?.lastEntry = button
+        self?.onCategory?(title)
+      }, for: .touchUpInside)
+      categories.addArrangedSubview(button)
+    }
+    categories.isHidden = categories.arrangedSubviews.isEmpty
+    titleLabel.isHidden = categories.isHidden
+    sectionLabel.text = "社区榜单"
     sectionLabel.numberOfLines = 0
     sectionLabel.adjustsFontForContentSizeCategory = true
     sectionLabel.textColor = TiebaSquarePalette.primaryText
@@ -77,16 +103,22 @@ final class TiebaSquareHomeView: UIView {
 
     rankCard.addTarget(self, action: #selector(handleRankTap), for: .touchUpInside)
     forumsRow.addTarget(self, action: #selector(handleForumsTap), for: .touchUpInside)
-    for view in [topSpacer, titleLabel, subtitleLabel, rankCard, sectionLabel, forumsRow] as [UIView] {
-      contentStack.addArrangedSubview(view)
+    let discovery = UIStackView(arrangedSubviews: [titleLabel, categories, forumsRow])
+    let ranking = UIStackView(arrangedSubviews: [sectionLabel, rankCard])
+    for module in [discovery, ranking] {
+      module.axis = .vertical
+      module.spacing = TiebaDesignSystem.Space.s
+      module.shouldGroupAccessibilityChildren = true
+      modules.addArrangedSubview(module)
     }
-    contentStack.setCustomSpacing(TiebaDesignSystem.Space.xs, after: titleLabel)
-    contentStack.setCustomSpacing(TiebaDesignSystem.Space.m, after: subtitleLabel)
-    contentStack.setCustomSpacing(TiebaDesignSystem.Space.l, after: rankCard)
-    contentStack.setCustomSpacing(TiebaDesignSystem.Space.s, after: sectionLabel)
+    discovery.setCustomSpacing(TiebaDesignSystem.Space.ms, after: categories)
+    modules.axis = .vertical
+    modules.spacing = TiebaDesignSystem.Space.l
+    contentStack.addArrangedSubview(topSpacer)
+    contentStack.addArrangedSubview(modules)
 
     let widthFill = contentStack.widthAnchor.constraint(
-      equalTo: scrollView.frameLayoutGuide.widthAnchor,
+      equalTo: safeAreaLayoutGuide.widthAnchor,
       constant: -TiebaSquareMetrics.pageMargin * 2
     )
     widthFill.priority = UILayoutPriority(999)
@@ -97,7 +129,7 @@ final class TiebaSquareHomeView: UIView {
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
       scrollView.contentLayoutGuide.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
 
-      contentStack.centerXAnchor.constraint(equalTo: scrollView.frameLayoutGuide.centerXAnchor),
+      contentStack.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
       contentStack.widthAnchor.constraint(lessThanOrEqualToConstant: TiebaLayout.maxContentWidth),
       widthFill,
       contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
@@ -131,36 +163,62 @@ final class TiebaSquareHomeView: UIView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    let buttons = categories.arrangedSubviews
+    let required = (buttons.map { $0.intrinsicContentSize.width }.max() ?? 0) + 4
+    let total = required * CGFloat(buttons.count) + categories.spacing * CGFloat(max(0, buttons.count - 1))
+    let width = contentStack.bounds.width
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    let column = (width - modules.spacing) / 2
+    let paired = !large && column >= max(310, total) && !categories.isHidden
+    let moduleAxis: NSLayoutConstraint.Axis = paired ? .horizontal : .vertical
+    if modules.axis != moduleAxis {
+      modules.axis = moduleAxis
+      modules.alignment = paired ? .top : .fill
+      modules.distribution = paired ? .fillEqually : .fill
+    }
+    let axis: NSLayoutConstraint.Axis = large || total > width ? .vertical : .horizontal
+    if categories.axis != axis { categories.axis = axis }
     applyBottomInset()
   }
 
   func refreshFonts() {
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.heading, weight: .semibold)
-    subtitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.footnote, weight: .regular)
-    sectionLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .semibold)
+    for case let button as UIButton in categories.arrangedSubviews {
+      let font = TiebaSimpleText.font(size: 16, weight: .medium)
+      button.configuration?.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var attributes = incoming
+        attributes.font = font
+        return attributes
+      }
+      button.invalidateIntrinsicContentSize()
+    }
+    setNeedsLayout()
+    sectionLabel.font = titleLabel.font
     titleLabel.textColor = TiebaSquarePalette.primaryText
-    subtitleLabel.textColor = TiebaSquarePalette.metaText
     sectionLabel.textColor = TiebaSquarePalette.primaryText
     rankCard.refreshFonts()
     forumsRow.refreshFonts()
   }
 
   func applyTheme() {
+    for case let button as UIButton in categories.arrangedSubviews {
+      button.tintColor = TiebaSquarePalette.brandText
+      button.backgroundColor = TiebaSquarePalette.brandSoftFill
+    }
     titleLabel.textColor = TiebaSquarePalette.primaryText
-    subtitleLabel.textColor = TiebaSquarePalette.metaText
     sectionLabel.textColor = TiebaSquarePalette.primaryText
     rankCard.applyTheme()
     forumsRow.applyTheme()
   }
 
   @objc private func handleRankTap() {
+    lastEntry = rankCard
     onOpenRank?()
   }
 
   @objc private func handleForumsTap() {
+    lastEntry = forumsRow
     onOpenForums?()
   }
 }
@@ -179,8 +237,7 @@ private final class TiebaSquareHomeRankCard: TiebaSquareControl {
   override init(frame: CGRect) {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
-    highlightAlpha = 0.68
-    accessibilityLabel = "签到排行，查看各目录贴吧签到排行"
+    accessibilityLabel = "签到排行，按分类查看每日、每周和每月签到人数"
     accessibilityHint = "进入签到排行"
 
     cardBackground.translatesAutoresizingMaskIntoConstraints = false
@@ -194,7 +251,7 @@ private final class TiebaSquareHomeRankCard: TiebaSquareControl {
 
     iconView.translatesAutoresizingMaskIntoConstraints = false
     iconView.image = UIImage(
-      systemName: "trophy",
+      systemName: "trophy.fill",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)
     )
     iconView.contentMode = .scaleAspectFit
@@ -206,7 +263,7 @@ private final class TiebaSquareHomeRankCard: TiebaSquareControl {
     titleLabel.numberOfLines = 0
     titleLabel.lineBreakMode = .byWordWrapping
     titleLabel.isAccessibilityElement = false
-    subtitleLabel.text = "各目录贴吧的签到排行，按今日 / 昨日 / 本周 / 本月查看"
+    subtitleLabel.text = "按分类查看每日、每周和每月签到人数"
     subtitleLabel.numberOfLines = 0
     subtitleLabel.lineBreakMode = .byWordWrapping
     subtitleLabel.isAccessibilityElement = false
@@ -274,10 +331,18 @@ private final class TiebaSquareHomeRankCard: TiebaSquareControl {
     applyTheme()
   }
 
+  override var isHighlighted: Bool {
+    didSet {
+      backgroundColor = .clear
+      applyTheme()
+    }
+  }
+
   func applyTheme() {
     cardBackground.applyTheme()
-    iconBox.backgroundColor = TiebaSquarePalette.brandSoftFill
-    iconView.tintColor = TiebaSquarePalette.brandText
+    if isHighlighted { cardBackground.backgroundColor = TiebaSquarePalette.selectedRowBackground }
+    iconBox.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.14)
+    iconView.tintColor = .systemOrange
     titleLabel.textColor = TiebaSquarePalette.primaryText
     subtitleLabel.textColor = TiebaSquarePalette.metaText
     chevronView.tintColor = TiebaSquarePalette.metaText
@@ -299,7 +364,6 @@ private final class TiebaSquareHomeForumsRow: TiebaSquareControl {
   override init(frame: CGRect) {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
-    highlightAlpha = 0.68
     accessibilityLabel = "广场吧，按分类找吧，关注感兴趣的吧"
     accessibilityHint = "进入广场吧列表"
 
@@ -318,7 +382,7 @@ private final class TiebaSquareHomeForumsRow: TiebaSquareControl {
 
     iconView.translatesAutoresizingMaskIntoConstraints = false
     iconView.image = UIImage(
-      systemName: "square.grid.2x2",
+      systemName: "square.grid.2x2.fill",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)
     )
     iconView.tintColor = TiebaSquarePalette.metaText
@@ -408,7 +472,7 @@ private final class TiebaSquareHomeForumsRow: TiebaSquareControl {
   func applyTheme() {
     titleLabel.textColor = TiebaSquarePalette.primaryText
     subtitleLabel.textColor = TiebaSquarePalette.metaText
-    iconView.tintColor = TiebaSquarePalette.metaText
+    iconView.tintColor = TiebaSquarePalette.brandText
     chevronView.tintColor = TiebaSquarePalette.metaText
     topHairline.backgroundColor = TiebaSquarePalette.hairline
     bottomHairline.backgroundColor = TiebaSquarePalette.hairline

@@ -16,6 +16,22 @@ enum TiebaSymbols {
   /// 不能假设键空间是有限枚举；超过上限整表丢弃，按需重渲染。
   private static let maxCacheEntries = 256
 
+  /// 空态保留调用方的业务图标，用同一套层次色和尺寸呈现。
+  static func stateImage(_ name: String, size: CGFloat = 48, tint: UIColor? = nil) -> UIImage? {
+    let accent: UIColor
+    switch name {
+    case "exclamationmark.triangle", "exclamationmark.triangle.fill": accent = .systemOrange
+    case "wifi.slash", "network.slash": accent = .systemTeal
+    case "lock", "lock.fill", "person.crop.circle.badge.questionmark": accent = .systemIndigo
+    case "bookmark", "bookmark.fill": accent = .systemOrange
+    default: accent = .systemBlue
+    }
+    let colors = UIImage.SymbolConfiguration(paletteColors: [tint ?? accent, .secondaryLabel])
+    let config = UIImage.SymbolConfiguration(pointSize: size, weight: .regular).applying(colors)
+    return UIImage(systemName: name, withConfiguration: config)
+      ?? UIImage(systemName: "tray.fill", withConfiguration: config)
+  }
+
   /// 取（或渲染并缓存）一个 SF Symbol。名字或配置非法 → nil（调用方按缺图处理）。
   /// 粗细用符号自己的 `UIImage.SymbolWeight`（与 `UIImage.SymbolConfiguration` 同口径，
   /// 不要在这里收 UIFont.Weight —— 两者是不同的枚举，传错即编译不过）。

@@ -16,18 +16,18 @@ enum TiebaAudioSession {
   /// 因系统打断而暂停的播放器：打断结束且系统给 shouldResume 才续播。
   private static var interruptedIds: [String] = []
   private static var observersInstalled = false
-  /// 注册项最近一次处于播放态的时间（register 记一次，检查到 isPlaying 刷新）。
-  /// unregister 只在 TiebaPostRowView.prepareForReuse 调用（该文件不在本任务
-  /// 范围）：行视图被释放/漏调时靠时间戳兜底清理，避免字典无界膨胀。
-  private static var lastActivity: [String: Date] = [:]
-  /// 兜底阈值：isPlaying 为假且静默超过该时长才清理。
-  private static let staleInterval: TimeInterval = 120
+
+  // 打开查看器后，中断结束通知不能重新启动被覆盖的列表媒体。
+  static func cancelInterruptedPlayback() {
+    interruptedIds.removeAll()
+  }
 
   /// 播放前对齐一次。视频 PiP 会把 mode 改成 .moviePlayback（同一 category），
   /// 所以不能只配一次就记 flag。
   static func activate() {
     installObserversIfNeeded()
-    pruneStaleHandles()
+    // 新起播优先，稍后到达的中断结束通知不能抢回播放权。
+    interruptedIds.removeAll()
     let session = AVAudioSession.sharedInstance()
     if session.category != .playback || session.mode != .default {
       try? session.setCategory(.playback, mode: .default)
@@ -37,7 +37,6 @@ enum TiebaAudioSession {
 
   /// 无在播播放器时注销会话；notifyOthersOnDeactivation 让被抢占的音乐恢复。
   static func deactivateIfIdle() {
-    pruneStaleHandles()
     guard !handles.values.contains(where: { $0.isPlaying() }) else { return }
     try? AVAudioSession.sharedInstance().setActive(
       false,
@@ -52,34 +51,15 @@ enum TiebaAudioSession {
     resume: @escaping () -> Void
   ) {
     guard !id.isEmpty else { return }
+    // 两类宿主均在销毁时注销。视频仅初始化时注册，空闲不能视为已销毁。
+    interruptedIds.removeAll { $0 == id }
     handles[id] = Handle(isPlaying: isPlaying, pause: pause, resume: resume)
-    lastActivity[id] = Date()
-    pruneStaleHandles()
   }
 
   static func unregister(id: String) {
     guard !id.isEmpty else { return }
     handles[id] = nil
-    lastActivity[id] = nil
     interruptedIds.removeAll { $0 == id }
-  }
-
-  /// 兜底清理（见 lastActivity）：正在播的刷新时间戳、绝不清理；打断中的 id
-  /// 保留（打断结束要 resume，handle 不能丢）。
-  private static func pruneStaleHandles() {
-    let now = Date()
-    for (id, handle) in handles where handle.isPlaying() {
-      lastActivity[id] = now
-    }
-    let stale = handles.compactMap { (id, handle) -> String? in
-      guard !interruptedIds.contains(id), !handle.isPlaying() else { return nil }
-      let last = lastActivity[id] ?? now
-      return now.timeIntervalSince(last) > staleInterval ? id : nil
-    }
-    for id in stale {
-      handles[id] = nil
-      lastActivity[id] = nil
-    }
   }
 
   private static func installObserversIfNeeded() {
@@ -101,15 +81,23 @@ enum TiebaAudioSession {
               let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         switch type {
         case .began:
-          interruptedIds = handles.filter { $0.value.isPlaying() }.map(\.key)
-          for id in interruptedIds { handles[id]?.pause() }
+          let playing = handles.filter { $0.value.isPlaying() }
+          guard !playing.isEmpty else { return }
+          interruptedIds = Array(playing.keys)
+          for handle in playing.values { handle.pause() }
         case .ended:
           let shouldResume = AVAudioSession.InterruptionOptions(rawValue: rawOptions)
             .contains(.shouldResume)
           let ids = interruptedIds
           interruptedIds = []
-          guard shouldResume else { return }
-          for id in ids { handles[id]?.resume() }
+          guard shouldResume, UIApplication.shared.applicationState == .active,
+                !handles.values.contains(where: { $0.isPlaying() }) else { return }
+          for id in ids {
+            // 注册 ID 属于播放实例。由实例用自己的媒体 key 校验可见性。
+            guard let handle = handles[id] else { continue }
+            handle.resume()
+            if handles.values.contains(where: { $0.isPlaying() }) { break }
+          }
         @unknown default:
           break
         }
@@ -123,6 +111,7 @@ enum TiebaAudioSession {
       queue: .main
     ) { _ in
       MainActor.assumeIsolated {
+        interruptedIds.removeAll()
         let playing = handles.values.filter { $0.isPlaying() }
         for handle in playing { handle.pause() }
       }
@@ -140,8 +129,8 @@ enum TiebaAudioSession {
               AVAudioSession.RouteChangeReason(rawValue: rawReason) == .oldDeviceUnavailable else {
           return
         }
-        // 先快照再暂停：pause 内部会走 deactivateIfIdle → pruneStaleHandles，
-        // 可能改写 handles 字典，直接遍历 handles.values 会触发"遍历中修改"崩溃。
+        // 耳机拔出时，系统中断前暂停的语音也不能自动转外放。
+        interruptedIds.removeAll()
         let playing = handles.values.filter { $0.isPlaying() }
         for handle in playing { handle.pause() }
       }

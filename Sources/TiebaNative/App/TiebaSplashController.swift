@@ -84,6 +84,10 @@ final class TiebaSplashController: Sendable {
       return (splash, fade, duration)
     }
     guard let splash else { return }
+    // 淡出前与已恢复的首屏对齐，避免暗色主题露出白色矩形。
+    if let window = splash.view.window, window.overrideUserInterfaceStyle != .unspecified {
+      splash.view.overrideUserInterfaceStyle = window.overrideUserInterfaceStyle
+    }
     // 淡出用系统 UIView.animate：判据③的直接例子 —— 转场引擎那套包装在这里没有任何额外能力
     // （不可中断、不可拖拽），只是更绕。减弱动态效果时收敛到统一短淡出时长。
     let remove = {

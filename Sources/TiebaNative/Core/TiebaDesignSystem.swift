@@ -5,28 +5,8 @@
 //   连起来看就是拼装感：参数不是从集合里取的，是每次实现时现编的。
 //   设计规范如果不约束**基数**，只能产出"合规的丑"。
 //
-// ── 规矩（三条，违反即视为 bug）──
-//   ① 圆角只许取 Radius.*（micro 6 / media 10 / card 16）。
-//      禁止 `cornerRadius = 17`、`23`、`27`、`34` 这类字面量。
-//   ② 字号只许取 Typography.*（徽标 11 / 元信息 12 / 辅助 13 / 操作 14 / 正文 16 /
-//      列表标题 17 / 主标题 20 / 页面标题 22）。禁止 `font(size: 21)`。
-//   ③ 间距只许取 Space.*（4 / 8 / 12 / 16 / 24 / 32 六档；2 为历史紧凑档保留）。
-//      禁止 10 / 11 / 13 / 14 / 15 这类调参残留。
-//
-// ── 为什么是这几个数 ──
-//   · 圆角：控件 6 / 嵌套面 10 / 卡片 16。16 是"卡片"这个层级的唯一定义，
-//     与页面边距 16 一起构成"贴边即同心（16−16=0）、缩进 4 得 12"的连续半径。
-//   · 字号：直接对齐 HIG 的 caption2 / caption1 / footnote / subheadline / callout /
-//     body / title2，不发明新档位；每个层级都有语义别名 + Role，页面不再手写数字。
-//   · 间距：4 的倍数网格，16 是页面边距（全屏唯一对齐线），24 是区块间距，
-//     32 是宽屏大区块；4 / 8 / 12 分别承担图标与文字、同组信息、卡内区块。
-//
-// ── 表面层级（最多三层）──
-//   1 页面背景 = 主题 groupedBackground（亮纯白 #FFFFFF / 暗系统黑底）；
-//   2 主卡片 = 白 / elevated surface，圆角 16，最多一层细边框或极轻阴影；
-//   3 内嵌区域 = secondary / nested surface，圆角 10，无阴影。
-//   亮暗、增强对比统一由 TiebaChromeTheme 的语义色按 trait 解析，页面只调 helper。
-//   禁止同时叠玻璃 / 大面积渐变光 / 黑投影 / 高亮描边 / 多层透明胶囊。
+// 分组背景、组内表面与引用块由 TiebaChromeTheme 按外观和对比度解析。
+// 连续阅读面保持通栏，系统导航及弹层使用 UIKit 提供的轮廓与材质。
 //
 // ── 与既有类型的关系 ──
 //   TiebaTypography 管的是**用户可调**的阅读字号（bodyScale / titleScale）与
@@ -41,22 +21,16 @@ public nonisolated enum TiebaDesignSystem {
 
   // MARK: - 圆角
 
-  /// 圆角**三档**（iOS 27 高密度目标规范）：micro / media / card。
-  /// 卡片档外圆角单列为 16（`card`），卡内元素用 `concentric(_:inset:)` 推导；
-  /// 但媒体/嵌套区按新规范固定 10（`media`），不再推导出 4 这类非标准半径。
   public enum Radius {
-    /// micro = 6pt：LZ / 精 / 等级徽标、按钮、输入框、小徽章、标签。
     public static let micro: CGFloat = 6
-    /// media = 10pt：图片、楼中楼框、引用块、卡内小容器、图标底、嵌套面。
-    public static let media: CGFloat = 10
-    /// 旧名别名（= media），保留给存量代码。
-    public static let inset: CGFloat = media
+    public static let icon: CGFloat = 8
+    public static let media: CGFloat = 12
+    public static let inset: CGFloat = 10
     /// 卡片、分组容器、页面级表面、底部弹窗。**全仓卡片的唯一定义。**
     public static let card: CGFloat = 16
 
-    // 语义别名（值仍只有 6 / 10 / 16 三档，供页面按角色取用）。
     /// 徽标 / 标签。
-    public static let badge: CGFloat = micro
+    public static let badge: CGFloat = 4
     /// 小按钮 / 控件。
     public static let control: CGFloat = micro
     /// 主卡片 / 表面容器。
@@ -64,7 +38,7 @@ public nonisolated enum TiebaDesignSystem {
     /// 底部弹窗 / sheet。
     public static let sheet: CGFloat = card
     /// 嵌套区域 / 分段容器。
-    public static let nested: CGFloat = media
+    public static let nested: CGFloat = inset
   }
 
   // MARK: - 字号
@@ -170,7 +144,9 @@ public nonisolated enum TiebaDesignSystem {
       case ..<14.5: return .footnote
       case ..<15.5: return .subheadline
       case ..<16.5: return .callout
-      default: return .body
+      case ..<19: return .body
+      case ..<21: return .title3
+      default: return .title2
       }
     }
   }
@@ -205,8 +181,8 @@ public nonisolated enum TiebaDesignSystem {
     public static let pageMargin = m
     /// 主卡内边距（16）。
     public static let cardPadding = m
-    /// 页面级区块之间（24）。
-    public static let section = l
+    /// 分组之间。
+    public static let section: CGFloat = 20
   }
 
   // MARK: - 表面层级 / 颜色 helper
@@ -231,7 +207,7 @@ public nonisolated enum TiebaDesignSystem {
       switch level {
       case .page: return 0
       case .primary: return Radius.card
-      case .secondary: return Radius.media
+      case .secondary: return Radius.nested
       }
     }
 
@@ -249,7 +225,7 @@ public nonisolated enum TiebaDesignSystem {
     public static let shadowOpacity: Float = 0
     public static let shadowRadius: CGFloat = 0
 
-    /// 主卡片统一装配：elevated 底色 + 连续 16 圆角 + 一层 1px 细边框，无阴影/玻璃。
+    /// 常规分组靠底色分层，仅增强对比度时添加轮廓。
     @MainActor
     public static func applyCard(
       to view: UIView,
@@ -260,7 +236,8 @@ public nonisolated enum TiebaDesignSystem {
       view.backgroundColor = theme.surface(.primary)
       view.layer.cornerRadius = Radius.card
       view.layer.cornerCurve = .continuous
-      view.layer.borderWidth = borderWidth(displayScale: resolved.displayScale)
+      view.layer.borderWidth = resolved.accessibilityContrast == .high
+        ? borderWidth(displayScale: resolved.displayScale) : 0
       view.layer.borderColor = theme.cardBorder.resolvedColor(with: resolved).cgColor
       view.layer.shadowOpacity = 0
       view.layer.shadowRadius = 0
@@ -275,7 +252,7 @@ public nonisolated enum TiebaDesignSystem {
       theme: TiebaChromeTheme = .current
     ) {
       view.backgroundColor = theme.surface(.secondary)
-      view.layer.cornerRadius = Radius.media
+      view.layer.cornerRadius = Radius.nested
       view.layer.cornerCurve = .continuous
       view.layer.borderWidth = 0
       view.layer.borderColor = nil
@@ -297,9 +274,9 @@ public nonisolated enum TiebaDesignSystem {
     func expect(_ ok: Bool, _ label: String) {
       if !ok { failures.append(label) }
     }
-    expect(Radius.micro == 6 && Radius.media == 10 && Radius.card == 16, "圆角必须只有 6/10/16")
-    expect(Radius.inset == Radius.media, "Radius.inset 别名丢失")
-    expect(Radius.sheet == Radius.card && Radius.badge == Radius.micro, "圆角语义别名漂移")
+    expect(Radius.badge == 4 && Radius.icon == 8, "徽章与图标圆角漂移")
+    expect(Radius.nested == 10 && Radius.media == 12 && Radius.card == 16, "内容圆角漂移")
+    expect(Space.section == 20, "组距漂移")
     expect(Space.xs == 4 && Space.s == 8 && Space.ms == 12 && Space.m == 16, "间距 4/8/12/16 档漂移")
     expect(Space.l == 24 && Space.xl == 32, "间距 24/32 档漂移")
     expect(
@@ -312,7 +289,7 @@ public nonisolated enum TiebaDesignSystem {
     expect(Typography.Role.action.pointSize == 14 && Typography.Role.footnote.pointSize == 13, "角色字号漂移")
     expect(Typography.Role.meta.pointSize == 12 && Typography.Role.badge.pointSize == 11, "角色字号漂移")
     expect(Surface.cornerRadius(for: .primary) == Radius.card, "主卡片圆角应为 16")
-    expect(Surface.cornerRadius(for: .secondary) == Radius.media, "内嵌面圆角应为 10")
+    expect(Surface.cornerRadius(for: .secondary) == Radius.nested, "内嵌面圆角应为 10")
     return failures.isEmpty ? nil : failures.joined(separator: " / ")
   }
 }

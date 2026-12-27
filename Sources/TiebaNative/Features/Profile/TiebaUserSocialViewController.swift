@@ -67,6 +67,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen,
 
   // 关注状态（本人关注列表默认已关注；用户操作后覆盖；失败回滚）
   private var followStates: [String: Bool] = [:]
+  private var knownFans = Set<String>()
   private var followTasks: [String: Task<Void, Never>] = [:]
 
   private var isOwnProfile: Bool {
@@ -498,15 +499,19 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen,
         guard let self, !Task.isCancelled, seq == self.loadSeq,
           self.uid == targetUid, self.fans == targetFans
         else { return }
-        if reset {
-          self.users = result.items
-          self.page = 1
-          // 本人「关注」列表里的用户确为已关注；其余关系按真实接口未知，默认未关注。
-          if self.isOwnProfile, !targetFans {
-            for user in result.items where self.followStates[user.uid] == nil {
+        if self.isOwnProfile {
+          if targetFans {
+            if reset { self.knownFans.removeAll() }
+            self.knownFans.formUnion(result.items.map(\.uid).filter { !$0.isEmpty })
+          } else {
+            for user in result.items where !user.uid.isEmpty && self.followStates[user.uid] == nil {
               self.followStates[user.uid] = true
             }
           }
+        }
+        if reset {
+          self.users = result.items
+          self.page = 1
         } else {
           let offset = self.list.contentOffset
           self.users.append(contentsOf: result.items)
@@ -725,8 +730,9 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen,
     return false
   }
 
-  private func toggleFollow(_ user: TiebaProfileSocialUser) {
-    guard !user.uid.isEmpty else { return }
+  private func toggleFollow(_ user: TiebaProfileSocialUser, confirmed: Bool = false) {
+    guard !user.uid.isEmpty, !user.portrait.isEmpty,
+      user.uid != TiebaBackgroundSnapshot.shared.uid else { return }
     guard !TiebaBackgroundSnapshot.shared.bduss.isEmpty else {
       dismiss(animated: true) {
         TiebaNavigator.shared.navigate(.login)
@@ -736,6 +742,17 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen,
     guard followTasks[user.uid] == nil else { return }
     let uid = user.uid
     let next = !isFollowing(user)
+    if !next && !confirmed {
+      let viewer = TiebaBackgroundSnapshot.shared.uid
+      TiebaDestructiveConfirm.present(
+        title: "取消关注", message: "确定取消关注「\(user.displayName)」吗？",
+        confirmTitle: "取消关注", from: self
+      ) { [weak self] in
+        guard let self, viewer == TiebaBackgroundSnapshot.shared.uid, self.isFollowing(user) else { return }
+        self.toggleFollow(user, confirmed: true)
+      }
+      return
+    }
     followStates[uid] = next
     updateFollowUI(uid: uid)
     let portrait = user.portrait
@@ -786,6 +803,7 @@ final class TiebaUserSocialViewController: UIViewController, TiebaNativeScreen,
     cell.configure(
       user: user,
       isFollowing: isFollowing(user),
+      followsViewer: isOwnProfile && knownFans.contains(user.uid),
       onOpen: { [weak self] in self?.openUser(user.uid) },
       onFollow: { [weak self] in self?.toggleFollow(user) }
     )
@@ -875,6 +893,7 @@ final class TiebaSocialUserCell: UITableViewCell {
   private var onOpen: (() -> Void)?
   private var onFollow: (() -> Void)?
   private var isFollowing = false
+  private var followsViewer = false
   private var displayName = ""
   private var traitRegistration: UITraitChangeRegistration?
 
@@ -960,7 +979,6 @@ final class TiebaSocialUserCell: UITableViewCell {
       followButton.bottomAnchor.constraint(
         lessThanOrEqualTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
       followButton.heightAnchor.constraint(greaterThanOrEqualToConstant: TiebaProfileMetrics.minTapHeight),
-      followButton.heightAnchor.constraint(equalToConstant: TiebaProfileMetrics.minTapHeight),
 
       contentView.heightAnchor.constraint(greaterThanOrEqualToConstant: 72),
 
@@ -987,12 +1005,15 @@ final class TiebaSocialUserCell: UITableViewCell {
   func configure(
     user: TiebaProfileSocialUser,
     isFollowing: Bool,
+    followsViewer: Bool,
     onOpen: @escaping () -> Void,
     onFollow: @escaping () -> Void
   ) {
     self.onOpen = onOpen
     self.onFollow = onFollow
     self.displayName = user.displayName
+    self.followsViewer = followsViewer
+    followButton.isHidden = user.uid.isEmpty || user.portrait.isEmpty || user.uid == TiebaBackgroundSnapshot.shared.uid
     let handle = user.userName.trimmingCharacters(in: .whitespacesAndNewlines)
     let meta: String
     if !handle.isEmpty && handle != displayName {
@@ -1022,12 +1043,15 @@ final class TiebaSocialUserCell: UITableViewCell {
   }
 
   private func updateFollowButton() {
+    let mutual = isFollowing && followsViewer
+    let title = mutual ? "互相关注" : (isFollowing ? "已关注" : "关注")
     TiebaProfileButtons.configure(
       followButton,
-      title: isFollowing ? "已关注" : "关注",
+      title: title,
+      systemImage: mutual ? "arrow.left.arrow.right" : nil,
       style: isFollowing ? .secondary : .primary)
     followButton.accessibilityLabel = isFollowing
-      ? "已关注 \(displayName)，双击取消关注" : "关注 \(displayName)"
+      ? "\(title) \(displayName)，双击取消关注" : "关注 \(displayName)"
   }
 
   func applyTypography() {

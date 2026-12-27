@@ -65,71 +65,74 @@ enum TiebaForumFeedAPI {
     classifyId: String?,
     preferCache: Bool = true
   ) async throws -> TiebaForumFeedPage {
-    let scope = cacheScope(
-      forumName: forumName,
-      page: page,
-      sortType: sortType,
-      isGood: isGood,
-      classifyId: classifyId
-    )
-    // 与 TiebaThreadAPI.page 同口径：默认每次进吧/翻页都先给缓存（SWR），
-    // 只有用户主动下拉/FAB 刷新才传 preferCache: false 直连网络。
-    // 旧实现用 takeInitialSeed 进程级一次性闸门，退出再进同一吧时第二次反而
-    // 不能秒开（与帖子页修过的同款问题）。
-    if preferCache,
-       let entry = await TiebaPageCache.shared.load(
-         scope: scope,
-         maxStale: TiebaPageCacheKind.forum.maxStale
-       ),
-       TiebaPageCache.isScopeCurrent(scope),
-       let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName),
-       TiebaPageCache.isScopeCurrent(scope) {
-      if entry.isFresh() == false {
-        scheduleRevalidate(
-          scope: scope,
-          forumName: forumName,
-          page: page,
-          sortType: sortType,
-          isGood: isGood,
-          classifyId: classifyId
-        )
-      }
-      return cached
-    }
-
-    do {
-      let data = try await fetchRawPageData(
+    return try await TiebaHttpClient.withReadBudget(seconds: 20) {
+      let scope = cacheScope(
         forumName: forumName,
         page: page,
         sortType: sortType,
         isGood: isGood,
         classifyId: classifyId
       )
-      let result = try await decodePageData(data, page: page, forumName: forumName)
-      if TiebaPageCache.isScopeCurrent(scope) {
-        TiebaPageCache.shared.storeInBackground(
-          scope: scope,
-          payload: data,
-          ttl: TiebaPageCacheKind.forum.freshTTL
-        )
-      }
-      return result
-    } catch {
-      // 与 TiebaThreadAPI.page 同口径：主动刷新/强制重试不走旧缓存兜底，
-      // 失败交给页面提示并保留已展示内容（否则会误报刷新成功、甚至把空缓存当结果）。
+      // 与 TiebaThreadAPI.page 同口径：默认每次进吧/翻页都先给缓存（SWR），
+      // 只有用户主动下拉/FAB 刷新才传 preferCache: false 直连网络。
+      // 旧实现用 takeInitialSeed 进程级一次性闸门，退出再进同一吧时第二次反而
+      // 不能秒开（与帖子页修过的同款问题）。
       if preferCache,
-         TiebaPageCache.isScopeCurrent(scope),
-         TiebaPageCache.shouldFallbackToCache(error),
          let entry = await TiebaPageCache.shared.load(
            scope: scope,
            maxStale: TiebaPageCacheKind.forum.maxStale
          ),
          TiebaPageCache.isScopeCurrent(scope),
-         let cached = try? await decodePageData(entry.payload, page: page, forumName: forumName),
+         let cached = try await decodeCachedPage(entry.payload, page: page, forumName: forumName),
          TiebaPageCache.isScopeCurrent(scope) {
+        if entry.isFresh() == false {
+          scheduleRevalidate(
+            scope: scope,
+            forumName: forumName,
+            page: page,
+            sortType: sortType,
+            isGood: isGood,
+            classifyId: classifyId
+          )
+        }
         return cached
       }
-      throw error
+
+      do {
+        let data = try await fetchRawPageData(
+          forumName: forumName,
+          page: page,
+          sortType: sortType,
+          isGood: isGood,
+          classifyId: classifyId
+        )
+        let result = try await decodePageData(data, page: page, forumName: forumName)
+        if TiebaPageCache.isScopeCurrent(scope) {
+          TiebaPageCache.shared.storeInBackground(
+            scope: scope,
+            payload: data,
+            ttl: TiebaPageCacheKind.forum.freshTTL
+          )
+        }
+        return result
+      } catch {
+        try TiebaForumAPI.propagateReadTermination(error)
+        // 与 TiebaThreadAPI.page 同口径：主动刷新/强制重试不走旧缓存兜底，
+        // 失败交给页面提示并保留已展示内容（否则会误报刷新成功、甚至把空缓存当结果）。
+        if preferCache,
+           TiebaPageCache.isScopeCurrent(scope),
+           TiebaPageCache.shouldFallbackToCache(error),
+           let entry = await TiebaPageCache.shared.load(
+             scope: scope,
+             maxStale: TiebaPageCacheKind.forum.maxStale
+           ),
+           TiebaPageCache.isScopeCurrent(scope),
+           let cached = try await decodeCachedPage(entry.payload, page: page, forumName: forumName),
+           TiebaPageCache.isScopeCurrent(scope) {
+          return cached
+        }
+        throw error
+      }
     }
   }
 
@@ -138,7 +141,8 @@ enum TiebaForumFeedAPI {
     page: Int,
     sortType: Int,
     isGood: Bool,
-    classifyId: String?
+    classifyId: String?,
+    accountKey: String? = nil
   ) -> TiebaPageCacheScope {
     let pageKey = [
       forumName,
@@ -147,7 +151,46 @@ enum TiebaForumFeedAPI {
       isGood ? "good" : "all",
       classifyId ?? "",
     ].joined(separator: "\u{1F}")
-    return TiebaPageCache.scope(kind: .forum, pageKey: pageKey)
+    let scope = TiebaPageCache.scope(kind: .forum, pageKey: pageKey)
+    guard let accountKey, !accountKey.isEmpty else { return scope }
+    return TiebaPageCacheScope(
+      kind: scope.kind,
+      accountKey: accountKey,
+      pageKey: scope.pageKey
+    )
+  }
+
+  /// 把已解码的吧首页结果归一化（应用关注缓存里的吧名片兜底），供 Bootstrap 合并请求复用。
+  static func normalizedPage(from decoded: TiebaForumAPI.FrsPageDecoded) -> TiebaForumFeedPage {
+    var page = decoded.page
+    if var card = page.card {
+      applyFollowedCacheFallback(
+        to: &card,
+        rawIsLike: decoded.rawIsLike,
+        rawUserLevel: decoded.rawUserLevel,
+        rawSignInKnown: decoded.rawSignIn != nil
+      )
+      page.card = card
+    }
+    return page
+  }
+
+  /// 冷启动 Bootstrap 请求同时拿到了板块/吧名片与第 1 页帖子流：
+  /// 复用同一份原始 protobuf 数据归一化首页并播种页缓存，避免紧接着重复发一次 /c/f/frs/page。
+  static func adoptBootstrapFirstPage(
+    data: Data,
+    decoded: TiebaForumAPI.FrsPageDecoded,
+    scope: TiebaPageCacheScope
+  ) -> TiebaForumFeedPage {
+    let page = normalizedPage(from: decoded)
+    if TiebaPageCache.isScopeCurrent(scope) {
+      TiebaPageCache.shared.storeInBackground(
+        scope: scope,
+        payload: data,
+        ttl: TiebaPageCacheKind.forum.freshTTL
+      )
+    }
+    return page
   }
 
   private static func scheduleRevalidate(
@@ -169,21 +212,20 @@ enum TiebaForumFeedAPI {
         maxStale: TiebaPageCacheKind.forum.maxStale,
         touch: false
       )?.payload
-      guard let data = try? await fetchRawPageData(
-        forumName: forumName,
-        page: page,
-        sortType: sortType,
-        isGood: isGood,
-        classifyId: classifyId
-      ) else { return }
-      guard TiebaPageCache.isScopeCurrent(scope) else { return }
-      // SWR 回源只校验响应外壳（error + hasData），不做整页 protobuf 解码：
-      // 真正消费通知的一方按需解码一次；旧实现在这里完整解码 + 订阅方再解码 = 双倍开销。
+      let data: Data
       do {
-        try TiebaForumAPI.validateFrsPageEnvelope(data)
+        data = try await TiebaHttpClient.withReadBudget(seconds: 20) {
+          let response = try await fetchRawPageData(
+            forumName: forumName, page: page, sortType: sortType,
+            isGood: isGood, classifyId: classifyId
+          )
+          try TiebaForumAPI.validateFrsPageEnvelope(response)
+          return response
+        }
       } catch {
         return
       }
+      guard TiebaPageCache.isScopeCurrent(scope) else { return }
       TiebaPageCache.shared.store(
         scope: scope,
         payload: data,
@@ -250,13 +292,24 @@ enum TiebaForumFeedAPI {
     }
   }
 
+  private static func decodeCachedPage(
+    _ data: Data, page: Int, forumName: String
+  ) async throws -> TiebaForumFeedPage? {
+    do {
+      return try await decodePageData(data, page: page, forumName: forumName)
+    } catch {
+      try TiebaForumAPI.propagateReadTermination(error)
+      return nil
+    }
+  }
+
   private static func decodePageData(
     _ data: Data,
     page: Int,
     forumName: String
   ) async throws -> TiebaForumFeedPage {
     let started = DispatchTime.now().uptimeNanoseconds
-    let result = try await Task.detached(priority: .userInitiated) { () throws -> TiebaForumFeedPage in
+    let result = try await TiebaForumAPI.decodeRead { () throws -> TiebaForumFeedPage in
       var decoded = try TiebaForumAPI.decodeFrsPageTyped(
         data: data,
         page: page,
@@ -272,7 +325,7 @@ enum TiebaForumFeedAPI {
         decoded.page.card = card
       }
       return decoded.page
-    }.value
+    }
     TiebaPageCache.debugDidDecode(kind: .forum, pageKey: forumName, started: started)
     return result
   }

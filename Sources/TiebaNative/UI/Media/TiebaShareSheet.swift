@@ -76,10 +76,9 @@ enum TiebaShareSheet {
     from presenter: UIViewController,
     sourceRect: CGRect? = nil
   ) -> Bool {
-    guard presenter.view.tiebaIsOnScreen, !text.isEmpty else { return false }
+    guard canPresent(from: presenter), !text.isEmpty else { return false }
     let controller = UIActivityViewController(activityItems: [text], applicationActivities: nil)
     controller.title = dialogTitle
-    applySheetChrome(to: controller)
     applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
     presenter.present(controller, animated: true)
     return true
@@ -101,9 +100,10 @@ enum TiebaShareSheet {
     dialogTitle: String? = nil,
     from presenter: UIViewController,
     sourceRect: CGRect? = nil,
+    sourceView: UIView? = nil,
     completion: (() -> Void)? = nil
   ) -> Bool {
-    guard presenter.view.tiebaIsOnScreen else { return false }
+    guard canPresent(from: presenter) else { return false }
     // [接线] 仅 PDF 走带首页预览的 item source；其它文件 activityItems 就是 [fileURL]，与接线前逐字一致。
     let activityItems: [Any]
     if let preview = self.pdfPreviewIcon(for: fileURL) {
@@ -114,8 +114,7 @@ enum TiebaShareSheet {
     let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
     controller.title = dialogTitle
     controller.completionWithItemsHandler = { _, _, _, _ in completion?() }
-    applySheetChrome(to: controller)
-    applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect)
+    applyPopover(to: controller, presenter: presenter, sourceRect: sourceRect, sourceView: sourceView)
     presenter.present(controller, animated: true)
     return true
   }
@@ -172,32 +171,42 @@ enum TiebaShareSheet {
     return bitmap.generateImage()
   }
 
-  /// 统一弹层圆角 token（仅当系统分享面板暴露 UISheetPresentationController 时生效）。
-  ///
   /// 分享面板保留系统 `UIActivityViewController` 本体：全部系统渠道（复制 / 保存 /
   /// AirDrop / 系统分享扩展 / 自定义 item source 等）、标题、完成回调与取消行为都由
-  /// 系统提供，不替换成自绘列表（那会丢渠道）。这里只把可写的圆角对齐到 Radius.card=16；
-  /// 系统控件自身的深浅/字号/增强对比/Reduce Motion/VoiceOver 由 UIKit 负责。
-  private static func applySheetChrome(to controller: UIActivityViewController) {
-    guard let sheet = controller.sheetPresentationController else { return }
-    sheet.preferredCornerRadius = TiebaSheetChrome.cornerRadius
+  /// 系统提供；圆角/材质/深浅/字号/增强对比/Reduce Motion/VoiceOver 也交还 UIKit，
+  /// 不再写 `preferredCornerRadius`（系统自行决定）。
+
+  private static func canPresent(from presenter: UIViewController) -> Bool {
+    presenter.viewIfLoaded?.window != nil && !presenter.isBeingDismissed
+      && presenter.presentedViewController == nil
   }
 
-  /// iPad 锚点（两份 present 共用；无箭头居中展开，避免同一 App 两种面板形态）。
+  /// 文件准备期间可能分栏、旋转或隐藏工具栏，呈现时重新验证来源。
   private static func applyPopover(
     to controller: UIActivityViewController,
     presenter: UIViewController,
-    sourceRect: CGRect?
+    sourceRect: CGRect?,
+    sourceView: UIView? = nil
   ) {
     guard let popover = controller.popoverPresentationController else { return }
-    // iPad：必须给锚点，否则 present 崩溃；无箭头居中展开（查看器既有形态）。
-    popover.sourceView = presenter.view
-    popover.sourceRect = sourceRect ?? CGRect(
-      x: presenter.view.bounds.midX,
-      y: presenter.view.bounds.maxY - 44,
-      width: 1,
-      height: 1
-    )
+    let host: UIView = presenter.view
+    if let sourceView, sourceView.isDescendant(of: host), sourceView.tiebaIsVisibleInWindow {
+      let visible = sourceView.bounds.intersection(sourceView.convert(host.bounds, from: host))
+      if !visible.isEmpty {
+        popover.sourceView = sourceView
+        popover.sourceRect = visible
+        return
+      }
+    }
+    popover.sourceView = host
+    if let rect = sourceRect, rect.origin.x.isFinite, rect.origin.y.isFinite,
+       rect.width.isFinite, rect.height.isFinite, !rect.isEmpty, host.bounds.intersects(rect) {
+      popover.sourceRect = host.bounds.intersection(rect)
+      return
+    }
+    let safe = host.safeAreaLayoutGuide.layoutFrame
+    let bounds = safe.isEmpty ? host.bounds : safe
+    popover.sourceRect = CGRect(x: bounds.midX, y: max(bounds.midY, bounds.maxY - 44), width: 1, height: 1)
     popover.permittedArrowDirections = []
   }
 

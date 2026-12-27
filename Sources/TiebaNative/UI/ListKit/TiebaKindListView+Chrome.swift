@@ -83,10 +83,14 @@ extension TiebaKindListContentView {
   /// 首屏入场只在上屏、非滚动/甩动、非 Reduce Motion、非低电量时启动；
   /// 其他情况保持终态，不创建一次性 CAAnimation。
   /// M-B ①：再加一层装饰闸门（甩动中/收尾残速时也不播），与模板/页头装饰同一套口径。
+  func interruptEntrance() {
+    entrancePending = false
+    for cell in collectionView.visibleCells { TiebaEntrance.cancel(on: cell) }
+  }
+
   var canPlayEntranceAnimation: Bool {
-    guard entrancePending, isTouchInteractionActive == false, window != nil else { return false }
-    guard TiebaMotionWiring.allowsDecorativeMotion else { return false }
-    return ProcessInfo.processInfo.isLowPowerModeEnabled == false
+    entrancePending && entranceAnimationEnabled && !isTouchInteractionActive
+      && window != nil && TiebaMotionWiring.allowsDecorativeMotion
   }
 
   // MARK: - 外观/无障碍批量刷新
@@ -236,7 +240,7 @@ extension TiebaKindListContentView {
   /// Reduce Motion 同步回调）后删数据。行已滚出/被复用 → 直接回调。
   func collapseRowThen(atIndex index: Int, remove: @escaping () -> Void) {
     let indexPath = IndexPath(item: index, section: 0)
-    guard !pageKey.isEmpty,
+    guard TiebaMotionWiring.allowsDecorativeMotion, !pageKey.isEmpty,
           let item = dataSource.itemIdentifier(for: indexPath), item.pageKey == pageKey,
           let cell = collectionView.cellForItem(at: indexPath) as? TiebaKindListFeedCell
     else {
@@ -314,10 +318,20 @@ extension TiebaKindListContentView {
 
   // MARK: 查看器退出重算（几何只读查询；行不可见/未挂载 → nil 走框架 Fade）
 
+  func shareAnchor(row: Int, in host: UIView) -> CGRect? {
+    let path = IndexPath(item: row, section: 0)
+    guard let window, window === host.window, !pageKey.isEmpty,
+          dataSource.itemIdentifier(for: path)?.pageKey == pageKey,
+          let cell = collectionView.cellForItem(at: path) else { return nil }
+    let visible = cell.convert(cell.bounds, to: host)
+      .intersection(collectionView.convert(collectionView.bounds, to: host)).intersection(host.bounds)
+    return visible.isEmpty ? nil : visible
+  }
+
   /// feed 行：行内第 mediaIndex 张图的窗口矩形；行已滚出/被复用/该图滑出图片带 → nil。
   func feedMediaWindowRect(rowIndex: Int, mediaIndex: Int) -> CGRect? {
     let indexPath = IndexPath(item: rowIndex, section: 0)
-    guard !pageKey.isEmpty,
+    guard TiebaMotionWiring.allowsDecorativeMotion, !pageKey.isEmpty,
           let item = dataSource.itemIdentifier(for: indexPath), item.pageKey == pageKey,
           let cell = collectionView.cellForItem(at: indexPath) as? TiebaKindListFeedCell
     else { return nil }
@@ -429,8 +443,9 @@ extension TiebaKindListContentView {
   }
 
   func handleFooterTap() {
+    guard footerState == .retry, let onListEvent else { return }
     TiebaSceneHaptics.fire("press")
-    onListEvent?(.footerTap)
+    onListEvent(.footerTap)
   }
 
   func updateVisibleFooter() {
@@ -443,11 +458,8 @@ extension TiebaKindListContentView {
   @objc func handleRefreshControl() {
     onListEvent?(.refreshRequested)
   }
-  /// 首屏入场批次边界：首个布局趟里所有 willDisplay 已走完（下个 runloop 才清
-  /// 标志），后续滚动回填的 cell 不再播入场——替代原来的 0.5s 时间窗口。
+  /// 发布快照时即排程清理，即使没收到 willDisplay 也不把入场带到下一次滚动。
   func endEntranceBatch() {
-    guard entrancePending, !entranceClearScheduled else { return }
-    entranceClearScheduled = true
     DispatchQueue.main.async { [weak self] in
       self?.entrancePending = false
     }

@@ -10,6 +10,7 @@ import UIKit
 protocol TiebaMessagePage: UIViewController {
   /// 首次加载 / 段切回前台时补拉。
   func loadIfNeeded()
+  func invalidateAccount()
   /// 段切到前台：陈旧判断 + 页度量被挤出时重推。
   func handleBecameVisible()
   /// 底栏重复点击 / tab 重按：回顶并刷新。
@@ -34,9 +35,7 @@ final class TiebaMessagePageCache<Item> {
     var offsetY: CGFloat?
   }
 
-  private let maxEntries = 12
-  private var storage: [String: Entry] = [:]
-  private var order: [String] = []
+  private var cache = TiebaLRUCache<String, Entry>(maxEntries: 12)
   private var memoryWarningObserver: NSObjectProtocol?
 
   init() {
@@ -61,42 +60,26 @@ final class TiebaMessagePageCache<Item> {
   }
 
   func entry(for key: String) -> Entry? {
-    guard let entry = storage[key] else { return nil }
-    touch(key)
-    return entry
+    cache.value(forKey: key)
   }
 
   func store(_ entry: Entry, for key: String) {
-    storage[key] = entry
-    touch(key)
-    while storage.count > maxEntries, let oldest = order.first {
-      order.removeFirst()
-      storage.removeValue(forKey: oldest)
-    }
+    cache.insert(entry, forKey: key)
   }
 
   func updateOffset(_ offsetY: CGFloat, for key: String) {
-    guard var entry = storage[key] else { return }
-    entry.offsetY = offsetY
-    storage[key] = entry
+    _ = cache.updateExisting(forKey: key) { $0.offsetY = offsetY }
   }
 
   func removeAll() {
-    storage.removeAll()
-    order.removeAll()
+    cache.removeAll()
   }
 
   /// 删掉满足条件的条目（切号/登出后清掉其它账号的列表缓存，避免旧账号数据继续常驻）。
   func removeEntries(where shouldRemove: (String) -> Bool) {
-    let removed = storage.keys.filter(shouldRemove)
-    for key in removed { storage.removeValue(forKey: key) }
-    order.removeAll(where: shouldRemove)
+    cache.removeEntries(where: shouldRemove)
   }
 
-  private func touch(_ key: String) {
-    if let index = order.firstIndex(of: key) { order.remove(at: index) }
-    order.append(key)
-  }
 }
 
 @MainActor
@@ -104,7 +87,10 @@ enum TiebaMessageCaches {
   static let list = TiebaMessagePageCache<TiebaMessageItem>()
   static let agrees = TiebaMessagePageCache<TiebaMessageExtraAPI.AgreeItem>()
 
-  static func currentUID() -> String { TiebaBackgroundSnapshot.shared.uid }
+  static func currentUID() -> String {
+    let snapshot = TiebaBackgroundSnapshot.shared
+    return snapshot.bduss.isEmpty ? "" : snapshot.uid
+  }
 
   /// 清除全部数据时调用（设置页「清除全部数据」）。
   static func clearAll() {

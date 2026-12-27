@@ -26,7 +26,30 @@ protocol TiebaSquareReloadable: AnyObject {
   func squareReloadIfNeeded()
 }
 
-final class TiebaSquareViewController: UIViewController {
+final class TiebaSquareViewController: UIViewController, TiebaTabReselectable {
+  func tabReselected() {
+    let scroll = visibleScrollView
+    let top = -scroll.adjustedContentInset.top
+    guard scroll.contentOffset.y > top + 0.5 else { return }
+    scroll.setContentOffset(CGPoint(x: 0, y: top), animated: !TiebaReduceMotion.isEnabled)
+  }
+
+  func updateScrollsToTop(active: Bool) {
+    guard isViewLoaded else { return }
+    let current = visibleScrollView
+    homeView.scrollView.scrollsToTop = active && current === homeView.scrollView
+    if forums.isViewLoaded { forums.collectionView.scrollsToTop = active && current === forums.collectionView }
+    if rank.isViewLoaded { rank.collectionView.scrollsToTop = active && current === rank.collectionView }
+  }
+
+  var onVisibleScrollChange: (() -> Void)?
+  var visibleScrollView: UIScrollView {
+    switch activeDestination {
+    case .forums: return forums.collectionView
+    case .rank: return rank.collectionView
+    case nil: return homeView.scrollView
+    }
+  }
   private enum Destination {
     case forums
     case rank
@@ -42,7 +65,8 @@ final class TiebaSquareViewController: UIViewController {
   private let homeView = TiebaSquareHomeView(frame: .zero)
   private let subpageHost = UIView()
   private let navBar = UIView()
-  private let navTitleLabel = UILabel()
+  private let destinationControl = TiebaScaledSegmentedControl(
+    scaledTitles: [Destination.forums.title, Destination.rank.title])
   private let backButton = TiebaSquareBackButton(frame: .zero)
   private let container = UIView()
   private let forums = TiebaSquareForumListViewController()
@@ -67,6 +91,9 @@ final class TiebaSquareViewController: UIViewController {
     view.tintColor = TiebaChromeTheme.current.tint
     setupHome()
     setupSubpageHost()
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(motionPreferenceChanged(_:)),
+      name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
     applyChromeMetrics()
     refreshTypography()
     applyTheme()
@@ -118,11 +145,13 @@ final class TiebaSquareViewController: UIViewController {
       homeView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     homeView.onOpenRank = { [weak self] in
-      TiebaSceneHaptics.fire("press")
       self?.setDestination(.rank, animated: true)
     }
     homeView.onOpenForums = { [weak self] in
-      TiebaSceneHaptics.fire("press")
+      self?.setDestination(.forums, animated: true)
+    }
+    homeView.onCategory = { [weak self] title in
+      self?.forums.openCategory(title)
       self?.setDestination(.forums, animated: true)
     }
   }
@@ -137,18 +166,15 @@ final class TiebaSquareViewController: UIViewController {
     navBar.backgroundColor = .clear
     subpageHost.addSubview(navBar)
 
-    navTitleLabel.text = ""
-    navTitleLabel.numberOfLines = 0
-    navTitleLabel.lineBreakMode = .byWordWrapping
-    navTitleLabel.adjustsFontForContentSizeCategory = true
-    navTitleLabel.accessibilityTraits = .header
-    navTitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-    navTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    navTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+    destinationControl.translatesAutoresizingMaskIntoConstraints = false
+    destinationControl.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.setDestination(self.destinationControl.selectedSegmentIndex == 0 ? .forums : .rank, animated: false)
+    }, for: .valueChanged)
     backButton.translatesAutoresizingMaskIntoConstraints = false
     backButton.addTarget(self, action: #selector(handleBack), for: .touchUpInside)
     navBar.addSubview(backButton)
-    navBar.addSubview(navTitleLabel)
+    navBar.addSubview(destinationControl)
 
     container.translatesAutoresizingMaskIntoConstraints = false
     container.backgroundColor = .clear
@@ -156,6 +182,10 @@ final class TiebaSquareViewController: UIViewController {
 
     let navTop = navBar.topAnchor.constraint(equalTo: subpageHost.topAnchor, constant: TiebaDesignSystem.Space.xs)
     navBarTopConstraint = navTop
+    let fillWidth = destinationControl.trailingAnchor.constraint(
+      equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin)
+    fillWidth.priority = .defaultHigh
+    fillWidth.isActive = true
     // 导航条高度随 Dynamic Type 增长：默认 52；返回按钮/标题更大时自动撑开，不截断不重叠。
     let navHeightDefault = navBar.heightAnchor.constraint(equalToConstant: 52)
     navHeightDefault.priority = UILayoutPriority(999)
@@ -163,7 +193,7 @@ final class TiebaSquareViewController: UIViewController {
       equalTo: backButton.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2)
     navHeightFromButton.priority = UILayoutPriority(998)
     let navHeightFromTitle = navBar.heightAnchor.constraint(
-      equalTo: navTitleLabel.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2)
+      equalTo: destinationControl.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2)
     navHeightFromTitle.priority = UILayoutPriority(997)
 
     NSLayoutConstraint.activate([
@@ -177,22 +207,22 @@ final class TiebaSquareViewController: UIViewController {
       navBar.trailingAnchor.constraint(equalTo: subpageHost.trailingAnchor),
       navBar.heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
       navBar.heightAnchor.constraint(greaterThanOrEqualTo: backButton.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2),
-      navBar.heightAnchor.constraint(greaterThanOrEqualTo: navTitleLabel.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2),
+      navBar.heightAnchor.constraint(greaterThanOrEqualTo: destinationControl.heightAnchor, constant: TiebaDesignSystem.Space.xs * 2),
       navHeightDefault,
       navHeightFromButton,
       navHeightFromTitle,
 
       backButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: TiebaSquareMetrics.pageMargin),
+      backButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
       backButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
       backButton.topAnchor.constraint(greaterThanOrEqualTo: navBar.topAnchor, constant: TiebaDesignSystem.Space.xs),
       backButton.bottomAnchor.constraint(lessThanOrEqualTo: navBar.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
       backButton.centerYAnchor.constraint(equalTo: navBar.centerYAnchor),
 
-      navTitleLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: TiebaDesignSystem.Space.s),
-      navTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin),
-      navTitleLabel.centerYAnchor.constraint(equalTo: navBar.centerYAnchor),
-      navTitleLabel.topAnchor.constraint(greaterThanOrEqualTo: navBar.topAnchor, constant: TiebaDesignSystem.Space.xs),
-      navTitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: navBar.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
+      destinationControl.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: TiebaDesignSystem.Space.s),
+      destinationControl.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin),
+      destinationControl.centerYAnchor.constraint(equalTo: navBar.centerYAnchor),
+      destinationControl.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
 
       container.leadingAnchor.constraint(equalTo: subpageHost.leadingAnchor),
       container.trailingAnchor.constraint(equalTo: subpageHost.trailingAnchor),
@@ -214,14 +244,14 @@ final class TiebaSquareViewController: UIViewController {
     view.backgroundColor = TiebaListAppearance.pageBackground
     view.tintColor = TiebaChromeTheme.current.tint
     homeView.applyTheme()
-    navTitleLabel.textColor = TiebaSquarePalette.primaryText
+    destinationControl.tintColor = view.tintColor
     backButton.applyTheme()
   }
 
   private func refreshTypography() {
     guard isViewLoaded else { return }
-    navTitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.titleLarge, weight: .semibold)
+    destinationControl.applyScaledTitleFont(TiebaScaledSegmentedControl.scaledTitleFont(
+      size: TiebaDesignSystem.Typography.footnote))
     backButton.refreshFonts()
     homeView.refreshFonts()
   }
@@ -240,14 +270,7 @@ final class TiebaSquareViewController: UIViewController {
   // MARK: - 内容导航
 
   @objc private func handleBack() {
-    TiebaSceneHaptics.fire("press")
     setDestination(nil, animated: true)
-  }
-
-  private func destination(for page: UIViewController) -> Destination? {
-    if page === forums { return .forums }
-    if page === rank { return .rank }
-    return nil
   }
 
   private func page(for destination: Destination) -> UIViewController {
@@ -257,8 +280,11 @@ final class TiebaSquareViewController: UIViewController {
     }
   }
 
-  private func setDestination(_ destination: Destination?, animated: Bool) {
-    guard destination != activeDestination else { return }
+  @objc private func motionPreferenceChanged(_ notification: Notification) {
+    finishTransition()
+  }
+
+  private func finishTransition() {
     // 打断进行中的页面淡入动画，先落到确定状态再开始下一次切换。
     homeView.layer.removeAllAnimations()
     subpageHost.layer.removeAllAnimations()
@@ -266,16 +292,22 @@ final class TiebaSquareViewController: UIViewController {
     homeView.transform = .identity
     subpageHost.alpha = 1
     subpageHost.transform = .identity
+  }
+
+  private func setDestination(_ destination: Destination?, animated: Bool) {
+    guard destination != activeDestination else { return }
+    finishTransition()
 
     if let destination {
       let child = page(for: destination)
       if child.parent !== self {
         attach(child)
       }
-      for page in pages {
+      for page in pages where page.parent === self {
+        if page !== child { page.view.endEditing(true) }
         page.view.isHidden = page !== child
       }
-      navTitleLabel.text = destination.title
+      destinationControl.selectedSegmentIndex = destination == .forums ? 0 : 1
       navBar.accessibilityLabel = destination.title
       subpageHost.isHidden = false
       homeView.isHidden = true
@@ -283,14 +315,16 @@ final class TiebaSquareViewController: UIViewController {
       // 子页常驻：只切可见性；首次挂载或错误态回来时按各自 guard 重试首屏。
       (child as? TiebaSquareReloadable)?.squareReloadIfNeeded()
     } else {
-      navTitleLabel.text = ""
+      container.endEditing(true)
       homeView.isHidden = false
       subpageHost.isHidden = true
       activeDestination = nil
     }
 
+    onVisibleScrollChange?()
+    let assistive = UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
     let incoming: UIView = destination == nil ? homeView : subpageHost
-    if animated, !TiebaReduceMotion.isEnabled, view.window != nil {
+    if animated, !assistive, !TiebaReduceMotion.isEnabled, view.window != nil {
       incoming.alpha = 0
       incoming.transform = CGAffineTransform(translationX: 0, y: 6)
       UIView.animate(
@@ -302,11 +336,9 @@ final class TiebaSquareViewController: UIViewController {
         incoming.transform = .identity
       }
     }
-    if UIAccessibility.isVoiceOverRunning {
-      UIAccessibility.post(
-        notification: .screenChanged,
-        argument: destination == nil ? homeView : navTitleLabel
-      )
+    if assistive {
+      let focus: UIControl = destination == nil ? homeView.returnFocus : destinationControl
+      UIAccessibility.post(notification: .layoutChanged, argument: focus)
     }
   }
 
@@ -333,7 +365,6 @@ private final class TiebaSquareBackButton: TiebaSquareControl {
   override init(frame: CGRect) {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
-    highlightAlpha = 0.6
     accessibilityLabel = "返回广场"
     accessibilityHint = "返回广场首页"
 

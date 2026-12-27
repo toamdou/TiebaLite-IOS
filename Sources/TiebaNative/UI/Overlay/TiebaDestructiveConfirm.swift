@@ -9,7 +9,12 @@
 import UIKit
 
 @MainActor
-final class TiebaDestructiveConfirmViewController: UIViewController {
+final class TiebaDestructiveConfirmViewController: UIViewController, UISheetPresentationControllerDelegate {
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard !didFinish else { return }
+    didFinish = true
+    onCancel?()
+  }
   private let confirmTitleText: String
   private let messageText: String?
   private let confirmActionTitle: String

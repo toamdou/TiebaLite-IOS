@@ -5,10 +5,25 @@ import Nuke
 import NukeExtensions
 
 final class TiebaForumAvatarView: UIView {
+  // 按首字稳定选色，避免复用、重新启动或真实图片加载失败时变色。
+  private static let initialTints: [UIColor] = [
+    .systemIndigo, .systemTeal, .systemPurple, .systemBlue, .systemPink, .systemOrange,
+  ]
+
+  static func styleInitial(_ label: UILabel, text: String) {
+    let index = Int(text.unicodeScalars.first?.value ?? 0) % initialTints.count
+    let tint = initialTints[index]
+    label.backgroundColor = UIColor { traits in
+      tint.resolvedColor(with: traits).withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.23 : 0.14)
+    }
+    label.textColor = .label
+  }
+
   private let imageView = UIImageView()
   private let initialLabel = UILabel()
   /// 固定显示边长（init 约束死了宽高；下采样目标不依赖布局时机）。
   private let side: CGFloat
+  var onImageLoaded: ((UIImage?) -> Void)?
   private var loadedURL = ""
   private var loadedInitial = ""
 
@@ -66,9 +81,15 @@ final class TiebaForumAvatarView: UIView {
     if loadedInitial != prefix {
       loadedInitial = prefix
       initialLabel.text = prefix
+      Self.styleInitial(initialLabel, text: prefix)
     }
     if url == loadedURL, !url.isEmpty, imageView.image != nil {
       return
+    }
+    if loadedURL != url {
+      cancelRequest(for: imageView)
+      imageView.image = nil
+      onImageLoaded?(nil)
     }
     loadedURL = url
     initialLabel.isHidden = false
@@ -90,6 +111,7 @@ final class TiebaForumAvatarView: UIView {
     ) { [weak self] result in
       guard let self, self.loadedURL == url, case .success = result else { return }
       self.initialLabel.isHidden = true
+      self.onImageLoaded?(self.imageView.image)
     }
   }
 
@@ -97,6 +119,7 @@ final class TiebaForumAvatarView: UIView {
   func cancelImageWork() {
     cancelRequest(for: imageView)
     imageView.image = nil
+    onImageLoaded?(nil)
     loadedURL = ""
     initialLabel.isHidden = false
   }

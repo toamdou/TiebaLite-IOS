@@ -25,6 +25,15 @@ public nonisolated struct TiebaFeedRowMedia: Sendable {
   public let width: Double
   public let height: Double
 
+  var hasDimensions: Bool {
+    width.isFinite && height.isFinite && width > 0 && height > 0
+      && (width / height).isFinite && width / height > 0
+  }
+
+  var supportsLargePreview: Bool {
+    hasDimensions && !isLong && min(width, height) >= 180
+  }
+
   /// 宽高比（w/h）。异常值（NaN / ±∞ / 非正 / 过窄/过宽）安全收敛，避免进入
   /// 高度/宽度公式后产出 NaN 或超大帧；正常图片结果与原式一致。
   var aspectRatio: CGFloat {
@@ -109,6 +118,8 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let mediaIsGrid: Bool
   public let showsVideoPoster: Bool
   public let showsMedia: Bool
+  /// 禁止行内自动加载，保留查看器所需的原始图序和地址。
+  public let disableImages: Bool
 
   // ── 转发引用帖（旧实现 470-488）──
   public let quoteForumText: String?
@@ -121,6 +132,14 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
   public let showsForumChip: Bool
   /// 动态页「吧身份」卡：作者区显示的是吧头像+吧名，头像与名字都该进吧（不是用户主页）。
   public let isForumIdentity: Bool
+  let metaAuthor: String
+  let metaAuthorWidth: CGFloat
+  var metaAuthorFrame: CGRect? {
+    guard hasAuthorLink, metaAuthorWidth > 0, var frame = plan.metaFrame, frame.width > 0 else { return nil }
+    frame.size.width = min(frame.width, metaAuthorWidth)
+    return frame
+  }
+  public let hasAuthorLink: Bool
   public let forumName: String
   public let forumAvatarURL: URL?
   public let forumChipInitial: String
@@ -197,12 +216,16 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     mediaIsGrid: Bool,
     showsVideoPoster: Bool,
     showsMedia: Bool,
+    disableImages: Bool,
     quoteForumText: String?,
     quoteTitleText: String?,
     quoteContentText: String?,
     quoteThreadId: String?,
     showsForumChip: Bool,
     isForumIdentity: Bool,
+    metaAuthor: String = "",
+    metaAuthorWidth: CGFloat = 0,
+    hasAuthorLink: Bool = false,
     forumName: String,
     forumAvatarURL: URL?,
     forumChipInitial: String,
@@ -260,12 +283,16 @@ public nonisolated final class TiebaFeedRowModel: @unchecked Sendable {
     self.mediaIsGrid = mediaIsGrid
     self.showsVideoPoster = showsVideoPoster
     self.showsMedia = showsMedia
+    self.disableImages = disableImages
     self.quoteForumText = quoteForumText
     self.quoteTitleText = quoteTitleText
     self.quoteContentText = quoteContentText
     self.quoteThreadId = quoteThreadId
     self.showsForumChip = showsForumChip
     self.isForumIdentity = isForumIdentity
+    self.metaAuthor = metaAuthor
+    self.metaAuthorWidth = metaAuthorWidth
+    self.hasAuthorLink = hasAuthorLink
     self.forumName = forumName
     self.forumAvatarURL = forumAvatarURL
     self.forumChipInitial = forumChipInitial

@@ -296,7 +296,7 @@ enum TiebaSquareAPI {
     while let marker = html.range(of: "<tr class=\"j_rank_row", range: searchStart..<html.endIndex) {
       guard let rowEnd = html.range(of: "</tr>", range: marker.upperBound..<html.endIndex) else { break }
       let row = String(html[marker.lowerBound..<rowEnd.upperBound])
-      if let parsed = parseRankRow(row, fallbackRank: rows.count + 1) {
+      if let parsed = parseRankRow(row) {
         rows.append(parsed)
       }
       searchStart = rowEnd.upperBound
@@ -305,22 +305,23 @@ enum TiebaSquareAPI {
     return RankForumsPage(items: rows, hasMore: hasMore, page: currentPage, totalPage: totalPage)
   }
 
-  private static func parseRankRow(_ row: String, fallbackRank: Int) -> RankForum? {
+  private static func parseRankRow(_ row: String) -> RankForum? {
     guard let nameCell = slice(row, from: "<td class=\"forum_name\"", to: "</td>") else { return nil }
     let rawName = anchorText(nameCell) ?? stripTags(nameCell)
     let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !name.isEmpty else { return nil }
-    let rankText = slice(row, from: "<td class=\"rank_index\"", to: "</td>") ?? ""
-    let rank = max(intValue(stripTags(rankText)) ?? fallbackRank, 1)
-    let signCount = max(
-      intValue(stripTags(slice(row, from: "<td class=\"forum_sign_num\"", to: "</td>") ?? "")) ?? 0, 0
-    )
-    let memberCount = max(
-      intValue(stripTags(slice(row, from: "<td class=\"forum_member\"", to: "</td>") ?? "")) ?? 0, 0
-    )
-    let rateText = stripTags(slice(row, from: "<td class=\"forum_sign_rate\"", to: "</td>") ?? "")
+    func cell(_ key: String) -> String {
+      guard let raw = slice(row, from: "<td class=\"\(key)\"", to: "</td>"),
+            let boundary = raw.firstIndex(of: ">") else { return "" }
+      return stripTags(String(raw[raw.index(after: boundary)...])).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    // 页内行号和标签属性中的数字都不能作为名次。缺少关键数据的行不进入榜单。
+    guard let rank = Int(cell("rank_index")), rank > 0,
+          let signCount = intValue(cell("forum_sign_num")), signCount >= 0,
+          let memberCount = intValue(cell("forum_member")), memberCount >= 0 else { return nil }
+    let rateText = cell("forum_sign_rate")
     let manager = slice(row, from: "forum_sign_manager", to: "</td>") ?? ""
-    let hasBawu = !manager.contains("no_bawu")
+    let hasBawu = !manager.isEmpty && !manager.contains("no_bawu")
     return RankForum(
       rank: rank,
       name: name,

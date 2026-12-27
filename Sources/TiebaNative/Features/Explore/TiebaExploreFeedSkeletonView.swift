@@ -1,10 +1,11 @@
 // 推荐/关注信息流独立骨架：
-// 与连续阅读面真实行同几何（左右 16pt、头像 36 圆形、标题 16pt 高、摘要两行、
+// 与连续阅读面真实行同几何（左右 16pt、头像随场景、标题 16pt 高、摘要两行、
 // 媒体块内部 10pt 圆角、操作栏小块、行底 1px 细线），加载→内容交接不跳空白帧；
 // 支持 Dynamic Type / iPad 700pt 居中列 / Reduce Motion（静态不扫光）。
 import UIKit
 
 final class TiebaExploreFeedSkeletonView: UIView {
+  private let scene: TiebaFeedScene
   private let stack = UIStackView()
   private var bones: [TiebaSkeletonBoneView] = []
   private var hairlines: [UIView] = []
@@ -20,7 +21,8 @@ final class TiebaExploreFeedSkeletonView: UIView {
       : UIColor.white.withAlphaComponent(0.55)
   }
 
-  override init(frame: CGRect) {
+  init(frame: CGRect = .zero, scene: TiebaFeedScene = .recommendation) {
+    self.scene = scene
     super.init(frame: frame)
     backgroundColor = .clear
     clipsToBounds = true
@@ -155,7 +157,8 @@ final class TiebaExploreFeedSkeletonView: UIView {
   private func makeRow(hasMedia: Bool, hasTwoLineAbstract: Bool) -> UIView {
     let row = UIView()
     row.translatesAutoresizingMaskIntoConstraints = false
-    let avatar = makeBone(radius: 18)
+    let avatar = makeBone(radius: scene.avatarSize / 2)
+    let stacked = scene == .following
     let name = makeBone(radius: TiebaDesignSystem.Radius.micro)
     let meta = makeBone(radius: TiebaDesignSystem.Radius.micro)
     let title = makeBone(radius: TiebaDesignSystem.Radius.micro)
@@ -176,35 +179,37 @@ final class TiebaExploreFeedSkeletonView: UIView {
     row.addSubview(action3)
 
     var constraints: [NSLayoutConstraint] = [
-      avatar.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+      avatar.leadingAnchor.constraint(equalTo: row.layoutMarginsGuide.leadingAnchor),
       // 与 forumStyle 真实行同口径：cardMarginV(8) + paddingTop(8) = 16。
       avatar.topAnchor.constraint(equalTo: row.topAnchor, constant: TiebaDesignSystem.Space.m),
-      avatar.widthAnchor.constraint(equalToConstant: 36),
-      avatar.heightAnchor.constraint(equalToConstant: 36),
+      avatar.widthAnchor.constraint(equalToConstant: scene.avatarSize),
+      avatar.heightAnchor.constraint(equalToConstant: scene.avatarSize),
 
       name.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: TiebaDesignSystem.Space.s),
-      name.centerYAnchor.constraint(equalTo: avatar.centerYAnchor, constant: -5),
+      name.centerYAnchor.constraint(equalTo: avatar.centerYAnchor, constant: stacked ? -8 : 0),
       name.widthAnchor.constraint(equalToConstant: 96),
       name.heightAnchor.constraint(equalToConstant: 14),
 
-      meta.leadingAnchor.constraint(equalTo: name.leadingAnchor),
-      meta.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 6),
+      stacked ? meta.leadingAnchor.constraint(equalTo: name.leadingAnchor)
+        : meta.trailingAnchor.constraint(equalTo: row.layoutMarginsGuide.trailingAnchor, constant: -30),
+      stacked ? meta.topAnchor.constraint(equalTo: name.bottomAnchor, constant: 6)
+        : meta.centerYAnchor.constraint(equalTo: name.centerYAnchor),
       meta.widthAnchor.constraint(equalToConstant: 64),
       meta.heightAnchor.constraint(equalToConstant: 11),
 
-      title.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-      title.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -TiebaDesignSystem.Space.xl),
+      title.leadingAnchor.constraint(equalTo: row.layoutMarginsGuide.leadingAnchor),
+      title.trailingAnchor.constraint(equalTo: row.layoutMarginsGuide.trailingAnchor, constant: -TiebaDesignSystem.Space.xl),
       title.topAnchor.constraint(equalTo: avatar.bottomAnchor, constant: TiebaDesignSystem.Space.ms),
       title.heightAnchor.constraint(equalToConstant: 16),
 
       line1.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-      line1.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+      line1.trailingAnchor.constraint(equalTo: row.layoutMarginsGuide.trailingAnchor),
       line1.topAnchor.constraint(equalTo: title.bottomAnchor, constant: TiebaDesignSystem.Space.s),
       line1.heightAnchor.constraint(equalToConstant: 12),
 
       line2.leadingAnchor.constraint(equalTo: title.leadingAnchor),
       line2.trailingAnchor.constraint(
-        equalTo: row.trailingAnchor, constant: hasTwoLineAbstract ? -48 : -110),
+        equalTo: row.layoutMarginsGuide.trailingAnchor, constant: hasTwoLineAbstract ? -48 : -110),
       line2.topAnchor.constraint(equalTo: line1.bottomAnchor, constant: 6),
       line2.heightAnchor.constraint(equalToConstant: 12),
     ]
@@ -216,7 +221,7 @@ final class TiebaExploreFeedSkeletonView: UIView {
       row.addSubview(media)
       constraints += [
         media.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-        media.trailingAnchor.constraint(equalTo: row.trailingAnchor, constant: -48),
+        media.trailingAnchor.constraint(equalTo: row.layoutMarginsGuide.trailingAnchor, constant: -48),
         media.topAnchor.constraint(equalTo: line2.bottomAnchor, constant: TiebaDesignSystem.Space.ms),
         media.heightAnchor.constraint(equalToConstant: 112),
       ]
@@ -225,7 +230,7 @@ final class TiebaExploreFeedSkeletonView: UIView {
 
     let actionTop = bottomAnchorView.bottomAnchor
     constraints += [
-      action1.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+      action1.leadingAnchor.constraint(equalTo: row.layoutMarginsGuide.leadingAnchor),
       action1.topAnchor.constraint(equalTo: actionTop, constant: TiebaDesignSystem.Space.ms),
       action1.widthAnchor.constraint(equalToConstant: 44),
       action1.heightAnchor.constraint(equalToConstant: 12),
@@ -235,7 +240,7 @@ final class TiebaExploreFeedSkeletonView: UIView {
       action2.widthAnchor.constraint(equalToConstant: 44),
       action2.heightAnchor.constraint(equalToConstant: 12),
 
-      action3.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+      action3.trailingAnchor.constraint(equalTo: row.layoutMarginsGuide.trailingAnchor),
       action3.centerYAnchor.constraint(equalTo: action1.centerYAnchor),
       action3.widthAnchor.constraint(equalToConstant: 44),
       action3.heightAnchor.constraint(equalToConstant: 12),
@@ -246,14 +251,25 @@ final class TiebaExploreFeedSkeletonView: UIView {
     return row
   }
 
-  private func refreshColors() {
+  func refreshColors() {
+    let flat = TiebaListAppearance.isFlat
+    backgroundColor = TiebaExploreSurface.listBackground
+    for row in stack.arrangedSubviews where !hairlines.contains(row) {
+      let padding: CGFloat = flat ? 0 : TiebaFeedRowLayout.cardPaddingX
+      row.insetsLayoutMarginsFromSafeArea = false
+      row.directionalLayoutMargins = .init(top: 0, leading: padding, bottom: 0, trailing: padding)
+      row.layer.cornerCurve = .continuous
+      row.layer.cornerRadius = TiebaListAppearance.cardRadius
+      row.backgroundColor = TiebaListAppearance.cardSurface
+    }
+    stack.spacing = flat ? 0 : 4
     for bone in bones {
       bone.backgroundColor = .systemGray5
       bone.setShimmerHighlight(highlightColor)
       bone.refreshShimmerColors()
     }
     for line in hairlines {
-      line.backgroundColor = UIColor.separator.withAlphaComponent(0.10)
+      line.backgroundColor = flat ? .separator : .clear
     }
   }
 

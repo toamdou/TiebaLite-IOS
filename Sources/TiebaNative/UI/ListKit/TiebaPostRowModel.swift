@@ -62,12 +62,13 @@ final class TiebaPostRowModel: @unchecked Sendable {
   let blockFilter: TiebaPostBlockFilter
   let palette: TiebaFeedRowPalette
   let containerWidth: CGFloat
+  let viewportHeight: CGFloat
   let measuredHeight: CGFloat
   let plan: TiebaPostRowPlan
   /// 主贴卡标题原文（回复行为空）。**必须留**：同步补测要按新宽度用同一份输入重建模型，
   /// 少了它就重建不出同一张卡（原来它只是 init 的形参、用完即弃）。
   let sourceTitle: String
-  /// 楼中楼页子回复紧凑档（头像 30pt / 内容列 56pt）；帖子页回复为 false。
+  /// 楼中楼页子回复紧凑档，使用与帖子页回复相同的头像列。
   let compactReply: Bool
   /// 楼中楼页父楼是否「展开全文」（只对 role == .context 生效；默认 5 行）。
   let contextExpanded: Bool
@@ -81,9 +82,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
   let levelColor: UIColor?
   let images: [TiebaThreadImage]
   let imagesHidden: Bool
-  let video: TiebaThreadVideo?
   let videoPlaceholder: TiebaPostMediaPlaceholder?
-  let audio: (src: String, duration: Double)?
   let forumName: String
   let showsBlockedTip: Bool
   /// 主贴卡标题（回复行为 nil）。不带前景色：颜色走 titleLabel.textColor 现取色板，
@@ -189,7 +188,8 @@ final class TiebaPostRowModel: @unchecked Sendable {
       post,
       preferences: preferences,
       blockFilter: blockFilter,
-      palette: palette
+      palette: palette,
+      isNestedReply: compactReply
     ).attributed
   }
 
@@ -265,8 +265,8 @@ final class TiebaPostRowModel: @unchecked Sendable {
 
   func storeUpgradedSubPostLayout(_ layout: TiebaTextNodeLayout?, at index: Int) {
     upgradeLock.lock()
-    if upgradedSubPostLayouts.count != post.subPosts.count {
-      upgradedSubPostLayouts = Array(repeating: nil, count: post.subPosts.count)
+    if upgradedSubPostLayouts.count != subPostBuilds.count {
+      upgradedSubPostLayouts = Array(repeating: nil, count: subPostBuilds.count)
     }
     if upgradedSubPostLayouts.indices.contains(index) {
       upgradedSubPostLayouts[index] = layout
@@ -290,6 +290,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
       palette: palette,
       forumName: forumName,
       containerWidth: containerWidth,
+      viewportHeight: viewportHeight,
       title: sourceTitle,
       heroThreadId: heroThreadId,
       compactReply: compactReply,
@@ -299,7 +300,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
 
   /// 父楼「展开全文」：只翻转展开状态，其余输入原样重建（plan 随之按不限行重测）。
   /// 父楼模型只有一个，展开后的句柄交给 Subposts 页的 `parentModel` 替换。
-  func expandedContext() -> TiebaPostRowModel {
+  func withContextExpanded(_ expanded: Bool) -> TiebaPostRowModel {
     TiebaPostRowModel(
       pageKey: pageKey,
       index: index,
@@ -313,10 +314,11 @@ final class TiebaPostRowModel: @unchecked Sendable {
       palette: palette,
       forumName: forumName,
       containerWidth: containerWidth,
+      viewportHeight: viewportHeight,
       title: sourceTitle,
       heroThreadId: heroThreadId,
       compactReply: compactReply,
-      contextExpanded: true
+      contextExpanded: expanded
     )
   }
 
@@ -333,6 +335,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
     palette: TiebaFeedRowPalette,
     forumName: String,
     containerWidth: CGFloat,
+    viewportHeight: CGFloat = 0,
     title: String = "",
     heroThreadId: String? = nil,
     compactReply: Bool = false,
@@ -345,7 +348,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
     self.sourceTitle = title
     self.compactReply = compactReply
     self.contextExpanded = contextExpanded
-    self.isLz = !post.authorId.isEmpty && post.authorId == threadAuthorId
+    self.isLz = !post.authorId.isEmpty && post.authorId != "0" && post.authorId == threadAuthorId
     self.canDelete = canDelete
     self.threadAuthorId = threadAuthorId
     self.toolbar = toolbar
@@ -353,26 +356,27 @@ final class TiebaPostRowModel: @unchecked Sendable {
     self.blockFilter = blockFilter
     self.palette = palette
     self.containerWidth = TiebaLayout.quantize(containerWidth)
+    self.viewportHeight = viewportHeight
     self.forumName = forumName
     self.heroThreadId = heroThreadId
     self.images = post.images
     self.imagesHidden = preferences.hideMedia
-    self.video = preferences.hideMedia || preferences.blockVideo ? nil : TiebaPostRowText.video(post)
     self.videoPlaceholder = TiebaPostRowLayout.mediaPlaceholder(
       hasVideo: TiebaPostRowText.video(post) != nil,
       preferences: preferences
     )
-    self.audio = TiebaPostRowText.audio(post)
 
     let build = TiebaPostRowText.build(
       post,
       preferences: preferences,
       blockFilter: blockFilter,
-      palette: palette
+      palette: palette,
+      isNestedReply: compactReply
     )
     self.textBuild = build
     self.showsBlockedTip = build.hasBlockedTip
-    self.subPostBuilds = post.subPosts.map {
+    let previews = post.subPosts.prefix((isMain && toolbar == nil) || compactReply ? 0 : TiebaPostRowLayout.previewLimit)
+    self.subPostBuilds = previews.map {
       TiebaPostRowText.buildContent(
         $0.content,
         preferences: preferences,
@@ -417,27 +421,29 @@ final class TiebaPostRowModel: @unchecked Sendable {
     self.levelColor = TiebaPostRowLayout.levelColor(post.authorLevel)
     self.metaText = TiebaPostRowLayout.metaText(
       post: post,
-      isMain: isMain,
+      isMain: isMain && toolbar != nil,
       preferences: preferences
     )
     self.likeText = post.agreeNum > 0 ? TiebaForumFormat.count(post.agreeNum) : ""
     // 标题字体/行高走独立的 preferences.titleScale；正文 build/plan 仍只读
     // fontScaleClamped。这样标题字号滑杆不会改正文/回复/楼中楼的测量。
-    let titleScale = preferences.titleScaleClamped
-    self.titleText =
-      isMain && !title.isEmpty
-      ? TiebaSimpleText.makeAttributed(
+    if isMain, !title.isEmpty {
+      let titleScale = preferences.titleScaleClamped
+      let titleFont = TiebaPostRowLayout.titleFont(scale: titleScale)
+      self.titleText = TiebaSimpleText.makeAttributed(
         text: title,
-        font: TiebaPostRowLayout.titleFont(scale: titleScale),
-        lineHeight: TiebaPostRowLayout.titleLineHeight(scale: titleScale),
-        // 多行标题必须按字换行：段落样式 .byTruncatingTail 会让 TextKit/UILabel
-        // 只排 1 行（与 meta 同因）；截断由 numberOfLines=3 + 行高上限负责。
+        font: titleFont,
+        lineHeight: max(ceil(titleFont.lineHeight), TiebaPostRowLayout.titleLineHeight(scale: titleScale)),
         truncating: false
       )
-      : nil
+    } else {
+      self.titleText = nil
+    }
     // plan 只依赖上面这些已就位的值（自身尚未初始化完，不能把 self 传出去）。
     let plan = TiebaPostRowPlan(TiebaPostRowPlanInputs(
       containerWidth: self.containerWidth,
+      viewportHeight: viewportHeight,
+      canLoadImages: preferences.imageLoadType != "all_no",
       isMain: isMain,
       post: post,
       titleText: self.titleText,
@@ -449,6 +455,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
       metaText: self.metaText,
       likeText: self.likeText,
       contentText: build.attributed,
+      blocks: build.blocks,
       subPostTexts: self.cachedSubTexts,
       showsBlockedTip: build.hasBlockedTip,
       hairline: preferences.hairline,
@@ -456,9 +463,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
       images: self.images,
       imagesHidden: self.imagesHidden,
       imagesGrid: preferences.imagesGrid,
-      video: self.video,
       videoPlaceholder: self.videoPlaceholder,
-      audio: self.audio,
       toolbar: toolbar,
       contextExpanded: contextExpanded,
       compactReply: compactReply
@@ -483,6 +488,7 @@ final class TiebaPostRowModel: @unchecked Sendable {
       palette: model.palette,
       forumName: model.forumName,
       containerWidth: model.containerWidth,
+      viewportHeight: model.viewportHeight,
       title: model.sourceTitle,
       heroThreadId: model.heroThreadId,
       compactReply: model.compactReply,

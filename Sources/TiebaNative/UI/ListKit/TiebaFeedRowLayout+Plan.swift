@@ -11,6 +11,8 @@ extension TiebaFeedRowLayout {
     let cardX = geometry.cardMarginH
     let cardY = geometry.cardMarginV
     let innerX = cardX + geometry.cardPaddingX
+    let avatarSize = geometry.scene.avatarSize
+    let contentIndent = avatarSize + avatarGap
     // 正文列与头像左对齐（不缩进），宽度取整内容宽度；issue #16 搜索卡起头，
     // 之后推广到所有帖子卡（行字典 `flushContent` + 偏好 `cardContentFlush`）。
     // 关闭该档或未标记的行保持「正文列缩进到头像右侧」的既有排版。
@@ -85,7 +87,10 @@ extension TiebaFeedRowLayout {
     let nameRowHeight = geometry.lineHeights.subhead
     // AX1+：名字与时间/句柄拆成上下两行，避免把「发帖于…」挤成省略号。
     // issue #16：搜索卡恒走两行头部（名字 / 时间·吧名），与 AX 分支同一套几何。
-    let stacksHeaderForAccessibility = blocks.searchStyle
+    let headerWidth = geometry.contentWidth - contentIndent - (blocks.showsMenu ? menuButtonSize + headerTextGap : 0)
+    let stacksHeaderForAccessibility = blocks.searchStyle || geometry.scene == .following
+      || (blocks.timeWidth != nil && (blocks.timeWidth ?? 0) + headerTextGap
+        + blocks.displayNameWidth > headerWidth)
       || geometry.fonts.displayName.pointSize >= 28
     let hasMeta = blocks.handleWidth != nil || blocks.timeWidth != nil
     let ipHeight = geometry.fonts.ip.lineHeight
@@ -93,9 +98,10 @@ extension TiebaFeedRowLayout {
       + (stacksHeaderForAccessibility && hasMeta ? 1 + nameRowHeight : 0)
       + (blocks.ipWidth == nil ? 0 : 1 + ipHeight)
     let headerHeight = stacksHeaderForAccessibility
-      ? max(TiebaFeedRowLayout.avatarSize, stackedContentHeight)
+      ? max(avatarSize, stackedContentHeight)
       : blocks.headerHeight
-    let avatarFrame = CGRect(x: innerX, y: headerTop, width: avatarSize, height: avatarSize)
+    let avatarY = geometry.scene.isExplore ? headerTop + (headerHeight - avatarSize) / 2 : headerTop
+    let avatarFrame = CGRect(x: innerX, y: avatarY, width: avatarSize, height: avatarSize)
     let nameContentHeight = nameRowHeight + (blocks.ipWidth == nil ? 0 : 1 + ipHeight)
     let nameTop = stacksHeaderForAccessibility
       ? headerTop
@@ -146,12 +152,14 @@ extension TiebaFeedRowLayout {
         metaFrame = CGRect(
           x: nameX,
           y: displayNameFrame.maxY + 1,
-          width: nameRowWidth,
+          width: availableNameWidth,
           height: nameRowHeight
         )
         nameCursor = nameX
       } else {
-        let x = nameCursor + headerTextGap
+        let x = geometry.scene == .recommendation
+          ? max(nameCursor + headerTextGap, nameRowRight - metaNaturalWidth)
+          : nameCursor + headerTextGap
         let width = max(min(metaNaturalWidth, nameRowRight - x), 0)
         // 名字（16pt）与元信息（12pt）并排：字号不同时按基线对齐会让小字视觉重心偏低。
         // 这里用两段实际字形墨迹盒的中心对齐：把元信息 frame 顶下移量算成
@@ -197,12 +205,12 @@ extension TiebaFeedRowLayout {
     let contentColumnGap = geometry.contentColumnGap
     var cursor: CGFloat
     if blocks.flushContent {
-      let headerBottom = headerTop + max(headerHeight, TiebaFeedRowLayout.avatarSize, stackedContentHeight)
+      let headerBottom = headerTop + max(headerHeight, avatarSize, stackedContentHeight)
       cursor = headerBottom + flushContentTopGap
     } else if stacksHeaderForAccessibility {
-      cursor = headerTop + stackedContentHeight + 8
+      cursor = headerTop + headerHeight + 8
     } else {
-      cursor = headerTop + headerHeight + contentColumnTopOffset
+      cursor = headerTop + headerHeight + 8
     }
     var placedAny = false
     func nextChildY() -> CGFloat {
@@ -215,26 +223,27 @@ extension TiebaFeedRowLayout {
     var abstractFrame: CGRect?
     var showMoreFrame: CGRect?
     var showMoreTextFrame: CGRect?
+    let bodyWidth = contentW - (blocks.sideMediaWidth.map { $0 + sideGap } ?? 0)
+    let bodyTop = cursor
     if blocks.hasBody {
       var bodyY = nextChildY()
       if let titleHeight = blocks.titleHeight {
-        titleFrame = CGRect(x: contentX, y: bodyY, width: contentW, height: titleHeight)
+        titleFrame = CGRect(x: contentX, y: bodyY, width: bodyWidth, height: titleHeight)
         bodyY += titleHeight
       }
       if let abstractHeight = blocks.abstractHeight {
+        if blocks.titleHeight != nil { bodyY += geometry.paragraphGap }
         abstractFrame = CGRect(
           x: contentX,
-          y: bodyY + geometry.paragraphGap,
-          width: contentW,
+          y: bodyY,
+          width: bodyWidth,
           height: abstractHeight
         )
-        bodyY += geometry.paragraphGap + abstractHeight
+        bodyY += abstractHeight
       }
       if let showMoreHeight = blocks.showMoreHeight {
-        let width = min(blocks.showMoreWidth ?? contentW, contentW)
-        // 文本矩形 + 命中外扩（旧实现 showMore 的 hitSlop=6）：命中框不得越出文本
-        // 上下相邻块（上为摘要、下为 chip/操作栏，两侧各 6pt 的既有间距），
-        // 故外扩 6 后按卡片左右界裁剪。
+        let width = min(max(44, blocks.showMoreWidth ?? bodyWidth), bodyWidth)
+        // 展开区独占至少 44pt，不外扩至相邻媒体。
         let textFrame = CGRect(
           x: contentX,
           y: bodyY + geometry.showMoreGap,
@@ -242,12 +251,7 @@ extension TiebaFeedRowLayout {
           height: showMoreHeight
         )
         showMoreTextFrame = textFrame
-        let slop: CGFloat = 6
-        let clip = CGRect(
-          x: innerX, y: textFrame.minY - slop,
-          width: geometry.contentWidth, height: textFrame.height + slop * 2
-        )
-        showMoreFrame = textFrame.insetBy(dx: -slop, dy: -slop).intersection(clip)
+        showMoreFrame = textFrame
         bodyY += geometry.showMoreGap + showMoreHeight
       }
       cursor += blocks.bodyHeight
@@ -256,7 +260,11 @@ extension TiebaFeedRowLayout {
     var mediaFrame: CGRect?
     var mediaItemFrames: [CGRect] = []
     var mediaContentWidth: CGFloat = 0
-    if let mediaHeight = blocks.mediaHeight {
+    if let side = blocks.sideMediaWidth {
+      mediaFrame = CGRect(x: contentX + contentW - side, y: bodyTop, width: side, height: side)
+      cursor = max(cursor, bodyTop + side)
+    } else if let mediaHeight = blocks.mediaHeight {
+      if placedAny { cursor += geometry.scene.isExplore ? 4 : 2 }
       let y = nextChildY()
       if blocks.mediaIsGrid {
         // Issue #5 网格：整块收进正文列（与单图同左界），格子在块内坐标里排。
@@ -266,7 +274,7 @@ extension TiebaFeedRowLayout {
           columnWidth: contentW
         )
         mediaFrame = CGRect(x: contentX, y: y, width: contentW, height: mediaHeight)
-        let spacing = TiebaPostRowLayout.gridSpacing
+        let spacing = stripGap
         for index in 0..<blocks.mediaGridCells {
           mediaItemFrames.append(
             CGRect(
@@ -359,9 +367,7 @@ extension TiebaFeedRowLayout {
     var actionIconFrames: [CGRect] = []
     var actionLabelFrames: [CGRect] = []
     if let actionHeight = blocks.actionHeight {
-      // 视觉 28pt（style.txt：底栏从 ~40pt 压到 28pt 视觉高），热区仍抬到 44pt：
-      // 热区上下各外扩，压进帖底留白（行高按视觉高结算，44pt 触摸区不撑高行）。
-      // 吧页连续流：actionRowMinHeight = 44、图标 18pt，操作栏自身即 44pt 固定高。
+      // 操作栏独占触摸高度，窄窗口限制各按钮宽度以免互相遮挡。
       let hitHeight = max(actionHeight, 44)
       let visualTop = nextChildY() + geometry.actionRowTopGap
       let hitTop = visualTop - (hitHeight - actionHeight) / 2
@@ -374,16 +380,17 @@ extension TiebaFeedRowLayout {
       }
       // 帧数组顺序保持 [回复, 分享, 点赞]（列表侧按序号分发命中，不能重排）；
       // 视觉位置按 style.txt：评论/点赞靠左成组（组间 24pt），分享收到右端。
+      let widths = (0..<3).map { min(contentW / 3, max(44, pairWidth($0))) }
       let replyX = contentX
-      let likeX = replyX + pairWidth(0) + actionGroupGap
-      let shareX = max(contentX + contentW - pairWidth(1), likeX + pairWidth(2) + actionGroupGap)
+      let shareX = contentX + contentW - widths[1]
+      let likeX = min(replyX + widths[0] + actionGroupGap, shareX - widths[2])
       let xs = [replyX, shareX, likeX]
       for i in 0..<3 {
         let iconX = xs[i]
         actionButtonFrames.append(CGRect(
           x: iconX,
           y: hitTop,
-          width: max(pairWidth(i), 1),
+          width: widths[i],
           height: hitHeight
         ))
         actionIconFrames.append(CGRect(
@@ -395,7 +402,7 @@ extension TiebaFeedRowLayout {
         actionLabelFrames.append(CGRect(
           x: iconX + actionIconSize + actionIconGap,
           y: visualTop,
-          width: textWidths[i],
+          width: max(0, min(textWidths[i], widths[i] - actionIconSize - actionIconGap)),
           height: actionHeight
         ))
       }

@@ -56,24 +56,10 @@ nonisolated enum TiebaMessageStyle {
   /// 行间发丝线高度（1 物理像素的一半口径，与全仓一致）。
   static let hairlineHeight: CGFloat = TiebaDesignSystem.Surface.hairline
 
-  /// 未读行极浅品牌底（低饱和，不抢正文）。
-  static var unreadRowTint: UIColor {
-    let tint = TiebaChromeTheme.current.tint
-    return UIColor { traits in
-      let alpha: CGFloat
-      if traits.accessibilityContrast == .high {
-        alpha = 0.12
-      } else {
-        alpha = traits.userInterfaceStyle == .dark ? 0.11 : 0.065
-      }
-      return tint.resolvedColor(with: traits).withAlphaComponent(alpha)
-    }
-  }
-
   /// 头像占位底 / 首字色。
-  static var avatarFallback: UIColor { TiebaChromeTheme.current.surface(.secondary) }
+  static var avatarFallback: UIColor { TiebaFeedRowPalette.default.avatarFallback }
   static var avatarInitial: UIColor {
-    TiebaChromeTheme.onTint(for: TiebaChromeTheme.current.surface(.secondary))
+    TiebaChromeTheme.onTint(for: avatarFallback)
   }
 
   /// 骨架占位块：亮 10% / 暗 16%，增强对比 22%（不用与页面底色同值的次级面）。
@@ -176,19 +162,6 @@ nonisolated enum TiebaMessageStyle {
   static var timeFont: UIFont {
     TiebaFont.tabular(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.footnote, weight: .regular)
-    )
-  }
-
-  static func tabTitleFont(selected: Bool) -> UIFont {
-    TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body,
-      weight: selected ? .semibold : .medium
-    )
-  }
-
-  static var tabBadgeFont: UIFont {
-    TiebaFont.tabular(
-      TiebaSimpleText.font(size: TiebaDesignSystem.Typography.caption, weight: .semibold)
     )
   }
 

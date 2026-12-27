@@ -12,13 +12,17 @@ extension TiebaFeedRowModel {
   ) {
     let item = input.item
     let options = input.options
+    let disableImages = options.disableImages
     let fontScale = min(max(CGFloat(options.fontScale), 0.7), 1.45)
     let forumStyle = input.forumStyle
+    let scene = TiebaFeedScene.resolve(input)
+    let read = scene.isExplore && input.timeType == scene.timeType(read: true)
     let forumPinned = forumStyle && input.forumPinned
     let geometry = TiebaFeedRowLayout.geometry(
       containerWidth: containerWidth,
       fontScale: fontScale,
-      forumStyle: forumStyle
+      forumStyle: forumStyle,
+      scene: scene
     )
     let fonts = geometry.fonts
     let lineHeights = geometry.lineHeights
@@ -37,7 +41,14 @@ extension TiebaFeedRowModel {
     let authorName = item.authorName
       .tiebaWithoutReplacementCharacters
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    let displayName = authorNameShow.isEmpty ? (authorName.isEmpty ? "吧友" : authorName) : authorNameShow
+    let source = item.forumName.trimmingCharacters(in: .whitespacesAndNewlines)
+    let forumLabel = source.isEmpty || source.hasSuffix("吧") ? source : source + "吧"
+    // 旧快照曾把作者字段替换成吧名和吧标，不能将其当作用户资料。
+    let rawAuthor = authorNameShow.isEmpty ? authorName : authorNameShow
+    let useForum = scene.isExplore && !source.isEmpty
+    let author = scene.isExplore && (item.forumIdentity || rawAuthor.isEmpty)
+      ? (item.authorId.isEmpty || item.authorId == "0" ? "" : "UID \(item.authorId)") : rawAuthor
+    let displayName = scene.isExplore ? (useForum ? forumLabel : "吧名暂缺") : (author.isEmpty ? "吧友" : author)
 
     var handleText: String?
     if options.showBothUsername, !authorName.isEmpty, authorName != displayName {
@@ -51,29 +62,52 @@ extension TiebaFeedRowModel {
         ? TiebaTimeText.absolute(ms: rawTimeValue)
         : TiebaTimeText.relative(ms: rawTimeValue)
       if !label.isEmpty {
-        timeText = (input.timeType == "last" ? "回复于 " : "发帖于 ") + label
+        timeText = scene.isExplore ? label : (input.timeType == "last" ? "回复于 " : "发帖于 ") + label
       }
     }
 
-    let allowsIp = item.showIpLocationOverride ?? options.showIpLocation
+    let allowsIp = !scene.isExplore && (item.showIpLocationOverride ?? options.showIpLocation)
     let ipRaw = item.authorIP.trimmingCharacters(in: .whitespacesAndNewlines)
     let ipText: String? = (allowsIp && !ipRaw.isEmpty) ? "IP属地：\(ipRaw)" : nil
 
-    let avatarURL = TiebaRowDict.avatarURL(item.authorPortrait)
+    let avatarURL = TiebaRowDict.avatarURL(scene.isExplore && item.forumIdentity ? "" : item.authorPortrait)
     let avatarInitial = displayName.first.map(String.init) ?? "?"
 
     // ── 正文 ──
-    let titleText = TiebaRowDict.singleLine(item.title)
-    let abstractText = TiebaRowDict.multiline(item.abstractText)
+    let target = item.resolvedThreadTarget()
+    let reply = scene.isExplore && target.replyPostId != nil && !item.isShareThread
+    let quoted = reply || item.isShareThread
+    let deleted = quoted && item.originThread?.isDeleted == true
+    let visibleMedia = !options.hideMedia && !deleted && !item.isDeleted
+    let poster = visibleMedia && item.isVideo && !item.videoPoster.isEmpty
+      ? TiebaImageURL.normalized(item.videoPoster) : nil
+    let media: [TiebaFeedRowMedia] = visibleMedia && poster == nil
+      ? item.mediaList.map { $0.toRowMedia() }.filter { $0.url != nil } : []
+    func normalized(_ text: String) -> String {
+      text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+    let originalTitle = deleted ? "" : TiebaRowDict.singleLine(item.title)
+    let body = TiebaRowDict.multiline(item.abstractText)
+    let shared = scene.isExplore && item.isShareThread
+    let matchesOrigin = shared && normalized(originalTitle) == normalized(item.originThread?.title ?? "")
+    let titleText = reply || matchesOrigin ? "" : originalTitle
+    var abstractText = normalized(body) == normalized(titleText) ? "" : body
+    if shared, let origin = item.originThread,
+      normalized(body) == normalized(origin.contentText) || normalized(body) == normalized(origin.title) {
+      abstractText = ""
+    }
+    if titleText.isEmpty && abstractText.isEmpty && media.isEmpty && poster == nil {
+      if deleted { abstractText = "原帖已删除" }
+      else if item.isVideo { abstractText = "视频帖" }
+      else if !item.mediaList.isEmpty { abstractText = "图片帖" }
+    }
     let isGood = item.isGood
     let isTop = item.isTop
     let expanded = input.expanded
-    let weighted = TiebaFeedRowParser.weightedTextLength(titleText, abstractText)
-    let collapseCandidate = weighted > TiebaFeedRowLayout.longTextWeightedChars / max(fontScale, 0.1)
-    let collapsed = collapseCandidate && !expanded
+    let collapsed = !expanded
     let titleLineLimit = collapsed ? TiebaFeedRowLayout.titleMaxLines : 0
     let abstractLineLimit = collapsed
-      ? TiebaFeedRowLayout.collapseLines - TiebaFeedRowLayout.titleMaxLines
+      ? (!scene.isExplore && !titleText.isEmpty ? 2 : 3)
       : 0
 
     var titleAttributed: NSAttributedString?
@@ -110,7 +144,7 @@ extension TiebaFeedRowModel {
       }
       composed.append(TiebaFeedRowLayout.makeAttributed(
         text: titleText,
-        font: fonts.title,
+        font: read ? fonts.readTitle : fonts.title,
         color: .label,
         lineHeight: lineHeights.title
       ))
@@ -119,33 +153,57 @@ extension TiebaFeedRowModel {
     if !highlightQuery.isEmpty {
       titleAttributed = TiebaFeedRowLayout.highlighted(titleAttributed, query: highlightQuery)
     }
-    let titleMeasure = titleAttributed.map {
+    var titleMeasure = titleAttributed.map {
       TiebaRowText.measure($0, width: textWidth, maxLines: titleLineLimit)
     }
-    let titleHeight = titleMeasure?.height
-    let naturalTitleHeight = titleMeasure?.exactHeight
 
     var abstractAttributed: NSAttributedString?
     if !abstractText.isEmpty {
       abstractAttributed = TiebaFeedRowLayout.makeAttributed(
         text: abstractText,
         font: fonts.abstract,
-        color: .secondaryLabel,
+        color: reply ? .label : TiebaChromeTheme.default.metadataLabel,
         lineHeight: lineHeights.abstract
       )
     }
     if !highlightQuery.isEmpty {
       abstractAttributed = TiebaFeedRowLayout.highlighted(abstractAttributed, query: highlightQuery)
     }
-    let abstractMeasure = abstractAttributed.map {
+    var abstractMeasure = abstractAttributed.map {
       TiebaRowText.measure($0, width: textWidth, maxLines: abstractLineLimit)
     }
+    let side = TiebaFeedRowLayout.sideLength
+    let narrow = textWidth - side - TiebaFeedRowLayout.sideGap
+    var sideWidth: CGFloat?
+    // 只在吧内普通图文帖试排。系统辅助字号下标题相对基础字号明显放大。
+    if scene == .forum, !disableImages, !quoted, !item.isVideo, collapsed, narrow >= 210,
+      fonts.title.pointSize / fontScale < 23, media.count == 1, let image = media.first,
+      image.supportsLargePreview, (0.7...1.8).contains(image.aspectRatio),
+      let titleAttributed, let abstractAttributed, let fullTitle = titleMeasure,
+      !fullTitle.truncated
+    {
+      let candidate = TiebaRowText.measure(titleAttributed, width: narrow, maxLines: titleLineLimit)
+      let summary = TiebaRowText.measure(abstractAttributed, width: narrow, maxLines: abstractLineLimit)
+      if !candidate.truncated, candidate.height <= fullTitle.height,
+        !summary.truncated {
+        sideWidth = side
+        titleMeasure = candidate
+        abstractMeasure = summary
+      }
+    }
+    let titleHeight = titleMeasure?.height
+    let naturalTitleHeight = titleMeasure?.exactHeight
     let abstractHeight = abstractMeasure?.height
     let naturalAbstractHeight = abstractMeasure?.exactHeight
 
     var metaAttributed: NSAttributedString?
     var metaParts: [String] = []
-    if searchStyle {
+    if scene.isExplore {
+      if !author.isEmpty { metaParts.append(author) }
+      if reply { metaParts.append("回复") }
+      else if item.isShareThread { metaParts.append("转发") }
+      if let timeText { metaParts.append(timeText) }
+    } else if searchStyle {
       // 搜索卡（连续阅读面）：元信息 = 吧名 · 时间（用户名在上一行主标题）。
       if !item.forumName.isEmpty {
         metaParts.append(item.forumName.hasSuffix("吧") ? item.forumName : "\(item.forumName)吧")
@@ -166,7 +224,7 @@ extension TiebaFeedRowModel {
     }
     let metaText = metaParts.isEmpty
       ? nil
-      : (searchStyle
+      : (searchStyle || scene.isExplore
         ? metaParts.joined(separator: TiebaFeedRowLayout.metaSeparator)
         : "· " + metaParts.joined(separator: TiebaFeedRowLayout.metaSeparator))
     if let metaText {
@@ -195,15 +253,11 @@ extension TiebaFeedRowModel {
 
     let truncated = (titleMeasure?.truncated ?? false) || (abstractMeasure?.truncated ?? false)
     // 展开态也保留「收起」入口才能收回长文；未截断且未展开时不显示入口。
-    let isCollapsible = collapseCandidate && (expanded || truncated)
-    let showMoreText = expanded ? "收起" : "加载更多"
-    let showMoreHeight: CGFloat? = isCollapsible ? lineHeights.subhead + 4 : nil
+    let isCollapsible = expanded || truncated
+    let showMoreText = expanded ? "收起" : "展开"
+    let showMoreHeight: CGFloat? = isCollapsible ? max(44, lineHeights.subhead + 4) : nil
 
     // ── 媒体 ──
-    let media: [TiebaFeedRowMedia] = options.hideMedia ? [] : item.mediaList.map { $0.toRowMedia() }
-    let poster: URL? = (!options.hideMedia && item.isVideo && !item.videoPoster.isEmpty)
-      ? TiebaImageURL.normalized(item.videoPoster)
-      : nil
     let mediaIsGrid = media.count >= 2 && options.imageGridLayout
     let mediaIsStrip = media.count >= 2 && !mediaIsGrid
     let shownMedia = Array(media.prefix(TiebaFeedRowLayout.maxImagesPerRow))
@@ -218,30 +272,45 @@ extension TiebaFeedRowModel {
     } else if mediaIsStrip {
       stripHeight = TiebaFeedRowLayout.stripHeight(for: shownMedia, columnWidth: textWidth)
     } else if let first = media.first {
-      singleMediaHeight = TiebaFeedRowLayout.singleMediaHeight(for: first, columnWidth: textWidth)
+      singleMediaHeight = sideWidth ?? TiebaFeedRowLayout.singleMediaHeight(for: first,
+        columnWidth: textWidth, recommendation: scene == .recommendation, compact: quoted || disableImages,
+        readingHeight: CGFloat(options.readingHeight))
     } else if poster != nil {
-      singleMediaHeight = TiebaFeedRowLayout.mediaFallbackHeight
+      singleMediaHeight = max(44, min(textWidth * 9 / 16, quoted ? 120 : 240)).rounded()
     }
     let mediaHeight = gridHeight ?? stripHeight ?? singleMediaHeight
     let showsMedia = mediaHeight != nil
     let mediaItemWidths: [CGFloat] = {
       guard mediaIsStrip, let stripHeight else { return [] }
-      return shownMedia.map { stripHeight * $0.aspectRatio }
+      return shownMedia.map { max(44, min(textWidth, stripHeight * $0.aspectRatio)) }
     }()
 
     // ── 转发引用帖 ──
     var quoteForumText: String?
-    var quoteTitleText: String?
+    var quoteTitleText: String? = deleted && abstractText != "原帖已删除" ? "原帖已删除" : nil
     var quoteContentText: String?
     var quoteThreadId: String?
-    if item.isShareThread, let origin = item.originThread {
+    if quoted, let origin = item.originThread, !origin.isDeleted {
       let qForum = TiebaRowDict.singleLine(origin.forumName)
       let qTitle = TiebaRowDict.singleLine(origin.title)
       let qContent = TiebaRowDict.multiline(origin.contentText)
-      quoteForumText = qForum.isEmpty ? nil : qForum
-      quoteTitleText = qTitle.isEmpty ? nil : qTitle
-      quoteContentText = qContent.isEmpty ? nil : qContent
+      quoteForumText = qForum.isEmpty ? nil : (qForum.hasSuffix("吧") ? qForum : qForum + "吧")
+      quoteTitleText = qTitle.isEmpty || qTitle == titleText ? nil : qTitle
+      let repeatsBody = scene.isExplore && normalized(qContent) == normalized(abstractText)
+      quoteContentText = qContent.isEmpty || repeatsBody || normalized(qContent) == normalized(qTitle) ? nil : qContent
       quoteThreadId = origin.threadId.isEmpty ? nil : origin.threadId
+    }
+    if reply && titleText.isEmpty && !originalTitle.isEmpty && normalized(originalTitle) != normalized(body),
+      quoteTitleText == nil, item.originThread?.isDeleted != true
+    {
+      quoteTitleText = originalTitle
+    }
+
+    if reply && !deleted && quoteThreadId == nil && !target.threadId.isEmpty {
+      quoteThreadId = target.threadId
+    }
+    if shared && !deleted && quoteTitleText == nil && quoteContentText == nil {
+      quoteTitleText = quoteThreadId == nil ? "原帖暂不可用" : "查看原帖"
     }
 
     var quoteForumAttributed: NSAttributedString?
@@ -302,9 +371,9 @@ extension TiebaFeedRowModel {
     let forumName = item.forumName
     // 吧页内每行都属于当前吧：不展示冗余的吧名徽章（forumStyle 隔离）。
     // 例外：搜索卡关掉「双行头部」时元信息不显示吧名，改由吧名 chip 兜底（默认双行不重复）。
-    let showsForumChip = item.showForumPill && !forumName.isEmpty
+    let showsForumChip = !scene.isExplore && item.showForumPill && !forumName.isEmpty
       && (!forumStyle || (input.searchCard && !searchStyle))
-    let chipText = forumName.isEmpty ? "" : "\(forumName)吧"
+    let chipText = forumLabel
     let chipTextWidth = TiebaRowText.singleLineWidth(chipText, font: fonts.chipText)
     let chipHeight = TiebaFeedRowLayout.chipPadding * 2 + max(TiebaFeedRowLayout.chipAvatarSize, lineHeights.chipText)
     let chipWidth = TiebaFeedRowLayout.chipPadding * 2
@@ -312,7 +381,7 @@ extension TiebaFeedRowModel {
       + TiebaFeedRowLayout.chipGap
       + chipTextWidth
       + 4
-    let forumAvatarURL: URL? = (showsForumChip || item.forumIdentity || !item.forumAvatar.isEmpty)
+    let forumAvatarURL: URL? = (useForum || showsForumChip || item.forumIdentity || !item.forumAvatar.isEmpty)
       ? TiebaRowDict.avatarURL(item.resolvedForumAvatar())
       : nil
     let cleanForum = forumName.hasSuffix("吧") ? String(forumName.dropLast()) : forumName
@@ -342,10 +411,10 @@ extension TiebaFeedRowModel {
     }
 
     let nameRowHeight = lineHeights.subhead
-    let headerHeight = max(TiebaFeedRowLayout.avatarSize, nameRowHeight)
+    let headerHeight = max(scene.avatarSize, nameRowHeight)
     var bodyHeight: CGFloat = 0
     if let titleHeight { bodyHeight += titleHeight }
-    if let abstractHeight { bodyHeight += geometry.paragraphGap + abstractHeight }
+    if let abstractHeight { bodyHeight += (titleHeight == nil ? 0 : geometry.paragraphGap) + abstractHeight }
     if let showMoreHeight { bodyHeight += geometry.showMoreGap + showMoreHeight }
 
     let actionHeight: CGFloat? = showsActions
@@ -389,6 +458,7 @@ extension TiebaFeedRowModel {
       naturalAbstractHeight: naturalAbstractHeight,
       naturalQuoteContentHeight: naturalQuoteContentHeight,
       bodyHeight: bodyHeight,
+      sideMediaWidth: sideWidth,
       mediaHeight: mediaHeight,
       mediaIsStrip: mediaIsStrip,
       mediaIsGrid: mediaIsGrid,
@@ -399,7 +469,7 @@ extension TiebaFeedRowModel {
       quoteTitleHeight: quoteTitleLineHeight,
       quoteContentHeight: quoteContentLineHeight,
       chipHeight: showsForumChip ? chipHeight : nil,
-      chipWidth: showsForumChip ? chipWidth : nil,
+      chipWidth: showsForumChip ? min(textWidth, chipWidth) : nil,
       actionHeight: actionHeight,
       displayNameWidth: TiebaRowText.singleLineWidth(displayName, font: fonts.displayName),
       nameGlyphCenter: nameGlyphCenter,
@@ -412,7 +482,8 @@ extension TiebaFeedRowModel {
         : TiebaRowText.singleLineWidth(showMoreText, font: fonts.showMore),
       replyWidth: TiebaRowText.singleLineWidth(replyText, font: fonts.actionText),
       shareWidth: TiebaRowText.singleLineWidth(shareText, font: fonts.actionText),
-      likeWidth: TiebaRowText.singleLineWidth(likeText, font: fonts.actionText),
+      likeWidth: TiebaRowText.singleLineWidth(
+        scene.isExplore ? "88.8万" : likeText, font: fonts.actionText),
       bannerHeight: isBanner
         ? TiebaFeedRowLayout.bannerPaddingV * 2 + max(
             TiebaFeedRowLayout.bannerIconSize,
@@ -427,11 +498,11 @@ extension TiebaFeedRowModel {
     self.init(
       pageKey: pageKey,
       index: index,
-      threadId: item.threadId,
+      threadId: scene.isExplore ? target.threadId : item.threadId,
       containerWidth: geometry.containerWidth,
-      bodyColumnWidth: textWidth,
+      bodyColumnWidth: sideWidth ?? textWidth,
       fontScale: fontScale,
-      avatarURL: avatarURL,
+      avatarURL: disableImages ? nil : (scene.isExplore ? (useForum ? forumAvatarURL : nil) : avatarURL),
       avatarInitial: avatarInitial,
       displayName: displayName,
       timeText: timeText,
@@ -455,14 +526,19 @@ extension TiebaFeedRowModel {
       mediaIsGrid: mediaIsGrid,
       showsVideoPoster: !mediaIsStrip && !mediaIsGrid && media.isEmpty && poster != nil,
       showsMedia: showsMedia,
+      disableImages: disableImages,
       quoteForumText: quoteForumText,
       quoteTitleText: quoteTitleText,
       quoteContentText: quoteContentText,
       quoteThreadId: quoteThreadId,
       showsForumChip: showsForumChip,
-      isForumIdentity: item.forumIdentity,
+      isForumIdentity: scene.isExplore ? useForum : item.forumIdentity,
+      metaAuthor: scene.isExplore ? author : "",
+      metaAuthorWidth: scene.isExplore && !author.isEmpty
+        ? TiebaRowText.singleLineWidth(author, font: fonts.time) : 0,
+      hasAuthorLink: !item.authorId.isEmpty && item.authorId != "0",
       forumName: forumName,
-      forumAvatarURL: forumAvatarURL,
+      forumAvatarURL: disableImages ? nil : forumAvatarURL,
       forumChipInitial: forumChipInitial,
       showsActions: showsActions,
       replyText: replyText,
@@ -475,7 +551,7 @@ extension TiebaFeedRowModel {
       isForumStyle: forumStyle,
       isForumPinned: forumPinned,
       menuOptions: menuOptions,
-      showsImageContextMenu: options.imageContextMenu,
+      showsImageContextMenu: !disableImages && options.imageContextMenu,
       showsCardContextMenu: options.cardContextMenu,
       geometry: geometry,
       blocks: blocks,

@@ -1,14 +1,4 @@
-// 登录页引导面（重构版）：
-//   贴吧Lite（弱化品牌文字，全页唯一标识）
-//   登录百度账号（主标题）
-//   同步关注、签到、收藏和个人资料（次级说明）
-//   [登录百度账号]（唯一品牌色实心主按钮，10 圆角，≥50pt）
-//   隐私说明（可点入口，展开既有凭据存储说明文案）
-//
-// 视觉约束：中性页面底、大量留白、无图片/渐变/玻璃材质、无多层卡片；
-// 内容列最大 700pt 居中（TiebaLayout.maxContentWidth），页面边距 16pt；
-// 圆角只用 10（按钮/错误提示）；文字全部走语义字体，支持 Dynamic Type / 深色 /
-// 增强对比 / Reduce Motion / VoiceOver。
+// 引导页与关于页共用应用图标，登录用途和隐私说明随字号重排。
 import UIKit
 
 final class TiebaLoginLandingView: UIView {
@@ -40,7 +30,6 @@ final class TiebaLoginLandingView: UIView {
   private let scrollView = UIScrollView()
   private let container = UIView()
   private let contentStack = UIStackView()
-  private let brandLabel = UILabel()
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
   private let formStack = UIStackView()
@@ -180,15 +169,20 @@ final class TiebaLoginLandingView: UIView {
     contentStack.spacing = 0
     container.addSubview(contentStack)
 
-    brandLabel.translatesAutoresizingMaskIntoConstraints = false
-    brandLabel.text = "贴吧Lite"
-    brandLabel.numberOfLines = 0
-    brandLabel.textAlignment = .center
-    brandLabel.lineBreakMode = .byWordWrapping
-    brandLabel.adjustsFontForContentSizeCategory = true
+    let icon = UIImageView(image: UIImage(named: "AboutIcon"))
+    icon.contentMode = .scaleAspectFit
+    icon.layer.cornerCurve = .continuous
+    icon.layer.cornerRadius = 18
+    icon.clipsToBounds = true
+    icon.isAccessibilityElement = false
+    let iconRow = UIStackView(arrangedSubviews: [icon])
+    iconRow.axis = .vertical
+    iconRow.alignment = .center
+    icon.widthAnchor.constraint(equalToConstant: 80).isActive = true
+    icon.heightAnchor.constraint(equalToConstant: 80).isActive = true
 
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
-    titleLabel.text = "登录百度账号"
+    titleLabel.text = "贴吧Lite"
     titleLabel.numberOfLines = 0
     titleLabel.textAlignment = .center
     titleLabel.lineBreakMode = .byWordWrapping
@@ -196,7 +190,7 @@ final class TiebaLoginLandingView: UIView {
     titleLabel.adjustsFontForContentSizeCategory = true
 
     subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-    subtitleLabel.text = "同步关注、签到、收藏和个人资料"
+    subtitleLabel.text = "登录后可同步关注和收藏，在常逛的吧签到。"
     subtitleLabel.numberOfLines = 0
     subtitleLabel.textAlignment = .center
     subtitleLabel.lineBreakMode = .byWordWrapping
@@ -224,14 +218,14 @@ final class TiebaLoginLandingView: UIView {
     privacyNoteLabel.adjustsFontForContentSizeCategory = true
     privacyNoteLabel.isHidden = true
 
-    contentStack.addArrangedSubview(brandLabel)
+    contentStack.addArrangedSubview(iconRow)
     contentStack.addArrangedSubview(titleLabel)
     contentStack.addArrangedSubview(subtitleLabel)
     contentStack.addArrangedSubview(formStack)
     contentStack.addArrangedSubview(privacyButton)
     contentStack.addArrangedSubview(privacyNoteLabel)
 
-    contentStack.setCustomSpacing(TiebaDesignSystem.Space.l, after: brandLabel)
+    contentStack.setCustomSpacing(TiebaDesignSystem.Space.m, after: iconRow)
     contentStack.setCustomSpacing(TiebaDesignSystem.Space.s, after: titleLabel)
     contentStack.setCustomSpacing(TiebaDesignSystem.Space.xl, after: subtitleLabel)
     contentStack.setCustomSpacing(TiebaDesignSystem.Space.l, after: formStack)
@@ -367,7 +361,6 @@ final class TiebaLoginLandingView: UIView {
   // MARK: - 排版 / 主题
 
   private func applyTypography() {
-    brandLabel.font = TiebaSimpleText.uiFont(style: .subheadline, weight: .semibold)
     titleLabel.font = TiebaTypography.uiFont(.pageTitle)
     subtitleLabel.font = TiebaSimpleText.uiFont(style: .subheadline)
     errorTitleLabel.font = TiebaSimpleText.uiFont(style: .footnote, weight: .semibold)
@@ -378,7 +371,6 @@ final class TiebaLoginLandingView: UIView {
 
   private func applyTheme() {
     let theme = TiebaChromeTheme.current
-    brandLabel.textColor = theme.metadataLabel
     titleLabel.textColor = .label
     subtitleLabel.textColor = theme.metadataLabel
     privacyNoteLabel.textColor = theme.metadataLabel
@@ -556,10 +548,12 @@ final class TiebaLoginLandingView: UIView {
 
   private func togglePrivacy() {
     privacyExpanded.toggle()
+    privacyNoteLabel.accessibilityElementsHidden = !privacyExpanded
+    privacyNoteLabel.isAccessibilityElement = privacyExpanded
     applyButtonConfigurations()
     if privacyExpanded {
       privacyNoteLabel.isHidden = false
-      if !TiebaReduceMotion.isEnabled, window != nil {
+      if TiebaReduceMotion.allowsDecorations, window != nil {
         privacyNoteLabel.alpha = 0
         privacyNoteLabel.transform = CGAffineTransform(translationX: 0, y: -4)
         TiebaAnimation.animate(
@@ -577,7 +571,7 @@ final class TiebaLoginLandingView: UIView {
         UIAccessibility.post(
           notification: .announcement, argument: "隐私说明：\(Self.privacyNoticeText)")
       }
-    } else if !TiebaReduceMotion.isEnabled, window != nil {
+    } else if TiebaReduceMotion.allowsDecorations, window != nil {
       TiebaAnimation.animate(
         duration: TiebaAnimationDuration.tapFeedback,
         options: [.beginFromCurrentState, .allowUserInteraction],

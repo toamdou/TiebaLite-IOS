@@ -151,39 +151,121 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     }
   }
 
-  /// 视口锚点：重建前记下「首个可见行的下标 + 它当前的布局 y」。
-  ///
-  /// 为什么按下标而不是内容身份：`TiebaRowListLayout` 本身就是按下标算 frame 的，
-  /// 补偿量必须与**布局自己**的口径一致；跨页换键时 `pageKey` 已经变了，调用方本来
-  /// 也不该走到锚定分支（见 `setPage` 的整页 reload 路径）。
-  func scrollAnchorSnapshot() -> (index: Int, minY: CGFloat)? {
+  /// 视口锚点：优先记下「首个可见行的内容身份 + 相对视口顶部的偏移」，
+  /// 窗口裁剪/翻页导致行下标左移时仍能锚回同一条内容；身份已消失时退回 (index, minY)。
+  func scrollAnchorSnapshot() -> TiebaListContentAnchor? {
+    captureContentScrollAnchor()
+  }
+
+  func captureContentScrollAnchor() -> TiebaListContentAnchor? {
     guard collectionView.window != nil else { return nil }
     let visible = collectionView.indexPathsForVisibleItems
     guard let first = visible.min(by: { $0.item < $1.item }) else { return nil }
     guard
       let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(at: first)
     else { return nil }
-    return (index: first.item, minY: attributes.frame.minY)
+    let identity: TiebaRowDiff.Entry.Identity? =
+      currentIdentities.count == itemCount && currentIdentities.indices.contains(first.item)
+      ? currentIdentities[first.item] : nil
+    // currentIdentities 尚未就绪时退回位置锚点，以零身份占位（不会命中身份匹配分支）。
+    let resolvedIdentity = identity ?? TiebaRowDiff.Entry.Identity(fingerprint: 0, ordinal: -1)
+    var anchor = TiebaListContentAnchor(
+      identity: resolvedIdentity,
+      offsetFromViewportTop: attributes.frame.minY - collectionView.contentOffset.y,
+      fallbackIndex: first.item,
+      fallbackMinY: attributes.frame.minY
+    )
+    let top = collectionView.contentOffset.y + collectionView.adjustedContentInset.top
+    if top > attributes.frame.minY, currentPage?.kind(at: first.item) == .post,
+      let post = postModel(at: first.item), !post.post.id.isEmpty {
+      anchor.readingLine = post.plan.readingLine(at: top - attributes.frame.minY, postID: post.post.id)
+    }
+    anchorSequence &+= 1
+    anchor.sequence = anchorSequence
+    anchor.dragGeneration = dragGeneration
+    for index in [first.item, first.item + 1, first.item - 1] where currentIdentities.indices.contains(index) {
+      guard let frame = collectionView.collectionViewLayout.layoutAttributesForItem(
+        at: IndexPath(item: index, section: 0))?.frame else { continue }
+      anchor.candidates.append(.init(identity: currentIdentities[index], stableID: anchorID(at: index),
+                                     offset: frame.minY - collectionView.contentOffset.y))
+    }
+    return anchor
   }
 
-  /// 重建后把锚点行拉回重建前的位置。
+  private func anchorID(at index: Int) -> String? {
+    switch currentPage?.kind(at: index) {
+    case .post:
+      guard let id = postModel(at: index)?.post.id, !id.isEmpty else { return nil }
+      return "post-" + id
+    case .feed:
+      guard currentIdentities.indices.contains(index), let sub = subIndex(at: index) else { return nil }
+      return TiebaRowMetrics.shared.anchorID(pageKey: pageKey, width: itemWidth, index: sub,
+                                             identity: currentIdentities[index])
+    default: return nil
+    }
+  }
+
+  /// 重建/裁剪后把锚点内容拉回重建前的屏内位置。
   ///
   /// `contentOffset` 的写入必须包在 `withoutScrollCallbacks` 里：否则会触发一次虚假
   /// `didScroll`，下游（吸合/上拉加载/埋点）会把它当成用户滚动。
-  func restoreScrollAnchor(_ anchor: (index: Int, minY: CGFloat)) {
-    guard collectionView.window != nil, anchor.index >= 0,
-      anchor.index < currentItemCount
-    else { return }
+  func restoreScrollAnchor(_ anchor: TiebaListContentAnchor) {
+    restoreContentScrollAnchor(anchor)
+  }
+
+  func restoreContentScrollAnchor(_ anchor: TiebaListContentAnchor) {
+    guard collectionView.window != nil, !collectionView.isTracking,
+      !collectionView.isDragging, !collectionView.isDecelerating else { return }
+    let inset = collectionView.adjustedContentInset
+    let minimum = -inset.top
+    let maximum = max(minimum, collectionView.contentSize.height - collectionView.bounds.height + inset.bottom)
+    if anchor.sequence > 0 {
+      guard anchor.dragGeneration == dragGeneration, anchor.sequence > restoredAnchorSequence else { return }
+      restoredAnchorSequence = anchor.sequence
+    }
+    var offset = anchor.offsetFromViewportTop
+    var targetIndex = anchor.identity.ordinal >= 0 ? currentIdentities.firstIndex(of: anchor.identity) : nil
+    for candidate in anchor.candidates where targetIndex == nil {
+      targetIndex = currentIdentities.firstIndex(of: candidate.identity)
+      if targetIndex == nil, let id = candidate.stableID {
+        targetIndex = currentIdentities.indices.first { anchorID(at: $0) == id }
+      }
+      if targetIndex != nil { offset = candidate.offset }
+    }
+    if let index = targetIndex, index < currentItemCount {
+      guard
+        let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
+          at: IndexPath(item: index, section: 0)
+        )
+      else { return }
+      if let line = anchor.readingLine, currentPage?.kind(at: index) == .post,
+        let post = postModel(at: index), post.post.id == line.postID {
+        if let result = post.plan.restoredLineY(line) {
+          offset = inset.top + (result.approximate ? 0 : line.offset) - result.y
+          if result.approximate {
+            TiebaStatusPill.shared.show(message: "正文有变动，已定位到附近段落", style: .info)
+          }
+        }
+      }
+      let targetOffset = min(maximum, max(minimum, attributes.frame.minY - offset))
+      guard abs(collectionView.contentOffset.y - targetOffset) > 0.5 else { return }
+      withoutScrollCallbacks {
+        collectionView.contentOffset.y = targetOffset
+      }
+      return
+    }
+    guard anchor.candidates.isEmpty else { return }
+    // 身份已被裁掉/替换：按兜底行的新旧 y 差值平移，保持视口稳定。
+    guard anchor.fallbackIndex >= 0, anchor.fallbackIndex < currentItemCount else { return }
     guard
       let attributes = collectionView.collectionViewLayout.layoutAttributesForItem(
-        at: IndexPath(item: anchor.index, section: 0)
+        at: IndexPath(item: anchor.fallbackIndex, section: 0)
       )
     else { return }
-    let delta = attributes.frame.minY - anchor.minY
-    // 半像素以内不动：浮点误差不该产生一次 contentOffset 写入。
+    let delta = attributes.frame.minY - anchor.fallbackMinY
     guard abs(delta) > 0.5 else { return }
     withoutScrollCallbacks {
-      collectionView.contentOffset.y += delta
+      collectionView.contentOffset.y = min(maximum, max(minimum, collectionView.contentOffset.y + delta))
     }
   }
 
@@ -467,6 +549,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   }
 
   public func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+    dragGeneration &+= 1
+    interruptEntrance()
     guard ignoreDidScroll == false else { return }
     lastScrollSampleTime = 0
     lastScrollSampleOffsetY = scrollView.contentOffset.y
@@ -539,6 +623,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     if tiebaIsOnScreen {
       prefetchVisibleWindow()
     }
+    // 视频/GIF 事件驱动自动播放等「滚动停稳」信号（替代轮询）。
+    NotificationCenter.default.post(name: .tiebaScrollDidSettle, object: collectionView)
     scheduleScrollSettleWork()
   }
 
@@ -587,6 +673,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     // 每次偏移变化先记活动时间：程序化 setContentOffset(animated:) 期间 isDragging /
     // isDecelerating 都为 false，不记的话画布会回落主线程同步排版。
     TiebaFeedScrollGate.shared.noteScrollActivity()
+    TiebaGIFVisibilityCenter.shared.noteScrollActivity(in: scrollView, isFast: isFlinging)
     let dragging = scrollView.isDragging
     let decelerating = scrollView.isDecelerating
     guard dragging != lastGateDragging || decelerating != lastGateDecelerating else { return }
@@ -602,7 +689,8 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
     TiebaMotionWiring.updateScrollGate(
       isDragging: dragging,
       isDecelerating: decelerating,
-      velocityY: smoothedScrollVelocityY
+      velocityY: smoothedScrollVelocityY,
+      viewport: collectionView
     )
     // P0-1：不再在 dragging/decelerating 时停预取（旧行为让滚动期预取形同虚设）。
     // 只有高速甩动才暂停/停止，见 isScrollInteractionActive 与 setFlinging。
@@ -611,6 +699,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
   private func setFlinging(_ value: Bool) {
     guard value != isFlinging else { return }
     isFlinging = value
+    TiebaGIFVisibilityCenter.shared.noteScrollActivity(in: collectionView, isFast: value)
     // M-B ①：列表的甩动判定是唯一真源，同步给装饰动画闸门（骨架 shimmer / 数字滚轮等
     // 在高速滚动期让位）。只做一次布尔转发，不在滚动回调里做任何布局/动画。
     TiebaMotionWiring.setFlinging(value)
@@ -661,5 +750,40 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
       }
       self.schedulePrefetchFlush()
     }
+  }
+}
+
+private extension TiebaPostRowPlan {
+  // 纯文使用整段布局，图文混排使用各块的局部坐标。图片停留位置沿用行锚点。
+  func readingBlock(_ index: Int) -> (CGRect, TiebaTextNodeLayout)? {
+    if paragraphs.indices.contains(index) {
+      return (paragraphs[index].frame, paragraphs[index].layout)
+    }
+    if index == 0, paragraphs.isEmpty, let textFrame, let contentLayout {
+      return (textFrame, contentLayout)
+    }
+    return nil
+  }
+
+  func readingLine(at top: CGFloat, postID: String) -> TiebaListContentAnchor.ReadingLine? {
+    let index = paragraphs.firstIndex { $0.frame.maxY > top } ?? 0
+    guard let (frame, layout) = readingBlock(index), frame.minY <= top, top < frame.maxY,
+      let text = layout.attributedString?.string,
+      let line = layout.lines.first(where: { frame.minY + $0.frame.minY + $0.descent > top }),
+      let range = line.range, range.length > 0 else { return nil }
+    let y = frame.minY + line.frame.minY - line.frame.height + line.descent
+    return .init(postID: postID, block: index, text: text, character: range.location, offset: y - top)
+  }
+
+  func restoredLineY(_ saved: TiebaListContentAnchor.ReadingLine) -> (y: CGFloat, approximate: Bool)? {
+    guard let match = TiebaReadingPosition.locate(
+      text: saved.text, character: saved.character, block: saved.block,
+      count: max(1, paragraphs.count), source: { readingBlock($0)?.1.attributedString?.string }),
+      let (frame, layout) = readingBlock(match.block),
+      let line = layout.lines.first(where: { line in
+        guard let range = line.range else { return false }
+        return NSLocationInRange(match.character, range)
+      }) else { return nil }
+    return (frame.minY + line.frame.minY - line.frame.height + line.descent, match.approximate)
   }
 }

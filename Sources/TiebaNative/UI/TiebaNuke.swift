@@ -45,6 +45,7 @@
 // secureURL(_:) 升级为 https（与旧实现同一策略）。
 
 import Foundation
+import ImageIO
 import Nuke
 import NukeExtensions
 import UIKit
@@ -153,6 +154,10 @@ public final class TiebaNukePipelineDelegate: ImagePipeline.Delegate, Sendable {
   ) -> (any ImageDecoding)? {
     if !context.isCompleted, !TiebaNuke.isProgressiveRequest(context.request) {
       return nil
+    }
+    if context.isCompleted, context.request.thumbnail != nil,
+       context.request.userInfo[TiebaNuke.listThumbnailKey] as? Bool == true {
+      return TiebaListDecoder(context: context)
     }
     return pipeline.configuration.makeImageDecoder(context)
   }
@@ -443,6 +448,32 @@ struct TiebaAspectPreservingDisplayResize: ImageProcessing {
   }
 }
 
+// 在解码队列确认实际格式。CDN 的扩展名和响应头都不能保证是静态图。
+private struct TiebaListDecoder: ImageDecoding {
+  let context: ImageDecodingContext
+
+  func decode(_ data: Data) throws -> ImageContainer {
+    if let source = CGImageSourceCreateWithData(data as CFData, nil),
+       let type = CGImageSourceGetType(source) as String?,
+       type == "public.jpeg" || type == "public.heic",
+       CGImageSourceGetCount(source) == 1,
+       let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+       let width = properties[kCGImagePropertyPixelWidth] as? Int,
+       let height = properties[kCGImagePropertyPixelHeight] as? Int,
+       min(width, height) > 0, Double(max(width, height)) / Double(min(width, height)) <= 3,
+       let decoder = ImageDecoders.Default(context: context),
+       let thumbnail = try? decoder.decode(data) {
+      return thumbnail
+    }
+    var request = context.request
+    request.thumbnail = nil
+    let fallback = ImageDecodingContext(request: request, data: data, previewPolicy: .disabled,
+      isAnimatedImageParsingEnabled: context.isAnimatedImageParsingEnabled)
+    guard let decoder = ImageDecoders.Default(context: fallback) else { throw ImageDecodingError.unknown }
+    return try decoder.decode(data)
+  }
+}
+
 // MARK: - TiebaNuke
 
 public enum TiebaNuke {
@@ -524,7 +555,13 @@ public enum TiebaNuke {
       queue: nil
     ) { _ in
       appIsActive.withLock { $0 = false }
-      TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
+      stopSpeculativeLoads()
+    }
+    center.addObserver(forName: Notification.Name("TiebaPerformanceStateDidChange"), object: nil, queue: nil) { _ in
+      let snapshot = TiebaPerformanceCenter.currentSnapshot()
+      if snapshot.actions.imagePrefetch >= .restricted || snapshot.lowPowerMode || snapshot.background {
+        stopSpeculativeLoads()
+      }
     }
     center.addObserver(
       forName: Notification.Name("UIApplicationWillEnterForegroundNotification"),
@@ -553,6 +590,9 @@ public enum TiebaNuke {
     guard isAppActive else { return false }
     // 低电量模式：投机预取/探测让位于省电；当前页可见图的展示请求不受此闸门影响。
     guard !ProcessInfo.processInfo.isLowPowerModeEnabled else { return false }
+    // 热状态统一分级：serious 起停止一切投机预取与 GIF 探测（审计 §12）。
+    guard TiebaPerformanceCenter.currentSnapshot().actions.imagePrefetch < .restricted
+    else { return false }
     let network = TiebaNetworkMonitor.shared.snapshot()
     return network.isConnected && !network.isConstrained && (allowExpensive || !network.isExpensive)
   }
@@ -694,6 +734,25 @@ public enum TiebaNuke {
     makePrefetcher(priority: .veryLow)
   }
 
+  private struct WeakPrefetcher: Sendable {
+    weak var value: ImagePrefetcher?
+  }
+  private static let prefetchers = TiebaMutex<[WeakPrefetcher]>([])
+
+  private static func stopSpeculativeLoads() {
+    TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
+    let active = prefetchers.withLock { $0.compactMap(\.value) }
+    for prefetcher in active { prefetcher.stopPrefetching() }
+  }
+
+  static func prefetchLimit(_ normal: Int) -> Int {
+    switch TiebaPerformanceCenter.currentSnapshot().actions.imagePrefetch {
+    case .normal: return normal
+    case .reduced: return (normal + 1) / 2
+    case .restricted, .paused: return 0
+    }
+  }
+
   /// 显式优先级版本：慢滑窗口可用 .low，静止预取可用 .veryLow；缓存键与展示侧
   /// 一致，不因优先级不同而改变。
   public static func makePrefetcher(priority: ImageRequest.Priority) -> ImagePrefetcher {
@@ -705,6 +764,10 @@ public enum TiebaNuke {
       maxConcurrentRequestCount: self.isLowTierDevice ? 1 : 2
     )
     prefetcher.priority = priority
+    prefetchers.withLock {
+      $0.removeAll { $0.value == nil }
+      $0.append(WeakPrefetcher(value: prefetcher))
+    }
     return prefetcher
   }
 
@@ -715,7 +778,7 @@ public enum TiebaNuke {
   public static func prefetchFirstImageData(urls: [URL]) {
     guard allowsOpportunisticNetworkWork else { return }
     var seen = Set<URL>()
-    let unique = urls.filter { seen.insert($0).inserted }.prefix(12)
+    let unique = urls.map(secureURL).filter { seen.insert($0).inserted }.prefix(prefetchLimit(12))
     guard unique.isEmpty == false else { return }
     firstImageDataPrefetcher.startPrefetching(with: Array(unique))
   }
@@ -730,6 +793,7 @@ public enum TiebaNuke {
       maxConcurrentRequestCount: 2
     )
     prefetcher.priority = .veryLow
+    prefetchers.withLock { $0.append(WeakPrefetcher(value: prefetcher)) }
     return prefetcher
   }()
 
@@ -814,6 +878,19 @@ public enum TiebaNuke {
   /// fit = aspectFit（长边 ≤ 目标）。方框目标（缩略图/头像）用 fit，否则长图
   /// 会被解成远超方框的位图。
   public enum Mode { case fill, fit }
+
+  fileprivate static let listThumbnailKey = ImageRequest.UserInfoKey("com.tiebalite.list-thumbnail")
+
+  static func listRequest(url: URL, maxPixel: CGFloat, mode: Mode = .fit) -> ImageRequest {
+    var request = ImageRequest(url: secureURL(url))
+    guard maxPixel.isFinite, maxPixel > 0 else { return request }
+    let edge = max(1, maxPixel.rounded(.up))
+    let size = clampedDecodePixelSize(CGSize(width: edge, height: edge))
+    request.processors = [mode == .fit ? fitProcessor(targetPixelSize: size) : resizeProcessor(targetPixelSize: size)]
+    request.thumbnail = .init(size: size, unit: .pixels, contentMode: mode == .fit ? .aspectFit : .aspectFill)
+    request.userInfo[listThumbnailKey] = true
+    return request
+  }
 
   /// 显示档处理器（aspectFill 视图专用）：按视图**精确显示尺寸**下采样，**保留完整
   /// 构图**（aspectFill 缩放、crop:false，按短边对齐视图框）。只做这一件事：
@@ -1459,8 +1536,7 @@ public enum TiebaNuke {
   /// 线程：nonisolated，ImageCache 与 TiebaMutex 自身线程安全，任意线程可调。
   public static func clearMemoryCache() {
     // 退避中的预取重试/全局首图预取会在清空后立刻重新拉图并回填内存，一并取消。
-    TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
-    firstImageDataPrefetcher.stopPrefetching()
+    stopSpeculativeLoads()
     pipeline.cache.removeAll(caches: [.memory])
     // 处理器/选项缓存：纯派生对象，清掉后下次按需重建（图像显示结果与缓存键不变）。
     processorCache.withLock { $0.removeAll(keepingCapacity: false) }
@@ -1490,8 +1566,7 @@ public enum TiebaNuke {
   /// ⚠️ 内存告警路径**不要**用它（会连磁盘原图缓存一起清），改用 `clearMemoryCache()`。
   public static func clearCaches() {
     // 手动/自动清缓存：同时取消退避重试与全局首图预取，避免清完又被写回。
-    TiebaNukePipelineDelegate.cancelAllPrefetchRetries()
-    firstImageDataPrefetcher.stopPrefetching()
+    stopSpeculativeLoads()
     pipeline.cache.removeAll(caches: [.all])
   }
 

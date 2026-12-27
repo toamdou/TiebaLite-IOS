@@ -63,7 +63,7 @@ final class TiebaHiddenFeatureViewController: TiebaSettingsPageController {
     return [
       makeSettingsSection(
         title: "历史动态",
-        footer: "开启后，查看用户历史回复与主题帖时改用旧版客户端协议（8.0.0）请求 /c/u/feed/userpost，以取回部分被新版接口隐藏或拦截的历史动态。\n\n开启后，他人主页也会显示「回复」分段，可直接切换查看其历史回复；关闭则恢复为仅本人主页显示。\n\n仅影响用户历史动态的拉取；若对方开启了“隐藏所有动态”，即使开启本项也可能无法获取。",
+        footer: "开启后，应用会通过旧版接口加载历史回复和主题帖，并在他人主页显示「回复」。若对方隐藏了所有动态，仍可能看不到相关内容。关闭后，只有自己的主页显示「回复」。",
         card: TiebaSettingsCardView(rows: [row])
       )
     ]

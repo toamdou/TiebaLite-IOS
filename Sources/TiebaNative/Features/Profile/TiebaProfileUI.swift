@@ -1,11 +1,5 @@
 // 个人中心共享视觉组件（账号管理 / 编辑资料 / 收藏 / 历史 / 屏蔽 / 关注粉丝 / 我的 / 用户主页）。
 //
-// 设计口径（2026-12 个人中心规范）：
-//   · 只用 TiebaDesignSystem token：圆角 6 / 10 / 16，间距 4 / 8 / 12 / 16 / 24 / 32，字号 Token。
-//   · 表面 = 实色（页面分组底 → 主卡 → 内嵌面），主卡一层 1px 细边框，无阴影/玻璃叠层。
-//   · 分段 = 页内下划线（48pt 命中、2.5pt 指示器平滑横移），不再用系统 UISegmentedControl。
-//   · 品牌色只用于主按钮 / 选中态 / 链接强调；普通行图标统一中性色。
-//   · 两段式吸顶由 TiebaUserProfileStickyChromeView + 各页 onScroll 阈值驱动（不在本文件）。
 import UIKit
 
 // MARK: - 统一度量
@@ -91,17 +85,63 @@ enum TiebaDangerTone {
   }
 }
 
-// MARK: - 主卡片表面（16 圆角 / 细边 / 无阴影，主题自适应）
+// MARK: - 主卡片表面（16 圆角 / 无阴影，主题自适应）
 
 class TiebaProfileCardView: UIView {
   private var traitRegistration: UITraitChangeRegistration?
-  let surfaceLevel: TiebaChromeTheme.SurfaceLevel
+  static var allowsPortrait: Bool { TiebaForumHeaderMetrics.allowsAvatar }
 
-  init(surface: TiebaChromeTheme.SurfaceLevel = .primary) {
+  // ListKit 的滚动头在构造完毕后才挂到窗口。仅检查资料主卡内部的排列视图，
+  // 复用滚动头自己的头像，吸顶小头像与测量用的离屏副本不参与。
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    guard window != nil, superview is TiebaUserProfileHeaderView,
+      identityBackground == nil else { return }
+    func portrait(in views: [UIView]) -> TiebaForumAvatarView? {
+      for view in views {
+        if let avatar = view as? TiebaForumAvatarView { return avatar }
+        if let stack = view as? UIStackView, let avatar = portrait(in: stack.arrangedSubviews) {
+          return avatar
+        }
+      }
+      return nil
+    }
+    if let avatar = portrait(in: subviews) { installIdentityBackground(for: avatar) }
+  }
+
+  /// 只复用头像的解码结果。柔焦层随卡片滚走，文字和操作色保持系统语义。
+  func installIdentityBackground(for avatar: TiebaForumAvatarView) {
+    let artwork = identityBackground ?? TiebaIdentityBackgroundView()
+    if identityBackground == nil {
+      identityBackground = artwork
+      insertSubview(artwork, at: 0)
+      artwork.translatesAutoresizingMaskIntoConstraints = false
+      NSLayoutConstraint.activate([
+        artwork.leadingAnchor.constraint(equalTo: leadingAnchor),
+        artwork.trailingAnchor.constraint(equalTo: trailingAnchor),
+        artwork.topAnchor.constraint(equalTo: topAnchor),
+        artwork.bottomAnchor.constraint(equalTo: bottomAnchor),
+      ])
+      clipsToBounds = true
+    }
+    artwork.surface = backgroundColor ?? TiebaListAppearance.pageBackground
+    artwork.bind(to: avatar)
+  }
+
+  private var identityBackground: TiebaIdentityBackgroundView?
+  let surfaceLevel: TiebaChromeTheme.SurfaceLevel
+  /// 跟随列表外观档：扁平 = 页面连续面/直角，卡片 = elevated 表面/16 圆角。
+  private let followsListAppearance: Bool
+
+  init(
+    surface: TiebaChromeTheme.SurfaceLevel = .primary,
+    followsListAppearance: Bool = false
+  ) {
     self.surfaceLevel = surface
+    self.followsListAppearance = followsListAppearance
     super.init(frame: .zero)
     translatesAutoresizingMaskIntoConstraints = false
-    if surface != .page {
+    if surface != .page || followsListAppearance {
       applyTheme()
     }
     traitRegistration = registerForTraitChanges([
@@ -116,7 +156,22 @@ class TiebaProfileCardView: UIView {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   func applyTheme() {
+    defer { identityBackground?.surface = backgroundColor ?? TiebaListAppearance.pageBackground }
     let theme = TiebaChromeTheme.current
+    if followsListAppearance {
+      backgroundColor = TiebaListAppearance.cardSurface
+      layer.cornerRadius = TiebaListAppearance.surfaceRadius()
+      layer.cornerCurve = .continuous
+      let high = traitCollection.accessibilityContrast == .high
+      layer.borderWidth = high
+        ? TiebaDesignSystem.Surface.borderWidth(displayScale: traitCollection.displayScale) : 0
+      layer.borderColor = theme.cardBorder.resolvedColor(with: traitCollection).cgColor
+      layer.shadowOpacity = 0
+      layer.shadowRadius = 0
+      layer.shadowOffset = .zero
+      layer.shadowPath = nil
+      return
+    }
     switch surfaceLevel {
     case .page:
       backgroundColor = theme.surface(.page)
@@ -161,7 +216,99 @@ final class TiebaProfileHairlineView: UIView {
   }
 }
 
-// MARK: - 页内下划线分段（无系统分段厚重感 / 无玻璃胶囊）
+// 使用固定快照，避免翻页或刷新改变选中行对应的记录。
+final class TiebaProfileSelectionController: UITableViewController {
+  struct Row {
+    let title: String
+    let subtitle: String
+  }
+
+  private let rows: [Row]
+  private let actionTitle: String
+  private let commit: ([Int]) -> Void
+  private lazy var applyItem = UIBarButtonItem(
+    title: actionTitle, style: .plain, target: self, action: #selector(confirmSelection))
+
+  init(rows: [Row], actionTitle: String, commit: @escaping ([Int]) -> Void) {
+    self.rows = rows
+    self.actionTitle = actionTitle
+    self.commit = commit
+    super.init(style: .insetGrouped)
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    navigationItem.leftBarButtonItem = UIBarButtonItem(
+      barButtonSystemItem: .cancel, target: self, action: #selector(closeSelection))
+    navigationItem.rightBarButtonItem = UIBarButtonItem(
+      title: "全选", style: .plain, target: self, action: #selector(toggleAll))
+    applyItem.tintColor = TiebaDangerTone.foreground
+    toolbarItems = [.flexibleSpace(), applyItem, .flexibleSpace()]
+    navigationController?.setToolbarHidden(false, animated: false)
+    tableView.allowsMultipleSelectionDuringEditing = true
+    tableView.setEditing(true, animated: false)
+    refreshSelection()
+  }
+
+  override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
+
+  override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+    "已加载 \(rows.count) 条"
+  }
+
+  override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+    let cell = tableView.dequeueReusableCell(withIdentifier: "entry")
+      ?? UITableViewCell(style: .subtitle, reuseIdentifier: "entry")
+    let row = rows[indexPath.row]
+    var content = cell.defaultContentConfiguration()
+    content.text = row.title
+    content.textProperties.numberOfLines = 0
+    content.secondaryText = row.subtitle.isEmpty ? nil : row.subtitle
+    content.secondaryTextProperties.color = .secondaryLabel
+    cell.contentConfiguration = content
+    return cell
+  }
+
+  override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) { refreshSelection() }
+  override func tableView(_ tableView: UITableView, didDeselectRowAt indexPath: IndexPath) { refreshSelection() }
+
+  private func refreshSelection() {
+    let count = tableView.indexPathsForSelectedRows?.count ?? 0
+    title = count == 0 ? "选择记录" : "已选 \(count) 条"
+    navigationItem.rightBarButtonItem?.title = count == rows.count ? "取消全选" : "全选"
+    applyItem.isEnabled = count > 0
+  }
+
+  @objc private func toggleAll() {
+    let clear = tableView.indexPathsForSelectedRows?.count == rows.count
+    for index in rows.indices {
+      let path = IndexPath(row: index, section: 0)
+      if clear { tableView.deselectRow(at: path, animated: false) }
+      else { tableView.selectRow(at: path, animated: false, scrollPosition: .none) }
+    }
+    refreshSelection()
+  }
+
+  @objc private func closeSelection() { dismiss(animated: true) }
+
+  @objc private func confirmSelection() {
+    let indices = (tableView.indexPathsForSelectedRows ?? []).map(\.row).sorted()
+    guard !indices.isEmpty else { return }
+    TiebaDestructiveConfirm.present(
+      title: actionTitle, message: "确定对选中的 \(indices.count) 条记录执行「\(actionTitle)」吗？",
+      confirmTitle: actionTitle, from: self
+    ) { [weak self] in
+      guard let self else { return }
+      let commit = self.commit
+      self.dismiss(animated: true) { commit(indices) }
+    }
+  }
+}
+
+// MARK: - 页内分段。辅助字号保留可换行标签，常规字号交给系统渲染。
 
 final class TiebaProfileUnderlineSegmentedControl: UIControl {
   struct Item: Equatable {
@@ -176,6 +323,7 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
 
   var onSelect: ((Int) -> Void)?
 
+  private let segments = UISegmentedControl(items: [])
   private let indicator = UIView()
   private var buttons: [UIButton] = []
   private var items: [Item] = []
@@ -204,6 +352,9 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
     indicator.isAccessibilityElement = false
     indicator.backgroundColor = TiebaChromeTheme.current.tint
     addSubview(indicator)
+    segments.addTarget(self, action: #selector(handleSegmentChange), for: .valueChanged)
+    segments.apportionsSegmentWidthsByContent = true
+    addSubview(segments)
     rebuildButtons()
     refreshTypography()
     applyTheme()
@@ -259,12 +410,16 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
   }
 
   func applyTheme() {
+    segments.tintColor = TiebaChromeTheme.current.tint
     indicator.backgroundColor = TiebaChromeTheme.current.tint
     updateButtonStyles()
   }
 
   func refreshTypography() {
     let ax = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    segments.setTitleTextAttributes([.font: TiebaSimpleText.cappedFont(
+      size: TiebaDesignSystem.Typography.footnote, weight: .medium, maximumPointSize: 18
+    )], for: .normal)
     let font = selectedTitleFont
     let newHeight: CGFloat
     if ax {
@@ -305,11 +460,13 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
   }
 
   private func rebuildButtons() {
+    segments.removeAllSegments()
     for button in buttons {
       button.removeFromSuperview()
     }
     buttons.removeAll()
     for (index, item) in items.enumerated() {
+      segments.insertSegment(withTitle: item.title, at: index, animated: false)
       let button = UIButton(type: .custom)
       button.tag = index
       button.setTitle(item.title, for: .normal)
@@ -319,7 +476,8 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
       button.titleLabel?.numberOfLines = 1
       button.titleLabel?.lineBreakMode = .byTruncatingTail
       button.accessibilityLabel = item.title
-      button.addTarget(self, action: #selector(handleButtonTap(_:)), for: .touchUpInside)
+      button.isPointerInteractionEnabled = true
+      button.addTarget(self, action: #selector(handleButtonTap(_:)), for: .primaryActionTriggered)
       button.addTarget(self, action: #selector(handleTouchDown(_:)), for: .touchDown)
       button.addTarget(
         self,
@@ -333,6 +491,8 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
   }
 
   private func updateButtonStyles() {
+    segments.selectedSegmentIndex = items.indices.contains(selectedIndex)
+      ? selectedIndex : UISegmentedControl.noSegment
     let theme = TiebaChromeTheme.current
     let selectedColor = TiebaChromeTheme.accessibleForeground(
       from: theme.tint, on: TiebaListAppearance.pageBackground)
@@ -346,7 +506,7 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
       button.setTitleColor(isSelected ? selectedColor : normalColor, for: .normal)
       button.setTitleColor(isSelected ? selectedColor : normalColor, for: .selected)
       button.accessibilityTraits = isSelected ? [.button, .selected] : .button
-      button.accessibilityValue = isSelected ? "已选中" : nil
+      button.accessibilityValue = "第 \(index + 1) 项，共 \(buttons.count) 项"
       button.isAccessibilityElement = true
     }
     indicator.backgroundColor = theme.tint
@@ -354,6 +514,13 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    let size = segments.intrinsicContentSize
+    let useLabels = usesAccessibilityHeight || size.width > bounds.width
+    segments.isHidden = useLabels || items.isEmpty
+    segments.frame = CGRect(x: 0, y: bounds.midY - size.height / 2, width: bounds.width, height: size.height)
+    indicator.isHidden = !useLabels || items.isEmpty
+    for button in buttons { button.isHidden = !useLabels }
+    guard useLabels else { return }
     let count = max(buttons.count, 1)
     let width = bounds.width / CGFloat(count)
     for (index, button) in buttons.enumerated() {
@@ -393,6 +560,12 @@ final class TiebaProfileUnderlineSegmentedControl: UIControl {
         self?.indicator.center.x = targetX
       }
     )
+  }
+
+  @objc private func handleSegmentChange() {
+    let index = segments.selectedSegmentIndex
+    guard items.indices.contains(index) else { return }
+    onSelect?(index)
   }
 
   @objc private func handleButtonTap(_ sender: UIButton) {
@@ -540,11 +713,113 @@ enum TiebaProfileButtons {
   }
 }
 
-// MARK: - 通用管理行（图标 + 标题 + 副标题 + 尾随）
+// MARK: - 个人中心与设置共用的功能图标
+
+enum TiebaMenuIcon: String {
+  case okSign, threadstore, history, forums, threads, editProfile, block, account, settings, about
+  case theme, image, readingLayout, habit, hapticFeedback, haptics, hiddenFeature, autoCheckUpdate, more
+  case switchAccount, addAccount, logout, forumCard
+
+  enum Color: Int {
+    case blue = 0x2176ED, green = 0x009D77, amber = 0xDB7808, purple = 0x8050DE
+    case coral = 0xE44063, cyan = 0x038BAF, indigo = 0x505ACE, slate = 0x62748D, red = 0xD52F3D
+
+    var background: UIColor {
+      let rgb = rawValue
+      return UIColor { traits in
+        let scale: CGFloat = traits.accessibilityContrast == .high ? 0.78
+          : traits.userInterfaceStyle == .dark ? 0.94 : 1
+        return UIColor(red: CGFloat(rgb >> 16) * scale / 255,
+                       green: CGFloat((rgb >> 8) & 255) * scale / 255,
+                       blue: CGFloat(rgb & 255) * scale / 255, alpha: 1)
+      }
+    }
+  }
+
+  var descriptor: (symbol: String, fallback: String, color: Color) {
+    switch self {
+    case .okSign: ("checkmark.seal.fill", "checkmark.circle.fill", .green)
+    case .threadstore: ("bookmark.fill", "bookmark", .amber)
+    case .history: ("clock.fill", "clock", .blue)
+    case .forums: ("square.grid.2x2.fill", "square.grid.2x2", .purple)
+    case .threads: ("doc.text.fill", "doc.fill", .blue)
+    case .editProfile: ("pencil", "square.and.pencil", .cyan)
+    case .block: ("hand.raised.fill", "nosign", .red)
+    case .account: ("person.2.fill", "person.fill", .indigo)
+    case .settings: ("gearshape.fill", "gear", .slate)
+    case .about: ("info.circle.fill", "info.circle", .blue)
+    case .theme: ("paintpalette.fill", "paintbrush.fill", .purple)
+    case .image: ("photo.fill", "photo", .cyan)
+    case .readingLayout: ("textformat.size", "textformat", .indigo)
+    case .habit: ("slider.horizontal.3", "gear", .blue)
+    case .hapticFeedback: ("hand.tap.fill", "hand.point.up.fill", .coral)
+    case .haptics: ("waveform", "slider.horizontal.3", .purple)
+    case .hiddenFeature: ("eye.slash.fill", "eye.slash", .slate)
+    case .autoCheckUpdate: ("arrow.triangle.2.circlepath", "arrow.clockwise", .green)
+    case .more: ("ellipsis", "ellipsis.circle", .slate)
+    case .switchAccount: ("arrow.left.arrow.right", "person.2.fill", .indigo)
+    case .addAccount: ("person.badge.plus", "person.fill", .indigo)
+    case .logout: ("rectangle.portrait.and.arrow.right", "arrow.right", .red)
+    case .forumCard: ("person.text.rectangle.fill", "person.fill", .indigo)
+    }
+  }
+}
+
+final class TiebaMenuIconView: UIView {
+  private let glyph = UIImageView()
+  private var glyphInset: CGFloat = 6
+  private static let appIcon = UIImage(named: "AboutIcon")
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isHidden = true
+    isUserInteractionEnabled = false
+    isAccessibilityElement = false
+    layer.cornerRadius = TiebaDesignSystem.Radius.icon
+    layer.cornerCurve = .continuous
+    clipsToBounds = true
+    glyph.tintColor = .white
+    glyph.contentMode = .scaleAspectFit
+    addSubview(glyph)
+    let width = widthAnchor.constraint(equalToConstant: 30)
+    width.priority = UILayoutPriority(999)
+    NSLayoutConstraint.activate([width, heightAnchor.constraint(equalToConstant: 30)])
+  }
+
+  @available(*, unavailable)
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    glyph.frame = bounds.insetBy(dx: glyphInset, dy: glyphInset)
+  }
+
+  func configure(_ icon: TiebaMenuIcon?) {
+    isHidden = icon == nil
+    guard let icon else {
+      glyph.image = nil
+      backgroundColor = .clear
+      return
+    }
+    if icon == .about, let image = Self.appIcon {
+      glyphInset = 0
+      glyph.image = image.withRenderingMode(.alwaysOriginal)
+      backgroundColor = .clear
+    } else {
+      glyphInset = 6
+      let descriptor = icon.descriptor
+      let config = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+      glyph.image = (UIImage(systemName: descriptor.symbol, withConfiguration: config)
+        ?? UIImage(systemName: descriptor.fallback, withConfiguration: config))?.withRenderingMode(.alwaysTemplate)
+      backgroundColor = descriptor.color.background
+    }
+    setNeedsLayout()
+  }
+}
 
 final class TiebaProfileRowControl: UIControl {
-  private let iconView = UIImageView()
-  private let iconBox = UIView()
+  private let iconBox = TiebaMenuIconView()
+  private let headerRow = UIStackView()
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
   private let trailingLabel = UILabel()
@@ -552,37 +827,25 @@ final class TiebaProfileRowControl: UIControl {
   private let textStack = UIStackView()
   private let stack = UIStackView()
   private let separator = TiebaProfileHairlineView()
-  private var iconName: String?
+  private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
   private var destructive = false
 
   var onTap: (() -> Void)?
-
-  /// 内容容器：需要自定义右侧控件时可加入 `stack`（例如开关/输入）。
-  let accessoryStack = UIStackView()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     translatesAutoresizingMaskIntoConstraints = false
     backgroundColor = .clear
 
-    iconBox.translatesAutoresizingMaskIntoConstraints = false
-    iconBox.layer.cornerRadius = TiebaDesignSystem.Radius.media
-    iconBox.layer.cornerCurve = .continuous
-    iconBox.backgroundColor = .clear
-    iconBox.isUserInteractionEnabled = false
-    iconView.translatesAutoresizingMaskIntoConstraints = false
-    iconView.contentMode = .scaleAspectFit
-    iconBox.addSubview(iconView)
-
     titleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .regular)
+      size: 17, weight: .regular)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.numberOfLines = 0
     titleLabel.lineBreakMode = .byWordWrapping
 
     subtitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.meta, weight: .regular)
+      size: 14, weight: .regular)
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = TiebaSelectionTone.secondaryText
     subtitleLabel.numberOfLines = 0
@@ -598,18 +861,22 @@ final class TiebaProfileRowControl: UIControl {
     textStack.addArrangedSubview(subtitleLabel)
 
     trailingLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.meta, weight: .regular)
+      size: 14, weight: .regular)
     trailingLabel.adjustsFontForContentSizeCategory = true
     trailingLabel.textColor = TiebaSelectionTone.secondaryText
     trailingLabel.textAlignment = .right
     trailingLabel.numberOfLines = 0
     trailingLabel.isUserInteractionEnabled = false
-    trailingLabel.setContentHuggingPriority(.required, for: .horizontal)
-    trailingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    trailingLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    trailingLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    headerRow.spacing = 8
+    headerRow.alignment = .center
+    headerRow.addArrangedSubview(textStack)
+    headerRow.addArrangedSubview(trailingLabel)
 
     chevronView.translatesAutoresizingMaskIntoConstraints = false
     chevronView.image = UIImage(
-      systemName: "chevron.right",
+      systemName: "chevron.forward",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
     chevronView.tintColor = TiebaSelectionTone.tertiaryText
     chevronView.contentMode = .center
@@ -617,46 +884,26 @@ final class TiebaProfileRowControl: UIControl {
     chevronView.setContentHuggingPriority(.required, for: .horizontal)
     chevronView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-    accessoryStack.axis = .horizontal
-    accessoryStack.alignment = .center
-    accessoryStack.spacing = TiebaDesignSystem.Space.s
-    accessoryStack.isUserInteractionEnabled = true
-    accessoryStack.setContentHuggingPriority(.required, for: .horizontal)
-    accessoryStack.setContentCompressionResistancePriority(.required, for: .horizontal)
-
     stack.axis = .horizontal
     stack.alignment = .center
     stack.spacing = TiebaDesignSystem.Space.ms
     stack.translatesAutoresizingMaskIntoConstraints = false
-    stack.isUserInteractionEnabled = true
+    stack.isUserInteractionEnabled = false
     stack.addArrangedSubview(iconBox)
-    stack.addArrangedSubview(textStack)
-    stack.addArrangedSubview(trailingLabel)
-    stack.addArrangedSubview(accessoryStack)
+    stack.addArrangedSubview(headerRow)
+    stack.setCustomSpacing(8, after: headerRow)
     stack.addArrangedSubview(chevronView)
     addSubview(stack)
-
     separator.isUserInteractionEnabled = false
     addSubview(separator)
-
-    // 让子控件（如开关）接收触摸，整行点击由控件自身处理。
-    accessoryStack.isUserInteractionEnabled = true
-
     NSLayoutConstraint.activate([
-      iconBox.widthAnchor.constraint(equalToConstant: 30),
-      iconBox.heightAnchor.constraint(equalToConstant: 30),
-      iconView.widthAnchor.constraint(equalToConstant: 19),
-      iconView.heightAnchor.constraint(equalToConstant: 19),
-      iconView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
-      iconView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
-
       stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
       stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
-      stack.topAnchor.constraint(equalTo: topAnchor, constant: TiebaProfileMetrics.rowPaddingV),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaProfileMetrics.rowPaddingV),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 52),
+      stack.topAnchor.constraint(equalTo: topAnchor, constant: 11),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -11),
+      minimumHeight,
 
-      separator.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      separator.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
       separator.trailingAnchor.constraint(equalTo: trailingAnchor),
       separator.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
@@ -677,43 +924,49 @@ final class TiebaProfileRowControl: UIControl {
   func configure(
     title: String,
     subtitle: String? = nil,
-    icon: String? = nil,
+    icon: TiebaMenuIcon? = nil,
     trailingText: String? = nil,
     showsChevron: Bool = true,
     destructive: Bool = false,
     showsSeparator: Bool = true,
     isEnabled: Bool = true
   ) {
-    self.iconName = icon
     self.destructive = destructive
     self.isEnabled = isEnabled
     alpha = isEnabled ? 1 : 0.45
     titleLabel.text = title
     titleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .regular)
+      size: 17, weight: .regular)
     subtitleLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.meta, weight: .regular)
+      size: 14, weight: .regular)
     subtitleLabel.text = subtitle
     subtitleLabel.isHidden = (subtitle ?? "").isEmpty
+    minimumHeight.constant = subtitleLabel.isHidden ? 52 : 68
     trailingLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.meta, weight: .regular)
+      size: 14, weight: .regular)
     trailingLabel.text = trailingText
     trailingLabel.isHidden = (trailingText ?? "").isEmpty
     chevronView.isHidden = !showsChevron
-    iconBox.isHidden = icon == nil
-    if let icon {
-      iconView.image = UIImage(
-        systemName: icon,
-        withConfiguration: UIImage.SymbolConfiguration(
-          pointSize: TiebaDesignSystem.Typography.body, weight: .regular))
-    } else {
-      iconView.image = nil
-    }
+    iconBox.configure(icon)
     separator.isHidden = !showsSeparator
     applyTheme()
-    accessibilityLabel = [title, subtitle, trailingText].compactMap { $0 }.filter { !$0.isEmpty }
+    accessibilityValue = trailingText
+    accessibilityLabel = [title, subtitle].compactMap { $0 }.filter { !$0.isEmpty }
       .joined(separator: "，")
     accessibilityTraits = isEnabled ? .button : [.button, .notEnabled]
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      || (!trailingLabel.isHidden && titleLabel.intrinsicContentSize.width
+        + trailingLabel.intrinsicContentSize.width + 8 > headerRow.bounds.width)
+    let axis: NSLayoutConstraint.Axis = stacked ? .vertical : .horizontal
+    guard headerRow.axis != axis else { return }
+    headerRow.axis = axis
+    headerRow.alignment = stacked ? .fill : .center
+    headerRow.spacing = stacked ? 2 : 8
+    trailingLabel.textAlignment = stacked ? .natural : .right
   }
 
   func applyTheme() {
@@ -721,7 +974,6 @@ final class TiebaProfileRowControl: UIControl {
     subtitleLabel.textColor = TiebaSelectionTone.secondaryText
     trailingLabel.textColor = TiebaSelectionTone.secondaryText
     chevronView.tintColor = TiebaSelectionTone.tertiaryText
-    iconView.tintColor = destructive ? TiebaDangerTone.foreground : TiebaSelectionTone.secondaryText
     separator.applyTheme()
   }
 
@@ -732,7 +984,7 @@ final class TiebaProfileRowControl: UIControl {
 
   @objc private func handleDown() {
     guard isEnabled else { return }
-    backgroundColor = TiebaChromeTheme.current.surface(.secondary)
+    backgroundColor = .tertiarySystemFill
   }
 
   @objc private func handleUp() {
@@ -975,8 +1227,11 @@ final class TiebaProfileEmptyStateView: UIView {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+  private var iconTint: UIColor?
+
   func configure(
     icon: String,
+    iconTint: UIColor? = nil,
     title: String,
     subtitle: String,
     buttonTitle: String? = nil,
@@ -984,6 +1239,8 @@ final class TiebaProfileEmptyStateView: UIView {
     buttonStyle: TiebaProfileButtonStyle = .primary,
     onButton: (() -> Void)? = nil
   ) {
+    self.iconTint = iconTint
+    iconView.tintColor = iconTint ?? TiebaSelectionTone.tertiaryText
     iconView.image = UIImage(
       systemName: icon,
       withConfiguration: UIImage.SymbolConfiguration(
@@ -1010,7 +1267,7 @@ final class TiebaProfileEmptyStateView: UIView {
   }
 
   func applyTheme() {
-    iconView.tintColor = TiebaSelectionTone.tertiaryText
+    iconView.tintColor = iconTint ?? TiebaSelectionTone.tertiaryText
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.title, weight: .semibold)
     subtitleLabel.font = TiebaSimpleText.font(

@@ -9,7 +9,7 @@
 import Foundation
 
 enum TiebaErrorCopy {
-  private static let offlineMessage = "当前网络不可用，请检查网络连接"
+  static let offlineMessage = "当前网络不可用，请检查网络连接"
   private static let timeoutMessage = "网络较慢，请重试"
   private static let serverUnavailableMessage = "服务暂时不可用"
   private static let cancelledMessage = "请求已取消"

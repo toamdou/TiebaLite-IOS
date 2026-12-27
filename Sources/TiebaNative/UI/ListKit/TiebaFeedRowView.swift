@@ -14,9 +14,8 @@
 //   - 图片走 TiebaNuke.pipeline（Referer + 内存/磁盘缓存 + 同 URL 请求合并），
 //     按目标像素下采样。复用/换行用 cancelRequest(for:) 取消在途任务——任务
 //     关联在视图上，取消后回调不再投递，旧图不会贴到新行。
-//   - 动画只保留三处、全部短时且可打断：首屏批次入场（TiebaEntrance：190ms / 22ms
-//     级联）、不感兴趣折叠（240ms，视觉高度与布局高度解耦）、点赞（heart pop + 计数
-//     跳动，CASpringAnimation 承载与旧实现同参的弹簧）。全部 gate 在
+//   - 动画只保留两处、全部短时且可打断：首屏批次入场（TiebaEntrance：190ms / 22ms
+//     级联）、不感兴趣折叠（240ms，视觉高度与布局高度解耦）。全部 gate 在
 //     TiebaReduceMotion（等价原 UIAccessibility.isReduceMotionEnabled）；图片仍无淡入。
 //
 // 交互区域（行内自管交互只有右上角菜单钮与图片长按菜单；其余区域的语义动作
@@ -29,8 +28,7 @@
 //   - showMoreFrame                    → 长文展开（命中矩形 = 文本矩形外扩 6pt，
 //                                       等价旧实现的 hitSlop；文本绘制用 showMoreTextFrame）
 //   - chipFrame                        → 吧页
-//   - actionButtonFrames[0/1/2]        → 回复 / 分享 / 点赞（0.45 按压透明度；
-//                                        点赞另有蓄力触觉 + heart pop）
+//   - actionButtonFrames[0/1/2]        → 回复 / 分享 / 点赞（局部高亮）
 //   - 卡片右上角 26×26 menuButtonFrame  → 不感兴趣/屏蔽作者/复制标题（回传上层）
 //   - 卡片长按（UIContextMenuInteraction，宿主 = 文字画布 textCanvas）→ 分享帖子 /
 //     复制帖子内容 / 不感兴趣 / 屏蔽作者（四项都经 onMenuAction 回传页面执行；
@@ -189,16 +187,9 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
   /// 从 nil/旧值变为新 URL 必须重新加载（个人主页吧头像异步回填依赖这条）。
   var loadedAvatarURL: URL?
   var loadedChipAvatarURL: URL?
-  /// 上次绘制的点赞数/帖子 id：同一帖计数变化时播跳动（旧实现 numPop 的判据）。
-  var displayedLikeCount: Double?
-  var lastRenderedThreadId: String?
-  /// 点赞 pop 的动画载体（图标 / 计数各自的 CALayer，与旧实现的两层动画视图同构）。
-  var likeIconPopLayer: CALayer?
-  var likeCountPopLayer: CALayer?
-  /// 点赞蓄力触觉的延迟令牌：按压后 ~0.12s 才启动连续震（滑过按钮不震）；
-  /// 抬手/滚动取消/行复用都自增作废在途任务。
+  /// 显式选择蓄力反馈时，持续按住才触发。拖出、滚动和复用作废令牌。
   var likeChargeToken = 0
-  static let likeChargeDelay: TimeInterval = 0.12
+  static let likeChargeDelay: TimeInterval = 0.45
 
   /// 卡片长按菜单的交互实例（开关见 syncCardMenuInteraction）。
   var cardMenuInteraction: UIContextMenuInteraction?
@@ -299,6 +290,7 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     // 媒体
     singleMediaView.isHidden = true
     cardView.addSubview(singleMediaView)
+    stripScrollView.scrollsToTop = false
     stripScrollView.isHidden = true
     stripScrollView.showsHorizontalScrollIndicator = false
     stripScrollView.isDirectionalLockEnabled = true
@@ -338,16 +330,15 @@ public final class TiebaFeedRowView: UIView, UIScrollViewDelegate {
     cardView.addSubview(chipView)
     chipView.addSubview(chipLabel)
 
-    // 操作栏：UIControl 跟踪（回复/分享/点赞）。触底 0.45 透明度、抬手/取消
-    // 复位；点赞额外承担蓄力触觉（延迟启动）与弹簧 pop。UIControl tracking 不
-    // 吞 touch（cell 整卡点击照常收到），滚动手势开始时会以 touchCancel 收尾。
+    // UIControl 只跟踪按压，整卡手势负责提交。
     for _ in 0..<3 {
       let item = TiebaFeedRowActionView()
       item.isHidden = true
       item.isAccessibilityElement = false
+      item.layer.cornerRadius = TiebaDesignSystem.Radius.micro
       actionItems.append(item)
       cardView.addSubview(item)
-      item.addTarget(self, action: #selector(handleActionTouchDown(_:)), for: .touchDown)
+      item.addTarget(self, action: #selector(handleActionTouchDown(_:)), for: [.touchDown, .touchDragEnter])
       item.addTarget(
         self,
         action: #selector(handleActionTouchEnd(_:)),

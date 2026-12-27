@@ -3,7 +3,7 @@
 // 统一结构：标题 / 简短说明 / 分组操作列表 / 底部固定取消。
 // 视觉基线（2026-12）：
 //   · 表面：中性 elevated（亮一层于页面），无玻璃叠层、无阴影、无独立操作卡片；
-//   · 圆角：sheet 统一 16pt（TiebaDesignSystem.Radius.card），抓手常显；
+//   · 轮廓由系统控制，抓手默认可见；
 //   · 排版：标题 17 semibold / 说明 13 / 分组头 13 medium 弱文字 /
 //           操作行 16 / 取消 16 medium；全部走 TiebaTypography（界面字号 × Dynamic Type）；
 //   · 颜色：普通操作中性 label；选中/主操作/关键状态才用品牌色；危险操作用低饱和红；
@@ -26,8 +26,6 @@ import UIKit
 
 @MainActor
 enum TiebaSheetChrome {
-  /// 弹层圆角（Token：Radius.card = 16）。
-  static let cornerRadius: CGFloat = TiebaDesignSystem.Radius.card
   /// 内容左右边距（Token：Space.m = 16）。
   static let horizontalInset: CGFloat = TiebaDesignSystem.Space.m
   /// iPad/宽屏内容列上限，保证正文可读。
@@ -51,7 +49,11 @@ enum TiebaSheetChrome {
   /// 紧凑确认 sheet 的默认高度（标题 + 说明 + 一行确认 + 固定取消）。
   static let compactSheetHeight: CGFloat = 300
 
-  static var surfaceColor: UIColor { TiebaChromeTheme.current.surface(.primary) }
+  static var surfaceColor: UIColor {
+    if #available(iOS 26, *), !UIAccessibility.isReduceTransparencyEnabled,
+      !UIAccessibility.isDarkerSystemColorsEnabled { return .clear }
+    return TiebaChromeTheme.current.groupedBackground
+  }
   static var nestedSurfaceColor: UIColor { TiebaChromeTheme.current.surface(.secondary) }
   static var primaryTextColor: UIColor { TiebaChromeTheme.current.labelColor }
   static var secondaryTextColor: UIColor { TiebaChromeTheme.current.metadataLabel }
@@ -100,24 +102,23 @@ enum TiebaSheetChrome {
     TiebaTypography.uiFont(.body, weight: weight)
   }
 
-  /// 统一 sheet 呈现配置：16pt 圆角 + 抓手 + 统一 detent（不钉死 28 等非 Token 圆角）。
+  /// 统一停靠高度和抓手，外部轮廓跟随系统。
   static func configureSheetPresentation(
     for controller: UIViewController,
     detents: [UISheetPresentationController.Detent] = [.medium(), .large()],
     selectedDetentIdentifier: UISheetPresentationController.Detent.Identifier? = nil,
     largestUndimmedDetentIdentifier: UISheetPresentationController.Detent.Identifier? = nil,
-    prefersGrabberVisible: Bool = true,
-    preferredCornerRadius: CGFloat = TiebaSheetChrome.cornerRadius
+    prefersGrabberVisible: Bool = true
   ) {
     controller.modalPresentationStyle = .pageSheet
     guard let sheet = controller.sheetPresentationController else { return }
+    if let delegate = controller as? UISheetPresentationControllerDelegate { sheet.delegate = delegate }
     sheet.detents = detents
     if let selectedDetentIdentifier {
       sheet.selectedDetentIdentifier = selectedDetentIdentifier
     }
     sheet.largestUndimmedDetentIdentifier = largestUndimmedDetentIdentifier
     sheet.prefersGrabberVisible = prefersGrabberVisible
-    sheet.preferredCornerRadius = preferredCornerRadius
     // 内容超高时可上拉展开；内容区自己滚动，关闭仍只走取消/下滑。
     sheet.prefersScrollingExpandsWhenScrolledToEdge = true
   }
@@ -209,6 +210,9 @@ final class TiebaSheetRowControl: UIControl {
     iconView.setContentHuggingPriority(.required, for: .horizontal)
     iconView.setContentCompressionResistancePriority(.required, for: .horizontal)
     iconView.isHidden = (configuration.iconName?.isEmpty ?? true)
+    let iconWidth = iconView.widthAnchor.constraint(equalToConstant: 22)
+    iconWidth.priority = .defaultHigh
+    iconWidth.isActive = true
     iconView.isAccessibilityElement = false
 
     titleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -247,6 +251,7 @@ final class TiebaSheetRowControl: UIControl {
 
     contentStack.translatesAutoresizingMaskIntoConstraints = false
     contentStack.axis = .horizontal
+    contentStack.isUserInteractionEnabled = false
     contentStack.alignment = .center
     contentStack.spacing = TiebaDesignSystem.Space.ms
     contentStack.addArrangedSubview(iconView)
@@ -289,6 +294,7 @@ final class TiebaSheetRowControl: UIControl {
 
   override var isEnabled: Bool {
     didSet {
+      applyTheme()
       updateHighlight()
       updateAccessibility()
     }
@@ -318,19 +324,18 @@ final class TiebaSheetRowControl: UIControl {
     titleLabel.font = TiebaSheetChrome.rowTitleFont(destructive: destructive)
     titleLabel.textColor = destructive
       ? TiebaSheetChrome.destructiveColor
-      : (configuration.isEnabled
+      : (isEnabled
         ? TiebaSheetChrome.primaryTextColor
         : TiebaSheetChrome.secondaryTextColor)
     detailLabel.font = TiebaSheetChrome.rowDetailFont()
     detailLabel.textColor = TiebaSheetChrome.secondaryTextColor
 
     if let iconName = configuration.iconName, !iconName.isEmpty {
-      iconView.image = UIImage(
-        systemName: iconName,
-        withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular))
+      iconView.image = TiebaSymbols.image(iconName, pointSize: 17, weight: .medium)
+        ?? UIImage(systemName: "ellipsis.circle")
       iconView.tintColor = destructive
         ? TiebaSheetChrome.destructiveColor
-        : TiebaSheetChrome.secondaryTextColor
+        : (isEnabled ? TiebaSheetChrome.selectedColor : TiebaSheetChrome.secondaryTextColor)
     } else {
       iconView.image = nil
     }
@@ -506,6 +511,17 @@ final class TiebaSheetCancelButton: UIButton {
 /// 背景中性 elevated；圆角由 sheet presentation controller 的 16pt 提供。
 @MainActor
 final class TiebaSheetChromeView: UIView {
+  override var canBecomeFirstResponder: Bool { cancelButton != nil }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window != nil, canBecomeFirstResponder { becomeFirstResponder() }
+  }
+
+  override var keyCommands: [UIKeyCommand]? {
+    guard cancelButton?.isEnabled == true else { return nil }
+    return [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleCancel))]
+  }
   private let scrollView = UIScrollView()
   private let contentColumn = UIView()
   private let contentStack = UIStackView()
@@ -520,6 +536,7 @@ final class TiebaSheetChromeView: UIView {
   private var primaryButton: TiebaSheetPrimaryButton?
 
   private var rows: [TiebaSheetRowControl] = []
+  private var groups: [UIStackView] = []
   private var sectionHeaders: [UILabel] = []
   private var separators: [UIView] = []
   private var traitRegistration: UITraitChangeRegistration?
@@ -544,7 +561,7 @@ final class TiebaSheetChromeView: UIView {
     scrollView.showsVerticalScrollIndicator = true
     scrollView.showsHorizontalScrollIndicator = false
     scrollView.contentInsetAdjustmentBehavior = .never
-    scrollView.keyboardDismissMode = .onDrag
+    scrollView.keyboardDismissMode = .interactive
     addSubview(scrollView)
 
     contentColumn.translatesAutoresizingMaskIntoConstraints = false
@@ -669,7 +686,7 @@ final class TiebaSheetChromeView: UIView {
       bottomFill,
       bottomMax,
       bottomStack.bottomAnchor.constraint(
-        equalTo: safe.bottomAnchor, constant: -TiebaSheetChrome.bottomBarBottom),
+        equalTo: keyboardLayoutGuide.topAnchor, constant: -TiebaSheetChrome.bottomBarBottom),
     ])
 
     // 最后贴底留白，避免滚到底最后一行紧贴取消栏上沿。
@@ -686,6 +703,8 @@ final class TiebaSheetChromeView: UIView {
     ]) { (view: TiebaSheetChromeView, _: UITraitCollection) in
       view.applyTheme()
     }
+    NotificationCenter.default.addObserver(self, selector: #selector(applyTheme),
+      name: UIAccessibility.reduceTransparencyStatusDidChangeNotification, object: nil)
     preferenceObservation = TiebaPreferenceChange.observe(key: nil) { [weak self] in
       self?.applyTheme()
     }
@@ -733,16 +752,23 @@ final class TiebaSheetChromeView: UIView {
       sectionStack.addArrangedSubview(headerContainer)
     }
 
+    let group = UIStackView()
+    group.axis = .vertical
+    group.layer.cornerCurve = .continuous
+    group.layer.cornerRadius = TiebaDesignSystem.Radius.card
+    group.clipsToBounds = true
+    groups.append(group)
+    sectionStack.addArrangedSubview(group)
     var controls: [TiebaSheetRowControl] = []
     for (index, model) in models.enumerated() {
       if index > 0 {
-        let separator = makeSeparator()
-        sectionStack.addArrangedSubview(separator)
+        let separator = makeSeparator(hasIcon: !(model.configuration.iconName?.isEmpty ?? true))
+        group.addArrangedSubview(separator)
       }
       let control = TiebaSheetRowControl(configuration: model.configuration, onTap: model.onTap)
       controls.append(control)
       rows.append(control)
-      sectionStack.addArrangedSubview(control)
+      group.addArrangedSubview(control)
     }
 
     let bottomSpacer = UIView()
@@ -771,12 +797,13 @@ final class TiebaSheetChromeView: UIView {
   }
 
   /// 主题/字号变化：重刷背景、文字、图标、分隔线与按钮。
-  func applyTheme() {
+  @objc func applyTheme() {
     backgroundColor = TiebaSheetChrome.surfaceColor
     titleLabel.font = TiebaSheetChrome.titleFont()
     titleLabel.textColor = TiebaSheetChrome.primaryTextColor
     subtitleLabel.font = TiebaSheetChrome.subtitleFont()
     subtitleLabel.textColor = TiebaSheetChrome.secondaryTextColor
+    for group in groups { group.backgroundColor = TiebaChromeTheme.current.cardSurface }
     for label in sectionHeaders {
       label.font = TiebaSheetChrome.sectionHeaderFont()
       label.textColor = TiebaSheetChrome.secondaryTextColor
@@ -799,7 +826,7 @@ final class TiebaSheetChromeView: UIView {
     cancelButton?.alpha = enabled ? 1 : 0.5
   }
 
-  private func makeSeparator() -> UIView {
+  private func makeSeparator(hasIcon: Bool) -> UIView {
     let container = UIView()
     container.translatesAutoresizingMaskIntoConstraints = false
     let line = UIView()
@@ -810,7 +837,7 @@ final class TiebaSheetChromeView: UIView {
     NSLayoutConstraint.activate([
       container.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Surface.hairline),
       line.leadingAnchor.constraint(
-        equalTo: container.leadingAnchor, constant: TiebaSheetChrome.horizontalInset),
+        equalTo: container.leadingAnchor, constant: TiebaSheetChrome.horizontalInset + (hasIcon ? 34 : 0)),
       line.trailingAnchor.constraint(
         equalTo: container.trailingAnchor, constant: -TiebaSheetChrome.horizontalInset),
       line.topAnchor.constraint(equalTo: container.topAnchor),
@@ -820,7 +847,14 @@ final class TiebaSheetChromeView: UIView {
     return container
   }
 
-  private func handleCancel() {
+  override func accessibilityPerformEscape() -> Bool {
+    guard cancelButton?.isEnabled == true, let onCancel else { return false }
+    onCancel()
+    return true
+  }
+
+  @objc private func handleCancel() {
+    guard cancelButton?.isEnabled == true else { return }
     onCancel?()
   }
 }

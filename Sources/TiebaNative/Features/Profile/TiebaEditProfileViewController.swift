@@ -16,6 +16,68 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   private static let maxNickLength = 30
   private static let maxIntroLength = 200
 
+  private var protectsDraft = false
+  private var previousPopEnabled: Bool?
+
+  private func protectInteractivePop(_ protect: Bool) {
+    guard let gesture = navigationController?.interactivePopGestureRecognizer else { return }
+    if protect, previousPopEnabled == nil, viewIfLoaded?.window != nil {
+      previousPopEnabled = gesture.isEnabled
+      gesture.isEnabled = false
+    } else if !protect, let previousPopEnabled {
+      gesture.isEnabled = previousPopEnabled
+      self.previousPopEnabled = nil
+    }
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    protectInteractivePop(protectsDraft)
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    protectInteractivePop(false)
+    super.viewWillDisappear(animated)
+  }
+  private lazy var cancelItem = UIBarButtonItem(
+    title: "取消", style: .plain, target: self, action: #selector(cancelEditing))
+  var screenLeftBarItems: [UIBarButtonItem]? { protectsDraft ? [cancelItem] : nil }
+
+  override var keyCommands: [UIKeyCommand]? {
+    guard presentedViewController == nil else { return super.keyCommands }
+    var commands = [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(escapeEditing))]
+    if isViewLoaded, saveButton.isEnabled {
+      let save = UIKeyCommand(input: "s", modifierFlags: .command, action: #selector(handleSaveTap))
+      save.discoverabilityTitle = "保存个人资料"
+      commands.append(save)
+    }
+    return commands
+  }
+
+  @objc private func escapeEditing() {
+    guard presentedViewController == nil else { return }
+    if nickField.isFirstResponder || introView.isFirstResponder { view.endEditing(true) }
+    else { cancelEditing() }
+  }
+
+  override func accessibilityPerformEscape() -> Bool {
+    guard presentedViewController == nil else { return false }
+    escapeEditing()
+    return true
+  }
+
+  @objc private func cancelEditing() {
+    guard presentedViewController == nil, !saving, !uploading else { return }
+    guard protectsDraft else { _ = TiebaNavigator.shared.goBack(); return }
+    let target = uid
+    TiebaDestructiveConfirm.present(
+      title: "舍弃未保存的资料？", message: "已上传的头像不会撤回。", confirmTitle: "舍弃修改", from: self
+    ) { [weak self] in
+      guard let self, self.uid == target, self.viewIfLoaded?.window != nil else { return }
+      _ = TiebaNavigator.shared.goBack()
+    }
+  }
+
   private let scrollView = UIScrollView()
   private let contentStack = UIStackView()
   private let loggedOutView = TiebaProfileEmptyStateView()
@@ -37,6 +99,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   private let inputSurface = TiebaEditInputSurfaceView()
   private let nickField = UITextField()
   private let introView = UITextView()
+  private lazy var introHeight = introView.heightAnchor.constraint(equalToConstant: 84)
   private let introPlaceholder = UILabel()
   private let introCountLabel = UILabel()
   private let introCountRow = UIStackView()
@@ -68,6 +131,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
 
   private var nickEditedByUser = false
   private var introEditedByUser = false
+  private var composingNick = false
+  private var composingIntro = false
   private var sexEditedByUser = false
 
   private var fetchedUid = ""
@@ -92,7 +157,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.m
     buildViews()
     applyTypography()
@@ -144,8 +209,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
 
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    bottomBar.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    bottomBar.backgroundColor = TiebaChromeTheme.current.groupedBackground
     inputSurface.applyTheme()
     loggedOutView.applyTheme()
     tiebaRefreshUI()
@@ -218,7 +283,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     let bottomHairline = TiebaProfileHairlineView()
     bottomBar.addSubview(bottomHairline)
     saveButton.translatesAutoresizingMaskIntoConstraints = false
-    saveButton.addTarget(self, action: #selector(handleSaveTap), for: .touchUpInside)
+    saveButton.addTarget(self, action: #selector(handleSaveTap), for: .primaryActionTriggered)
+    saveButton.isPointerInteractionEnabled = true
     bottomBar.addSubview(saveButton)
     NSLayoutConstraint.activate([
       bottomBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -242,7 +308,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
       saveButton.trailingAnchor.constraint(
         lessThanOrEqualTo: bottomBar.safeAreaLayoutGuide.trailingAnchor,
         constant: -TiebaDesignSystem.Space.m),
-      saveButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      saveButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 48),
 
       scrollView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
     ])
@@ -496,7 +562,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     introView.textContainer.lineFragmentPadding = 0
     introView.delegate = self
     introView.accessibilityLabel = "个人简介"
-    introView.setContentCompressionResistancePriority(.required, for: .vertical)
+    introHeight.isActive = true
 
     introPlaceholder.translatesAutoresizingMaskIntoConstraints = false
     introPlaceholder.text = "介绍一下自己"
@@ -654,6 +720,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     scrollView.isHidden = false
     bottomBar.isHidden = false
     if account.uid != uid {
+      view.endEditing(true)
       profileLoadSeq += 1
       saveSeq += 1
       uploadSeq += 1
@@ -688,6 +755,9 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
 
   /// 未登录不显示可编辑的空表单：给与其他页一致的登录引导。
   private func showLoggedOutState() {
+    view.endEditing(true)
+    composingNick = false
+    composingIntro = false
     profileLoadSeq += 1
     saveSeq += 1
     uploadSeq += 1
@@ -713,7 +783,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     nickEditedByUser = false
     introEditedByUser = false
     sexEditedByUser = false
-    view.endEditing(true)
+    nickField.text = ""
+    introView.text = ""
     scrollView.isHidden = true
     bottomBar.isHidden = true
     loggedOutView.isHidden = false
@@ -762,6 +833,9 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
         guard !Task.isCancelled, self.profileLoadSeq == seq else { return }
         self.failedUid = target
         self.failedProfileReason = TiebaErrorCopy.message(for: error)
+        if self.viewIfLoaded?.window != nil {
+          UIAccessibility.post(notification: .announcement, argument: "资料加载失败，可重试。\(self.failedProfileReason)")
+        }
       }
     }
   }
@@ -769,6 +843,10 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   /// 将状态值同步进输入控件：force = 切号/首次（覆盖）；否则只覆盖用户尚未编辑的字段。
   private func syncFieldsFromState(force: Bool) {
     guard isViewLoaded else { return }
+    if force {
+      composingNick = false
+      composingIntro = false
+    }
     if force || !nickEditedByUser {
       let value = String(nickName.prefix(Self.maxNickLength))
       if nickField.text != value { nickField.text = value }
@@ -786,6 +864,13 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   /// 状态 → 界面（不重建视图、不覆写输入框文本；输入变化时实时刷新预览）。
   private func tiebaRefreshUI() {
     guard isViewLoaded else { return }
+    let dirty = !uid.isEmpty && (nickEditedByUser || introEditedByUser || sexEditedByUser || failedPortrait != nil)
+    if protectsDraft != dirty {
+      protectsDraft = dirty
+      protectInteractivePop(dirty)
+      (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+    }
+    cancelItem.isEnabled = !saving && !uploading
     let theme = TiebaChromeTheme.current
     let trimmedNick = nickName.trimmingCharacters(in: .whitespacesAndNewlines)
     let trimmedIntro = intro.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -809,7 +894,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
       config.showsActivityIndicator = true
       avatarActionButton.configuration = config
     }
-    avatarActionButton.isEnabled = !uploading
+    avatarActionButton.isEnabled = !uploading && !saving
     avatarActionButton.alpha = uploading ? 0.65 : 1
     avatarFailureStack.isHidden = failure == nil
     if let failure {
@@ -830,15 +915,25 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
       config.showsActivityIndicator = true
       saveButton.configuration = config
     }
-    saveButton.isEnabled = !saving && !uid.isEmpty
-    saveButton.alpha = (saving || uid.isEmpty) ? 0.65 : 1
+    saveButton.isEnabled = !saving && !uploading && !loading && !uid.isEmpty
+      && nickField.markedTextRange == nil && introView.markedTextRange == nil
+    saveButton.alpha = saveButton.isEnabled ? 1 : 0.65
+    nickField.isEnabled = !saving
+    introView.isEditable = !saving
+    repickButton.isEnabled = !saving
+    profileRetryButton.isEnabled = !saving
+    nickField.accessibilityHint = "最多 \(Self.maxNickLength) 个字符"
+    introView.accessibilityHint = "最多 \(Self.maxIntroLength) 个字符，回车换行"
 
     // 输入辅助状态
+    nickLabel.text = nickField.isFirstResponder ? "昵称\n\(nickName.count)/\(Self.maxNickLength)" : "昵称"
     introCountLabel.text = "\(intro.count)/\(Self.maxIntroLength)"
-    introPlaceholder.isHidden = !intro.isEmpty
+    introPlaceholder.isHidden = !introView.text.isEmpty
     for button in sexButtons {
       let selected = button.tag == sex
+      button.isEnabled = !saving
       var config = UIButton.Configuration.plain()
+      if selected { config.image = UIImage(systemName: "checkmark") }
       config.title = Self.sexOptions.first(where: { $0.value == button.tag })?.title
       config.baseForegroundColor = selected
         ? TiebaChromeTheme.accessibleForeground(
@@ -880,8 +975,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     if loadingRow.isHidden && profileErrorCard.isHidden {
       // 无状态项时不占额外间距
     }
-    view.backgroundColor = TiebaListAppearance.pageBackground
-    bottomBar.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    bottomBar.backgroundColor = TiebaChromeTheme.current.groupedBackground
     inputSurface.applyTheme()
   }
 
@@ -897,8 +992,15 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   // MARK: - 输入事件
 
   @objc private func handleNickChanged() {
-    nickName = nickField.text ?? ""
     nickEditedByUser = true
+    composingNick = nickField.markedTextRange != nil
+    guard !composingNick else { tiebaRefreshUI(); return }
+    let text = nickField.text ?? ""
+    nickName = String(text.prefix(Self.maxNickLength))
+    if text != nickName {
+      nickField.text = nickName
+      UIAccessibility.post(notification: .announcement, argument: "昵称最多 \(Self.maxNickLength) 个字符")
+    }
     tiebaRefreshUI()
   }
 
@@ -911,50 +1013,74 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     tiebaRefreshUI()
   }
 
-  func textField(
-    _ textField: UITextField,
-    shouldChangeCharactersIn range: NSRange,
-    replacementString string: String
-  ) -> Bool {
-    guard textField === nickField else { return true }
-    let current = (textField.text ?? "") as NSString
-    let proposed = current.replacingCharacters(in: range, with: string)
-    return proposed.count <= Self.maxNickLength
-  }
-
   func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+    guard textField.markedTextRange == nil else { return false }
     textField.resignFirstResponder()
     return true
   }
 
   func textFieldDidBeginEditing(_ textField: UITextField) {
-    ensureVisible(rect: textField.superview?.frame ?? textField.frame, in: textField.superview)
+    nickLabel.text = "昵称\n\(nickName.count)/\(Self.maxNickLength)"
+    ensureVisible(rect: textField.bounds, in: textField)
+  }
+
+  func textFieldDidEndEditing(_ textField: UITextField) {
+    if composingNick { handleNickChanged() }
+    nickLabel.text = "昵称"
+  }
+
+  func textFieldDidChangeSelection(_ textField: UITextField) {
+    guard composingNick else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.composingNick, self.nickField.markedTextRange == nil else { return }
+      self.handleNickChanged()
+    }
   }
 
   func textViewDidChange(_ textView: UITextView) {
+    introEditedByUser = true
+    composingIntro = textView.markedTextRange != nil
+    guard !composingIntro else {
+      tiebaRefreshUI()
+      introPlaceholder.isHidden = true
+      return
+    }
     var text = textView.text ?? ""
     if text.count > Self.maxIntroLength {
       text = String(text.prefix(Self.maxIntroLength))
       textView.text = text
+      UIAccessibility.post(notification: .announcement, argument: "简介最多 \(Self.maxIntroLength) 个字符")
     }
     intro = text
-    introEditedByUser = true
+    view.setNeedsLayout()
     tiebaRefreshUI()
   }
 
-  func textView(
-    _ textView: UITextView,
-    shouldChangeTextIn range: NSRange,
-    replacementText text: String
-  ) -> Bool {
-    guard textView === introView else { return true }
-    let current = (textView.text ?? "") as NSString
-    let proposed = current.replacingCharacters(in: range, with: text)
-    return proposed.count <= Self.maxIntroLength
+  func textViewDidChangeSelection(_ textView: UITextView) {
+    guard composingIntro else { return }
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.composingIntro, self.introView.markedTextRange == nil else { return }
+      self.textViewDidChange(self.introView)
+    }
+  }
+
+  func textViewDidEndEditing(_ textView: UITextView) {
+    if composingIntro { textViewDidChange(textView) }
   }
 
   func textViewDidBeginEditing(_ textView: UITextView) {
-    ensureVisible(rect: textView.superview?.frame ?? textView.frame, in: textView.superview)
+    ensureVisible(rect: textView.bounds, in: textView)
+  }
+
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    let width = introView.bounds.width
+    guard width > 0 else { return }
+    let limit = max(84, min(240, scrollView.bounds.height * 0.6))
+    let height = ceil(introView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height)
+    let target = min(limit, max(84, height))
+    if introHeight.constant != target { introHeight.constant = target }
+    if introView.isScrollEnabled != (height > limit) { introView.isScrollEnabled = height > limit }
   }
 
   private func ensureVisible(rect: CGRect?, in coordinateView: UIView?) {
@@ -962,7 +1088,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
     let target = coordinateView.convert(rect ?? coordinateView.bounds, to: scrollView)
     DispatchQueue.main.async { [weak self] in
       self?.scrollView.scrollRectToVisible(
-        target.insetBy(dx: 0, dy: -TiebaDesignSystem.Space.m), animated: true)
+        target.insetBy(dx: 0, dy: -TiebaDesignSystem.Space.m), animated: !TiebaReduceMotion.isEnabled)
     }
   }
 
@@ -985,6 +1111,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   }
 
   @objc private func handleSaveTap() {
+    guard presentedViewController == nil, saveButton.isEnabled,
+      nickField.markedTextRange == nil, introView.markedTextRange == nil else { return }
     save()
   }
 
@@ -1014,6 +1142,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   /// 资料未加载时的保存确认：说清"简介/性别会按默认值写回"，并给"重试加载"这条正路。
   /// 统一操作菜单 sheet：重试加载（普通）/ 仍然保存（底部低饱和红危险）/ 取消。
   private func presentUnloadedProfileConfirm() {
+    let target = uid
     let message = failedProfileReason.isEmpty
       ? "简介与性别仍是默认值，继续保存会用默认值覆盖服务端。"
       : "资料未能加载（\(failedProfileReason)），继续保存会用默认值覆盖服务端。"
@@ -1027,6 +1156,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
         },
         .init(title: "仍然保存", iconName: "exclamationmark.triangle", isDestructive: true) {
           [weak self] in
+          guard self?.uid == target else { return }
           self?.performSave()
         },
       ],
@@ -1036,7 +1166,9 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
   }
 
   private func performSave() {
-    guard !saving else { return }
+    guard saveButton.isEnabled, uid == TiebaSession.activeUid, !saving,
+      nickField.markedTextRange == nil, introView.markedTextRange == nil else { return }
+    view.endEditing(true)
     saving = true
     tiebaRefreshUI()
     let nick = nickName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1058,6 +1190,7 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
       do {
         try await TiebaSocialAPI.modifyProfile(intro: bio, sex: sexValue, nickName: nick)
         // 档案缓存立即回填：否则改造过的昵称/简介要到过期或重登才生效。
+        guard !Task.isCancelled, self.saveSeq == seq, targetUid == TiebaSession.activeUid else { return }
         await TiebaSession.refreshProfile(uid: targetUid)
         guard !Task.isCancelled, self.saveSeq == seq else { return }
         TiebaSceneHaptics.fire("action-success")
@@ -1067,16 +1200,17 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
       } catch {
         guard !Task.isCancelled, self.saveSeq == seq, self.viewIfLoaded?.window != nil else { return }
         TiebaSceneHaptics.fire("action-fail")
-        TiebaStatusPill.shared.show(
-          message: TiebaErrorCopy.message(for: error), style: .error)
+        self.presentAlert("保存失败，修改已保留", TiebaErrorCopy.message(for: error))
       }
     }
   }
 
   private func openPicker() {
-    guard !uploading else { return }
+    guard !uploading, !saving else { return }
+    let target = uid
+    let generation = uploadSeq
     TiebaPhotoPicker.presentSingleImage { [weak self] result in
-      guard let self else { return }
+      guard let self, target == self.uid, generation == self.uploadSeq, target == TiebaSession.activeUid else { return }
       switch result {
       case .success(let uri):
         guard !uri.isEmpty else { return }  // 用户取消
@@ -1126,6 +1260,9 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
         // 失败原因挂在头像区，按钮变「重试上传」并出现「换一张图」。
         self.portrait = uri
         self.failedPortrait = (uri, TiebaErrorCopy.message(for: error))
+        if self.viewIfLoaded?.window != nil {
+          UIAccessibility.post(notification: .announcement, argument: "头像上传失败，可重试上传或换一张图。\(TiebaErrorCopy.message(for: error))")
+        }
       }
     }
   }
@@ -1175,6 +1312,8 @@ final class TiebaEditProfileViewController: UIViewController, TiebaNativeScreen,
       insets.bottom = extra
       self.additionalSafeAreaInsets = insets
       view.layoutIfNeeded()
+      if self.nickField.isFirstResponder { self.ensureVisible(rect: self.nickField.bounds, in: self.nickField) }
+      if self.introView.isFirstResponder { self.ensureVisible(rect: self.introView.bounds, in: self.introView) }
     }
   }
 }

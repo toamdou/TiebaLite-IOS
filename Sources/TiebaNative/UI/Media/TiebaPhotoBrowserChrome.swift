@@ -57,32 +57,28 @@ final class TiebaPhotoBrowserActionController {
   /// 执行动作（穷举 switch：新增动作必须在这里落地，不再有 default 静默吞掉）。
   /// save-original 用原图档（originUrl），origin 缺失时菜单不展示该项（对齐旧实现 showOriginalBtn）；
   /// view-original 是视图状态（逐页切档），由调用方先行分流，这里只做兜底。
-  func perform(action: TiebaPhotoBrowserAction, item: TiebaPhotoItem) {
+  typealias ShareAnchor = @MainActor @Sendable () -> UIView?
+
+  func perform(action: TiebaPhotoBrowserAction, item: TiebaPhotoItem, shareAnchor: @escaping ShareAnchor) {
     switch action {
     case .save:
       save(url: item.url)
     case .saveOriginal:
       save(url: item.originUrl ?? item.url)
     case .share:
-      share(item: item)
+      share(item: item, anchor: shareAnchor)
     case .viewOriginal:
       break
     }
   }
 
-  /// 瞬时失败提示（图片加载失败等）。M-A 起全 App 一句话反馈统一走 TiebaStatusPill
-  /// （顶部玻璃胶囊，1.8s 自动收起）；底部 pill 只保留保存/分享的进度与结果态。
-  func showTransientFailure(_ text: String) {
-    TiebaStatusPill.shared.show(message: text, style: .error)
-  }
-
   // MARK: 保存
 
   private func save(url: URL) {
-    guard !isSaving else { return }
+    guard !isSaving, !isSharing else { return }
     isSaving = true
     retainWhileBusy()
-    pill.show(text: "正在保存…", progress: 0)
+    pill.show(text: "正在保存…", progress: nil)
     TiebaPhotoBrowserImageLoader.data(
       url,
       progress: { [weak self] fraction in
@@ -140,13 +136,11 @@ final class TiebaPhotoBrowserActionController {
 
   // MARK: 分享
 
-  private func share(item: TiebaPhotoItem) {
-    guard !isSharing else { return }
+  private func share(item: TiebaPhotoItem, anchor: @escaping ShareAnchor) {
+    guard !isSharing, !isSaving else { return }
     isSharing = true
     retainWhileBusy()
-    // 旧查看器 hapticForScene('press') → 场景触觉统一入口（与其它页面同一套语义）。
-    TiebaSceneHaptics.fire("press")
-    pill.show(text: "正在准备分享…", progress: 0)
+    pill.show(text: "正在准备分享…", progress: nil)
     TiebaPhotoBrowserImageLoader.data(
       item.url,
       progress: { [weak self] fraction in
@@ -159,7 +153,7 @@ final class TiebaPhotoBrowserActionController {
         self.pill.hide()
         switch result {
         case .success(let data):
-          self.presentShareSheet(data: data, sourceURL: item.url)
+          self.presentShareSheet(data: data, sourceURL: item.url, anchor: anchor)
         case .failure(let error):
           self.presentAlert(title: "分享失败", message: Self.readableMessage(error) ?? "图片下载失败，请稍后重试")
         }
@@ -170,7 +164,7 @@ final class TiebaPhotoBrowserActionController {
   /// @MainActor：TiebaShareSheet 是 MainActor 隔离（present 类操作），调用点
   /// （share 的 completion）本来就是 @MainActor 闭包，这里把隔离显式写进签名。
   @MainActor
-  private func presentShareSheet(data: Data, sourceURL: URL) {
+  private func presentShareSheet(data: Data, sourceURL: URL, anchor: @escaping ShareAnchor) {
     guard let presenter, presenter.view.tiebaIsOnScreen else { return }
     TiebaPhotoLibrary.sweepStaleTemporaryFilesIfNeeded()
     Task { [weak self] in
@@ -182,7 +176,7 @@ final class TiebaPhotoBrowserActionController {
         }
         // 呈现收敛到 TiebaShareSheet（与上层门面 sharePresent 同一份实现）：
         // iPad 锚点/completion 时序只有一处，成功与否由返回值判断（不在窗口上=false）。
-        let presented = TiebaShareSheet.present(fileURL: fileURL, from: presenter) {
+        let presented = TiebaShareSheet.present(fileURL: fileURL, from: presenter, sourceView: anchor()) {
           // 分享结束即清理临时文件（成功/取消/失败都清）。
           try? FileManager.default.removeItem(at: fileURL)
         }

@@ -18,12 +18,8 @@ public nonisolated struct TiebaFeedRowPalette: @unchecked Sendable, Equatable {
   public var isNight: Bool
 
   public static let `default` = TiebaFeedRowPalette(
-    card: Self.adaptive(light: 0xFFFFFF, dark: 0x1C1C1E),
-    borderCard: UIColor { traits in
-      traits.userInterfaceStyle == .dark
-        ? UIColor.white.withAlphaComponent(0.08)
-        : UIColor.black.withAlphaComponent(0.06)
-    },
+    card: .secondarySystemGroupedBackground,
+    borderCard: TiebaChromeTheme.default.cardBorder,
     text: UIColor { traits in
       traits.userInterfaceStyle == .dark
         ? UIColor(white: 0.92, alpha: 1)
@@ -36,10 +32,7 @@ public nonisolated struct TiebaFeedRowPalette: @unchecked Sendable, Equatable {
       let base = UIColor.label.resolvedColor(with: traits)
       return traits.accessibilityContrast == .high ? base : base.withAlphaComponent(0.60)
     },
-    textTertiary: UIColor { traits in
-      let base = UIColor.label.resolvedColor(with: traits)
-      return traits.accessibilityContrast == .high ? base : base.withAlphaComponent(0.55)
-    },
+    textTertiary: TiebaChromeTheme.default.metadataLabel,
     primary: Self.adaptive(light: 0x0A6CFF, dark: 0x64A8FF),
     // 吧名徽章走 UIKit 原生语义填充：强调色留给可点控件，徽章用
     // secondarySystemFill + secondaryLabel（浅深色自适应，不与主色抢眼）。
@@ -57,7 +50,7 @@ public nonisolated struct TiebaFeedRowPalette: @unchecked Sendable, Equatable {
         ? UIColor.white.withAlphaComponent(0.06)
         : UIColor.black.withAlphaComponent(0.04)
     },
-    avatarFallback: .secondarySystemBackground,
+    avatarFallback: Self.adaptive(light: 0xE6E9FF, dark: 0x303458),
     isNight: false
   )
 

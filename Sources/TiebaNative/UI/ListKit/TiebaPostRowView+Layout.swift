@@ -12,6 +12,11 @@ import Nuke
 import NukeExtensions
 
 extension TiebaPostRowView {
+  func refreshPoll(for postId: String) {
+    guard let model, model.post.id == postId else { return }
+    layoutPoll(model: model, plan: model.plan)
+  }
+
   // MARK: 子视图装配
 
   /// F-B：投票卡的贴帧与状态。宿主不支持（楼中楼父卡）或帖内无投票时整卡隐藏。
@@ -28,7 +33,7 @@ extension TiebaPostRowView {
     guard let cardFrame = plan.pollCardFrame,
       let poll = model.post.poll,
       poll.options.isEmpty == false,
-      inlineActionHost != nil
+      let host = inlineActionHost
     else {
       pollCardView.isHidden = true
       return
@@ -53,6 +58,17 @@ extension TiebaPostRowView {
       )
       pollTitleLabel.textColor = palette.text
     }
+    let draft = host.pollSelection(for: model.post.id)
+    let voted = poll.isPolled || !poll.polledIndexes.isEmpty
+    let editable = !poll.isClosed && !voted && !draft.pending
+    let choices = voted ? Set(poll.polledIndexes) : draft.choices
+    if let frame = plan.pollSubmitFrame {
+      pollSubmit.frame = frame.offsetBy(dx: offsetX, dy: offsetY)
+      pollSubmit.titleLabel?.font = TiebaPostRowLayout.actionFont
+      let title = voted ? "已投票" : (draft.pending ? "正在提交" : (poll.isClosed ? "已截止" : "提交投票"))
+      pollSubmit.setTitle(title, for: .normal)
+      pollSubmit.isEnabled = editable && !choices.isEmpty
+    }
     ensurePollOptionViews(count: poll.options.count)
     for (index, option) in poll.options.enumerated() {
       let control = pollOptionViews[index]
@@ -62,10 +78,8 @@ extension TiebaPostRowView {
       } else {
         control.isHidden = true
       }
-      // 已投的选项禁点：add_poll 只有「加」没有「撤」，再点只会重复投票、服务端行为未知；
-      // 命中区仍 ≥44pt 由 plan 的 pollOptionHeight(30)+spacing 外扩保证（控件帧本身满宽）。
-      let interactive = poll.isClosed == false && poll.hasVoted(option.index) == false
-      control.configure(poll: poll, option: option, palette: palette, interactive: interactive)
+      control.configure(poll: poll, option: option, palette: palette,
+                        chosen: choices.contains(option.index), interactive: editable && option.index > 0)
     }
     pollMetaLabel.isHidden = plan.pollMetaFrame == nil
     if let frame = plan.pollMetaFrame {
@@ -107,30 +121,121 @@ extension TiebaPostRowView {
     self.titleMenuInteraction = titleMenuInteraction
   }
 
+  func makeSelection(for textNode: TiebaImmediateTextNode) -> TiebaTextSelectionNode {
+    // 选择层：长按 0.3s 起选、拖手柄改选、抬手弹菜单。选区颜色用系统语义色（随深浅色自适应，
+    // 不依赖应用强调色），与系统文本框的选区观感一致。
+    let editMenuInteraction = UIEditMenuInteraction(delegate: self)
+    let selectionNode = TiebaTextSelectionNode(
+      theme: TiebaTextSelectionTheme(
+        selection: UIColor.label.withAlphaComponent(0.2),
+        knob: .label,
+        isDark: traitCollection.userInterfaceStyle == .dark
+      ),
+      target: TiebaTextSelectionTarget(textNode: textNode),
+      updateIsActive: { [weak self] isActive in
+        // 起选时收起链接高亮：同一块区域不该同时出现两种高亮。
+        if isActive { self?.clearLinkHighlight() }
+      },
+      rootView: { [weak self] in
+        self.flatMap { TiebaViewHosts.viewController(for: $0)?.view }
+      },
+      presentMenu: { [weak self] anchor, rect, items in
+        self?.selectionMenuInteraction = editMenuInteraction
+        self?.presentSelectionMenu(on: anchor, rect: rect, items: items)
+      },
+      dismissMenu: {
+        editMenuInteraction.dismissMenu()
+      },
+      performAction: { [weak self] string, action in
+        self?.performSelectionAction(string: string, action: action)
+      }
+    )
+    selectionNode.enableQuote = false
+    selectionNode.enableTranslate = false
+    selectionNode.canBeginSelection = { [weak self, weak selectionNode, weak textNode] point in
+      // 链接上不起选择：否则按住链接会弹出选词菜单，看不见该链接的按压高亮。
+      guard let self, let selectionNode, let textNode else { return false }
+      return self.linkAttribute(at: textNode.convert(point, from: selectionNode), node: textNode) == nil
+    }
+    // 点链接：轻点直接打开；按住 ≥0.1s 出跨行高亮、抬手打开。tap 等 press 失败 ⇒ 两条路互斥，不会开两次。
+    let linkPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLinkPress))
+    linkPress.minimumPressDuration = 0.1
+    linkPress.allowableMovement = 12
+    linkPress.cancelsTouchesInView = false
+    // 只按在**链接上**才允许开始（见文件末尾 UIGestureRecognizerDelegate 扩展）：它若在 0.1s
+    // 无条件 began，UIKit 会取消同一视图上仍在等 0.3s 的选择手势 —— 那是「长按正文弹不出菜单」的第二个原因。
+    linkPress.delegate = self
+    if textNode === self.textNode { linkPressRecognizer = linkPress }
+    let textTap = UITapGestureRecognizer(target: self, action: #selector(handleTextTap))
+    textTap.require(toFail: linkPress)
+    selectionNode.addGestureRecognizer(linkPress)
+    selectionNode.addGestureRecognizer(textTap)
+    // 编辑菜单（拷贝/全选/查询…）走系统的 UIEditMenuInteraction：装配期就挂到选择层上，
+    // 长按选词时由 presentSelectionMenu 弹出（自绘选择没有系统文本框那套免费菜单，必须自己装这一件）。
+    selectionNode.addInteraction(editMenuInteraction)
+    addSubview(selectionNode)
+    return selectionNode
+  }
+
+  func clearParagraphs(keeping count: Int = 0) {
+    while paragraphViews.count > count {
+      let views = paragraphViews.removeLast()
+      views.selection.cancelSelection()
+      views.selection.removeFromSuperview()
+      views.node.removeFromSuperview()
+      views.links.removeFromSuperview()
+    }
+  }
+
+  func layoutParagraphs(_ model: TiebaPostRowModel) {
+    guard let source = model.contentText else { clearParagraphs(); return }
+    clearParagraphs(keeping: model.plan.paragraphs.count)
+    for (index, paragraph) in model.plan.paragraphs.enumerated() {
+      guard NSMaxRange(paragraph.range) <= source.length else { clearParagraphs(keeping: index); return }
+      if index == paragraphViews.count {
+        let node = TiebaImmediateTextNode()
+        node.isUserInteractionEnabled = false
+        node.layer.drawsAsynchronously = true
+        node.truncationType = .end
+        addSubview(node)
+        let links = UIView()
+        links.isUserInteractionEnabled = false
+        addSubview(links)
+        let selection = makeSelection(for: node)
+        paragraphViews.append(ParagraphViews(node: node, selection: selection, links: links))
+      }
+      let views = paragraphViews[index]
+      let node = views.node
+      let text = source.attributedSubstring(from: paragraph.range)
+      if node.frame == paragraph.frame, node.maximumNumberOfLines == paragraph.limit,
+         node.lineSpacing == model.plan.contentLineSpacing, node.attributedText?.isEqual(to: text) == true { continue }
+      views.selection.cancelSelection()
+      views.links.frame = paragraph.frame
+      views.selection.frame = paragraph.frame
+      node.frame = paragraph.frame
+      node.maximumNumberOfLines = paragraph.limit
+      node.lineSpacing = model.plan.contentLineSpacing
+      node.attributedText = text
+      if paragraph.layout.attributedString?.isEqual(to: text) == true {
+        node.apply(cachedLayout: paragraph.layout)
+      } else {
+        _ = node.updateLayout(CGSize(width: paragraph.frame.width, height: .greatestFiniteMagnitude))
+      }
+      installAccessibility(node: node, overlay: views.links)
+    }
+  }
+
   func buildSubviews() {
     addSubview(cardView)
-    railView.isUserInteractionEnabled = false
-    railView.isHidden = true
-    railView.layer.cornerRadius = TiebaPostRowLayout.relationRailWidth / 2
-    railView.layer.cornerCurve = .continuous
-    addSubview(railView)
-    // 主贴元信息行（吧名 · 作者 · 时间）：整行可点作者（复用 .avatar 事件），
-    // 13pt 元信息字重层级，无独立圆角/底色，保持编辑式主贴的呼吸。
     heroMetaControl.isHidden = true
     heroMetaControl.addTarget(self, action: #selector(handleHeroMeta), for: .touchUpInside)
     heroMetaControl.isAccessibilityElement = true
     heroMetaControl.accessibilityTraits = .button
     heroMetaControl.accessibilityHint = "查看作者"
     addSubview(heroMetaControl)
-    heroMetaLabel.numberOfLines = 2
-    heroMetaLabel.lineBreakMode = .byTruncatingTail
-    heroMetaLabel.isUserInteractionEnabled = false
-    heroMetaLabel.isAccessibilityElement = false
-    heroMetaLabel.translatesAutoresizingMaskIntoConstraints = true
-    heroMetaControl.addSubview(heroMetaLabel)
     // 标题交互（长按复制）按需安装：回复行没有标题，不在每条新 cell 预建手势+编辑菜单。
     titleLabel.numberOfLines = TiebaPostRowLayout.titleLineLimit
-    titleLabel.lineBreakMode = .byTruncatingTail
+    titleLabel.lineBreakMode = .byWordWrapping
     titleLabel.isHidden = true
     titleLabel.accessibilityTraits = .header
     addSubview(titleLabel)
@@ -153,6 +258,17 @@ extension TiebaPostRowView {
     levelLabel.font = TiebaPostRowLayout.badgeFont
     lzLabel.font = TiebaPostRowLayout.lzFont
     lzLabel.text = "楼主"
+    lzLabel.layer.cornerRadius = 4
+    lzLabel.textColor = UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 0.67, green: 0.83, blue: 1, alpha: 1)
+        : UIColor(red: 0.05, green: 0.3, blue: 0.64, alpha: 1)
+    }
+    lzLabel.backgroundColor = UIColor { traits in
+      traits.userInterfaceStyle == .dark
+        ? UIColor(red: 0.08, green: 0.18, blue: 0.29, alpha: 1)
+        : UIColor(red: 0.88, green: 0.93, blue: 1, alpha: 1)
+    }
     // 楼层号已改成纯文本（等宽数字、无底色），圆角与底色都不再需要。
     floorLabel.font = TiebaPostRowLayout.floorFont
     floorLabel.layer.cornerRadius = 0
@@ -185,59 +301,7 @@ extension TiebaPostRowView {
     textAccessibilityOverlay.backgroundColor = .clear
     addSubview(textAccessibilityOverlay)
 
-    // 选择层：长按 0.3s 起选、拖手柄改选、抬手弹菜单。选区颜色用系统语义色（随深浅色自适应，
-    // 不依赖应用强调色），与系统文本框的选区观感一致。
-    let selectionNode = TiebaTextSelectionNode(
-      theme: TiebaTextSelectionTheme(
-        selection: UIColor.label.withAlphaComponent(0.2),
-        knob: .label,
-        isDark: traitCollection.userInterfaceStyle == .dark
-      ),
-      target: TiebaTextSelectionTarget(textNode: textNode),
-      updateIsActive: { [weak self] isActive in
-        // 起选时收起链接高亮：同一块区域不该同时出现两种高亮。
-        if isActive { self?.clearLinkHighlight() }
-      },
-      rootView: { [weak self] in
-        self.flatMap { TiebaViewHosts.viewController(for: $0)?.view }
-      },
-      presentMenu: { [weak self] anchor, rect, items in
-        self?.presentSelectionMenu(on: anchor, rect: rect, items: items)
-      },
-      dismissMenu: { [weak self] in
-        self?.selectionMenuInteraction?.dismissMenu()
-      },
-      performAction: { [weak self] string, action in
-        self?.performSelectionAction(string: string, action: action)
-      }
-    )
-    selectionNode.enableQuote = false
-    selectionNode.enableTranslate = false
-    selectionNode.canBeginSelection = { [weak self, weak selectionNode] point in
-      // 链接上不起选择：否则按住链接会弹出选词菜单，看不见该链接的按压高亮。
-      guard let self, let selectionNode else { return false }
-      return self.linkAttribute(at: self.textNode.convert(point, from: selectionNode)) == nil
-    }
-    // 点链接：轻点直接打开；按住 ≥0.1s 出跨行高亮、抬手打开。tap 等 press 失败 ⇒ 两条路互斥，不会开两次。
-    let linkPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLinkPress))
-    linkPress.minimumPressDuration = 0.1
-    linkPress.allowableMovement = 12
-    linkPress.cancelsTouchesInView = false
-    // 只按在**链接上**才允许开始（见文件末尾 UIGestureRecognizerDelegate 扩展）：它若在 0.1s
-    // 无条件 began，UIKit 会取消同一视图上仍在等 0.3s 的选择手势 —— 那是「长按正文弹不出菜单」的第二个原因。
-    linkPress.delegate = self
-    linkPressRecognizer = linkPress
-    let textTap = UITapGestureRecognizer(target: self, action: #selector(handleTextTap))
-    textTap.require(toFail: linkPress)
-    selectionNode.addGestureRecognizer(linkPress)
-    selectionNode.addGestureRecognizer(textTap)
-    // 编辑菜单（拷贝/全选/查询…）走系统的 UIEditMenuInteraction：装配期就挂到选择层上，
-    // 长按选词时由 presentSelectionMenu 弹出（自绘选择没有系统文本框那套免费菜单，必须自己装这一件）。
-    let editMenuInteraction = UIEditMenuInteraction(delegate: self)
-    selectionNode.addInteraction(editMenuInteraction)
-    selectionMenuInteraction = editMenuInteraction
-    addSubview(selectionNode)
-    textSelectionNode = selectionNode
+    textSelectionNode = makeSelection(for: textNode)
 
     blockedTipView.layer.cornerRadius = TiebaDesignSystem.Radius.media
     blockedTipView.layer.cornerCurve = .continuous
@@ -253,8 +317,7 @@ extension TiebaPostRowView {
     blockedTipView.addSubview(blockedTipLabel)
     addSubview(blockedTipView)
 
-    addSubview(videoPlaceholderView)
-    videoPlaceholderView.isHidden = true
+
 
     imageScrollView.showsHorizontalScrollIndicator = false
     imageScrollView.backgroundColor = .clear
@@ -264,6 +327,7 @@ extension TiebaPostRowView {
     // 改前症状：「+N」角标是 15pt / 黑 45% / 圆角 8，与同图带的 GIF 角标及信息流规范
     //（11pt / 黑 55% / 圆角 10）两套风格，末图同时有 GIF 与 +N 时两个角标不同款。
     // 改后行为：与信息流规范同款（字号/底色/圆角三处对齐，位置由帧计划给、不动）。
+    imageBadge.isAccessibilityElement = false
     imageBadge.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.caption, weight: .semibold
     )
@@ -280,19 +344,12 @@ extension TiebaPostRowView {
     subPostsControl.accessibilityLabel = "查看楼中楼"
     subPostsControl.accessibilityHint = "打开这段对话"
     subPostsControl.accessibilityTraits = .button
-    // 楼中楼引用区：不再是第二张卡；仅左侧一条低透明度细线，文字直接落在页面底色上。
     subPostsBox.isUserInteractionEnabled = false
     subPostsBox.isHidden = true
-    subPostsBox.backgroundColor = .clear
-    subPostsBox.layer.cornerRadius = 0
-    subPostsBox.layer.borderWidth = 0
-    subPostsBox.layer.borderColor = nil
+    subPostsBox.backgroundColor = .secondarySystemBackground
+    subPostsBox.layer.cornerRadius = 10
+    subPostsBox.layer.cornerCurve = .continuous
     addSubview(subPostsBox)
-    subPostsRail.isUserInteractionEnabled = false
-    subPostsRail.isHidden = true
-    subPostsRail.layer.cornerRadius = TiebaPostRowLayout.relationRailWidth / 2
-    subPostsRail.layer.cornerCurve = .continuous
-    addSubview(subPostsRail)
     // 行底/主卡内分隔发丝线：几何由 plan 给（reply 行底 / hero 工具栏上方）。
     hairlineView.isUserInteractionEnabled = false
     hairlineView.isHidden = true
@@ -309,7 +366,7 @@ extension TiebaPostRowView {
     )
     addSubview(contextExpandButton)
     addSubview(subPostsControl)
-    for _ in 0..<3 {
+    for _ in 0..<TiebaPostRowLayout.previewLimit {
       let text = TiebaImmediateTextNode()
       // 楼中楼预览**两行截断**：maximumNumberOfLines + truncationType(.end) —— 与 plan 里的
       // measureBody(maxLines: 2) 同一口径（TextNode 自排自量，不再有第二套 TextKit 测量）。
@@ -320,7 +377,8 @@ extension TiebaPostRowView {
       subPostTextNodes.append(text)
     }
     subPostsMoreLabel.font = TiebaPostRowLayout.moreFont
-    subPostsMoreLabel.numberOfLines = 2
+    subPostsMoreLabel.numberOfLines = 0
+    subPostsMoreLabel.isAccessibilityElement = false
     subPostsMoreLabel.lineBreakMode = .byWordWrapping
     addSubview(subPostsMoreLabel)
 
@@ -333,7 +391,9 @@ extension TiebaPostRowView {
     pollTitleLabel.numberOfLines = TiebaPostRowLayout.pollTitleLineLimit
     pollTitleLabel.lineBreakMode = .byTruncatingTail
     pollCardView.addSubview(pollTitleLabel)
-    pollMetaLabel.numberOfLines = 1
+    pollSubmit.addTarget(self, action: #selector(submitPoll), for: .touchUpInside)
+    pollCardView.addSubview(pollSubmit)
+    pollMetaLabel.numberOfLines = 0
     pollCardView.addSubview(pollMetaLabel)
 
     addSubview(toolbarView)
@@ -371,7 +431,6 @@ extension TiebaPostRowView {
   /// 头像尺寸随行角色变化（主贴 40 / 回复 36）：TiebaForumAvatarView 的边长在
   /// init 里定死，尺寸变了只能重建（同一个 cell 复用成另一种行时才会发生）。
   func configureAvatar(model: TiebaPostRowModel, frame: CGRect) {
-    // hero 不再展示大头像列：零帧直接收起头像与命中控件，避免按 0 宽建图/空载。
     guard frame.width > 0.5, frame.height > 0.5 else {
       avatarView?.isHidden = true
       avatarControl.isHidden = true
@@ -399,10 +458,13 @@ extension TiebaPostRowView {
   }
 
   func layoutImages(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
-    imageScrollView.isHidden = plan.imagesFrame == nil
+    // 混排图直接挂在行内，避免跨段滚动容器截获选择手势或让旁白一次读完所有图。
+    imageScrollView.isHidden = plan.imagesFrame == nil || model.imagesHidden || plan.orderedBody
     layoutImagePlaceholders(model: model, plan: plan)
     guard let frame = plan.imagesFrame, !model.imagesHidden else {
       imageBadge.isHidden = true
+      // 复用自横排图集时，旧图仍可能挂在隐藏的滚动视图里。混排行会直接枚举图片池。
+      for view in imageViews { view.isHidden = true }
       // 纯文字楼层每次 apply 都遍历复用池取消请求/回收 GIF 是纯浪费：仅在确有
       // 已加载/在途记录时才清理。
       if imageLoadRowKey.isEmpty == false || loadedImageIndexes.isEmpty == false
@@ -418,6 +480,8 @@ extension TiebaPostRowView {
     let rowKey = imageLoadRowKey(for: model, plan: plan, frame: frame)
     if imageLoadRowKey != rowKey {
       cancelImageWorkForOffscreen()
+      failedImages.removeAll()
+      for imageView in imageViews { imageView.image = nil }
       imageLoadRowKey = rowKey
       removeGifBadges()
     }
@@ -442,6 +506,7 @@ extension TiebaPostRowView {
     while imageViews.count > poolCap {
       let removedIndex = imageViews.count - 1
       let view = imageViews.removeLast()
+      imageCaptions.removeLast().removeFromSuperview()
       cancelRequest(for: view)
       tiebaCancelGifLoad(view)
       cancelGIFProbe(for: view)
@@ -452,7 +517,7 @@ extension TiebaPostRowView {
     }
     while imageViews.count < shownCount {
       let view = TiebaGIFImageView()
-      view.contentMode = .scaleAspectFill
+      view.contentMode = .scaleAspectFit
       // 圆角由叶子视图层硬件裁切（displayProcessor 不再把圆角烘进位图）；
       // 图片格没有子视图，不会触发带子视图圆角容器的离屏合成。
       view.layer.cornerRadius = TiebaPostRowLayout.imageRadius
@@ -462,6 +527,14 @@ extension TiebaPostRowView {
       view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleImageTap(_:))))
       view.addInteraction(UIContextMenuInteraction(delegate: self))
       imageScrollView.addSubview(view)
+      let caption = UILabel()
+      caption.font = .preferredFont(forTextStyle: .caption1)
+      caption.textColor = .white
+      caption.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+      caption.textAlignment = .center
+      caption.isAccessibilityElement = false
+      view.addSubview(caption)
+      imageCaptions.append(caption)
       imageViews.append(view)
     }
     let single = model.images.count == 1
@@ -483,7 +556,14 @@ extension TiebaPostRowView {
       view.frame = single
         ? CGRect(origin: .zero, size: frame.size)
         : (plan.imageItemFrames.indices.contains(index) ? plan.imageItemFrames[index] : .zero)
+      let host: UIView = plan.orderedBody ? self : imageScrollView
+      if view.superview !== host { host.addSubview(view) }
+      if plan.orderedBody { view.frame = view.frame.offsetBy(dx: frame.minX, dy: frame.minY) }
       view.tag = index
+      view.layer.cornerRadius = plan.edgeToEdgeImage ? 0 : TiebaPostRowLayout.imageRadius
+      view.isAccessibilityElement = true
+      view.accessibilityTraits = [.image, .button]
+      updateImageCaption(index: index, model: model)
       view.backgroundColor = model.palette.placeholder
       if model.preferences.imageLoadType == "all_no" {
         // 不加载图片：停表 + 释放帧缓存 + 清图（老的 stopAnimatingGIF 只停表，帧还留着）。
@@ -503,7 +583,7 @@ extension TiebaPostRowView {
       ? CGSize(width: frame.width, height: frame.height)
       : CGSize(width: (plan.imageItemFrames.last?.maxX ?? frame.width), height: frame.height)
     // 超出挂载上限时的 +N 角标（末图右下角）；固定父楼只挂 4 格，计数也按 4 格算。
-    if model.images.count > mountedCap, let lastFrame = plan.imageItemFrames.last {
+    if !plan.orderedBody, model.images.count > mountedCap, let lastFrame = plan.imageItemFrames.last {
       imageBadge.text = "+\(model.images.count - mountedCap)"
       imageBadge.isHidden = false
       if imageBadge.superview == nil { imageScrollView.addSubview(imageBadge) }
@@ -517,16 +597,46 @@ extension TiebaPostRowView {
     }
   }
 
+  func updateImageCaption(index: Int, model: TiebaPostRowModel) {
+    guard imageViews.indices.contains(index), model.images.indices.contains(index) else { return }
+    let image = model.images[index]
+    let long = image.isTall || image.isLongPic
+    let failed = failedImages.contains(index)
+    let view = imageViews[index]
+    let caption = imageCaptions[index]
+    caption.text = failed ? "点按重试" : (long ? "查看长图" : "查看图片")
+    caption.isHidden = !failed && !long && model.preferences.imageLoadType != "all_no"
+    caption.sizeToFit()
+    let size = CGSize(width: min(view.bounds.width, caption.bounds.width + 16), height: min(view.bounds.height, caption.bounds.height + 8))
+    caption.frame = CGRect(x: (view.bounds.width - size.width) / 2, y: max(0, view.bounds.height - size.height - 6), width: size.width, height: size.height)
+    view.accessibilityLabel = "第 \(index + 1) 张，共 \(model.images.count) 张" + (long ? "，长图" : "")
+    view.accessibilityHint = failed ? "加载失败，点按重试" : "点按查看"
+    view.accessibilityCustomActions = [UIAccessibilityCustomAction(name: failed ? "重试加载图片" : "查看图片") {
+      [weak self, weak view, key = imageLoadRowKey] _ in
+      guard let self, let view, self.imageLoadRowKey == key, view.tag == index else { return false }
+      return self.activateImage(view)
+    }]
+  }
+
   private func imageLoadRowKey(
     for model: TiebaPostRowModel,
     plan: TiebaPostRowPlan,
     frame: CGRect
   ) -> String {
-    let count = min(model.images.count, TiebaPostRowLayout.maxImages)
+    let count = plan.imageItemFrames.count
     let framesKey = plan.imageItemFrames.prefix(count).map {
       "\(Int($0.width.rounded()))x\(Int($0.height.rounded()))"
     }.joined(separator: ",")
-    return "\(model.pageKey)#\(model.index)#\(plan.role == .context ? 1 : 0)#\(plan.imagesGrid ? 1 : 0)#\(model.preferences.imageLoadType)#\(Int(frame.width.rounded()))x\(Int(frame.height.rounded()))#\(framesKey)"
+    var hasher = Hasher()
+    hasher.combine(model.post.id)
+    hasher.combine(plan.orderedBody)
+    for image in model.images {
+      hasher.combine(image.src)
+      hasher.combine(image.originSrc)
+      hasher.combine(image.bigSrc)
+    }
+    let sources = hasher.finalize()
+    return "\(sources)#\(model.pageKey)#\(model.index)#\(plan.role == .context ? 1 : 0)#\(plan.imagesGrid ? 1 : 0)#\(model.preferences.imageLoadType)#\(Int(frame.width.rounded()))x\(Int(frame.height.rounded()))#\(framesKey)"
   }
 
   /// 图片带懒加载：只给「可见 + 2 格」发显示请求与 GIF 探测（幂等，已发过的下标跳过）。
@@ -609,11 +719,18 @@ extension TiebaPostRowView {
       tiebaPostLoadDisplayImage(
         model.preferences.displayURL(for: image),
         targetSize: view.bounds.size,
-        cornerRadius: TiebaPostRowLayout.imageRadius,
+        cornerRadius: plan.edgeToEdgeImage ? 0 : TiebaPostRowLayout.imageRadius,
         scale: scale,
         into: view,
         transition: true
-      )
+      ) { [weak self, weak view, key = imageLoadRowKey] success in
+        guard let self, let view, let current = self.model, key == self.imageLoadRowKey,
+              self.loadedImageIndexes.contains(index), self.imageViews.indices.contains(index),
+              self.imageViews[index] === view else { return }
+        if success { self.failedImages.remove(index) }
+        else { self.failedImages.insert(index) }
+        self.updateImageCaption(index: index, model: current)
+      }
       probeAndPlayGIF(
         candidates: TiebaPostRowText.gifProbeCandidates(image),
         naturalPixelSize: CGSize(width: image.width, height: image.height),
@@ -654,40 +771,37 @@ extension TiebaPostRowView {
       }
       view.isHidden = false
       view.frame = plan.imagePlaceholderFrames[index]
-      view.configure(icon: "photo", text: "[图片]", palette: model.palette)
+      let grouped = !plan.orderedBody && plan.imagePlaceholderFrames.count == 1 && model.images.count > 1
+      let position = grouped ? "共 \(model.images.count) 张" : "第 \(index + 1) 张，共 \(model.images.count) 张"
+      view.configure(icon: "photo", text: grouped ? "[图片 × \(model.images.count)]" : "[图片\(index + 1)]", palette: model.palette)
+      view.isAccessibilityElement = true
+      view.accessibilityLabel = "图片已隐藏，\(position)"
     }
   }
 
   func layoutSubPosts(model: TiebaPostRowModel, plan: TiebaPostRowPlan) {
+    subPostsControl.isHidden = plan.subPostsFrame == nil
     guard let frame = plan.subPostsFrame else {
       subPostsControl.frame = .zero
       subPostsControl.accessibilityValue = nil
       subPostsBox.isHidden = true
-      subPostsRail.isHidden = true
       for node in subPostTextNodes { node.isHidden = true }
       subPostsMoreLabel.isHidden = true
       return
     }
     subPostsBox.isHidden = false
     subPostsBox.frame = plan.subPostsBoxFrame ?? .zero
-    subPostsRail.isHidden = false
-    if let boxFrame = plan.subPostsBoxFrame {
-      subPostsRail.frame = CGRect(
-        x: boxFrame.minX,
-        y: boxFrame.minY + 2,
-        width: TiebaPostRowLayout.relationRailWidth,
-        height: max(boxFrame.height - 4, 0)
-      )
-    }
     subPostsControl.frame = frame
-    subPostsControl.accessibilityLabel = "查看 \(model.post.subPostNum) 条楼中楼回复"
-    let previewText = model.subPostTexts.compactMap { $0?.string }.joined(separator: "；")
+    subPostsControl.accessibilityLabel = plan.subPostsMoreText
+    let previewText = plan.subPostLayouts.compactMap { layout in
+      layout.map { Self.spokenText($0) }
+    }.joined(separator: "；")
     subPostsControl.accessibilityValue = previewText.isEmpty ? nil : previewText
     subPostsControl.accessibilityHint = "打开这段对话"
     for (index, text) in subPostTextNodes.enumerated() {
-      let hasPost = index < model.post.subPosts.count
+      let hasPost = plan.subPostTextFrames.indices.contains(index)
       text.isHidden = !hasPost
-      if hasPost, plan.subPostTextFrames.indices.contains(index) {
+      if hasPost {
         let frame = plan.subPostTextFrames[index]
         text.frame = frame
         text.lineSpacing = plan.subPostLineSpacing
@@ -720,16 +834,7 @@ extension TiebaPostRowView {
     subPostsMoreLabel.isHidden = plan.subPostsMoreFrame == nil
     if let moreFrame = plan.subPostsMoreFrame {
       subPostsMoreLabel.frame = moreFrame
-      let count = model.post.subPostNum
-      if count > model.post.subPosts.count {
-        subPostsMoreLabel.text = "查看全部 \(count) 条楼中楼回复"
-      } else if model.post.subPosts.isEmpty {
-        subPostsMoreLabel.text = count > 0
-          ? "查看 \(count) 条楼中楼回复"
-          : "查看楼中楼回复"
-      } else {
-        subPostsMoreLabel.text = nil
-      }
+      subPostsMoreLabel.text = plan.subPostsMoreText
     }
   }
 
@@ -784,13 +889,14 @@ extension TiebaPostRowView {
   /// convert 自动吃掉 contentOffset，再与滚动视口求交。nil = 越界/未挂载/
   /// 图片区隐藏/完全滑出视口，调用方据此走框架 Fade。
   func imageRect(at index: Int) -> CGRect? {
-    guard let model, !model.imagesHidden, !imageScrollView.isHidden,
+    guard let model, !model.imagesHidden, model.plan.orderedBody || !imageScrollView.isHidden,
           model.images.indices.contains(index),
           imageViews.indices.contains(index) else { return nil }
     let imageView = imageViews[index]
     guard imageView.tag == index, !imageView.isHidden,
           imageView.bounds.width > 1, imageView.bounds.height > 1 else { return nil }
     let rowRect = imageView.convert(imageView.bounds, to: self)
+    if model.plan.orderedBody { return rowRect }
     let viewport = imageScrollView.convert(imageScrollView.bounds, to: self)
     let visible = rowRect.intersection(viewport)
     guard !visible.isNull, visible.width >= 2, visible.height >= 2 else { return nil }
@@ -799,7 +905,7 @@ extension TiebaPostRowView {
 
   /// 转场源图：第 index 张图当前已加载的位图（查看器转场权威源，免全窗扫描）。
   func image(at index: Int) -> UIImage? {
-    guard let model, !model.imagesHidden, !imageScrollView.isHidden,
+    guard let model, !model.imagesHidden, model.plan.orderedBody || !imageScrollView.isHidden,
           model.images.indices.contains(index),
           imageViews.indices.contains(index) else { return nil }
     let imageView = imageViews[index]

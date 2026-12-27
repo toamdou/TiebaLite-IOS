@@ -21,6 +21,12 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var isFollowing = false
   var isBlocked = false
   var isOwn = false
+  lazy var editProfileItem = UIBarButtonItem(
+    title: "编辑", primaryAction: UIAction { [weak self] _ in
+      guard let self, self.isOwn, TiebaUserAPI.isLoggedIn,
+        self.detail?.uid == TiebaBackgroundSnapshot.shared.uid else { return }
+      TiebaNavigator.shared.navigate(.editProfile)
+    })
   var activeTab: String
   enum ProfileRowItem {
     case post(TiebaTypedFeedItem)
@@ -54,6 +60,9 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   var likeMirror: [String: Bool] = [:]
   /// 头像补齐后的合并重推任务（见 scheduleAvatarRepublish）。
   var avatarRepublishWork: DispatchWorkItem?
+  /// 当前合并窗口要回填的目标（同 tab 内 reload/翻页换 loadSeq 时更新而非丢弃）。
+  var avatarRepublishSeq = 0
+  var avatarRepublishTab = ""
   /// F-F：带吧上下文的入口（收到的赞等）进来时可选项展示该用户「在本吧等级」。
   var forumContext: TiebaForumLevelContext?
   var forumCard: TiebaUserCardAPI.ForumUserCard?
@@ -165,6 +174,11 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
         guard loggedIn != self.lastObservedLoggedIn || uid != self.lastObservedUid else {
           return
         }
+        self.clearProfilePresentation()
+        self.registerBlockedState()
+        if self.presentedViewController is TiebaUserProfileDetailsViewController {
+          self.dismiss(animated: false)
+        }
         // 不在屏上时不更新记录，等 viewWillAppear 再补拉（避免白拉）。
         guard self.viewIfLoaded?.window != nil else { return }
         self.lastObservedLoggedIn = loggedIn
@@ -174,7 +188,7 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     }
     sessionObserver = TiebaPreferenceObservation(observer: sessionToken)
     preferenceObservation = TiebaPreferenceChange.observe(keys: [
-      "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+      "hideMedia", "imageLoadType", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
       TiebaListAppearance.key,
       TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey, TiebaTypography.followsBodyKey,
     ]) { [weak self] in
@@ -205,12 +219,13 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
     // 本地屏蔽表可能已在资料卡/屏蔽设置里被改动：回来时重新对齐页头拉黑态。
     let wasBlocked = isBlocked
     registerBlockedState()
-    if wasBlocked != isBlocked { syncHeader() }
+    if wasBlocked != isBlocked { reload() }
     let loggedIn = !TiebaBackgroundSnapshot.shared.bduss.isEmpty
     let uid = TiebaBackgroundSnapshot.shared.uid
     if let last = lastObservedLoggedIn,
       last != loggedIn || lastObservedUid != uid
     {
+      clearProfilePresentation()
       reload()
     }
     lastObservedLoggedIn = loggedIn
@@ -253,6 +268,26 @@ final class TiebaUserProfileViewController: UIViewController, TiebaNativeScreen 
   }
 
   // MARK: - 状态
+
+  func clearProfilePresentation() {
+    cancelInFlightWork()
+    detail = nil
+    forumCard = nil
+    forumCardRequested = false
+    isFollowing = false
+    isOwn = false
+    rows = []
+    rowItems = []
+    rowsTab = ""
+    listLoaded = false
+    hasMore = false
+    likeMirror.removeAll()
+    expandedKeys.removeAll()
+    list.isHidden = true
+    stickyChrome.configure(name: "", portrait: "", tabs: [], selectedValue: "")
+    syncHeader()
+    driver.publishTypedRows(fresh: true) { [] }
+  }
 
   enum State {
     case loading

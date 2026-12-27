@@ -19,6 +19,11 @@ nonisolated enum TiebaOKSignTheme {
   static let brandFill = TiebaHomeAccessibleColor.brand
   static let brandForeground = TiebaHomeAccessibleColor.brandForeground
   static let onBrand = UIColor.white
+  static let seal = UIColor { traits in
+    traits.userInterfaceStyle == .dark
+      ? UIColor(red: 0.29, green: 0.86, blue: 0.71, alpha: 1)
+      : UIColor(red: 0, green: 0.616, blue: 0.467, alpha: 1)
+  }
 
   /// 发丝线 / 卡片描边：亮 0.10 / 暗 0.14，增强对比 0.24（规范 0.08–0.14）。
   static let hairline: UIColor = UIColor { traits in
@@ -142,11 +147,6 @@ class TiebaOKSignCardView: UIView {
 
   func applyTheme() {
     backgroundColor = TiebaOKSignTheme.cardBackground
-    let scale = traitCollection.displayScale > 0 ? traitCollection.displayScale : 2
-    layer.borderWidth = 1 / scale
-    layer.borderColor = TiebaOKSignTheme.hairline
-      .resolvedColor(with: traitCollection)
-      .cgColor
   }
 }
 
@@ -363,6 +363,10 @@ final class TiebaOKSignTimeRow: UIView {
     return Calendar.current.date(from: components) ?? Date()
   }
 
+  static func displayTime(_ time: String) -> String {
+    date(from: time).formatted(date: .omitted, time: .shortened)
+  }
+
   func configure(title: String, subtitle: String, time: String, enabled: Bool) {
     if titleLabel.text != title { titleLabel.text = title }
     if subtitleLabel.text != subtitle { subtitleLabel.text = subtitle }
@@ -438,7 +442,7 @@ final class TiebaOKSignProgressBar: UIView {
 struct TiebaOKSignProgressEntry: Equatable {
   let forumId: String
   let forumName: String
-  /// pending / signing / success / failed
+  /// pending / signing / success / failed / skipped / unconfirmed
   let status: String
   let exp: Int
 }
@@ -487,13 +491,16 @@ final class TiebaOKSignProgressRowView: UIView {
   func configure(_ entry: TiebaOKSignProgressEntry) {
     guard lastEntry != entry else { return }
     lastEntry = entry
-    nameLabel.text = entry.forumName
+    nameLabel.text = TiebaSignCopy.forumDisplayName(entry.forumName)
     switch entry.status {
     case "success":
       statusLabel.text = entry.exp > 0 ? "+\(entry.exp) 经验" : "已签到"
       statusLabel.textColor = TiebaOKSignTheme.success
     case "failed":
-      statusLabel.text = "失败"
+      statusLabel.text = "签到失败"
+      statusLabel.textColor = TiebaOKSignTheme.warning
+    case "unconfirmed":
+      statusLabel.text = "结果未确认"
       statusLabel.textColor = TiebaOKSignTheme.warning
     case "signing":
       statusLabel.text = "签到中…"
@@ -550,6 +557,12 @@ final class TiebaOKSignDisclosureButton: UIControl {
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  override func accessibilityActivate() -> Bool {
+    guard isEnabled, !isHidden else { return false }
+    sendActions(for: .touchUpInside)
+    return true
+  }
 
   var onPress: (() -> Void)?
 
@@ -630,6 +643,7 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
   private var renderedLines: [String] = []
   private var rows: [String: TiebaOKSignProgressRowView] = [:]
   private var rowOrder: [String] = []
+  private var resultGroupSizes: [Int] = []
   private var lastState: TiebaOKSignResultState?
   private var lastExpanded = false
 
@@ -682,10 +696,7 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
     detailStack.spacing = 4
     detailStack.translatesAutoresizingMaskIntoConstraints = false
 
-    retryButton.configure(title: "重试", icon: "arrow.clockwise", style: .outline)
-    retryButton.accessibilityHint = "重新发起一次一键签到"
     retryButton.addAction(UIAction { [weak self] _ in
-      TiebaSceneHaptics.fire("press")
       self?.onRetry?()
     }, for: .touchUpInside)
 
@@ -778,15 +789,9 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
     let iconName: String?
     let iconColor: UIColor
     switch state.phase {
-    case .idle:
-      iconName = nil
-      iconColor = TiebaOKSignTheme.secondaryLabel
-    case .signing:
-      iconName = "arrow.triangle.2.circlepath"
-      iconColor = TiebaOKSignTheme.brandForeground
-    case .completed, .noTargets:
-      iconName = "checkmark.circle.fill"
-      iconColor = TiebaOKSignTheme.success
+    case .idle, .signing, .completed, .noTargets:
+      iconName = "checkmark.seal.fill"
+      iconColor = TiebaOKSignTheme.seal
     case .cancelled:
       iconName = "xmark.circle"
       iconColor = TiebaOKSignTheme.secondaryLabel
@@ -813,14 +818,14 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
     if isSigning {
       let forum = state.currentForum?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
       if forum.isEmpty {
-        currentForumLabel.text = "正在准备签到"
+        currentForumLabel.text = state.total == 0 ? "正在准备签到" : (state.done >= state.total ? "正在汇总结果" : "等待下一批签到")
       } else {
         currentForumLabel.text = "正在签到 \(TiebaSignCopy.forumDisplayName(forum))"
       }
       currentForumLabel.isHidden = false
 
       if state.total > 0 {
-        progressLineLabel.text = "已完成 \(state.done) / \(state.total)"
+        progressLineLabel.text = "已处理 \(state.done) / \(state.total)"
         progressLineLabel.isHidden = false
         statsLabel.text = "成功 \(state.success) · 失败 \(state.fail)"
         statsLabel.isHidden = false
@@ -838,8 +843,8 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
         progressBar.isHidden = false
         progressBar.setProgress(
           state.progress,
-          tint: TiebaOKSignTheme.brandFill,
-          accessibilityValue: "已完成 \(state.done) / \(state.total)"
+          tint: TiebaOKSignTheme.seal,
+          accessibilityValue: "已处理 \(state.done) / \(state.total)"
         )
       } else {
         progressBar.isHidden = true
@@ -848,7 +853,8 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
       retryButton.isHidden = true
     } else {
       currentForumLabel.isHidden = true
-      progressLineLabel.isHidden = true
+      progressLineLabel.isHidden = state.total == 0 || state.phase == .idle
+      progressLineLabel.text = "已处理 \(state.done) / \(state.total)"
       statsLabel.isHidden = true
       signingExpLabel.isHidden = true
 
@@ -863,15 +869,15 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
       let barProgress: Double
       let barTint: UIColor
       switch state.phase {
-      case .completed, .noTargets:
-        showBar = true
-        barProgress = 1
-        barTint = TiebaOKSignTheme.success
-      case .cancelled, .failed:
-        showBar = state.progress > 0
+      case .completed, .idle:
+        showBar = state.total > 0
         barProgress = state.progress
-        barTint = TiebaOKSignTheme.warning // failed/cancelled 低饱和中性/警告
-      case .idle, .interrupted, .signing:
+        barTint = TiebaOKSignTheme.seal
+      case .cancelled, .failed:
+        showBar = state.total > 0
+        barProgress = state.progress
+        barTint = state.phase == .failed ? TiebaOKSignTheme.warning : TiebaOKSignTheme.secondaryLabel
+      case .noTargets, .interrupted, .signing:
         showBar = false
         barProgress = 0
         barTint = TiebaOKSignTheme.secondaryLabel
@@ -880,11 +886,17 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
       if showBar {
         progressBar.setProgress(
           barProgress,
-          tint: state.phase == .failed ? TiebaOKSignTheme.warning : (state.phase == .cancelled ? TiebaOKSignTheme.secondaryLabel : barTint),
-          accessibilityValue: state.phase == .completed || state.phase == .noTargets ? "已完成" : nil
+          tint: barTint,
+          accessibilityValue: state.phase == .idle ? state.title : progressLineLabel.text
         )
       }
       retryButton.isHidden = !state.canRetry
+      if state.canRetry {
+        let failed = state.progressEntries.contains { $0.status == "failed" || $0.status == "unconfirmed" }
+        let title = failed ? "重试失败或未确认的吧" : (state.progressEntries.isEmpty ? "重新获取签到范围" : "继续未执行的签到")
+        retryButton.configure(title: title, icon: "arrow.clockwise", style: .outline)
+        retryButton.accessibilityHint = "先核对签到状态，跳过已签到的吧"
+      }
     }
 
     let hasEntries = !state.progressEntries.isEmpty
@@ -897,7 +909,7 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
     let showList = hasEntries && state.isProgressExpanded
     let wasHidden = progressListContainer.isHidden
     if showList {
-      updateProgressRows(state.progressEntries)
+      updateProgressRows(state.progressEntries, signing: isSigning)
     }
     progressListContainer.isHidden = !showList
     if showList && wasHidden && lastExpanded != state.isProgressExpanded {
@@ -930,16 +942,30 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
     }
   }
 
-  private func updateProgressRows(_ entries: [TiebaOKSignProgressEntry]) {
-    let ids = entries.map(\.forumId)
-    if ids != rowOrder {
+  private func updateProgressRows(_ entries: [TiebaOKSignProgressEntry], signing: Bool) {
+    // 执行时沿用服务顺序，结束后再分组，避免已展开的列表随进度跳动。
+    let groups: [(String, [TiebaOKSignProgressEntry])] = signing ? [("", entries)] : [
+      ("待处理", entries.filter { $0.status != "success" }),
+      ("成功", entries.filter { $0.status == "success" }),
+    ]
+    let sizes = groups.map { $0.1.count }
+    let ids = groups.flatMap { $0.1.map(\.forumId) }
+    if ids != rowOrder || sizes != resultGroupSizes {
       progressListStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
       rows.removeAll()
       rowOrder = ids
-      for entry in entries {
-        let row = TiebaOKSignProgressRowView()
-        rows[entry.forumId] = row
-        progressListStack.addArrangedSubview(row)
+      resultGroupSizes = sizes
+      for (title, group) in groups where !group.isEmpty {
+        if !title.isEmpty {
+          let header = TiebaOKSignSectionHeaderView()
+          header.text = "\(title)（\(group.count)）"
+          progressListStack.addArrangedSubview(header)
+        }
+        for entry in group {
+          let row = TiebaOKSignProgressRowView()
+          rows[entry.forumId] = row
+          progressListStack.addArrangedSubview(row)
+        }
       }
     }
     for entry in entries {
@@ -950,7 +976,7 @@ final class TiebaOKSignResultCardView: TiebaOKSignCardView {
 
 // MARK: - 操作按钮
 
-final class TiebaOKSignActionButton: UIButton {
+final class TiebaOKSignActionButton: TiebaHomeSignButton {
   enum Style {
     case primary
     case cancel
@@ -1033,6 +1059,12 @@ final class TiebaOKSignActionButton: UIButton {
     didSet { alpha = isEnabled ? (isHighlighted ? 0.78 : 1) : 0.45 }
   }
 
+  override func accessibilityActivate() -> Bool {
+    guard isEnabled, !isHidden else { return false }
+    sendActions(for: .touchUpInside)
+    return true
+  }
+
   @objc private func pressDown() {
     isHighlighted = true
   }
@@ -1043,6 +1075,7 @@ final class TiebaOKSignActionButton: UIButton {
 
   func configure(title: String, icon: String? = nil, style: Style) {
     if configuredTitle != title {
+      cancelTracking(with: nil)
       configuredTitle = title
       label.text = title
       accessibilityLabel = title

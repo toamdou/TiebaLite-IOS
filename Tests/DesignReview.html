@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>贴吧 Lite · 阅读路径对照</title>
+<style>
+:root{color-scheme:light dark;font:17px/1.58 system-ui;background:light-dark(#f2f2f7,#101014);color:light-dark(#181820,#fafafa)}
+body{max-width:1480px;margin:32px auto;padding:0 16px}h1{font-size:26px}h2{font-size:24px;line-height:1.38;margin:14px 0}h3{font-size:19px;margin:10px 0 4px}small,footer{font-size:13px;color:light-dark(#555562,#b9bac7)}
+main{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:14px;margin:18px 0}article{background:light-dark(white,#202025);border-radius:16px;padding:16px;overflow-wrap:anywhere}header{display:flex;align-items:center;gap:10px}i{display:grid;place-items:center;background:#2364c4;color:white;width:36px;height:36px;border-radius:50%;font-style:normal}p{margin:12px 0}.preview{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;font-size:16px}figure{background:light-dark(#eceef5,#363640);margin:12px 0;border-radius:12px;display:grid;text-align:center;align-content:space-between;padding:10px;font-size:14px}figure.wide{aspect-ratio:3/2;background:linear-gradient(#aecfea,#dfe9dc 55%,#668579 56%,#476675);color:#18222a;align-content:center;margin-inline:-16px;border-radius:0}figure.tall{aspect-ratio:9/18;max-width:190px;margin:auto}select,button{font:inherit;max-width:100%;padding:8px;border-radius:9px}footer{margin-top:18px;border-top:1px solid #8885;padding-top:12px}mark{background:#ffc847;color:#222;padding:3px 8px;border-radius:5px}
+.side{display:grid;grid-template-columns:minmax(0,1fr) 32%;gap:10px;align-items:start}.side figure{width:100%;box-sizing:border-box;margin:10px 0;padding:4px;font-size:12px}.inline figure.wide{margin-inline:0;border-radius:10px}.cover{position:relative}.cover figure{margin-top:-16px}.cover span{position:absolute;inset:8px auto auto 0;background:#fff;color:#222;border-radius:20px;padding:5px 10px}.compare{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:14px}.compare article+article{margin-top:10px}.large i{width:52px;height:52px}.compare button{margin-left:auto;min-height:44px}.compare header{flex-wrap:wrap}details{margin:18px 0}summary{cursor:pointer;font-weight:600}button,select{min-height:44px}
+#lists section{max-height:70vh;overflow:auto;overscroll-behavior:contain;container-type:inline-size}#lists h3:first-child{margin-top:0}#lists article{cursor:pointer}#lists article:focus-visible{outline:3px solid #448aff;outline-offset:-3px}@container(max-width:350px){.side{display:block}}button,select{min-height:44px;font:inherit}output{display:block;margin:10px 0}
+</style>
+<h1>阅读路径对照</h1><p>独立排版样稿 · 合成文案和示意框 · 不访问网络或账号。选择样本并排查看四个位置。</p>
+<select aria-label="选择合成帖子"></select> <button id="mode">切换明暗</button>
+<main aria-live="polite"></main>
+<details open><summary>A · 同一批帖子在列表中的位置</summary>
+<label>场景 <select id="scene"><option>最新</option><option>推荐</option><option>关注</option></select></label>
+<button id="rotate">轮换样本顺序</button> <button id="start">开始找帖</button>
+<output id="trial" aria-live="polite">选择上方目标帖，读完任务后开始。点按列表中的标题提交答案。</output>
+<div class="compare" id="lists"></div></details>
+<details open><summary>B · 同一幅合成作品的三种边界</summary><p>观察返回键、署名和主体的位置。顶边方案仅限此样稿，客户端保持关闭。</p><div class="compare" id="covers"></div></details>
+<details open><summary>C · 吧头与关注行</summary><p>签到仅改变本页示例。刷新后恢复，两个版本同步显示。</p><div class="compare" id="identity"></div></details>
+<details><summary>楼中楼 · 父楼展开与收起</summary><article><header><i>林</i><b>林舟</b><small>12 楼</small></header><p>恢复之后，请先确认相册同步状态。</p><details><summary>查看父楼其余内容</summary><p>如果另一台设备还没有同步，先保留本机副本。</p><p>确认两端都能看到照片后，再清理临时文件。</p></details><footer>小雨 回复 林舟</footer><p>关闭同步后也能操作吗？</p></article></details>
+<script>
+const data=[
+ ['文字','这段经历我想了三年','离开那座城市时，我只带走了一个装满车票的铁盒。三年后再打开，才发现最上面那张是回程票。','每次搬家我都想扔掉它。留下来的原因，直到上周才想明白。'],
+ ['截图','更新后如何排查连接失败？','顶部是错误码，底部有重试提示。','@截图'],
+ ['作品','雨后西湖','@风景'],
+ ['教程','如何恢复误删的相册','第一步，打开相册，找到「最近删除」。','@图一 · 最近删除','第二步，选中项目，点「恢复」。','@图二 · 恢复'],
+ ...['更新后续航变短','周末骑行路线','夜间阅读的字号','相机参数求教'].map(t=>['文字',t,t]),
+ ...['同步中断','蓝牙配对','空间不足','字体重叠'].map(t=>['截图',t,'请看最上方提示。','@截图']),
+ ...['海边日落','林间晨雾','山谷'].map(t=>['作品',t,'@风景']),
+ ...[2,4,6,12].map(n=>['图集',`${n} 张照片如何排序？`,...Array.from({length:n},(_,i)=>`@${i+1} / ${n}`)]),
+ ['教程','对照同一张截图','第一次观察顶部','@截图','第二次查看底部','@截图'],
+ ['文字','','iOS 26.1 📷 更新后，导出照片一直停在最后一步。'],
+ ['教程','调整字号','打开设置','@图一','进入外观','@图二'],
+ ...['聊天记录','长篇漫画'].map(t=>['长图',t,'@长图']),
+ ...['回放','演示'].map(t=>['视频',t,'@视频海报']),
+ ...['我也试过，第二种方法有效','这个步骤在哪里？'].map(t=>['引用',t,'原帖 · 相册恢复']),
+ ['异常','原图加载失败','@重试'],['异常','来源已删除','原帖不可用']];
+const pick=document.querySelector('select');data.forEach(([k,t,first],i)=>pick.add(new Option(`${i+1} · ${k} · ${t||first}`,i)));
+const scene=document.querySelector('#scene'),trial=document.querySelector('#trial'),lists=document.querySelector('#lists');
+let offset=0,run=null;
+document.querySelector('#rotate').onclick=()=>{offset=(offset+7)%data.length;render()};
+scene.onchange=render;
+document.querySelector('#start').onclick=()=>{
+ lists.querySelectorAll('section').forEach(s=>s.scrollTop=0);
+ run={start:performance.now(),errors:0};trial.textContent=`请找到「${data[pick.selectedIndex][1]||data[pick.selectedIndex][2]}」`;
+};
+lists.onclick=e=>{
+ const item=e.target.closest('[data-index]');if(!item||!run)return;
+ if(+item.dataset.index!==pick.selectedIndex){trial.textContent=`误开 ${++run.errors} 次，请继续寻找`;return}
+ const col=item.parentElement;
+ trial.textContent=`${scene.value} · ${col.firstElementChild.textContent} · 点击用时 ${((performance.now()-run.start)/1000).toFixed(1)} 秒 · 误开 ${run.errors} 次 · 列表偏移 ${Math.round(col.scrollTop)} px`;
+ run=null;
+};
+lists.onkeydown=e=>{if(e.target.matches('[data-index]')&&['Enter',' '].includes(e.key)){e.preventDefault();e.target.click()}};
+function render(){const [kind,title,...parts]=data[pick.selectedIndex];
+ const fig=t=>`<figure class="${t==='@风景'?'wide':/截图|长图/.test(t)?'tall':''}">${t==='@截图'?'<b>错误码 203</b><span>重试连接</span>':t.slice(1)}</figure>`;
+ const by='<header><i>林</i><b>林舟</b><small>楼主 · 12 分钟前</small></header>';
+ const summary=parts.find(t=>!t.startsWith('@')&&t!==title),image=parts.find(t=>t.startsWith('@'));
+ const identity='<header><i>光</i><div><b>光影吧</b><br><small>林舟 · 12 分钟前</small></div></header>';
+ const row=`${identity}${title?`<h3>${title}</h3>`:''}${summary?`<div class="preview">${summary}</div>`:''}${image?fig(image):''}<footer>回复　　赞　　分享</footer>`;
+ const detail=(title?`<h2>${title}</h2>`:'')+by+parts.map(t=>t.startsWith('@')?fig(t):`<p>${t}</p>`).join('');
+ const column=(label,body)=>`<section><h3>${label}</h3>${body}</section>`;
+ run=null;trial.textContent='选择目标帖，读完任务后开始。';
+ lists.innerHTML=['单列摘要','条件侧图','下置大图'].map((label,n)=>column(label,data.map((_,i)=>{
+   const index=(i*7+offset)%data.length,[type,name,...body]=data[index];
+   const text=body.find(t=>!t.startsWith('@')&&t!==name)||'',media=body.find(t=>t.startsWith('@'));
+   const side=n===1&&type==='截图',picture=media&&n?fig(media):'';
+   return `<article role="button" tabindex="0" data-index="${index}">${scene.selectedIndex?identity:by}<div class="${side?'side':'inline'}"><div><h3>${name}</h3><div class="preview">${text}</div></div>${picture}</div></article>`;
+ }).join(''))).join('');
+ const work='<h2>雨后西湖</h2>'+by,photo=fig('@风景');
+ document.getElementById('covers').innerHTML=[['内嵌',`<div class="inline">${work+photo}</div>`],['署名后通边',work+photo],['顶边试验',`<div class="cover">${photo}<span>‹ 返回</span></div>${work}`]].map(([label,body])=>column(label,`<article>${body}</article>`)).join('');
+ document.querySelector('main').innerHTML=[['列表',row],['进入详情',detail],['滑到讨论',`<small>${title}</small><h3>全部回复</h3>${by}<p>可以补充一下细节吗？</p><footer>2 楼 · 回复</footer>`],['返回原位',row]].map(([s,c])=>`<section><p><mark>${s}</mark></p><article>${c}</article></section>`).join('');}
+pick.onchange=render;render();document.getElementById('mode').onclick=()=>{const r=document.documentElement;r.style.colorScheme=r.style.colorScheme==='dark'?'light':'dark'};
+const community=document.getElementById('identity');
+community.innerHTML=['完整成长信息','精简成长信息'].map((label,i)=>`<section><h3>${label}</h3><article class="${i?'large':''}"><header><i>光</i><b>光影吧</b><small>已关注</small></header><p>${i?'7 级 · 距升级还差 60 经验':'7 级 · 摄影爱好者 · 340 / 400 经验'}</p><footer>关注列表</footer><header><i>光</i><div>光影吧<br><small>7 级${i?'':' · 摄影爱好者'}</small></div><button>签到</button></header><p aria-live="polite">今天还未签到</p></article></section>`).join('');
+community.onclick=e=>{if(e.target.tagName!=='BUTTON')return;community.querySelectorAll('button').forEach(b=>{b.disabled=true;b.textContent='✓ 已签到';b.parentElement.nextElementSibling.textContent='演示签到完成'})};
+</script></html>

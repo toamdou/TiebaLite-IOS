@@ -538,6 +538,10 @@ enum TiebaSession {
   /// 所有 KV 删除/重写合并成一次事务：旧实现逐键 remove，中途失败会留下
   /// 「账号已删、列表没删 / active_id 还在」的半截状态。
   private static func deleteAccountData(uid: String) {
+    Task {
+      do { try await TiebaLocalDraftFiles.shared.removeAccount(uid) }
+      catch { sessionLog.error("清理本地草稿失败") }
+    }
     var writes: [(key: String, value: String?)] = [(accountPrefix + uid, nil)]
     let existing: [[String: Any]]?
     switch TiebaKvStore.shared.lookup(key: accountListKey) {

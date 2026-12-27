@@ -28,7 +28,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   )
   let stateView = TiebaStateContentView()
   /// 推荐/关注独立骨架（与连续阅读行同几何，加载→内容稳定交接）。
-  let feedSkeleton = TiebaExploreFeedSkeletonView()
+  lazy var feedSkeleton = TiebaExploreFeedSkeletonView(scene: segment == .personalized ? .recommendation : .following)
   /// 状态覆盖层宿主：只让按钮接管触摸，其余区域穿透给下方列表（下拉刷新/滚动仍可用）。
   let stateOverlay = TiebaStatePassthroughHostView()
   /// 状态内容区顶边：让出安全区 + 固定分段栏，避免空/错/登录态内容钻进顶部栏下方。
@@ -52,8 +52,14 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
 
   /// 强类型信息流条目（零 [String: Any] 字典装箱），index 与列表行一一对应。
   var items: [TiebaTypedFeedItem] = []
+  /// 增量行输入缓存（审计 §8.2）：与 items 同序，避免每次局部更新重建整表输入。
+  var inputCache = TiebaExploreFeedInputCache()
+  /// items 结构/内容整体变更代际：与缓存对齐代际比对，失配即整表重建。
+  var itemIDs = Set<String>()
+  var itemsRevision: UInt64 = 0
   var expandedIds: Set<String> = []
-  var likeMirror: [String: Bool] = [:]
+  var openedThreadIds: Set<String> = []
+  private let likes = TiebaExploreLikes()
   var pageTag = ""
   var page = 1
   var hasMore = false
@@ -74,11 +80,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
   var seedTask: Task<Void, Never>?
   /// 最近一次首屏失败文案（种子快照晚到覆盖错误态时用同一文案提示）。
   var lastLoadError: String?
-  /// 单行点赞串行队列：同一行连续点按按顺序发送，响应/失败只回滚最新一次。
-  var likeGeneration: [String: Int] = [:]
-  var likeTasks: [String: Task<Void, Never>] = [:]
   var isUserRefresh = false
-  /// 页脚 .retry 的来源：true = 整页刷新失败（点重试走 reload），false = 翻页失败（走 loadMore）。
+  /// 首屏刷新失败时由页头或页脚重试整页，期间禁止自动翻页。
   var footerRetryNeedsRefresh = false
   var lastLoadedAt = Date.distantPast
   var lastRowSignature = ""
@@ -106,6 +109,17 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
 
   override func viewDidLoad() {
     super.viewDidLoad()
+    likes.onChange = { [weak self] change in
+      guard let self, change.apply(to: &self.items) else { return }
+      if self.canUpdateInputCacheInPlace() {
+        _ = self.inputCache.applyThreadLikeChange(
+          threadId: change.id, liked: change.liked, count: change.count)
+        self.inputCache.markAligned(to: self.itemsRevision)
+      } else {
+        self.inputCache.invalidate()
+      }
+      self.publishInPlace()
+    }
     view.backgroundColor = .clear
     applyPalette()
     // D2-3：列表不再整体隐藏 —— 空/错态改为覆盖层 + 触摸穿透，下拉刷新始终可用。
@@ -115,7 +129,7 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     prefToken = TiebaPreferenceChange.observe(
       keys: [
         "entranceAnimation",
-        "hideMedia", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
+        "hideMedia", "imageLoadType", "showIpLocation", "imageGridLayout", "showBothUsername", "timestampStyle",
         "searchCardTwoLine", "cardContentFlush",
         "filterAdThreads", "filterDeletedThreads", "filterReplyFeedCards",
         TiebaListAppearance.key,
@@ -214,7 +228,8 @@ final class TiebaExploreFeedViewController: UIViewController, TiebaTabReselectab
     applyInsets()
     captureListScrollViewIfNeeded()
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含内容列居中留白）。
-    driver.updateWidth(list.bounds.width - list.horizontalInset * 2)
+    driver.updateWidth(list.bounds.width - list.horizontalInset * 2,
+      readingHeight: view.bounds.height - list.contentInsetTop - list.contentInsetBottom)
   }
 
   override func viewSafeAreaInsetsDidChange() {

@@ -3,120 +3,99 @@ import UIKit
 
 // MARK: - 板块子页列表（F-A：JXPagingView 的横向子页）
 
-/// 置顶区常量：默认最多在置顶区展示 3 条；多出的置顶仍按原顺序作为普通阅读行保留。
-enum TiebaForumPinnedSection {
-  static let maxVisiblePinned = 3
-}
-
-/// 吧页置顶区小标题：图钉 + 「置顶」+ 右延发丝线；无卡面/无阴影/透明底。
-/// 作为板块列表的自定义滚动头（customHeaderView）挂在帖子流最上方。
+/// 置顶随板块列表滚走，展开状态由每个板块单独持有。
 @MainActor
 final class TiebaForumPinnedSectionHeaderView: UIView, TiebaKindListHeaderView {
   var onAction: ((TiebaKindListHeaderAction, [String: Any]) -> Void)?
-
-  private let iconView = UIImageView()
-  private let titleLabel = UILabel()
-  private let ruleView = UIView()
+  var onOpen: ((TiebaTypedFeedItem) -> Void)?
+  var onResize: (() -> Void)?
+  private var items: [TiebaTypedFeedItem] = []
+  private var expanded = false
+  private var rows: [UIButton] = []
+  private let toggle = UIButton(type: .system)
   private var palette: TiebaSimpleRowPalette = .default
-  private var traitRegistration: UITraitChangeRegistration?
-
-  private static let mediumHeight: CGFloat = 36
-  private static let iconSize: CGFloat = 12
-  private static let iconSpacing: CGFloat = 6
-  private static let ruleSpacing: CGFloat = 10
+  private var font: UIFont { TiebaSimpleText.font(size: 15, weight: .medium) }
+  private var rowHeight: CGFloat { max(44, ceil(font.lineHeight) + 16) }
+  private var visibleCount: Int { expanded ? items.count : min(1, items.count) }
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    backgroundColor = .clear
-    isOpaque = false
-    iconView.image = UIImage(
-      systemName: "pin.fill",
-      withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .medium)
-    )
-    iconView.contentMode = .scaleAspectFit
-    iconView.isAccessibilityElement = false
-    addSubview(iconView)
-    titleLabel.text = "置顶"
-    titleLabel.font = Self.font()
-    titleLabel.numberOfLines = 1
-    titleLabel.lineBreakMode = .byClipping
-    titleLabel.isAccessibilityElement = false
-    addSubview(titleLabel)
-    ruleView.isUserInteractionEnabled = false
-    addSubview(ruleView)
-    isAccessibilityElement = true
-    accessibilityLabel = "置顶帖子"
-    accessibilityTraits = .header
-    applyColors()
-    traitRegistration = registerForTraitChanges([
-      UITraitPreferredContentSizeCategory.self,
-      UITraitUserInterfaceStyle.self,
-      UITraitAccessibilityContrast.self,
-    ]) { (view: TiebaForumPinnedSectionHeaderView, _: UITraitCollection) in
-      view.applyColors()
-      view.setNeedsLayout()
-    }
+    toggle.addAction(UIAction { [weak self] _ in
+      guard let self else { return }
+      self.expanded.toggle()
+      self.refresh()
+      self.onResize?()
+    }, for: .touchUpInside)
+    addSubview(toggle)
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  private static func font() -> UIFont {
-    TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.footnote,
-      weight: .semibold
-    )
+  func update(_ items: [TiebaTypedFeedItem]) {
+    let oldCount = visibleCount
+    self.items = items
+    if items.count < 2 { expanded = false }
+    while rows.count > items.count { rows.removeLast().removeFromSuperview() }
+    while rows.count < items.count {
+      let index = rows.count
+      let button = UIButton(type: .system)
+      button.contentHorizontalAlignment = .leading
+      button.titleLabel?.lineBreakMode = .byTruncatingTail
+      button.addAction(UIAction { [weak self] _ in
+        guard let self, self.items.indices.contains(index) else { return }
+        self.onOpen?(self.items[index])
+      }, for: .touchUpInside)
+      addSubview(button)
+      rows.append(button)
+    }
+    refresh()
+    if visibleCount != oldCount { onResize?() }
   }
 
   func applyPalette(_ palette: TiebaSimpleRowPalette) {
-    guard palette != self.palette else { return }
     self.palette = palette
-    applyColors()
+    refresh()
   }
 
-  private func applyColors() {
-    iconView.tintColor = palette.base.primary
-    titleLabel.font = Self.font()
-    titleLabel.textColor = palette.base.text
-    ruleView.backgroundColor = TiebaForumSurface.hairlineColor
+  private func refresh() {
+    toggle.isHidden = items.count < 2
+    toggle.tintColor = TiebaAccessibleColors.metadata
+    toggle.setImage(UIImage(systemName: expanded ? "chevron.up" : "chevron.down"), for: .normal)
+    toggle.accessibilityLabel = expanded ? "收起置顶帖" : "展开全部 \(items.count) 条置顶帖"
+    let titleFont = font
+    for (index, button) in rows.enumerated() {
+      button.isHidden = index >= visibleCount
+      let item = items[index]
+      let text = [item.title, item.abstractText, "查看帖子"]
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? "查看帖子"
+      let title = text.components(separatedBy: .newlines).joined(separator: " ")
+      button.tintColor = .systemOrange
+      button.setImage(UIImage(systemName: "pin.fill", withConfiguration: UIImage.SymbolConfiguration(
+        pointSize: min(titleFont.pointSize, 20), weight: .medium)), for: .normal)
+      let label = NSMutableAttributedString(string: " 置顶  ", attributes: [
+        .foregroundColor: TiebaAccessibleColors.metadata, .font: titleFont,
+      ])
+      label.append(NSAttributedString(string: title, attributes: [
+        .foregroundColor: palette.base.text, .font: titleFont,
+      ]))
+      button.setAttributedTitle(label, for: .normal)
+      button.accessibilityLabel = "置顶，\(title)"
+    }
+    setNeedsLayout()
   }
 
-  func headerHeight(forWidth width: CGFloat) -> CGFloat {
-    let lineHeight = ceil(Self.font().lineHeight)
-    return max(Self.mediumHeight, lineHeight + TiebaDesignSystem.Space.m)
-  }
+  func headerHeight(forWidth width: CGFloat) -> CGFloat { CGFloat(visibleCount) * rowHeight }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    let height = rowHeight
     let inset = TiebaDesignSystem.Space.m
-    let centerY = bounds.height / 2
-    let iconSize = Self.iconSize
-    iconView.frame = CGRect(
-      x: inset,
-      y: centerY - iconSize / 2,
-      width: iconSize,
-      height: iconSize
-    )
-    let font = Self.font()
-    let lineHeight = ceil(font.lineHeight)
-    let textWidth = ceil(
-      ("置顶" as NSString).size(withAttributes: [.font: font]).width
-    )
-    titleLabel.frame = CGRect(
-      x: iconView.frame.maxX + Self.iconSpacing,
-      y: centerY - lineHeight / 2,
-      width: textWidth,
-      height: lineHeight
-    )
-    let thickness = TiebaForumSurface.hairlineThickness(
-      displayScale: traitCollection.displayScale)
-    let ruleX = titleLabel.frame.maxX + Self.ruleSpacing
-    ruleView.frame = CGRect(
-      x: ruleX,
-      y: centerY - thickness / 2,
-      width: max(bounds.width - inset - ruleX, 0),
-      height: thickness
-    )
+    toggle.frame = CGRect(x: bounds.width - inset - 36, y: 0, width: 44, height: height)
+    for (index, button) in rows.prefix(visibleCount).enumerated() {
+      let trailing = index == 0 && !toggle.isHidden ? toggle.frame.minX : bounds.width - inset
+      button.frame = CGRect(x: inset, y: CGFloat(index) * height, width: max(0, trailing - inset), height: height)
+    }
   }
 }
 
@@ -140,7 +119,7 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   let content: TiebaKindListContentView
   /// 该板块自己的骨架/空态/错误重试覆盖层（分页就绪后不再用全屏 stateView）。
   let stateView = TiebaStateContentView()
-  /// 置顶区小标题（复用同一实例，避免反复重建滚动头）。
+  /// 置顶区（复用同一实例，避免反复重建滚动头）。
   let pinnedHeader = TiebaForumPinnedSectionHeaderView()
 
   /// 列表事件（行点击、菜单、触底、刷新请求……）按板块下标转发。
@@ -152,6 +131,14 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   /// 列表在顶部继续下拉（JXPagingView 收拢页头后，列表自身仍会回弹）：
   /// 交给 VC 把 mainTableView 往 0 搬，恢复吧头。
   var onOverscrollTop: ((Int, UIScrollView) -> Void)?
+  /// 列表内容区顶部让位（安全区顶 + 吸顶板块栏高度）；状态覆盖层同样从栏下开始。
+  var contentTopInset: CGFloat = 0 {
+    didSet {
+      guard abs(contentTopInset - oldValue) > 0.5 else { return }
+      stateViewTopConstraint?.constant = contentTopInset
+    }
+  }
+  private var stateViewTopConstraint: NSLayoutConstraint?
 
   /// JXPagingView 在 `pagingView(_:initListAtIndex:)` 里注入的滚动回调。
   private var listScrollCallback: ((UIScrollView) -> Void)?
@@ -170,6 +157,7 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       content.topAnchor.constraint(equalTo: topAnchor),
       content.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
+    pinnedHeader.onResize = { [weak self] in self?.content.refreshHeaderForContentSizeChange() }
     content.horizontalInset = 0
     content.entranceAnimationEnabled = false
     stateView.translatesAutoresizingMaskIntoConstraints = false
@@ -179,10 +167,12 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
     stateView.skeletonCount = 1
     stateView.skeletonInsets = .zero
     addSubview(stateView)
+    let stateTop = stateView.topAnchor.constraint(equalTo: topAnchor)
+    stateViewTopConstraint = stateTop
     NSLayoutConstraint.activate([
       stateView.leadingAnchor.constraint(equalTo: leadingAnchor),
       stateView.trailingAnchor.constraint(equalTo: trailingAnchor),
-      stateView.topAnchor.constraint(equalTo: topAnchor),
+      stateTop,
       stateView.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
     content.onListEvent = { [weak self] event in
@@ -205,30 +195,14 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
     fatalError("init(coder:) has not been implemented")
   }
 
-  /// 同步置顶小标题的挂载状态：
-  /// - 仅当该页已有落地行（`hasRows`）且存在可见置顶行时挂出，避免行未落地时
-  ///   页头高度让 `revealWhenReady` 提前撤掉骨架；
-  /// - 复用同一 `pinnedHeader` 实例，不反复重建滚动头。
-  func syncPinnedHeader(
-    visiblePinnedCount: Int,
-    hasRows: Bool,
-    palette: TiebaSimpleRowPalette
-  ) {
-    pinnedHeader.applyPalette(palette)
-    let shouldShow = hasRows && visiblePinnedCount > 0
-    let target: TiebaForumPinnedSectionHeaderView? = shouldShow ? pinnedHeader : nil
-    let current = content.customHeaderView
-    let same: Bool
-    switch (current, target) {
-    case (nil, nil):
-      same = true
-    case let (left?, right?):
-      same = (left as AnyObject) === (right as AnyObject)
-    default:
-      same = false
+  func syncPinnedHeader(_ items: [TiebaTypedFeedItem]) {
+    if items.isEmpty {
+      content.customHeaderView = nil
+      pinnedHeader.update([])
+      return
     }
-    guard !same else { return }
-    content.customHeaderView = target
+    pinnedHeader.update(items)
+    content.customHeaderView = pinnedHeader
   }
 
   // MARK: - 列表外壳接口

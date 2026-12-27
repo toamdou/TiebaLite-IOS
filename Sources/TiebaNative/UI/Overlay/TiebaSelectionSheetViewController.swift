@@ -9,7 +9,12 @@
 import UIKit
 
 @MainActor
-final class TiebaSelectionSheetViewController: UIViewController {
+final class TiebaSelectionSheetViewController: UIViewController, UISheetPresentationControllerDelegate {
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard !didSelect else { return }
+    didSelect = true
+    onCancel?()
+  }
   struct Option: Equatable {
     let id: String
     let title: String
@@ -123,9 +128,9 @@ final class TiebaSelectionSheetViewController: UIViewController {
   private func handleSelect(_ id: String) {
     guard !didSelect else { return }
     didSelect = true
-    TiebaSceneHaptics.fire("toggle")
-    onSelect(id)
-    dismiss(animated: true)
+    if selectedId != id { TiebaSceneHaptics.fire("toggle") }
+    let handler = onSelect
+    dismiss(animated: true) { handler(id) }
   }
 
   private func handleCancel() {

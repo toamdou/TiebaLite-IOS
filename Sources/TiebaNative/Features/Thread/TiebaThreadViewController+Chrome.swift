@@ -2,8 +2,7 @@
 //
 // 顶部：保留 TiebaThreadForumAvatarItem（吧头像 + 吧名，点击进吧）；滚动后标题渐进出现
 // （单行截断，吧名缩为小号次级信息，轻量 alpha/transform，Reduce Motion 直接终态）。
-// 底部：内容列宽实色工具栏（16 圆角 + 1px 中性细线，无玻璃/重阴影），
-// 「点赞 收藏 更多」，52pt 高 / 44pt 命中；只读客户端不提供回复入口。
+// 底部使用系统工具栏承载点赞、收藏和更多，保留滚动显隐。
 
 import UIKit
 
@@ -233,11 +232,14 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
     let sourceText = displayedSource
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    nameLabel.alpha = 1 - p
-    readingTitleLabel.alpha = p
-    readingForumLabel.alpha = p
-    readingSourceLabel.alpha = sourceText.isEmpty ? 0 : 1 - p
-    let offset = (1 - p) * 3
+    // 两组文字占用同一区域，先淡出旧内容，切换宽度后再淡入新内容。
+    let outgoing: CGFloat = p < 0.5 ? 1 - p : 0
+    let incoming: CGFloat = p >= 0.5 ? p : 0
+    nameLabel.alpha = outgoing
+    readingTitleLabel.alpha = incoming
+    readingForumLabel.alpha = incoming
+    readingSourceLabel.alpha = sourceText.isEmpty ? 0 : outgoing
+    let offset = TiebaReduceMotion.isEnabled ? 0 : (1 - p) * 3
     readingTitleLabel.transform = CGAffineTransform(translationX: 0, y: offset)
     readingForumLabel.transform = CGAffineTransform(translationX: 0, y: offset)
     // 完整可读：吧名态下读屏值 = 进帖来源（单行截断只影响视觉）；标题态读标题。
@@ -327,7 +329,7 @@ final class TiebaThreadForumAvatarItem: UIView, UIGestureRecognizerDelegate {
 
 // MARK: - 底部阅读工具栏（点赞 / 收藏 / 更多）
 
-final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
+final class TiebaThreadFloatingBar: TiebaReadingToolbar {
   enum Action {
     case copyLink
     case agree
@@ -336,152 +338,73 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
   }
 
   var onAction: ((Action) -> Void)?
-
-  /// 内容列宽工具栏：保持 52pt 高 + 44pt 命中；宽度与内容列一致（iPhone 16 边距 /
-  /// iPad 700 居中），不再 84% 悬浮胶囊。
-  static let height: CGFloat = TiebaThreadReadingStyle.bottomBarHeight
-  /// 距安全区底部的固定间隙（与列表底部预留同一组常量，避免显隐跳动/遮挡末行）。
-  static let bottomMargin: CGFloat = TiebaThreadReadingStyle.bottomBarBottomMargin
-  /// 列表内容与操作栏之间的呼吸间距。
-  static let contentClearance: CGFloat = TiebaThreadReadingStyle.bottomBarClearance
-  /// 列表底部为操作栏预留的总高度（不含 safeAreaInsets.bottom）。
-  static var contentInset: CGFloat { TiebaThreadReadingStyle.bottomBarContentInset }
-
-  private let agreeButton = TiebaReadingBarButton(frame: .zero)
-  private let collectButton = TiebaReadingBarButton(frame: .zero)
-  private let moreButton = TiebaReadingBarButton(frame: .zero)
-  private let buttonStack = UIStackView()
-  private var palette: TiebaFeedRowPalette = .default
-  /// 只在真正变化时播选中脉冲；每次数据落地/主题重配不重复起动画。
-  private var observedHasAgree: Bool?
-  private var observedIsCollected: Bool?
-  private var observedZanNum: Int?
-  private var observedPalette: TiebaFeedRowPalette?
-
-  /// registerForTraitChanges 的返回值需持有，否则登记会随令牌释放失效。
-  private var traitRegistration: UITraitChangeRegistration?
-  /// 应用内界面字号偏好观察：设置页改字号时实时更新栏内文字并重排。
-  private var typographyObservation: TiebaPreferenceObservation?
-
+  private let bookmark = UIBarButtonItem()
+  private var pendingIndicator: Task<Void, Never>?
   private var barHidden = false
-  /// 滚动方向门：累积 ΔY > 14pt 才翻转（上游 ListView.swift:1023-1029），见 TiebaScrollDirectionGate。
   private var scrollDirectionGate = TiebaScrollDirectionGate()
 
   override init(frame: CGRect) {
     super.init(frame: frame)
-    buttonStack.axis = .horizontal
-    buttonStack.distribution = .fillEqually
-    buttonStack.alignment = .fill
-    for button in [agreeButton, collectButton, moreButton] {
-      buttonStack.addArrangedSubview(button)
+    bookmark.target = self
+    bookmark.action = #selector(handleCollect)
+    moreButton.target = self
+    moreButton.action = #selector(handleMore)
+    moreButton.accessibilityHint = "复制链接、分享、跳页或调整浏览方式"
+    installItems(target: self, action: #selector(handleAgree), bookmark: bookmark)
+    for name in [UIAccessibility.voiceOverStatusDidChangeNotification,
+                 UIAccessibility.switchControlStatusDidChangeNotification,
+                 UIAccessibility.reduceMotionStatusDidChangeNotification,
+                 UIAccessibility.prefersCrossFadeTransitionsStatusDidChange,
+                 Notification.Name.NSProcessInfoPowerStateDidChange] {
+      NotificationCenter.default.addObserver(self, selector: #selector(refreshMotion(_:)), name: name, object: nil)
     }
-    addSubview(buttonStack)
-    agreeButton.addTarget(self, action: #selector(handleAgree), for: .touchUpInside)
-    collectButton.addTarget(self, action: #selector(handleCollect), for: .touchUpInside)
-    moreButton.addTarget(self, action: #selector(handleMore), for: .touchUpInside)
-    traitRegistration = registerForTraitChanges([
-      UITraitPreferredContentSizeCategory.self,
-    ]) { (bar: TiebaThreadFloatingBar, _: UITraitCollection) in
-      bar.applyPaletteInternal()
+  }
+
+  private var keepActionsVisible: Bool {
+    UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning
+  }
+
+  @objc private func refreshMotion(_ notification: Notification) {
+    if keepActionsVisible { resetAtTop() }
+    if keepActionsVisible || !TiebaReduceMotion.allowsDecorations {
+      layer.removeAnimation(forKey: "tieba.floating.visibility")
     }
-    typographyObservation = TiebaPreferenceChange.observe(keys: [
-      TiebaTypography.bodySizeKey, TiebaTypography.uiSizeKey,
-      TiebaTypography.followsBodyKey, TiebaTypography.legacyScaleKey,
-    ]) { [weak self] in
-      self?.applyPaletteInternal()
-    }
-    applyPaletteInternal()
   }
 
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-  func configure(hasAgree: Bool, zanNum: Int, isCollected: Bool, palette: TiebaFeedRowPalette) {
-    let previousHasAgree = observedHasAgree
-    let previousIsCollected = observedIsCollected
-    let previousZanNum = observedZanNum
-    // 数据落地/翻页会反复以同一状态调用 configure：状态与色板都没变时直接返回。
-    if let previousHasAgree, let previousIsCollected, let previousZanNum,
-       previousHasAgree == hasAgree,
-       previousIsCollected == isCollected,
-       previousZanNum == zanNum,
-       observedPalette == palette
-    {
-      return
+  func configure(hasAgree: Bool, zanNum: Int, isCollected: Bool, collectionPending: Bool, palette: TiebaFeedRowPalette) {
+    updateLike(hasAgree, count: zanNum, palette: palette)
+    if !collectionPending {
+      pendingIndicator?.cancel()
+      pendingIndicator = nil
     }
-    observedHasAgree = hasAgree
-    observedIsCollected = isCollected
-    observedZanNum = zanNum
-    observedPalette = palette
-    self.palette = palette
-    applyPaletteInternal()
-    if window != nil, let previousHasAgree {
-      if previousHasAgree != hasAgree {
-        TiebaInteractiveMotion.pulse(agreeButton, from: 0.9)
-      } else if let previousZanNum, previousZanNum != zanNum {
-        TiebaInteractiveMotion.pulse(agreeButton, from: 0.92)
+    if pendingIndicator == nil {
+      bookmark.image = UIImage(systemName: isCollected ? "bookmark.fill" : "bookmark")
+      if collectionPending {
+        pendingIndicator = Task { @MainActor [weak self] in
+          try? await Task.sleep(for: .milliseconds(450))
+          guard !Task.isCancelled, let self, !self.bookmark.isEnabled else { return }
+          self.bookmark.image = UIImage(systemName: "hourglass")
+          if self.window != nil, UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: self.bookmark.accessibilityValue)
+          }
+        }
       }
     }
-    if window != nil, let previousIsCollected, previousIsCollected != isCollected {
-      TiebaInteractiveMotion.pulse(collectButton, from: 0.9)
-    }
-  }
-
-  private func applyPaletteInternal() {
-    let hasAgree = observedHasAgree ?? false
-    let zanNum = observedZanNum ?? 0
-    let isCollected = observedIsCollected ?? false
-    let palette = palette
-    applySurface(palette: palette, traits: traitCollection)
-    agreeButton.configure(
-      icon: hasAgree ? "heart.fill" : "heart",
-      title: hasAgree ? "已赞" : "点赞",
-      count: zanNum > 0 ? TiebaForumFormat.count(zanNum) : nil,
-      emphasis: .standard,
-      iconTint: hasAgree ? palette.liked : TiebaAccessibleColors.icon,
-      titleTint: TiebaAccessibleColors.metadata,
-      fill: .clear,
-      palette: palette
-    )
-    agreeButton.accessibilityLabel = hasAgree ? "取消点赞" : "点赞"
-    agreeButton.accessibilityTraits = hasAgree ? [.button, .selected] : .button
-    agreeButton.accessibilityValue = zanNum > 0 ? "\(zanNum)" : nil
-    collectButton.configure(
-      icon: isCollected ? "star.fill" : "star",
-      title: "收藏",
-      count: nil,
-      emphasis: .standard,
-      iconTint: isCollected ? palette.warning : TiebaAccessibleColors.icon,
-      titleTint: TiebaAccessibleColors.metadata,
-      fill: .clear,
-      palette: palette
-    )
-    collectButton.accessibilityLabel = isCollected ? "取消收藏" : "收藏"
-    collectButton.accessibilityTraits = isCollected ? [.button, .selected] : .button
-    collectButton.accessibilityValue = isCollected ? "已收藏" : nil
-    moreButton.configure(
-      icon: "ellipsis",
-      title: "更多",
-      count: nil,
-      emphasis: .standard,
-      iconTint: TiebaAccessibleColors.metadata,
-      titleTint: TiebaAccessibleColors.metadata,
-      fill: .clear,
-      palette: palette
-    )
-    moreButton.accessibilityLabel = "更多操作"
-    moreButton.accessibilityHint = "复制链接、收藏、排序或分享"
-    setNeedsLayout()
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    buttonStack.frame = bounds.insetBy(dx: 4, dy: 4)
+    bookmark.tintColor = isCollected ? .systemOrange : nil
+    bookmark.isEnabled = !collectionPending
+    bookmark.accessibilityLabel = collectionPending ? "收藏" : (isCollected ? "取消收藏" : "收藏")
+    bookmark.accessibilityValue = collectionPending ? (isCollected ? "正在收藏" : "正在取消收藏") : nil
+    bookmark.accessibilityTraits = isCollected ? [.button, .selected] : .button
+    if collectionPending { bookmark.accessibilityTraits.insert(.notEnabled) }
   }
 
   /// 滚动自动隐藏（旧实现的上下阈值 ±0.3）。
   /// 方向按手指判：手指上滑（翻看后面的楼）⇒ 收起；手指下滑（往回翻）⇒ 露出。
   func handleScroll(_ scrollView: UIScrollView) {
+    guard !keepActionsVisible else { resetAtTop(); return }
     let y = scrollView.contentOffset.y
     let isAtTop = y + scrollView.adjustedContentInset.top <= 10
     if isAtTop {
@@ -518,7 +441,7 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
     // 滑出屏幕后同步退出读屏焦点与命中，避免 VoiceOver 仍聚焦/触发屏外按钮。
     isUserInteractionEnabled = !value
     accessibilityElementsHidden = value
-    let offset: CGFloat = value ? 120 : 0
+    let offset: CGFloat = value ? bounds.height + (superview?.safeAreaInsets.bottom ?? 0) + 12 : 0
     // 显隐只由方向门翻转触发；短 easeOut 纯位移（无弹簧），Reduce Motion 直接落终态。
     animateBarTransform(
       to: CATransform3DMakeTranslation(0, offset, 0),
@@ -529,7 +452,8 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
   /// 返回帖子页 / 首次上屏时来一记很短的浮入：位移 10pt、0.98→1，无弹跳，
   /// Reduce Motion 直接终态。
   func playEntranceIfNeeded() {
-    guard window != nil, isHidden == false, barHidden == false else { return }
+    guard window != nil, !isHidden, !barHidden, !keepActionsVisible,
+      TiebaReduceMotion.allowsDecorations else { return }
     let start = CATransform3DConcat(
       CATransform3DMakeScale(0.98, 0.98, 1),
       CATransform3DMakeTranslation(0, 10, 0)
@@ -551,7 +475,7 @@ final class TiebaThreadFloatingBar: TiebaReadingBarSurfaceView {
     let from = explicitFrom ?? layer.presentation()?.transform ?? layer.transform
     layer.removeAnimation(forKey: key)
     layer.transform = target
-    guard duration > 0, !TiebaReduceMotion.isEnabled else { return }
+    guard duration > 0, !keepActionsVisible, TiebaReduceMotion.allowsDecorations else { return }
     let animation = CABasicAnimation(keyPath: "transform")
     animation.fromValue = NSValue(caTransform3D: from)
     animation.toValue = NSValue(caTransform3D: target)

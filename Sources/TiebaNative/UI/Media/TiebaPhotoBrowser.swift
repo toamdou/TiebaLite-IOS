@@ -73,7 +73,7 @@
 //    allowsDismissWhileZoomed（默认 false），本文件 Cell 在长图页覆写为 true；
 //    JXPhotoBrowserViewController 的守卫据此对"缩放态 + 下拉 + 贴顶"放行，跟手位移按 zoomScale 折算
 //    （两处都带「本仓补丁」注释，可 grep 自查）。不这样做：长图 fit-width 页只能点关闭按钮退出（缺口 4）。
-//  · 单击：框架裸 tap 已禁用，改 TiebaMultiIntentGestureRecognizer 的 .tapOnly（0.15s 上限）；
+//  · 单击：框架裸 tap 已禁用，改轻量 TiebaQuickTapGestureRecognizer（0.15s / 10pt 上限）；
 //    语义仍是 handleSingleTap → onSingleTap?()（**切 chrome 显隐，不是关闭**）。
 //  · 明确不接线：TiebaDirectionalPan / TiebaWindowPan / TiebaInteractiveTransition（理由见 22 号记录）；
 //    自研菜单容器与动作模型已按"系统更优"删除，ContextGesture/ControllerSourceView 保留未接线。

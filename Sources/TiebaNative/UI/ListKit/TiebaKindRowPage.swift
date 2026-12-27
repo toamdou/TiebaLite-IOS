@@ -99,21 +99,37 @@ public nonisolated final class TiebaRowPagePins: @unchecked Sendable {
   public static let shared = TiebaRowPagePins()
   private let lock = NSLock()
   private var keys: Set<String> = []
+  private var owners: [String: Int] = [:]
+  /// 登记集合代次：TiebaPageStore 据此只在 pin 状态真的变化时同步（稳态发布 O(1)）。
+  private var generation: UInt64 = 0
 
   private init() {}
 
   public func pin(_ pageKey: String) {
     guard !pageKey.isEmpty else { return }
-    lock.withLock { _ = keys.insert(pageKey) }
+    lock.withLock {
+      owners[pageKey, default: 0] += 1
+      if keys.insert(pageKey).inserted { generation &+= 1 }
+    }
   }
 
   public func unpin(_ pageKey: String) {
     guard !pageKey.isEmpty else { return }
-    lock.withLock { _ = keys.remove(pageKey) }
+    lock.withLock {
+      guard let count = owners[pageKey] else { return }
+      if count > 1 { owners[pageKey] = count - 1; return }
+      owners[pageKey] = nil
+      if keys.remove(pageKey) != nil { generation &+= 1 }
+    }
   }
 
   /// 淘汰前取一次快照（一次加锁，不逐页判）。
-  func snapshot() -> Set<String> { lock.withLock { keys } }
+  func snapshot() -> Set<String> { snapshotWithGeneration().keys }
+
+  /// 快照 + 代次：代次不变时调用方无需逐页重算 pin 状态。
+  func snapshotWithGeneration() -> (keys: Set<String>, generation: UInt64) {
+    lock.withLock { (keys, generation) }
+  }
 }
 
 // MARK: - 行级内容缓存（键 = 内容身份 + 量化宽度）
@@ -154,45 +170,80 @@ public nonisolated struct TiebaRowCacheKey: Hashable, Sendable {
 public nonisolated final class TiebaRowStore<Key: Hashable, Value>: @unchecked Sendable {
   /// 行预算（不是页预算）：与旧整页 LRU(8) 同量级（8 页 × 每页行数），内容去重后覆盖的
   /// 实际屏数只会更多。
-  private let maxRows: Int
+  /// [O(1) LRU] 状态全部收进 TiebaO1LRUCache（字典 + 双向链表）：读写/淘汰/trim 均摊
+  /// O(1)，大值被替换或淘汰时只在解锁后释放（锁内只收集 victim）。
+  private let lru: TiebaO1LRUCache<Key, Value>
   private let lock = NSLock()
-  private var rows: [Key: (value: Value, order: UInt64)] = [:]
-  private var orderSeed: UInt64 = 0
 
-  public init(maxRows: Int) {
-    self.maxRows = max(1, maxRows)
+  public init(maxRows: Int, maxCost: Int? = nil) {
+    self.lru = TiebaO1LRUCache(maxCount: max(1, maxRows), maxCost: maxCost)
   }
+
+  /// 数量预算（init 时确定，只读）。
+  public var capacity: Int { lock.withLock { lru.maxCount } }
 
   /// 命中并**刷新时效**（read-touch）：正在被列表读的行因此不会被别的屏挤掉。
   func value(forKey key: Key) -> Value? {
-    lock.withLock {
-      guard let entry = rows[key] else { return nil }
-      orderSeed &+= 1
-      rows[key] = (entry.value, orderSeed)
-      return entry.value
-    }
+    lock.withLock { lru.value(forKey: key) }
+  }
+
+  /// 只读探测（不刷新时效）。
+  func peek(_ key: Key) -> Value? {
+    lock.withLock { lru.peek(key) }
   }
 
   /// 只读探测（**不**刷新时效）：存活行数统计用 —— "数一遍"不等于"用过"。
   func contains(_ key: Key) -> Bool {
-    lock.withLock { rows[key] != nil }
+    lock.withLock { lru.peek(key) != nil }
   }
 
-  /// 发布一行（同键覆盖）并按行预算淘汰最久未用的行。
-  func insert(_ value: Value, forKey key: Key) {
+  // MARK: - 可见窗口保护（行级 pin）
+
+  /// 标记内容键为可见窗口保护：永不参与淘汰；允许先 pin 后 insert（后台测量未落地
+  /// 也可先登记，插入后立即受保护）。
+  public func pin(_ key: Key) {
+    lock.withLock { lru.pin(key) }
+  }
+
+  /// 解除内容键保护；值保留并回到未 pin 链表 MRU 端。
+  public func unpin(_ key: Key) {
+    lock.withLock { lru.unpin(key) }
+  }
+
+  /// 批量登记保护（单次加锁）。
+  public func pin<S: Sequence>(contentsOf keys: S) where S.Element == Key {
     lock.withLock {
-      orderSeed &+= 1
-      rows[key] = (value, orderSeed)
-      guard rows.count > maxRows else { return }
-      var overflow = rows.count - maxRows
-      // [R21-5] 原实现每次 insert 都做一次 O(n log n) 全表排序（还要分配等长数组），
-      // 只为删 1 行 —— 缓存满后每测一行付一次 512 元素排序。改成逐次 O(n) 找最小 order：
-      // 溢出量通常就是 1，总代价 O(n) 且零额外分配。
-      while overflow > 0, let oldest = rows.min(by: { $0.value.order < $1.value.order })?.key {
-        rows.removeValue(forKey: oldest)
-        overflow -= 1
-      }
+      for key in keys { lru.pin(key) }
     }
+  }
+
+  /// 批量解除保护（单次加锁）。
+  public func unpin<S: Sequence>(contentsOf keys: S) where S.Element == Key {
+    lock.withLock {
+      for key in keys { lru.unpin(key) }
+    }
+  }
+
+  /// 整体替换保护集合（例如列表上报当前可见窗口）。
+  public func setPinnedKeys<S: Sequence>(_ keys: S) where S.Element == Key {
+    lock.withLock { lru.setPinnedKeys(keys) }
+  }
+
+  public func isPinned(_ key: Key) -> Bool {
+    lock.withLock { lru.isPinned(key) }
+  }
+
+  public var pinnedCount: Int { lock.withLock { lru.pinnedCount } }
+  public var totalCost: Int { lock.withLock { lru.totalCost } }
+
+  /// 发布一行（同键覆盖）并按数量/成本预算淘汰最久未用的未 pin 行。
+  /// 被覆盖旧值与淘汰项在**解锁后**释放（不持锁销毁重模型）。
+  func insert(_ value: Value, forKey key: Key, cost: Int = 1) {
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    removed = lru.insert(value, forKey: key, cost: cost)
+    lock.unlock()
+    _ = removed
   }
 
   /// 逐行取用：**内容键命中就复用**（跨页复用也走这条），未命中才 make 现测并写入。
@@ -215,23 +266,33 @@ public nonisolated final class TiebaRowStore<Key: Hashable, Value>: @unchecked S
     return result
   }
 
-  var count: Int { lock.withLock { rows.count } }
+  public var count: Int { lock.withLock { lru.count } }
 
   func removeAll() {
-    lock.withLock { rows.removeAll() }
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    removed = lru.removeAll(keepingPins: true)
+    lock.unlock()
+    _ = removed
   }
 
   /// 内存告警：裁到最近使用的 `limit` 行（读取会刷新 order，在屏行天然最热）。
+  /// 可见窗口 pin 的行保留（允许暂时超过 limit）；淘汰值解锁后释放。
   func trim(to limit: Int) {
-    let target = max(0, limit)
-    lock.withLock {
-      let overflow = rows.count - target
-      guard overflow > 0 else { return }
-      let victims = rows.sorted { $0.value.order < $1.value.order }.prefix(overflow)
-      for entry in victims {
-        rows.removeValue(forKey: entry.key)
-      }
-    }
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    removed = lru.trim(toCount: limit)
+    lock.unlock()
+    _ = removed
+  }
+
+  /// 按成本预算裁剪（与 trim(to:) 同纪律：pin 保留、解锁后释放）。
+  public func trim(toCost limit: Int) {
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    removed = lru.trim(toCost: limit)
+    lock.unlock()
+    _ = removed
   }
 }
 
@@ -253,44 +314,61 @@ public nonisolated final class TiebaPageStore<Key: Hashable, Value>: @unchecked 
   private let pinKey: @Sendable (Key) -> String
   private let maxPages: Int
   private let lock = NSLock()
-  private var pages: [Key: (value: Value, order: UInt64)] = [:]
+  /// [O(1) LRU] 顺序与淘汰交给 TiebaO1LRUCache（pin = 在显页）；不再每次插入排序全表。
+  private let lru: TiebaO1LRUCache<Key, Value>
+  /// 发布序号：newest(where:) 仍按“最新发布”语义（读取不刷新、pin/unpin 不改），
+  /// 与 LRU 链表分离（pin 页不在未 pin 链表里）。
+  private var orders: [Key: UInt64] = [:]
   private var orderSeed: UInt64 = 0
+  /// 上次同步进 lru 的在显页 pin 快照；只在 TiebaRowPagePins 代次变化时逐键刷新。
+  private var lastPinGeneration: UInt64 = .max
+  private var lastPinnedSnapshot: Set<String> = []
 
   public init(maxPages: Int = 8, pinKey: @escaping @Sendable (Key) -> String) {
     self.maxPages = maxPages
     self.pinKey = pinKey
+    self.lru = TiebaO1LRUCache(maxCount: max(0, maxPages))
   }
 
-  /// 发布一页（覆盖同键）并做一次整页淘汰。
+  /// 发布一页（覆盖同键）并做一次整页淘汰；victim 解锁后释放。
   func publish(_ value: Value, forKey key: Key) {
-    lock.withLock {
-      orderSeed &+= 1
-      pages[key] = (value, orderSeed)
-      guard pages.count > maxPages else { return }
-      let pinned = TiebaRowPagePins.shared.snapshot()
-      var overflow = pages.count - maxPages
-      for entry in pages.sorted(by: { $0.value.order < $1.value.order }) {
-        guard overflow > 0 else { break }
-        guard !pinned.contains(pinKey(entry.key)) else { continue }
-        pages.removeValue(forKey: entry.key)
-        overflow -= 1
-      }
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    let pinned = syncPinsLocked()
+    orderSeed &+= 1
+    orders[key] = orderSeed
+    if pinned.contains(pinKey(key)) {
+      lru.pin(key)
+    } else {
+      lru.unpin(key)
     }
+    removed = lru.insert(value, forKey: key)
+    // 同键覆盖时 removed 第一项是旧值（同 key 仍在 lru 中）；只清真正被淘汰的键。
+    for item in removed where lru.peek(item.key) == nil {
+      orders.removeValue(forKey: item.key)
+    }
+    lock.unlock()
+    _ = removed
   }
 
   func value(forKey key: Key) -> Value? {
-    lock.withLock { pages[key]?.value }
+    lock.withLock { lru.peek(key) }
   }
 
   /// 匹配（同 pageKey 可能有多条不同宽度的键）里**最新发布**的那条；无 → nil。
   /// 行视图查询用：它只拿得到 (pageKey, index)，不知道宽度。
   func newest(where matches: @Sendable (Key) -> Bool) -> Value? {
-    lock.withLock {
-      var newest: (value: Value, order: UInt64)?
-      for (key, entry) in pages where matches(key) {
-        if newest == nil || entry.order > newest!.order { newest = entry }
+    lock.withLock { () -> Value? in
+      var newestKey: Key?
+      var newestOrder: UInt64 = 0
+      for (key, order) in orders where matches(key) {
+        if newestKey == nil || order > newestOrder {
+          newestKey = key
+          newestOrder = order
+        }
       }
-      return newest?.value
+      guard let newestKey else { return nil }
+      return lru.peek(newestKey)
     }
   }
 
@@ -298,39 +376,61 @@ public nonisolated final class TiebaPageStore<Key: Hashable, Value>: @unchecked 
   @discardableResult
   func mutate(_ key: Key, _ body: (inout Value) -> Void) -> Bool {
     lock.withLock {
-      guard var entry = pages[key] else { return false }
-      body(&entry.value)
-      // order 保持不变：就地改内容不算"最近使用"（同旧实现用 var Page 直接写回）。
-      pages[key] = entry
-      return true
+      lru.updateExisting(forKey: key) { value in
+        body(&value)
+      }
     }
   }
 
   func removeAll() {
-    lock.withLock { pages.removeAll() }
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    removed = lru.removeAll(keepingPins: false)
+    orders.removeAll()
+    lastPinGeneration = .max
+    lastPinnedSnapshot.removeAll()
+    lock.unlock()
+    _ = removed
   }
 
   /// 内存告警：淘汰不在显页的旧页，只保留最近 `keepRecent` 个未 pin 页；
   /// 在显页（TiebaRowPagePins）全部保留（宁可暂时超预算也不留白）。
+  /// 页内容解锁后释放，不持锁销毁大型模型。
   func evictUnpinned(keepingRecent keepRecent: Int) {
     let keep = max(0, keepRecent)
-    lock.withLock {
-      let pinned = TiebaRowPagePins.shared.snapshot()
-      var unpinned: [(key: Key, order: UInt64)] = []
-      unpinned.reserveCapacity(pages.count)
-      for (key, entry) in pages where !pinned.contains(pinKey(key)) {
-        unpinned.append((key, entry.order))
-      }
-      let overflow = unpinned.count - keep
-      guard overflow > 0 else { return }
-      unpinned.sort { $0.order < $1.order }
-      for entry in unpinned.prefix(overflow) {
-        pages.removeValue(forKey: entry.key)
-      }
+    var removed: [(key: Key, value: Value)] = []
+    lock.lock()
+    _ = syncPinsLocked()
+    let target = lru.pinnedCount + keep
+    removed = lru.trim(toCount: target)
+    for item in removed {
+      orders.removeValue(forKey: item.key)
     }
+    lock.unlock()
+    _ = removed
   }
 
-  var count: Int { lock.withLock { pages.count } }
+  var count: Int { lock.withLock { lru.count } }
+
+  // MARK: - 在显页 pin 同步（锁内调用）
+
+  /// 将全局在显页 pin 状态同步进 lru：只在代次变化时扫一次现有页（≤ maxPages）。
+  /// 返回当前在显页字符串快照（调用方复用，不再二次加锁）。
+  private func syncPinsLocked() -> Set<String> {
+    let snapshot = TiebaRowPagePins.shared.snapshotWithGeneration()
+    if snapshot.generation != lastPinGeneration {
+      lastPinGeneration = snapshot.generation
+      lastPinnedSnapshot = snapshot.keys
+      for key in lru.keys {
+        if snapshot.keys.contains(pinKey(key)) {
+          lru.pin(key)
+        } else {
+          lru.unpin(key)
+        }
+      }
+    }
+    return lastPinnedSnapshot
+  }
 }
 
 // MARK: - 页记录缓存 + 两族测量路由
@@ -372,6 +472,7 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
       containerWidth: containerWidth,
       identities: identities
     )
+    guard !Task.isCancelled else { return }
     publish(TiebaKindRowPage(pageKey: pageKey, kinds: Array(repeating: .feed, count: inputs.count)))
   }
 
@@ -415,6 +516,7 @@ public nonisolated final class TiebaKindRowPages: @unchecked Sendable {
         identities: simpleIds
       )
     }
+    guard !Task.isCancelled else { return }
     publish(page)
   }
 

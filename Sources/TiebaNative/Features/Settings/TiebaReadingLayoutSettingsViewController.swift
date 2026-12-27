@@ -11,6 +11,8 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
   private static let titleSizeRow = TiebaTypography.titleSizeKey
   private static let uiSizeRow = TiebaTypography.uiSizeKey
   private static let followsRow = TiebaTypography.followsBodyKey
+  private static let bodySample = "第一束光越过山脊，云海变成了金色。\n回复：拍得真好，几点到的山顶？"
+  private static let metaSample = "摄影吧 · 12 分钟前 · 8 回复"
 
   private static let preferenceKeys: [String] = [
     TiebaTypography.bodySizeKey, TiebaTypography.titleSizeKey,
@@ -86,11 +88,10 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
       maxValue: TiebaTypography.sizeRange.upperBound,
       step: TiebaTypography.sizeStep,
       defaultValue: TiebaTypography.defaultBodySize,
-      previewText: follows
-        ? "正文示例：贴吧的帖子正文、回复与楼中楼。界面字号正跟随此档。"
-        : "正文示例：贴吧的帖子正文、回复与楼中楼。",
+      previewText: Self.bodySample,
       previewFont: Self.genericPreviewFont
     )
+    bodyRow.previewMetadata = follows ? Self.metaSample : nil
     bodyRow.onSlide = { [weak self] value in
       self?.handleSlide(Self.bodySizeRow, value: value)
     }
@@ -108,7 +109,7 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
       maxValue: TiebaTypography.titleSizeRange.upperBound,
       step: TiebaTypography.sizeStep,
       defaultValue: TiebaTypography.defaultTitleSize,
-      previewText: "标题示例：进入帖子后主贴卡片顶端的大标题。",
+      previewText: "在山顶等到了一场日出",
       previewFont: { value in
         // 复用真实主贴标题的同一入口：base 22 / medium / UIFontMetrics 文本档一致。
         TiebaPostRowLayout.titleFont(scale: CGFloat(value / TiebaTypography.titleReferenceSize))
@@ -131,9 +132,10 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
       maxValue: TiebaTypography.sizeRange.upperBound,
       step: TiebaTypography.sizeStep,
       defaultValue: TiebaTypography.defaultUISize,
-      previewText: "界面示例：导航栏、按钮、设置页与列表标题。",
+      previewText: "全部回复",
       previewFont: Self.genericPreviewFont
     )
+    uiRow.previewMetadata = Self.metaSample
     uiRow.onSlide = { [weak self] value in
       self?.handleSlide(Self.uiSizeRow, value: value)
     }
@@ -154,13 +156,13 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
     }
     self.followsRow = followsRow
 
-    let card = TiebaSettingsCardView(rows: [bodyRow, titleRow, uiRow, followsRow])
+    let card = TiebaSettingsCardView(rows: [titleRow, bodyRow, followsRow, uiRow])
     card.setRowHidden(uiRow, hidden: follows, animated: false)
     self.card = card
 
     let readingSection = makeSettingsSection(
       title: "阅读字号",
-      footer: "滑杆左右拖动 = 无级调节，下方示例实时跟随。正文字号管帖子卡片与帖内正文/回复/楼中楼；帖子标题字号只影响进入帖子后主贴卡片顶端的标题；界面字号管其余全部界面（导航栏、按钮、设置页、列表标题、时间与徽章）。",
+      footer: "拖动滑块可实时预览。正文字号也用于回复和楼中楼，帖子标题字号仅影响详情页。",
       card: card
     )
 
@@ -168,7 +170,7 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
     appearanceRow.configure(
       id: TiebaListAppearance.key,
       title: "设计风格",
-      detail: "扁平：通栏、行间发际线、亮色纯白底；卡片：圆角白卡浮在分组灰底上",
+      detail: "扁平样式连续显示帖子，卡片样式用间距区分每篇帖子。",
       options: TiebaListAppearance.Style.allCases.map {
         (value: $0.rawValue, label: $0.title)
       },
@@ -184,7 +186,81 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
       card: TiebaSettingsCardView(rows: [appearanceRow])
     )
 
-    return [readingSection, appearanceSection]
+    return [readingSection, appearanceSection, makeStylePreviews()]
+  }
+
+  private var previewButtons: [TiebaListAppearance.Style: UIButton] = [:]
+
+  private func makeStylePreviews() -> UIView {
+    let options = TiebaSettingsAdaptiveCardRow()
+    options.spacing = TiebaDesignSystem.Space.ms
+    previewButtons.removeAll()
+    for style in TiebaListAppearance.Style.allCases {
+      let button = UIButton(type: .system)
+      let rows = UIStackView()
+      rows.axis = .vertical
+      rows.spacing = style == .flat ? 0 : 6
+      rows.isUserInteractionEnabled = false
+      rows.translatesAutoresizingMaskIntoConstraints = false
+      rows.layer.cornerRadius = TiebaDesignSystem.Radius.media
+      rows.clipsToBounds = true
+      for (index, color) in [UIColor.systemTeal, .systemIndigo].enumerated() {
+        let row = UIStackView()
+        row.alignment = .center
+        row.spacing = 8
+        row.backgroundColor = TiebaChromeTheme.current.cardSurface
+        row.layer.cornerRadius = style == .flat ? 0 : TiebaDesignSystem.Radius.media
+        row.isLayoutMarginsRelativeArrangement = true
+        row.directionalLayoutMargins = .init(top: 10, leading: 10, bottom: 10, trailing: 10)
+        let icon = UIImageView(image: UIImage(systemName: "person.crop.circle.fill"))
+        icon.tintColor = color
+        icon.contentMode = .scaleAspectFit
+        icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+        row.addArrangedSubview(icon)
+        let lines = UIStackView()
+        lines.axis = .vertical
+        lines.spacing = 2
+        lines.alignment = .leading
+        let title = index == 0 ? "山顶的日出" : "周末去徒步"
+        let meta = index == 0 ? "摄影吧 · 8 回复" : "旅行吧 · 5 回复"
+        for (text, isTitle) in [(title, true), (meta, false)] {
+          let line = UILabel()
+          line.text = text
+          line.font = .systemFont(ofSize: isTitle ? 11 : 9, weight: isTitle ? .semibold : .regular)
+          line.textColor = isTitle ? TiebaSettingsStyle.label : TiebaSettingsStyle.metadata
+          line.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+          lines.addArrangedSubview(line)
+        }
+        row.addArrangedSubview(lines)
+        rows.addArrangedSubview(row)
+      }
+      button.addSubview(rows)
+      button.setTitle(style.title, for: .normal)
+      button.setImage(UIImage(systemName: "checkmark.circle.fill"), for: .selected)
+      button.contentVerticalAlignment = .bottom
+      button.accessibilityLabel = style.title + "列表"
+      button.isPointerInteractionEnabled = true
+      button.addAction(UIAction { [weak self] _ in self?.handleStylePick(style.rawValue) }, for: .primaryActionTriggered)
+      NSLayoutConstraint.activate([
+        rows.leadingAnchor.constraint(equalTo: button.leadingAnchor),
+        rows.trailingAnchor.constraint(equalTo: button.trailingAnchor),
+        rows.topAnchor.constraint(equalTo: button.topAnchor),
+        rows.bottomAnchor.constraint(equalTo: button.bottomAnchor, constant: -36),
+        button.heightAnchor.constraint(equalToConstant: 142),
+      ])
+      previewButtons[style] = button
+      options.addArrangedSubview(button)
+    }
+    updateStylePreview()
+    return options
+  }
+
+  private func updateStylePreview() {
+    let selected = TiebaListAppearance.style()
+    for (style, button) in previewButtons {
+      button.isSelected = style == selected
+      button.tintColor = style == selected ? TiebaChromeTheme.current.selectedForeground : .secondaryLabel
+    }
   }
 
   // MARK: - 偏好回推
@@ -199,16 +275,13 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
     bodyRow?.setValue(typography.bodySize, animated: false)
     titleRow?.setValue(typography.titleSize, animated: false)
     uiRow?.setValue(typography.uiSize, animated: false)
-    bodyRow?.setPreviewText(
-      follows
-        ? "正文示例：贴吧的帖子正文、回复与楼中楼。界面字号正跟随此档。"
-        : "正文示例：贴吧的帖子正文、回复与楼中楼。"
-    )
+    bodyRow?.previewMetadata = follows ? Self.metaSample : nil
     followsRow?.setOn(follows, animated: false)
     if let uiRow {
       card?.setRowHidden(uiRow, hidden: follows, animated: true)
     }
     appearanceRow?.setValue(TiebaListAppearance.style().rawValue)
+    updateStylePreview()
   }
 
   // MARK: - 动作
@@ -225,7 +298,11 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
     } else {
       // 首次关闭跟随：界面字号没有历史值就取当前生效档（= 正文字号）作初值。
       if TiebaPreferenceSnapshot.number(TiebaTypography.uiSizeKey) == nil {
-        _ = writeNumber(TiebaTypography.uiSizeKey, TiebaTypography.snapshot().bodySize)
+        guard writeNumber(TiebaTypography.uiSizeKey, TiebaTypography.snapshot().bodySize) else {
+          writeBool(Self.followsRow, true)
+          refreshDisplayedValues()
+          return
+        }
       }
       if let uiRow {
         card?.setRowHidden(uiRow, hidden: false, animated: true)
@@ -241,6 +318,8 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
       refreshDisplayedValues()
       return
     }
+    appearanceRow?.setValue(style.rawValue)
+    updateStylePreview()
   }
 
   // MARK: - 无级滑杆（前沿 + 尾沿 80ms 节流）
@@ -331,8 +410,14 @@ final class TiebaReadingLayoutSettingsViewController: TiebaSettingsPageControlle
         return
       }
       self.typographyRefresh = nil
+      let focusedID = [self.bodyRow, self.titleRow, self.uiRow].compactMap { $0 }
+        .first(where: { $0.hasAccessibilityFocus })?.rowID
       self.reloadSettingsContent(preservingOffset: true)
       self.view.setNeedsLayout()
+      if let focusedID, self.view.window != nil, self.presentedViewController == nil {
+        [self.bodyRow, self.titleRow, self.uiRow].compactMap { $0 }
+          .first(where: { $0.rowID == focusedID })?.focusSlider()
+      }
     }
     typographyRefresh = item
     DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)

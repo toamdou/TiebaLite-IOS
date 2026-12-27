@@ -20,10 +20,12 @@ extension TiebaHomeViewController {
     }
     // 旧的未完成读取直接取消：连续 viewWillAppear / 刷新只保留最后一次结果。
     recentForumsTask?.cancel()
+    let uid = TiebaUserAPI.uid
+    let generation = accountGeneration
     recentForumsTask = Task { [weak self] in
-      let rows = await TiebaHomeRecentForumsLoader.load(limit: 20)
+      let rows = await TiebaHomeRecentForumsLoader.load(uid: uid, limit: 20)
       // 取消（页面已走 / 又发起了新读取）或已销毁 ⇒ 不写 UI。
-      guard let self, !Task.isCancelled else { return }
+      guard let self, !Task.isCancelled, self.accountGeneration == generation, uid == TiebaUserAPI.uid else { return }
       self.recentForums = rows.map { row in
         var item = RecentForum()
         item.forumName = row.forumName
@@ -45,7 +47,7 @@ extension TiebaHomeViewController {
       let pending = TiebaForumAvatarCache.entries(from: missing)
       guard !pending.isEmpty else { return }
       TiebaForumAvatarCache.shared.ensure(entries: pending) { [weak self] in
-        guard let self else { return }
+        guard let self, self.accountGeneration == generation, uid == TiebaUserAPI.uid else { return }
         var changed = false
         for index in self.recentForums.indices {
           guard self.recentForums[index].avatar.isEmpty else { continue }
@@ -88,23 +90,33 @@ extension TiebaHomeViewController {
   /// 保留最后 ID 列表以便走「同 ID 仅 reload 变化项」的 diffable 局部更新。
   func invalidateAppliedForumsCache() {
     lastAppliedForums = []
+    lastAppliedContextSignature = ""
+    lastAppliedRecentSignature = ""
+    lastAppliedListTitleSignature = ""
   }
 
   func sortedForums() -> [TiebaForumInfo] {
-    // 最多 1000 个关注吧：服务器顺序/内容与排序档都未变时直接复用上次排序结果，
-    // 避免每次刷新都重跑全量 localizedStandardCompare 排序。
+    // 签到、头像等变化不影响顺序。源顺序或排序字段改变才重新排序。
+    let order: [Int]
     if let cached = sortedForumsCache, cached.mode == sortMode,
-      forumsEqual(cached.source, forums)
-    {
-      return cached.result
-    }
-    let result = forums.sorted { lhs, rhs in
-      if sortMode == .name {
-        return lhs.forumName.localizedStandardCompare(rhs.forumName) == .orderedAscending
+      cached.source.count == forums.count,
+      forums.indices.allSatisfy({ i in
+        let old = cached.source[i], new = forums[i]
+        return old.forumId == new.forumId && (sortMode == .name
+          ? old.forumName == new.forumName : old.levelId == new.levelId)
+      }) {
+      order = cached.order
+    } else {
+      order = forums.indices.sorted { a, b in
+        let lhs = forums[a], rhs = forums[b]
+        if sortMode == .name {
+          return lhs.forumName.localizedStandardCompare(rhs.forumName) == .orderedAscending
+        }
+        return lhs.levelId > rhs.levelId
       }
-      return lhs.levelId > rhs.levelId
     }
-    sortedForumsCache = (source: forums, mode: sortMode, result: result)
+    sortedForumsCache = (source: forums, mode: sortMode, order: order)
+    let result = order.map { forums[$0] }
     return result
   }
 
@@ -129,7 +141,10 @@ extension TiebaHomeViewController {
     followedForumsTask = nil
     let accountChanged = followedForumsUid != uid
     followedForumsUid = uid
-    if accountChanged { isUserRefresh = false }
+    if accountChanged {
+      isUserRefresh = false
+      signingForumIDs.removeAll()
+    }
     pendingFollowedForumsRefresh = false
     pendingFollowedForumsForceRefresh = false
     pendingFollowedForumsUserRefresh = false
@@ -152,7 +167,10 @@ extension TiebaHomeViewController {
       showState(.loading)
     }
     isLoading = true
-    if forums.isEmpty, !hasLoadedOnce { showState(.loading) }
+    if forums.isEmpty {
+      if refreshControl.isRefreshing { endRefreshingAndRestoreTopIfNeeded() }
+      showState(.loading)
+    }
     followedForumsTask = Task { @MainActor [weak self] in
       guard let self else { return }
       defer {
@@ -177,14 +195,20 @@ extension TiebaHomeViewController {
           }
         }
       }
+      guard !Task.isCancelled, generation == self.followedForumsGeneration,
+        uid == TiebaUserAPI.uid, self.isLoggedIn else { return }
       do {
         let list = try await TiebaFollowedForums.fetchAll(force: force)
         // 响应落地前再校验账号：切号后旧账号列表不能覆写新账号的屏（B8）。
         guard !Task.isCancelled, generation == self.followedForumsGeneration,
           uid == TiebaUserAPI.uid
         else { return }
-        forums = list
+        refreshFailure = nil
+        if loadedDay != TiebaFollowedForums.today() { failedSingles.removeAll() }
+        failedSingles.formIntersection(list.filter { !$0.isSign }.map(\.forumId))
+        if !forumsEqual(forums, list) { forums = list }
         loadedDay = TiebaFollowedForums.today()
+        applySignButton()
         hasLoadedOnce = true
         if forums.isEmpty {
           showState(compactState(
@@ -198,7 +222,9 @@ extension TiebaHomeViewController {
         } else {
           showList(animated: true)
         }
-        if userRefreshAtStart { TiebaSceneHaptics.fire("action-success") }
+        if userRefreshAtStart, !pendingFollowedForumsUserRefresh, viewIfLoaded?.window != nil {
+          TiebaSceneHaptics.fire("action-success")
+        }
       } catch {
         guard !Task.isCancelled, generation == self.followedForumsGeneration,
           uid == TiebaUserAPI.uid
@@ -214,12 +240,12 @@ extension TiebaHomeViewController {
             buttonIcon: "arrow.clockwise"
           ), animated: true)
         } else {
-          TiebaStatusPill.shared.show(
-            message: TiebaErrorCopy.isOffline(error) ? "网络不可用，请检查连接后重试" : message,
-            style: .error
-          )
+          refreshFailure = TiebaErrorCopy.isOffline(error) ? "网络不可用" : message
+          applyList()
         }
-        if userRefreshAtStart { TiebaSceneHaptics.fire("action-fail") }
+        if userRefreshAtStart, !pendingFollowedForumsUserRefresh, viewIfLoaded?.window != nil {
+          TiebaSceneHaptics.fire("action-fail")
+        }
       }
     }
   }
@@ -228,20 +254,17 @@ extension TiebaHomeViewController {
   private func targetItemIDs() -> [String] {
     if isShowingSkeleton { return [Self.stateItemID] }
     guard isLoggedIn else { return [Self.stateItemID] }
+    guard !displayedForums.isEmpty else { return [Self.stateItemID] }
     var items: [String] = [Self.contextItemID]
     if showsRecentBar { items.append(Self.recentItemID) }
-    if !displayedForums.isEmpty {
-      items.append(Self.listTitleItemID)
-      items.append(contentsOf: displayedForums.map(\.forumId))
-    } else if activeState != nil {
-      items.append(Self.stateItemID)
-    }
+    items.append(Self.listTitleItemID)
+    items.append(contentsOf: displayedForums.map(\.forumId))
     return items
   }
 
   private func contextSignature() -> String {
-    let signed = forums.filter(\.isSign).count
-    return "\(isLoggedIn)|\(forums.count)|\(signed)|\(TiebaSignService.shared.isSigning)"
+    let signed = signedForumCount
+    return "\(refreshFailure ?? "")|\(isLoggedIn)|\(forums.count)|\(signed)|\(failedSignCount)|\(TiebaSignService.shared.isSigning)"
   }
 
   private func recentSignature() -> String {
@@ -274,9 +297,13 @@ extension TiebaHomeViewController {
   }
 
   func applyList(animated: Bool = false) {
-    displayedForums = sortedForums()
-    displayedForumsByID = Dictionary(
-      displayedForums.map { ($0.forumId, $0) }, uniquingKeysWith: { _, latest in latest })
+    if displayedRevision != forumsRevision || sortedForumsCache?.mode != sortMode {
+      displayedForums = sortedForums()
+      displayedForumsByID = Dictionary(
+        displayedForums.lazy.map { ($0.forumId, $0) }, uniquingKeysWith: { _, latest in latest })
+      signedForumCount = forums.lazy.filter(\.isSign).count
+      displayedRevision = forumsRevision
+    }
     let targetIDs = targetItemIDs()
     let contextSig = contextSignature()
     let recentSig = recentSignature()
@@ -330,6 +357,22 @@ extension TiebaHomeViewController {
     var snapshot = NSDiffableDataSourceSnapshot<String, String>()
     snapshot.appendSections(["main"])
     snapshot.appendItems(targetIDs, toSection: "main")
+    // 重排或增删时同 ID 的可见行也可能变化，例如排序文案、取消关注后的签到总数。
+    let retained = Set(existingIDs).intersection(targetIDs)
+    let previous = Dictionary(lastAppliedForums.map { ($0.forumId, $0) }, uniquingKeysWith: { _, new in new })
+    let updates = retained.filter { id in
+      switch id {
+      case Self.contextItemID: return contextSig != lastAppliedContextSignature
+      case Self.recentItemID: return recentSig != lastAppliedRecentSignature
+      case Self.listTitleItemID: return titleSig != lastAppliedListTitleSignature
+      default:
+        if (lastAppliedForums.first?.forumId == id) != (displayedForums.first?.forumId == id)
+          || (lastAppliedForums.last?.forumId == id) != (displayedForums.last?.forumId == id) { return true }
+        guard let old = previous[id], let new = displayedForumsByID[id] else { return true }
+        return !forumFieldsEqual(old, new)
+      }
+    }
+    snapshot.reconfigureItems(Array(updates))
     lastAppliedForums = displayedForums
     lastAppliedForumIDs = displayedForums.map(\.forumId)
     lastAppliedContextSignature = contextSig
@@ -457,89 +500,37 @@ extension TiebaHomeViewController {
   }
 }
 
-// MARK: - 最近访问异步读取（U3-1）
-//
-// 原实现 `readRecentForums()` 在 viewWillAppear 主线程同步 query：探针 + 整表排序 +
-// 头像 KV 的 JSON 解。主库被旧实现的 synchronous=FULL 事务占用时主线程最多等
-// busy_timeout（1s），一帧掉光。现在：SQL 全部走 TiebaSQLite 的串行 IO 队列
-// （readAsync），回主线程只做装箱 + 刷历史头（首帧可先空、加载后刷新，行为一致）；
-// 两个静态缓存（最近访问 / 头像映射）收进一个 TiebaMutex，后台读路径也能安全命中。
+// MARK: - 最近访问异步读取
 
 private struct TiebaHomeRecentForumRow: Sendable {
   var forumName = ""
   var forumId = ""
   var avatar = ""
 }
+
 private enum TiebaHomeRecentForumsLoader {
-  /// 两个静态缓存共用一把锁：最近访问快照（异步化后读写会跨线程，必须互斥）。
-  /// 头像不再解析整张 forum_avatars_v1 JSON：回主线程后按 key 查 TiebaForumAvatarCache 内存表。
-  struct Cache {
-    var recent: (stamp: Double, count: Int, items: [TiebaHomeRecentForumRow])?
-  }
-
-  static let cache = TiebaMutex<Cache>(Cache())
-
-  /// 异步读最近访问（visit_history 表，type=forum，时间倒序 + 吧名去重，最多 limit 条）：
-  /// 命中 (MAX(timestamp), COUNT(*)) 快照时跳过重装箱。
-  static func load(limit: Int = 20) async -> [TiebaHomeRecentForumRow] {
-    guard let read = await readRecentRows() else { return [] }
-    let cached = cache.withLock { state -> [TiebaHomeRecentForumRow]? in
-      guard let recent = state.recent, recent.stamp == read.stamp, recent.count == read.count
-      else { return nil }
-      return recent.items
-    }
-    if let cached { return Array(cached.prefix(limit)) }
-
-    var seen = Set<String>()
-    var items: [TiebaHomeRecentForumRow] = []
-    for row in read.rows {
-      guard !row.forumName.isEmpty, seen.insert(row.forumName).inserted else { continue }
-      items.append(row)
-      if items.count >= limit { break }
-    }
-    cache.withLock { $0.recent = (read.stamp, read.count, items) }
-    return items
-  }
-
-  /// SQL 读：探针与明细在同一个 readAsync 调用内完成 —— 都在 TiebaSQLite 的
-  /// 串行 IO 队列上执行，主线程既不阻塞也不持锁。
-  static func readRecentRows() async -> (stamp: Double, count: Int, rows: [TiebaHomeRecentForumRow])? {
+  static func load(uid: String, limit: Int) async -> [TiebaHomeRecentForumRow] {
+    guard !uid.isEmpty else { return [] }
     do {
       return try await TiebaSQLite.shared.readAsync(database: TiebaSQLite.mainDatabase) { db in
-        var stamp: Double = 0
-        var count = 0
-        if let probe = TiebaSQLiteCore.prepare(
-          db,
-          "SELECT MAX(timestamp) AS ts, COUNT(*) AS n FROM visit_history WHERE type = 'forum'"
-        ) {
-          defer { sqlite3_finalize(probe) }
-          if sqlite3_step(probe) == SQLITE_ROW {
-            stamp = sqlite3_column_double(probe, 0)
-            count = Int(sqlite3_column_int64(probe, 1))
-          }
-        }
-        guard let statement = TiebaSQLiteCore.prepare(
-          db,
-          // LIMIT：历史表随使用无限增长；ORDER BY 保证取到的是最新几条。
-          "SELECT forum_name, forum_id, avatar FROM visit_history WHERE type = 'forum' ORDER BY timestamp DESC, id DESC LIMIT 60"
-        ) else { return (stamp, count, [TiebaHomeRecentForumRow]()) }
+        guard let statement = TiebaSQLiteCore.prepare(db, """
+          SELECT v.forum_name, v.forum_id, v.avatar FROM visit_history v
+          JOIN home_forum_owner o ON o.visit_id = v.id
+          WHERE v.type = 'forum' AND o.uid = ? ORDER BY v.timestamp DESC, v.id DESC LIMIT 60
+          """) else { return [] }
         defer { sqlite3_finalize(statement) }
+        TiebaSQLiteCore.bind(statement, 1, uid)
         var rows: [TiebaHomeRecentForumRow] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
-          rows.append(
-            TiebaHomeRecentForumRow(
-              forumName: TiebaSQLiteCore.columnString(statement, 0) ?? "",
-              forumId: TiebaSQLiteCore.columnString(statement, 1) ?? "",
-              avatar: TiebaSQLiteCore.columnString(statement, 2) ?? ""
-            )
-          )
+        var seen = Set<String>()
+        while rows.count < limit, sqlite3_step(statement) == SQLITE_ROW {
+          guard let name = TiebaSQLiteCore.columnString(statement, 0), !name.isEmpty,
+            seen.insert(name).inserted else { continue }
+          rows.append(TiebaHomeRecentForumRow(forumName: name,
+            forumId: TiebaSQLiteCore.columnString(statement, 1) ?? "",
+            avatar: TiebaSQLiteCore.columnString(statement, 2) ?? ""))
         }
-        return (stamp, count, rows)
+        return rows
       }
-    } catch {
-      return nil
-    }
+    } catch { return [] }
   }
-
-  // 旧的全量 KV JSON 解析（avatarMapIfNeeded）已移除：头像由 TiebaForumAvatarCache 内存表提供。
 }

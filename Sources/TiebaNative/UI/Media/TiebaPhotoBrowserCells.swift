@@ -1,16 +1,19 @@
 // 从 TiebaPhotoBrowser.swift 拆出（H10 千行文件拆分）：浏览器控制器 + 图片格 + 其扩展。
 // 纯搬运：整类型逐字搬走。
 
+import Accessibility
 import JXPhotoBrowser
 import Nuke
 import UIKit
 
 final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
   var onDismissed: (() -> Void)?
+  var onWillDisappear: (() -> Void)?
   var onSafeAreaInsetsDidChange: ((UIEdgeInsets) -> Void)?
   /// 进场转场完成（进场黑底的撤除时机）。
   var onDidAppear: (() -> Void)?
   private var didReportDismiss = false
+  private var dismissAfterPresentation = false
 
   /// 状态栏：旧查看器经 TiebaNative.setModalStatusBarHidden(true) 隐藏；
   /// 这里 VC 级直接接管（overFullScreen 需显式声明捕获状态栏外观）。
@@ -20,8 +23,7 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     modalPresentationCapturesStatusBarAppearance = true
-    // 查看器恒黑底（纯黑，无装饰）：顶栏圆钮/重试钮都是白前景中性面（固定 6pt 圆角），
-    // 整屏固定深色，菜单/弹窗统一按深色。轻量中性面，不叠系统玻璃材质。
+    // 查看器、菜单和弹窗统一按深色显示。
     overrideUserInterfaceStyle = .dark
     // [按上游调参] 交互式下拉关闭的判据与收尾：Vendor 只留旋钮（它不能反向依赖本模块），
     // 值在这里从 TiebaMotionSpec 注入 —— 全仓手感参数只有一份出处。
@@ -45,11 +47,38 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
     onDidAppear?()
+    if dismissAfterPresentation {
+      dismissAfterPresentation = false
+      DispatchQueue.main.async { [weak self] in self?.dismissSelf() }
+    }
   }
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
     reportDismissIfNeeded()
+  }
+
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    onWillDisappear?()
+  }
+
+  override func dismissSelf() {
+    guard !isBeingDismissed, !didReportDismiss else { return }
+    if isBeingPresented {
+      dismissAfterPresentation = true
+      return
+    }
+    guard presentedViewController == nil else {
+      // JX 在超过关闭阈值后不自行回弹。弹窗抢占退出时通过公开开关复位拖动。
+      if isDismissGestureEnabled {
+        isDismissGestureEnabled = false
+        isDismissGestureEnabled = true
+      }
+      return
+    }
+    if TiebaReduceMotion.isEnabled { transitionType = .none }
+    super.dismissSelf()
   }
 
   override func dismiss(animated flag: Bool, completion: (() -> Void)?) {
@@ -76,7 +105,6 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
 
   var onSingleTap: (() -> Void)?
   var onMenuAction: ((String) -> Void)?
-  var onLoadFailed: (() -> Void)?
   var onDismissInteractionChange: ((Bool) -> Void)?
 
   /// 加载中指示：44pt 深色中性片 + 系统转圈（比裸白圈在亮图上更清晰，不铺满整页）。
@@ -94,6 +122,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   private var retryCount = 0
   private var fullImageReady = false
   private var appliedURL: URL?
+  private(set) var displayedIndex: Int?
   /// 最近一次 configure 的参数：失败态点「重试」时按同一尺寸重新加载。
   private var currentItem: TiebaPhotoItem?
   private var currentTargetPixelSize: CGSize = .zero
@@ -105,6 +134,19 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   private var wantsLongFit = false
   private var longFitApplied = false
   private var isApplyingLongFit = false
+  private var dismissInteraction = false
+  private var deferredImage: (() -> Void)?
+  private var pendingPosition: CGFloat?
+  private var verticalRange: CGFloat {
+    let inset = scrollView.adjustedContentInset
+    return max(0, scrollView.contentSize.height + inset.top + inset.bottom - scrollView.bounds.height)
+  }
+
+  var readingPosition: CGFloat? {
+    guard wantsLongFit, longFitApplied, verticalRange > 0 else { return pendingPosition }
+    let offset = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+    return min(1, max(0, offset / verticalRange))
+  }
   /// 上次长图 fit 对应的容器尺寸（框架在尺寸变化时把缩放回位，长图要按新宽重做）
   private var longFitBoundsSize: CGSize = .zero
 
@@ -119,6 +161,14 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   }
 
   private func commonSetup() {
+    if #available(iOS 18.0, *) {
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(motionChanged),
+        name: AccessibilitySettings.animatedImagesEnabledDidChangeNotification, object: nil)
+    }
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(motionChanged),
+      name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
     backgroundColor = .clear
     contentView.backgroundColor = .clear
 
@@ -233,22 +283,44 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
 
     // 单击：框架那只 singleTapGesture 是裸 UITapGestureRecognizer（按住多久都算 tap，
     // 长按菜单弹出后抬手会再触发一次 → chrome 闪一下）。这里禁用框架那只，改用
-    // TiebaMultiIntentGestureRecognizer 的 .tapOnly 瘦模式（只产 singleTap；双击仍归框架
-    // doubleTapGesture 管缩放）；maximumTapDuration 0.15s 就是原来 TiebaUniversalTapRecognizer 的上限。
-    // 单击语义不变：handleSingleTap 覆写 → onSingleTap?()（切 chrome 显隐，不是关闭）。
+    // TiebaQuickTapGestureRecognizer（≤0.15s、位移 ≤10pt、不吞触摸；双击仍归框架
+    // doubleTapGesture 管缩放，require(toFail:) 让本件先等双击窗口过去）。
+    // 单击语义不变：onTap → onSingleTap?()（切 chrome 显隐，不是关闭）。
     singleTapGesture.isEnabled = false
-    let singleTap = TiebaMultiIntentGestureRecognizer(target: nil, action: nil)
-    singleTap.mode = .tapOnly
-    singleTap.maximumTapDuration = 0.15
-    singleTap.onIntent = { [weak self] intent in
-      guard case .singleTap = intent else { return }
-      self?.onSingleTap?()
-    }
+    // 只在 UIKit 结算双击失败依赖后触发。onTap 会在 touchesEnded 内提前执行。
+    let singleTap = TiebaQuickTapGestureRecognizer(target: self, action: #selector(quickTapRecognized))
     singleTap.require(toFail: doubleTapGesture)
     scrollView.addGestureRecognizer(singleTap)
   }
 
+  @objc private func quickTapRecognized() {
+    guard acceptsImageGesture else { return }
+    onSingleTap?()
+  }
+
+  private var acceptsImageGesture: Bool {
+    !dismissInteraction && !isInSizeTransition && !scrollView.isZooming
+      && !scrollView.isZoomBouncing && !scrollView.isDragging && !scrollView.isDecelerating
+      && appliedURL != nil && window != nil
+  }
+
+  override func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+    guard acceptsImageGesture, imageView.image != nil, gesture.state == .ended else { return }
+    super.handleDoubleTap(gesture)
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    // 图片浏览器 cell 的 imageView 是框架的 JXObservedImageView（非 TiebaGIFImageView），
+    // 进出窗口/翻页后由这里补一次合并可见性刷新；无活跃 GIF 源时零开销。
+    if gifPlayer.hasActiveSource {
+      TiebaGIFVisibilityCenter.shared.noteViewportChanged()
+    }
+  }
+
   override func prepareForReuse() {
+    pendingPosition = nil
+    dismissInteraction = false
     isInSizeTransition = false
     super.prepareForReuse()
     cancelLoading()
@@ -272,11 +344,15 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     totalCount: Int = 1,
     targetPixelSize: CGSize,
     containerSize: CGSize,
+    readingPosition: CGFloat? = nil,
     seedImage: UIImage? = nil
   ) {
     updateAccessibility(index: index, totalCount: totalCount, item: item)
-    guard appliedURL != item.url else { return }
+    guard appliedURL != item.url || displayedIndex != index else { return }
+    deferredImage = nil
+    displayedIndex = index
     appliedURL = item.url
+    pendingPosition = readingPosition
     currentItem = item
     currentTargetPixelSize = targetPixelSize
     currentContainerSize = containerSize
@@ -312,6 +388,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       ? CGSize(width: item.width, height: item.height)
       : nil
     wantsLongFit = item.isLongImage(in: containerSize)
+    if wantsLongFit { imageView.accessibilityLabel = (imageView.accessibilityLabel ?? "图片") + "，长图" }
     adjustImageViewFrame()
     scrollView.setZoomScale(scrollView.minimumZoomScale, animated: false)
     stopLoadingIndicator()
@@ -330,7 +407,8 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       // 有 thumbUrl 时旧实现只加载缩略图、不转 spinner：缩略图慢/失败期间整屏纯黑，
       // 看起来像"约 1s 后图片才突然出现"。只有已有垫图（转场 seedImage）才不转圈。
       if imageView.image == nil { startLoadingIndicator() }
-      if let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
+      if imageView.image == nil,
+         let thumbRequest = TiebaPhotoBrowserImageLoader.thumbRequest(item.thumbUrl, pixelSize: targetPixelSize) {
         thumbTask = Task { [weak self] in
           guard let container = try? await TiebaPhotoBrowserImageLoader.load(thumbRequest, isGif: false) else {
             return
@@ -376,6 +454,9 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   }
 
   func cancelLoading() {
+    deferredImage = nil
+    displayedIndex = nil
+    imageView.layer.removeAnimation(forKey: "contents")
     // 离屏/复用必须让代次失效并撤掉待触发的重试：否则失败页 0.4s/1.2s 后还会在后台重发请求。
     generation += 1
     retryWorkItem?.cancel()
@@ -412,7 +493,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     failureView.isHidden = false
     contentView.bringSubviewToFront(failureView)
     // 终态把读屏焦点带到失败说明（其下紧跟可点的「重试」），不留在空图上。
-    if window != nil {
+    if tiebaIsVisibleInWindow {
       UIAccessibility.post(notification: .layoutChanged, argument: failureLabel)
     }
   }
@@ -590,7 +671,8 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
 
   /// 渐进预览只更新画面，不标记 fullImageReady（终图仍由 apply 落位/播 GIF）。
   private func applyPreview(container: ImageContainer, generation: Int) {
-    guard generation == self.generation, !fullImageReady else { return }
+    guard generation == self.generation, !fullImageReady, !dismissInteraction,
+          !scrollView.isZooming, !scrollView.isDragging else { return }
     if TiebaNuke.isGIFContainer(container) { return }
     imageView.image = container.image
   }
@@ -611,7 +693,6 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       retryWorkItem?.cancel()
       retryWorkItem = nil
       showFailure()
-      onLoadFailed?()
       return
     }
     retryCount += 1
@@ -619,7 +700,6 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       retryWorkItem?.cancel()
       retryWorkItem = nil
       showFailure()
-      onLoadFailed?()
       return
     }
     let baseDelay: TimeInterval = retryCount == 1 ? 0.4 : 1.2
@@ -648,6 +728,28 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
 
   /// 逐帧播放器。每个查看页一个实例：换页/取消时 recycle() **真释放**帧缓存。
   private let gifPlayer = TiebaGIFPlayer()
+  var onGIFChanged: (() -> Void)?
+  private(set) var gifPlaying: Bool?
+  private var manualGIF = false
+
+  func setGIFActive(_ active: Bool) {
+    guard let gifPlaying else { return }
+    gifPlayer.setViewerPlayback(active && gifPlaying, manual: manualGIF)
+  }
+
+  func toggleGIF() {
+    guard let playing = gifPlaying else { return }
+    manualGIF = !playing
+    gifPlaying = !playing
+    onGIFChanged?()
+  }
+
+  @objc private func motionChanged() {
+    guard gifPlaying != nil, !TiebaGIFPauseGate.allowsAutoplay else { return }
+    manualGIF = false
+    gifPlaying = false
+    onGIFChanged?()
+  }
 
   /// 播放当前页的 GIF。帧尺寸**只降不升**（资源纪律）：目标 = min(展示像素, 源像素)。
   /// 源像素就是显示分辨率上限，重采样到更大只是白占内存；大图 GIF 随之按屏幕尺寸降采样。
@@ -663,6 +765,10 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   /// = false 走原生帧，换自研播放器时按点渲染才引入）。静态图解码档一字未动。
   /// 改后：目标 = 展示像素（视图点数 × 屏幕 scale），上界仍是源像素（只降不升）。
   private func startGIFPlayback(data: Data, identity: String?) {
+    gifPlayer.onViewerFinished = { [weak self] in
+      self?.gifPlaying = false
+      self?.onGIFChanged?()
+    }
     let view = self.imageView
     let scale = self.traitCollection.displayScale > 0 ? self.traitCollection.displayScale : 3
     var target = CGSize(width: view.bounds.width * scale, height: view.bounds.height * scale)
@@ -682,10 +788,17 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
       firstFrame: view.image,
       identity: identity
     )
+    if suppressImageChangeForAnimation {
+      if gifPlaying == nil { gifPlaying = TiebaGIFPauseGate.allowsAutoplay }
+      setGIFActive(false)
+      onGIFChanged?()
+    }
   }
 
   /// 停止播放并真释放帧缓存、恢复布局钩子（换页/取消/复用共用）。
   private func stopGIFPlayback() {
+    gifPlaying = nil
+    manualGIF = false
     self.suppressImageChangeForAnimation = false
     self.gifPlayer.recycle()
   }
@@ -702,6 +815,23 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     guard generation == self.generation else { return }
     // 大图已到后缩略图任务迟到：不覆盖（保持清晰）。
     if isThumb && fullImageReady { return }
+    // 拖动和回弹期间锁定当前构图，终图优先于迟到的缩略图。
+    if dismissInteraction {
+      if !isThumb || deferredImage == nil {
+        deferredImage = { [weak self] in
+          self?.apply(container: container, isThumb: isThumb, isGif: isGif,
+                      generation: generation, gifIdentity: gifIdentity)
+        }
+      }
+      return
+    }
+    if !isThumb, !fullImageReady {
+      pendingPosition = readingPosition ?? pendingPosition
+      let size = container.image.size
+      if size.width > 0, size.height > 0, bounds.width > 0, bounds.height > 0 {
+        wantsLongFit = size.height / size.width > 1.3 * bounds.height / bounds.width
+      }
+    }
     // 首帧静态底走正常赋值（触发一次 JX 布局，长图 fit 依赖首帧尺寸）；
     // 随后的动画帧由 TiebaGIFPlayer 逐帧写入 imageView，播放期间由
     // suppressImageChangeForAnimation 挡住每帧一次的布局重算。
@@ -712,18 +842,8 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     // 不套动画的四种情形：垫图本身 / 之前是空的（没什么可淡）/ 同一实例 /
     // Reduce Motion / 动图（紧接着就由播放器逐帧写图，淡入没有意义且会和帧写抢图）。
     let isAnimated = isGif || TiebaNuke.isGIFContainer(container)
-    if isThumb || isAnimated || imageView.image == nil || imageView.image === container.image
-      || TiebaReduceMotion.isEnabled {
-      imageView.image = container.image
-    } else {
-      UIView.transition(
-        with: imageView,
-        duration: 0.22,
-        options: [.transitionCrossDissolve, .allowUserInteraction, .beginFromCurrentState]
-      ) {
-        self.imageView.image = container.image
-      }
-    }
+    // 缩略图可能已经裁过，交叉淡化会在长图或全景上同时露出两套构图。
+    imageView.image = container.image
     if isThumb { return }
     let wasFullImageReady = fullImageReady
     fullImageReady = true
@@ -737,7 +857,9 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     hideFailure()
     // [修复] 不再只看 isGif 标志：字节嗅探才是权威判定（服务端对 GIF 无元数据标记）。
     if isAnimated, let data = container.data {
-      startGIFPlayback(data: data, identity: gifIdentity)
+      // identity 尽量用动图档 URL；命中展示档缓存等缺省路径回退当前页 URL，保证稳定资源身份。
+      let resolvedIdentity = gifIdentity ?? currentItem?.url.absoluteString
+      startGIFPlayback(data: data, identity: resolvedIdentity)
     }
     // 大图落位后再套长图阅读模式（需要真实像素比例算 fit-width）。
     setNeedsLayout()
@@ -773,7 +895,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   /// 4.3 的铺满基准对长图而言恰好就是 fit-width（zoomScale == 1），完整适配为 minimumZoomScale；
   /// 大图落位后把缩放定位到 1、偏移贴顶。长图页关闭声明见 allowsDismissWhileZoomed。
   private func applyLongImageFitIfNeeded() {
-    guard wantsLongFit, !longFitApplied, !isApplyingLongFit,
+    guard wantsLongFit, !longFitApplied, !isApplyingLongFit, !isInSizeTransition, !dismissInteraction,
           let image = imageView.image, image.size.width > 1, image.size.height > 1,
           bounds.width > 1, bounds.height > 1 else { return }
     longFitApplied = true
@@ -784,8 +906,9 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
     scrollView.setZoomScale(1, animated: false)
     scrollView.contentOffset = CGPoint(
       x: -scrollView.adjustedContentInset.left,
-      y: -scrollView.adjustedContentInset.top
+      y: -scrollView.adjustedContentInset.top + (pendingPosition ?? 0) * verticalRange
     )
+    if fullImageReady { pendingPosition = nil }
   }
 
   /// 4.3.1 的尺寸过渡会先把缩放重置回 minimumZoomScale；过渡期间不抢跑 applyLongImageFit，
@@ -793,6 +916,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   private var isInSizeTransition = false
 
   override func prepareForSizeTransition() {
+    pendingPosition = readingPosition
     isInSizeTransition = true
     super.prepareForSizeTransition()
   }
@@ -800,6 +924,9 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   override func finishSizeTransition() {
     super.finishSizeTransition()
     isInSizeTransition = false
+    if let size = imageView.image?.size, size.width > 0, bounds.width > 0, bounds.height > 0 {
+      wantsLongFit = size.height / size.width > 1.3 * bounds.height / bounds.width
+    }
     longFitBoundsSize = bounds.size
     longFitApplied = false
     applyLongImageFitIfNeeded()
@@ -807,6 +934,10 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    // 旋转/分屏/翻页布局变化后重新结算 GIF 真实可见比例（事件驱动、下一拍合并一次）。
+    if gifPlayer.hasActiveSource {
+      TiebaGIFVisibilityCenter.shared.noteViewportChanged()
+    }
     guard !isInSizeTransition else { return }
     // 旋转 / 分屏改宽后容器尺寸变了：框架把缩放回位到 minimum，长图要按新宽重做 fit-width，
     // 否则会退回完整适配（1024pt 宽的页面上长图缩成一条）。
@@ -825,7 +956,7 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   /// 这里按"保持现有交互"覆写。如需回到框架默认（iOS Photos 单击关闭），
   /// 删掉本覆写即可。
   override func handleSingleTap(_ gesture: UITapGestureRecognizer) {
-    onSingleTap?()
+    if gesture.state == .ended { quickTapRecognized() }
   }
 
   /// 长图阅读模式（fit-width）允许"缩放态 + 贴顶下拉"退出：那一页整图就是"读"，贴顶下拉除了退出
@@ -833,10 +964,17 @@ final class TiebaPhotoBrowserImageCell: JXZoomImageCell {
   /// 于是长图只能点关闭按钮退出（文件头缺口 4）。普通图恒 false（继承默认）：缩放态拖拽应当平移已放大的图。
   /// 取的是**配置意图** wantsLongFit（configure 时按长宽比算出的），不是"是否已应用 fit"，首帧守卫即正确。
   /// ⚠️ 必须在 Cell 上覆写：框架读的是 photoCell（JXZoomImageCell），不是 VC。
-  override var allowsDismissWhileZoomed: Bool { self.wantsLongFit }
+  override var allowsDismissWhileZoomed: Bool { wantsLongFit && scrollView.zoomScale <= 1.001 }
 
   override func photoBrowserDismissInteractionDidChange(isInteracting: Bool) {
+    dismissInteraction = isInteracting
     super.photoBrowserDismissInteractionDidChange(isInteracting: isInteracting)
+    if !isInteracting {
+      let pending = deferredImage
+      deferredImage = nil
+      pending?()
+      applyLongImageFitIfNeeded()
+    }
     onDismissInteractionChange?(isInteracting)
   }
 }
@@ -848,7 +986,9 @@ extension TiebaPhotoBrowserImageCell: UIContextMenuInteractionDelegate {
     _ interaction: UIContextMenuInteraction,
     configurationForMenuAtLocation location: CGPoint
   ) -> UIContextMenuConfiguration? {
-    UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+    guard acceptsImageGesture, imageView.image != nil, !failureView.frame.contains(location) || failureView.isHidden else { return nil }
+    let token = generation
+    return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
       // 原图档缺失时不展示「保存原图」；「查看原图」还要服务端 showOriginalBtn
       // 且该页当前没在展示原图（已在展示时切档会把该项摘掉，对齐旧实现）。
       let showsOrigin = self?.hasOrigin ?? false
@@ -863,6 +1003,7 @@ extension TiebaPhotoBrowserImageCell: UIContextMenuInteractionDelegate {
         }
         .map { spec in
           UIAction(title: spec.title, image: UIImage(systemName: spec.icon)) { [weak self] _ in
+            guard self?.generation == token else { return }
             self?.onMenuAction?(spec.action.rawValue)
           }
         }

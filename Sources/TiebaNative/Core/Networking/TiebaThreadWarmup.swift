@@ -29,7 +29,16 @@ enum TiebaThreadWarmup {
   private static var backgroundObserver: NSObjectProtocol?
 
   private static let debounceNanoseconds: UInt64 = 320_000_000
-  private static let maxPerRound = 2
+  private static var budgetObserver: NSObjectProtocol?
+  private static var maxPerRound: Int {
+    let state = TiebaPerformanceCenter.currentSnapshot()
+    guard !state.memoryPressure, !state.lowPowerMode, !state.background else { return 0 }
+    switch state.actions.threadPreheat {
+    case .normal: return 2
+    case .reduced: return 1
+    case .restricted, .paused: return 0
+    }
+  }
   /// 同时在途的预热请求上限（页缓存回源/用户进帖请求不在这里限）。
   private static let maxConcurrent = 2
   private static let maxRemembered = 200
@@ -42,6 +51,10 @@ enum TiebaThreadWarmup {
 
   /// 滚动停稳后调用：ids 按可见顺序（第一条最可能被点）。
   static func schedule(_ ids: [String]) {
+    guard maxPerRound > 0, !ids.isEmpty else {
+      cancelScheduledWork()
+      return
+    }
     let account = TiebaPageCache.currentAccountKey()
     var seen = Set<String>()
     let wanted = ids.filter { id in
@@ -59,7 +72,7 @@ enum TiebaThreadWarmup {
       try? await Task.sleep(nanoseconds: debounceNanoseconds)
       guard !Task.isCancelled else { return }
       let account = pendingAccount
-      let batch = pending
+      let batch = Array(pending.prefix(maxPerRound))
       pending = []
       guard account == TiebaPageCache.currentAccountKey() else { return }
       let keys = batch.map { scopedKey($0, account: account) }
@@ -103,6 +116,13 @@ enum TiebaThreadWarmup {
   /// 进后台立即撤掉尚未发出的预热与在途子任务：预热是纯投机请求，后台跑只会耗电。
   private static func installBackgroundObserverIfNeeded() {
     guard backgroundObserver == nil else { return }
+    budgetObserver = NotificationCenter.default.addObserver(
+      forName: TiebaPerformanceCenter.stateDidChange, object: nil, queue: .main
+    ) { _ in
+      Task { @MainActor in
+        if maxPerRound == 0 || inFlight.count > maxPerRound { cancelScheduledWork() }
+      }
+    }
     backgroundObserver = NotificationCenter.default.addObserver(
       forName: UIApplication.didEnterBackgroundNotification,
       object: nil,
@@ -124,7 +144,7 @@ enum TiebaThreadWarmup {
   /// 只在应用前台、网络良好且非按流量计费/低数据模式时预热：后台/弱网/蜂窝/热点下
   /// 预热会和用户正在看的页面抢带宽或白耗电，直接跳过（不记 warmed，网络变好后可重试）。
   private static func shouldWarmupOnCurrentNetwork() -> Bool {
-    guard UIApplication.shared.applicationState == .active else { return false }
+    guard maxPerRound > 0, UIApplication.shared.applicationState == .active else { return false }
     // 低电量模式：投机预热应让位于省电（不记 warmed，退出低电量后滚动可重试）。
     guard ProcessInfo.processInfo.isLowPowerModeEnabled == false else { return false }
     let snapshot = TiebaNetworkMonitor.shared.snapshot()
@@ -135,8 +155,8 @@ enum TiebaThreadWarmup {
   private static func warmOne(_ id: String) async -> Bool {
     guard !Task.isCancelled, shouldWarmupOnCurrentNetwork() else { return false }
     let sort = defaultSort()
-    // 已有新鲜缓存就不必再发网络：直接算作已预热，避免每次滚动重复拉同一帖。
-    if await TiebaThreadAPI.hasFreshCachedPage(
+    // 磁盘命中也走共享解码，点击时可直接加入同一任务或命中 decoded L1。
+    if await TiebaThreadAPI.warmFreshCachedPage(
       threadId: id,
       page: 1,
       postId: nil,
@@ -145,6 +165,7 @@ enum TiebaThreadWarmup {
     ) {
       return true
     }
+    guard !Task.isCancelled, shouldWarmupOnCurrentNetwork() else { return false }
     do {
       let page = try await TiebaThreadAPI.page(
         threadId: id,
@@ -153,10 +174,12 @@ enum TiebaThreadWarmup {
         seeLz: false,
         sort: sort,
         // false = 真发一次网络（true 会命中缓存直接返回，等于不预热）。
-        // 成功路径会同步写 L1 内存、后台落盘（见 TiebaThreadAPI.page）。
-        // 预热是后台可丢弃任务：跳过只读重试，失败就静默等下一轮。
+        // 成功路径会同步写 L1 内存、后台落盘（见 TiebaThreadAPI.page），并把解码
+        // 结果登记进 decoded L1；用户点进来时按同一 content token 直接内存命中。
+        // 预热是后台可丢弃任务：跳过只读重试，解码走低优先级 .utility，失败静默。
         preferCache: false,
-        retryRead: false
+        retryRead: false,
+        decodePriority: .utility
       )
       guard !Task.isCancelled else { return false }
       return page.thread != nil || page.posts.isEmpty == false

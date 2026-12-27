@@ -18,6 +18,7 @@ extension TiebaThreadViewController {
       hasAgree: thread?.hasAgree ?? false,
       zanNum: thread?.zanNum ?? 0,
       isCollected: isCollected,
+      collectionPending: collectionPending,
       palette: list.palette.base
     )
     guard mainPost != nil || !posts.isEmpty else { return }

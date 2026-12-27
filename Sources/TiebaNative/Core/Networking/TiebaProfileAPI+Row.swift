@@ -26,8 +26,8 @@ extension TiebaProfileAPI {
         src: src,
         smallSrc: smallSrc,
         originSrc: originSrc,
-        width: media.width == 0 ? 300 : Double(media.width),
-        height: media.height == 0 ? 300 : Double(media.height),
+        width: Double(media.width),
+        height: Double(media.height),
         isLongPic: media.isLongPic == 1,
         showOriginalBtn: media.showOriginalBtn == 1
       )
@@ -64,6 +64,10 @@ extension TiebaProfileAPI {
     let replyNum = TiebaJSON.double(raw, "latest_reply_num", "latestReplyNum") ?? 0
     let updateMs = toMillis(TiebaJSON.double(raw, "update_time", "updateTime") ?? 0)
     let collectMs = toMillis(TiebaJSON.double(raw, "collect_time", "collectTime") ?? 0)
+    if TiebaJSON.boolValue(raw["is_deleted"] ?? raw["isDeleted"] ?? raw["is_delete"]) == true {
+      return TiebaTypedFeedItem(id: tid, threadId: tid, isDeleted: true,
+        title: "帖子已失效", abstractText: "点按取消收藏", createTime: collectMs)
+    }
     let authorName = TiebaJSON.string(author, "name_show", "name")
       ?? TiebaJSON.string(raw, "author_name", "authorName") ?? ""
     let authorPortrait = TiebaJSON.string(author, "user_portrait", "portrait")

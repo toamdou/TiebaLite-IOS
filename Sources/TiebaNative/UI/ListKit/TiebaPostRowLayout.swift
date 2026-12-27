@@ -7,34 +7,22 @@ import UIKit
 import Nuke
 
 enum TiebaPostRowLayout {
-  /// 帖子页/楼中楼统一卡片几何（2026-12 视觉规范）：**不再读全局外观档** ——
-  /// 即使设置里主动选了扁平，帖子详情/楼中楼仍是卡片行。页面边距 16、外卡 16 圆角、
-  /// 主卡面细边框；相邻卡之间净距 12（上下各 6）。
-  static let cardMarginH: CGFloat = TiebaDesignSystem.Space.m
-  static let cardMarginV: CGFloat = TiebaDesignSystem.Space.ms / 2
+  // 通栏阅读面只在内容列内留一次边距，骨架与实排共享几何。
+  static let cardMarginH: CGFloat = 0
+  static let cardMarginV: CGFloat = 0
   static let cardPadding: CGFloat = TiebaDesignSystem.Space.m
-  static let cardRadius: CGFloat = TiebaDesignSystem.Radius.card
-  static let avatarSide: CGFloat = 36
-  static let avatarSideMain: CGFloat = 40
-  /// 楼中楼页子回复的头像边长：比父楼摘要（36pt）小一档，形成天然主次差；
-  /// 内容列随之上收到 56pt（16 + 30 + 10），单屏能多装 25% 子回复。
-  static let subReplyAvatarSide: CGFloat = 30
-  /// 子回复之间的净间距 8pt（ROUND2 U2）：上下各半（4 + 4），
-  /// 楼层发丝线正好落在两行内容中间，父楼/子回复形成「松 → 紧」的层级节奏。
-  /// 只在 `compactReply == true`（楼中楼页子回复）时生效；帖子页回复仍走 12 + 12。
-  static let subReplySpacing: CGFloat = 8
+  static let cardRadius = TiebaThreadReadingStyle.cardRadius
+  static let avatarSide: CGFloat = 34
+  static let avatarSideMain: CGFloat = 36
+  static let subReplyAvatarSide = avatarSide
+  static let subReplySpacing: CGFloat = 20
   static let subReplyTopPadding: CGFloat = subReplySpacing / 2
   static let subReplyBottomPadding: CGFloat = subReplySpacing / 2
   static let avatarGap: CGFloat = TiebaDesignSystem.Space.ms
-  /// 楼中楼页子回复相对父楼头像列的轻缩进（8pt），与 2pt 关系竖线一起交代层级。
-  static let subReplyIndent: CGFloat = TiebaDesignSystem.Space.s
-  static let subReplyAvatarGap: CGFloat = TiebaDesignSystem.Space.s
-  static let relationRailWidth: CGFloat = TiebaDesignSystem.Space.xxs
-  /// 帖子页内部固定扁平（见 TiebaPostRowPlan 的固定扁平排版）。
-  /// 楼层行没有卡面，这三项就是它**唯一**的边距来源：骨架屏、已知主贴占位卡
-  /// 都必须读这里，否则首包落地会横移/换形状。
-  /// 卡片内容列左缘：外层 16 边距 + 卡内 16 内边距 = 32；回复头像列从这条线起排。
-  static let replyInset: CGFloat = cardMarginH + cardPadding
+  static let subReplyIndent: CGFloat = 0
+  static let subReplyAvatarGap = avatarGap
+  static let relationRailWidth: CGFloat = 0 // 兼容骨架视图
+  static let previewLimit = 2
   /// 楼层节奏（E 队 2026-12 收紧）：上 12 / 下 12，比旧版 14/20 每楼省 10pt；
   /// 楼层之间的归属改由 1px 发际线（contentX…宽度-16）交代，不再靠大片白空。
   static let replyTopPadding: CGFloat = TiebaDesignSystem.Space.ms
@@ -43,7 +31,7 @@ enum TiebaPostRowLayout {
   static let authorBottom: CGFloat = TiebaDesignSystem.Space.ms
   static let levelGap: CGFloat = TiebaDesignSystem.Space.s
   static let actionGap: CGFloat = TiebaDesignSystem.Space.ms
-  static let mediaGap: CGFloat = TiebaDesignSystem.Space.ms
+  static let mediaGap: CGFloat = 10
   /// 媒体统一圆角（ROUND2 U2：与 `TiebaFeedRowLayout.mediaCornerRadius` 同口径）。
   /// 扁平档（帖子页楼层行恒扁平）= 通栏 media 档 10pt；卡片档与卡面同心
   ///（外圆角 − 卡内边距）。**不能写成 `static let`**：外观档运行期可切换，
@@ -52,14 +40,14 @@ enum TiebaPostRowLayout {
   static let mediaCornerRadius: CGFloat = TiebaDesignSystem.Radius.media
   static let imageRadius: CGFloat = TiebaDesignSystem.Radius.media
   static let stripHeight: CGFloat = 160
-  static let stripSpacing: CGFloat = TiebaDesignSystem.Space.s
+  static let stripSpacing: CGFloat = 6
   static let longImageHeight: CGFloat = 300
   static let singleImageMaxHeight: CGFloat = 520
   static let maxImages = 9
   /// Issue #5 网格：最多排 6 格（2 张并排 / 四宫格 / 六宫格）。
   /// 超过 6 张只排 6 格，第 6 格右下角挂 +N 角标（几何见 TiebaPostRowPlan 的网格分支）。
   static let gridMaxCells = 6
-  static let gridSpacing: CGFloat = TiebaDesignSystem.Space.s
+  static let gridSpacing: CGFloat = 4
   static let audioHeight: CGFloat = 52
   /// 楼中楼预览框：**条与条之间**留白 8pt（旧版 2×8=16 过松，E 队 2026-12 收紧）。
   /// 注意这是单份间距，plan 里不要再乘 2。
@@ -80,14 +68,10 @@ enum TiebaPostRowLayout {
   // "字大了但名字还是小字"的断层。入口统一走 TiebaSimpleText.bodyFont。
   //
   // 2026 标题字号需求：主贴标题是**独立档**，只从 Snapshot.titleScale 缩放，
-  // 不再读 bodyScale。默认 22pt（titleScale = 1）、行高 28pt；14…34pt 滑杆
+  // 不再读 bodyScale。默认 22pt（titleScale = 1）、行高 31pt；14…34pt 滑杆
   // 只改标题，正文/回复/楼中楼的 fontSize/lineHeight 仍只读 fontScale。
-  static var nameFont: UIFont {
-    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.body, weight: .semibold)
-  }
-  static var nameFontMain: UIFont {
-    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.title, weight: .semibold)
-  }
+  static var nameFont: UIFont { TiebaSimpleText.bodyFont(size: 16, weight: .semibold) }
+  static var nameFontMain: UIFont { nameFont }
 
   /// 主贴标题字体。与已知主贴占位卡 knownTitle 共用同一函数，首包落地换卡时
   /// 标题字号/行盒原地接管；首参 scale 来自 TiebaPostPreferences.titleScaleClamped。
@@ -101,9 +85,9 @@ enum TiebaPostRowLayout {
   /// 读全局快照的便捷入口（占位卡等没有 TiebaPostPreferences 的调用点）。
   static var titleFont: UIFont { titleFont(scale: TiebaTypography.titleScale()) }
 
-  /// 标题行盒基准：默认 22pt 字对应 28pt 行高。**只乘 titleScale** —— 行高不
+  /// 标题行盒基准：默认 22pt 字对应 31pt 行高。**只乘 titleScale** —— 行高不
   /// 跟着字长会让大字多行标题互相压；但乘错成 bodyScale 又会让正文滑杆越权。
-  static let titleLineHeightBase: CGFloat = 28
+  static let titleLineHeightBase: CGFloat = 31
   static func titleLineHeight(scale: CGFloat) -> CGFloat {
     // 与 bodyLineHeight 同口径：应用内标题倍率 × 系统 Dynamic Type（UIFontMetrics）。
     // 只乘 titleScale 的话 AX 大字号档下字体涨了行盒不涨，多行标题会互相压。
@@ -113,115 +97,7 @@ enum TiebaPostRowLayout {
         .scaledValue(for: titleLineHeightBase * max(scale, 0.1)))
   }
   static var titleLineHeight: CGFloat { titleLineHeight(scale: TiebaTypography.titleScale()) }
-  /// 主贴标题最多 3 行（20–22pt semibold，超出截断；VoiceOver 由行视图给完整标题）。
-  /// 与 `TiebaThreadReadingStyle.titleLineLimit` 同值；测量/绘制与占位必须同口径。
   static let titleLineLimit = TiebaThreadReadingStyle.titleLineLimit
-  /// 主贴标题上方元信息（吧名 · 作者 · 时间）：13pt，元信息色；作者名 semibold 强调可点。
-  static var heroMetaFont: UIFont {
-    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.footnote, weight: .regular)
-  }
-  static var heroMetaNameFont: UIFont {
-    TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.footnote, weight: .semibold)
-  }
-  static func heroMetaLineHeight() -> CGFloat {
-    max(ceil(heroMetaFont.lineHeight), ceil(heroMetaNameFont.lineHeight))
-  }
-  /// 主贴元信息富文本（测量与展示同源；颜色不影响排版，供两处共用同一字体/行高）。
-  static func heroMetaAttributed(
-    forumName: String,
-    nameText: String,
-    metaText: String,
-    nameColor: UIColor,
-    metaColor: UIColor,
-    maxWidth: CGFloat? = nil
-  ) -> NSAttributedString {
-    let forum = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
-    let forumDisplay = forum.isEmpty ? "" : forum.tiebaForumDisplayName
-    let author = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
-    let meta = metaText.trimmingCharacters(in: .whitespacesAndNewlines)
-    var parts: [(text: String, emphasized: Bool)] = []
-    if forumDisplay.isEmpty == false { parts.append((forumDisplay, false)) }
-    if author.isEmpty == false { parts.append((author, true)) }
-    if meta.isEmpty == false { parts.append((meta, false)) }
-    let paragraph = NSMutableParagraphStyle()
-    let lineHeight = heroMetaLineHeight()
-    paragraph.minimumLineHeight = lineHeight
-    paragraph.maximumLineHeight = lineHeight
-    paragraph.lineBreakMode = .byWordWrapping
-    let regular = heroMetaFont
-    let emphasized = heroMetaNameFont
-
-    func joined(_ range: Range<Int>) -> NSAttributedString {
-      let result = NSMutableAttributedString()
-      for index in range {
-        let part = parts[index]
-        if index > range.lowerBound {
-          result.append(NSAttributedString(
-            string: " · ",
-            attributes: [
-              .font: regular,
-              .foregroundColor: metaColor,
-              .paragraphStyle: paragraph,
-            ]
-          ))
-        }
-        result.append(NSAttributedString(
-          string: part.text,
-          attributes: [
-            .font: part.emphasized ? emphasized : regular,
-            .foregroundColor: part.emphasized ? nameColor : metaColor,
-            .paragraphStyle: paragraph,
-          ]
-        ))
-      }
-      return result
-    }
-
-    // 单行放得下就保持一行；放不下时在元信息组之间选一个最均衡的换行点，
-    // 避免系统按字符折行把「新疆」拆成孤零零的「疆」落在第二行。
-    let single = joined(0..<parts.count)
-    if let maxWidth, maxWidth > 0, parts.count >= 2,
-       single.size().width > maxWidth - 0.5 {
-      var best: (first: NSAttributedString, second: NSAttributedString, maxW: CGFloat)?
-      for split in 1..<parts.count {
-        let first = joined(0..<split)
-        let second = joined(split..<parts.count)
-        let w1 = first.size().width
-        let w2 = second.size().width
-        guard w1 <= maxWidth, w2 <= maxWidth else { continue }
-        let worst = max(w1, w2)
-        if best == nil || worst < best!.maxW {
-          best = (first, second, worst)
-        }
-      }
-      if let best {
-        let result = NSMutableAttributedString(attributedString: best.first)
-        result.append(NSAttributedString(
-          string: "\n",
-          attributes: [
-            .font: regular,
-            .foregroundColor: metaColor,
-            .paragraphStyle: paragraph,
-          ]
-        ))
-        result.append(best.second)
-        return result
-      }
-    }
-    return single
-  }
-  /// 主贴元信息（VoiceOver/无障碍摘要用）：空格分隔的完整元信息。
-  static func heroMetaPlainText(forumName: String, nameText: String, metaText: String) -> String {
-    let forum = forumName.trimmingCharacters(in: .whitespacesAndNewlines)
-    let forumDisplay = forum.isEmpty ? "" : forum.tiebaForumDisplayName
-    var parts: [String] = []
-    if forumDisplay.isEmpty == false { parts.append(forumDisplay) }
-    let author = nameText.trimmingCharacters(in: .whitespacesAndNewlines)
-    if author.isEmpty == false { parts.append(author) }
-    let meta = metaText.trimmingCharacters(in: .whitespacesAndNewlines)
-    if meta.isEmpty == false { parts.append(meta) }
-    return parts.joined(separator: " · ")
-  }
   static var metaFont: UIFont {
     TiebaSimpleText.bodyFont(size: TiebaDesignSystem.Typography.meta, weight: .regular)
   }
@@ -267,17 +143,19 @@ enum TiebaPostRowLayout {
   /// 正文 / 楼中楼实际字体：应用内字号倍率 × 系统 Dynamic Type（UIFontMetrics）。
   /// 渲染（TiebaPostRowText）与测量（TiebaPostRowPlan）必须共用这两个函数，
   /// 否则 AX 档位下字变大而行盒没变，多行正文互相压 / 末行被裁。
+  private static func bodySize(isSubPost: Bool) -> CGFloat {
+    isSubPost ? 16 : CGFloat(TiebaTypography.referenceSize)
+  }
+
   static func bodyFont(scale: CGFloat, isSubPost: Bool) -> UIFont {
     TiebaSimpleText.scaledFont(
-      size: TiebaDesignSystem.Typography.body,
-      weight: .regular,
-      scale: max(scale, 0.1)
+      size: bodySize(isSubPost: isSubPost), weight: .regular, scale: max(scale, 0.1)
     )
   }
-  /// 正文 / 楼中楼目标行盒高度：与 bodyFont 同一级缩放（应用内倍率 × UIFontMetrics）。
+
   static func bodyLineHeight(scale: CGFloat, isSubPost: Bool) -> CGFloat {
-    let size: CGFloat = TiebaDesignSystem.Typography.body
-    let base: CGFloat = isSubPost ? 23 : 26
+    let size = bodySize(isSubPost: isSubPost)
+    let base: CGFloat = isSubPost ? 23 : 27
     let style = TiebaSimpleText.textStyle(for: size)
     return ceil(
       UIFontMetrics(forTextStyle: style)
@@ -288,7 +166,7 @@ enum TiebaPostRowLayout {
   /// Dynamic Type）：名字现在并进同一条富文本，字号不一致时行盒里首行基线又会对不上。
   static func subPostNameFont(_ scale: Double) -> UIFont {
     TiebaSimpleText.scaledFont(
-      size: TiebaDesignSystem.Typography.body, weight: .semibold, scale: CGFloat(scale)
+      size: bodySize(isSubPost: true), weight: .semibold, scale: CGFloat(scale)
     )
   }
   static var replyCountFont: UIFont {
@@ -341,15 +219,15 @@ enum TiebaPostRowLayout {
   static let pollCardPadding: CGFloat = TiebaDesignSystem.Space.ms
   /// 选项行高（百分比条与文字同高）与行间距：随 Dynamic Type 长高，避免 AX 下文字被裁。
   static var pollOptionHeight: CGFloat {
-    max(30, ceil(pollOptionFont.lineHeight) + 10)
+    max(44, ceil(pollOptionFont.lineHeight) + 10)
   }
   static let pollOptionSpacing: CGFloat = 8
-  /// 题目：16pt semibold，最多 2 行。
+  /// 题目随字号换行。
   static var pollTitleFont: UIFont {
     TiebaSimpleText.font(size: TiebaDesignSystem.Typography.body, weight: .semibold)
   }
   static let pollTitleLineHeight: CGFloat = 22
-  static let pollTitleLineLimit = 2
+  static let pollTitleLineLimit = 0
   /// 选项文字：14pt regular；右侧票数/百分比 12pt medium（小字号信息色）。
   static var pollOptionFont: UIFont {
     TiebaSimpleText.font(size: TiebaDesignSystem.Typography.action, weight: .regular)
@@ -369,13 +247,14 @@ enum TiebaPostRowLayout {
   /// 投票卡底部元信息：「1234 人参与 · 截止 3月2日 12:00」(或「已结束」) + tips。
   static func pollMetaText(_ poll: TiebaThreadPoll) -> String {
     var parts: [String] = []
-    parts.append("\(poll.displayTotal) 人参与")
+    if poll.totalNum > 0 { parts.append("\(poll.totalNum) 人参与") }
+    else if poll.totalPoll > 0 { parts.append("共 \(poll.totalPoll) 票") }
     if poll.isClosed {
       parts.append("已结束")
     } else if poll.endTime > 0 {
       parts.append("截止 \(pollDeadlineText(endTime: poll.endTime))")
     }
-    if poll.isMulti { parts.append("多选") }
+    parts.append(poll.isMulti ? "多选" : "单选")
     if poll.tips.isEmpty == false { parts.append(poll.tips) }
     return parts.joined(separator: " · ")
   }

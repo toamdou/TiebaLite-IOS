@@ -36,8 +36,8 @@ public final class TiebaNotFoundViewController: UIViewController, TiebaNativeScr
     view.backgroundColor = theme.groupedBackground
 
     var config = UIContentUnavailableConfiguration.empty()
-    config.image = UIImage(systemName: "questionmark.folder")
-    config.imageProperties.tintColor = theme.metadataLabel
+    let symbol = UIImage(systemName: "link.badge.minus") == nil ? "link" : "link.badge.minus"
+    config.image = TiebaSymbols.stateImage(symbol, tint: .systemOrange)
     config.text = "页面不存在"
     config.secondaryText = "你访问的链接可能已失效或不存在"
     config.textProperties.color = .label

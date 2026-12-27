@@ -3,6 +3,12 @@
 import UIKit
 
 extension TiebaThreadViewController {
+  var resolvedThreadAuthorId: String {
+    if let id = thread?.authorId, !id.isEmpty, id != "0" { return id }
+    guard let mainPost, mainPost.floor == 1, mainPost.authorId != "0" else { return "" }
+    return mainPost.authorId
+  }
+
   /// 当前吧名：首包 forumName 为空串时回落快照，避免把快照里的吧名盖掉。
   private var resolvedForumName: String {
     let live = thread?.forumName ?? ""
@@ -15,8 +21,8 @@ extension TiebaThreadViewController {
     guard !forumName.isEmpty else { return nil }
     let label = "进入\(forumName.tiebaForumDisplayName)"
     let liveAvatar = thread?.forumAvatar ?? ""
-    let snapshotAvatar = knownSnapshot?.forumAvatarURL?.absoluteString ?? ""
-    let avatar = liveAvatar.isEmpty ? snapshotAvatar : liveAvatar
+    let snapshotAvatar = knownSnapshot?.forumName == forumName ? (knownSnapshot?.forumAvatarURL?.absoluteString ?? "") : ""
+    let avatar = TiebaForumHeaderMetrics.allowsAvatar ? (liveAvatar.isEmpty ? snapshotAvatar : liveAvatar) : ""
     // 缓存命中即复用（签名 = 吧名|头像|是否显示吧名）：加载更多回复时 apply 会再调
     // syncNativeScreenChrome，若重建 customView，头像会重新异步加载而闪一下。
     let showsForumNameForCache = TiebaPreferenceSnapshot.bool("threadShowForumName", default: true)
@@ -42,20 +48,6 @@ extension TiebaThreadViewController {
       cachedForumBarItems = items
       return items
     }
-    guard let url = TiebaSimpleRowParser.avatarURL(avatar) else {
-      // 缺吧头像：退化成通用头像符号（与原 headerRight 的 symbolItem 分支同语义）。
-      let item = UIBarButtonItem(
-        image: UIImage(systemName: "person.crop.circle"),
-        style: .plain,
-        target: nil,
-        action: nil
-      )
-      item.accessibilityLabel = label
-      item.accessibilityHint = "打开吧主页"
-      item.primaryAction = UIAction { [weak self] _ in self?.openForum() }
-      item.tintColor = TiebaChromeTheme.current.navTint
-      return remember([item])
-    }
     // 头像 + 吧名（issue #8）：只给头像时用户不知道当前是哪个吧，右侧直接带上
     // 吧名文字（随头像一起作为同一个 bar item 点击进吧）。吧名文字可由
     // 「设置 → 贴子 → 帖子页显示吧名」关闭（需求），关闭时只留头像。
@@ -69,7 +61,18 @@ extension TiebaThreadViewController {
     let button = item.button
     button.accessibilityLabel = label
     button.accessibilityHint = "打开吧主页"
-    button.load(url: url)
+    button.isAccessibilityElement = true
+    button.accessibilityTraits = .button
+    let initial = UILabel(frame: button.bounds)
+    initial.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    initial.text = String(forumName.prefix(1))
+    initial.textAlignment = .center
+    initial.font = .systemFont(ofSize: 15, weight: .semibold)
+    initial.isAccessibilityElement = false
+    button.insertSubview(initial, at: 0)
+    if !avatar.isEmpty, let url = TiebaSimpleRowParser.avatarURL(avatar) {
+      button.load(url: url, fallback: initial)
+    }
     item.onTap = { [weak self] in self?.openForum() }
     return remember([UIBarButtonItem(customView: item)])
   }
@@ -79,12 +82,12 @@ extension TiebaThreadViewController {
     cachedForumBarItems?.compactMap { $0.customView as? TiebaThreadForumAvatarItem }.first
   }
 
-  /// 滚动进度：顶部 8pt 内保持吧名态；8→44pt 渐显标题（单行截断），吧名淡为小号次级。
+  /// 最后一行标题接近导航栏时再过渡，完整换行的长标题不会提前重复出现。
   private func currentForumReadingProgress() -> CGFloat {
     let scrollView = list.collectionView
     let distance = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-    let start: CGFloat = 8
     let span: CGFloat = 36
+    let start = max(8, (lastPublishedModels.first?.plan.titleFrame?.maxY ?? 0) - span)
     return min(max((distance - start) / span, 0), 1)
   }
 

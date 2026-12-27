@@ -5,9 +5,16 @@
 // 页面写库成功再更新状态，失败由页面显式回弹。
 import UIKit
 
+@MainActor
+protocol TiebaSettingsMenuRow: AnyObject {
+  var menuIcon: TiebaMenuIconView { get }
+}
+
 // MARK: - 链接行（标题 + 简短说明 + 右侧真实状态 + 披露箭头）
 
-final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
+final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed, TiebaSettingsMenuRow {
+  let menuIcon = TiebaMenuIconView()
+  private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
   let statusLabel = UILabel()
@@ -15,6 +22,14 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
   private let headerRow = UIStackView()
   private let textStack = UIStackView()
   private let rootStack = UIStackView()
+  private let titleFirstLineGuide = UILayoutGuide()
+
+  private lazy var rootTrailingToChevron = rootStack.trailingAnchor.constraint(
+    equalTo: chevronView.leadingAnchor, constant: -TiebaDesignSystem.Space.s)
+  private lazy var rootTrailingToEdge = rootStack.trailingAnchor.constraint(
+    equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m)
+  private lazy var titleFirstLineHeight = titleFirstLineGuide.heightAnchor.constraint(
+    equalToConstant: 20)
 
   private var lastAccessibilityLayout: Bool?
 
@@ -38,8 +53,8 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
     statusLabel.numberOfLines = 0
     statusLabel.font = TiebaSettingsStyle.statusFont()
     statusLabel.textAlignment = .right
-    statusLabel.setContentHuggingPriority(.required, for: .horizontal)
-    statusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+    statusLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     statusLabel.isHidden = true
 
     chevronView.image = UIImage(
@@ -66,22 +81,37 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
     rootStack.axis = .horizontal
     rootStack.spacing = TiebaDesignSystem.Space.s
     rootStack.alignment = .center
+    rootStack.addArrangedSubview(menuIcon)
+    rootStack.setCustomSpacing(12, after: menuIcon)
     rootStack.addArrangedSubview(textStack)
-    rootStack.addArrangedSubview(chevronView)
     rootStack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(rootStack)
+
+    // 披露箭头不再按整行垂直居中：带说明的 68pt 行要贴着标题首行中心（AX 下
+    // 标题/状态换行排布时同样对齐首行），说明文字向下延伸时不把箭头拽到中间。
+    chevronView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(chevronView)
+    addLayoutGuide(titleFirstLineGuide)
 
     NSLayoutConstraint.activate([
       rootStack.leadingAnchor.constraint(
         equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      rootStack.trailingAnchor.constraint(
-        equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
       rootStack.topAnchor.constraint(
-        equalTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
+        equalTo: topAnchor, constant: 10),
       rootStack.bottomAnchor.constraint(
-        equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        equalTo: bottomAnchor, constant: -10),
+      minimumHeight,
+
+      titleFirstLineGuide.topAnchor.constraint(equalTo: titleLabel.topAnchor),
+      titleFirstLineGuide.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+      titleFirstLineGuide.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+      titleFirstLineHeight,
+
+      chevronView.trailingAnchor.constraint(
+        equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      chevronView.centerYAnchor.constraint(equalTo: titleFirstLineGuide.centerYAnchor),
     ])
+    updateChevronLayout()
 
     titleLabel.isAccessibilityElement = false
     detailLabel.isAccessibilityElement = false
@@ -99,19 +129,22 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
 
   func configure(
     title: String,
+    icon: TiebaMenuIcon? = nil,
     detail: String? = nil,
     status: String? = nil,
     showsChevron: Bool = true,
     enabled: Bool = true
   ) {
+    menuIcon.configure(icon)
     titleLabel.text = title
     detailLabel.text = detail
     detailLabel.isHidden = (detail?.isEmpty ?? true)
+    minimumHeight.constant = detailLabel.isHidden ? 52 : 68
     statusLabel.text = status
     statusLabel.isHidden = (status?.isEmpty ?? true)
     self.showsChevron = showsChevron
-    chevronView.isHidden = !showsChevron || !enabled
     isEnabled = enabled
+    updateChevronLayout()
     applySettingsAppearance()
     updateAccessibility()
   }
@@ -125,15 +158,29 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
   func setDetail(_ detail: String?) {
     detailLabel.text = detail
     detailLabel.isHidden = (detail?.isEmpty ?? true)
+    minimumHeight.constant = detailLabel.isHidden ? 52 : 68
     updateAccessibility()
   }
 
   func setRowEnabled(_ enabled: Bool) {
     guard isEnabled != enabled else { return }
     isEnabled = enabled
-    chevronView.isHidden = !showsChevron || !enabled
+    updateChevronLayout()
     applySettingsAppearance()
     updateAccessibility()
+  }
+
+  private func updateChevronLayout() {
+    let visible = showsChevron && isEnabled
+    chevronView.isHidden = !visible
+    titleFirstLineHeight.constant = ceil(titleLabel.font.lineHeight)
+    if visible {
+      rootTrailingToEdge.isActive = false
+      rootTrailingToChevron.isActive = true
+    } else {
+      rootTrailingToChevron.isActive = false
+      rootTrailingToEdge.isActive = true
+    }
   }
 
   private func updateAccessibility() {
@@ -141,13 +188,8 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
     let hasStatus = statusLabel.text?.isEmpty == false && !statusLabel.isHidden
     let hasDetail = detailLabel.text?.isEmpty == false && !detailLabel.isHidden
     accessibilityHint = hasDetail ? detailLabel.text : nil
-    guard isEnabled else {
-      accessibilityTraits = [.button, .notEnabled]
-      accessibilityValue = nil
-      return
-    }
     accessibilityValue = hasStatus ? statusLabel.text : nil
-    accessibilityTraits = .button
+    accessibilityTraits = isEnabled ? .button : [.button, .notEnabled]
   }
 
   @objc private func handleTap() {
@@ -172,16 +214,22 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    let lineHeight = ceil(titleLabel.font.lineHeight)
+    if abs(titleFirstLineHeight.constant - lineHeight) > 0.5 {
+      titleFirstLineHeight.constant = lineHeight
+    }
     updateResponsiveLayout()
   }
 
   private func updateResponsiveLayout() {
     let isAX = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      || (!statusLabel.isHidden && titleLabel.intrinsicContentSize.width
+        + statusLabel.intrinsicContentSize.width + 8 > headerRow.bounds.width)
     guard lastAccessibilityLayout != isAX else { return }
     lastAccessibilityLayout = isAX
     if isAX {
       headerRow.axis = .vertical
-      headerRow.alignment = .leading
+      headerRow.alignment = .fill
       headerRow.spacing = TiebaDesignSystem.Space.xxs
       statusLabel.textAlignment = .natural
     } else {
@@ -193,10 +241,11 @@ final class TiebaSettingsLinkRow: UIControl, TiebaSettingsThemed {
   }
 
   func applySettingsAppearance() {
+    menuIcon.alpha = isEnabled ? 1 : 0.45
     titleLabel.textColor = isEnabled ? TiebaSettingsStyle.label : TiebaSettingsStyle.tertiaryLabel
     detailLabel.textColor = isEnabled ? TiebaSettingsStyle.metadata : TiebaSettingsStyle.tertiaryLabel
     statusLabel.textColor = isEnabled ? TiebaSettingsStyle.metadata : TiebaSettingsStyle.tertiaryLabel
-    chevronView.tintColor = isEnabled ? TiebaSettingsStyle.metadata : TiebaSettingsStyle.tertiaryLabel
+    chevronView.tintColor = TiebaSettingsStyle.tertiaryLabel
   }
 }
 
@@ -370,10 +419,13 @@ private final class TiebaSettingsSwitch: UISwitch {
   }
 }
 
-final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
+final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed, TiebaSettingsMenuRow {
+  let menuIcon = TiebaMenuIconView()
+  private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
   private let toggle = TiebaSettingsSwitch()
+  private let failureLabel = UILabel()
   private let textStack = UIStackView()
   private let rootStack = UIStackView()
 
@@ -393,6 +445,11 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
     detailLabel.isHidden = true
 
     toggle.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
+    failureLabel.numberOfLines = 0
+    failureLabel.font = TiebaSettingsStyle.detailFont()
+    failureLabel.textColor = TiebaSettingsStyle.danger
+    failureLabel.text = "保存失败，已恢复原设置，请重试"
+    failureLabel.isHidden = true
     toggle.setContentHuggingPriority(.required, for: .horizontal)
     toggle.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -401,10 +458,13 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
     textStack.alignment = .fill
     textStack.addArrangedSubview(titleLabel)
     textStack.addArrangedSubview(detailLabel)
+    textStack.addArrangedSubview(failureLabel)
 
     rootStack.axis = .horizontal
     rootStack.spacing = TiebaDesignSystem.Space.ms
     rootStack.alignment = .center
+    rootStack.addArrangedSubview(menuIcon)
+    rootStack.setCustomSpacing(12, after: menuIcon)
     rootStack.addArrangedSubview(textStack)
     rootStack.addArrangedSubview(toggle)
     rootStack.translatesAutoresizingMaskIntoConstraints = false
@@ -416,10 +476,10 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
       rootStack.trailingAnchor.constraint(
         equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
       rootStack.topAnchor.constraint(
-        equalTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
+        equalTo: topAnchor, constant: 10),
       rootStack.bottomAnchor.constraint(
-        equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        equalTo: bottomAnchor, constant: -10),
+      minimumHeight,
     ])
 
     titleLabel.isAccessibilityElement = false
@@ -436,18 +496,22 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
   func configure(
     id: String? = nil,
     title: String,
+    icon: TiebaMenuIcon? = nil,
     detail: String? = nil,
     isOn: Bool,
     enabled: Bool = true,
     tapsRowToggle: Bool = true
   ) {
     rowID = id
+    menuIcon.configure(icon)
     titleLabel.text = title
     detailLabel.text = detail
     detailLabel.isHidden = (detail?.isEmpty ?? true)
+    minimumHeight.constant = detailLabel.isHidden ? 52 : 68
     self.tapsRowToggle = tapsRowToggle
     isEnabled = enabled
     toggle.setOn(isOn, animated: false)
+    failureLabel.isHidden = true
     toggle.isEnabled = enabled
     toggle.accessibilityIdentifier = id
     toggle.accessibilityLabel = title
@@ -475,6 +539,7 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
   func setDetail(_ detail: String?) {
     detailLabel.text = detail
     detailLabel.isHidden = (detail?.isEmpty ?? true)
+    minimumHeight.constant = detailLabel.isHidden ? 52 : 68
     toggle.accessibilityHint = detail
   }
 
@@ -487,16 +552,22 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
 
   @objc private func toggleChanged() {
     guard isEnabled else { return }
-    TiebaSceneHaptics.fire("toggle")
-    onToggle?(toggle.isOn)
+    let requested = toggle.isOn
+    failureLabel.isHidden = true
+    onToggle?(requested)
+    failureLabel.isHidden = toggle.isOn == requested
+    if !failureLabel.isHidden {
+      let state = toggle.isOn ? "开启" : "关闭"
+      UIAccessibility.post(notification: .announcement,
+        argument: "\(titleLabel.text ?? "开关")保存失败，已恢复为\(state)")
+    }
   }
 
   @objc private func rowTapped() {
     guard isEnabled, tapsRowToggle else { return }
     guard !toggle.isHidden else { return }
     toggle.setOn(!toggle.isOn, animated: !TiebaReduceMotion.isEnabled)
-    TiebaSceneHaptics.fire("toggle")
-    onToggle?(toggle.isOn)
+    toggleChanged()
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -517,6 +588,7 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed {
   }
 
   func applySettingsAppearance() {
+    menuIcon.alpha = isEnabled ? 1 : 0.45
     titleLabel.textColor = isEnabled ? TiebaSettingsStyle.label : TiebaSettingsStyle.tertiaryLabel
     detailLabel.textColor = isEnabled ? TiebaSettingsStyle.metadata : TiebaSettingsStyle.tertiaryLabel
     let dark = TiebaChromeTheme.current.dark
@@ -597,10 +669,7 @@ final class TiebaSettingsPickerRow: UIView, TiebaSettingsThemed {
     overlayButton.translatesAutoresizingMaskIntoConstraints = false
     overlayButton.backgroundColor = .clear
     overlayButton.showsMenuAsPrimaryAction = true
-    overlayButton.addAction(
-      UIAction { _ in TiebaSceneHaptics.fire("sheet-present") },
-      for: .menuActionTriggered
-    )
+    overlayButton.isPointerInteractionEnabled = true
     addSubview(overlayButton)
 
     NSLayoutConstraint.activate([
@@ -682,7 +751,10 @@ final class TiebaSettingsPickerRow: UIView, TiebaSettingsThemed {
       UIAction(
         title: option.label,
         state: option.value == currentValue ? .on : .off,
-        handler: { [weak self] _ in self?.onPick?(option.value) }
+        handler: { [weak self] _ in
+          guard let self, self.overlayButton.isEnabled, self.currentValue != option.value else { return }
+          self.onPick?(option.value)
+        }
       )
     }
     overlayButton.menu = UIMenu(title: titleLabel.text ?? "", options: .singleSelection, children: actions)
@@ -857,13 +929,9 @@ final class TiebaSettingsChoiceRow: UIControl, TiebaSettingsThemed {
     accessibilityLabel = titleLabel.text
     accessibilityValue = detailLabel.isHidden ? nil : detailLabel.text
     accessibilityHint = nil
-    if !isRowEnabled {
-      accessibilityTraits = [.button, .notEnabled]
-    } else if isChosen {
-      accessibilityTraits = [.button, .selected]
-    } else {
-      accessibilityTraits = .button
-    }
+    accessibilityTraits = .button
+    if isChosen { accessibilityTraits.insert(.selected) }
+    if !isRowEnabled { accessibilityTraits.insert(.notEnabled) }
   }
 
   @objc private func handleTap() {
@@ -1003,6 +1071,9 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
   private let valueLabel = UILabel()
   private let resetButton = UIButton(type: .system)
   private let slider = UISlider()
+  private let decrease = UIButton(type: .system)
+  private let increase = UIButton(type: .system)
+  private var initialValue: Float?
   private let previewBox = UIView()
   private let previewLabel = UILabel()
   private let headerRow = UIStackView()
@@ -1013,6 +1084,10 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
   private var step: Double = 0
   private var resetValue: Double?
   private var previewFontProvider: ((Double) -> UIFont)?
+  var previewMetadata: String? {
+    didSet { if oldValue != previewMetadata { updatePreview() } }
+  }
+  private var sampleText = ""
   private var lastAccessibilityLayout: Bool?
   private(set) var rowID: String?
 
@@ -1036,10 +1111,11 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
     valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     resetButton.setTitle("重置", for: .normal)
+    resetButton.isPointerInteractionEnabled = true
     resetButton.titleLabel?.font = TiebaSettingsStyle.font(14, .regular)
     resetButton.setContentHuggingPriority(.required, for: .horizontal)
     resetButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-    resetButton.addTarget(self, action: #selector(resetTapped), for: .touchUpInside)
+    resetButton.addTarget(self, action: #selector(resetTapped), for: .primaryActionTriggered)
     resetButton.isHidden = true
     resetButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
     resetButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -1056,7 +1132,8 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
     slider.addTarget(self, action: #selector(sliderTouchDown), for: .touchDown)
     slider.addTarget(
       self, action: #selector(sliderTouchUp),
-      for: [.touchUpInside, .touchUpOutside, .touchCancel])
+      for: [.touchUpInside, .touchUpOutside])
+    slider.addTarget(self, action: #selector(cancelSlide), for: .touchCancel)
     slider.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
 
     previewBox.layer.cornerRadius = TiebaDesignSystem.Radius.media
@@ -1071,7 +1148,17 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
     stack.axis = .vertical
     stack.spacing = TiebaDesignSystem.Space.s
     stack.addArrangedSubview(headerRow)
-    stack.addArrangedSubview(slider)
+    let adjustments = UIStackView(arrangedSubviews: [decrease, slider, increase])
+    adjustments.alignment = .center
+    adjustments.spacing = TiebaDesignSystem.Space.xs
+    for button in [decrease, increase] {
+      button.setImage(UIImage(systemName: button === decrease ? "minus" : "plus"), for: .normal)
+      button.isPointerInteractionEnabled = true
+      button.widthAnchor.constraint(equalToConstant: 44).isActive = true
+      button.heightAnchor.constraint(equalToConstant: 44).isActive = true
+      button.addTarget(self, action: #selector(adjustSize(_:)), for: .primaryActionTriggered)
+    }
+    stack.addArrangedSubview(adjustments)
     stack.addArrangedSubview(previewBox)
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
@@ -1120,13 +1207,16 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
     resetValue = defaultValue
     previewFontProvider = previewFont
     titleLabel.text = title
-    previewLabel.text = previewText
+    sampleText = previewText
     previewLabel.accessibilityLabel = nil
     slider.minimumValue = Float(minValue)
     slider.maximumValue = Float(maxValue)
     slider.accessibilityLabel = title
-    slider.accessibilityHint = previewText
+    let range = "最小 \(TiebaSettingsStyle.sliderValueText(minValue))，最大 \(TiebaSettingsStyle.sliderValueText(maxValue))"
+    slider.accessibilityHint = range + (defaultValue.map { "，默认 \(TiebaSettingsStyle.sliderValueText($0))" } ?? "")
     slider.accessibilityIdentifier = id
+    decrease.accessibilityLabel = "减小\(title)"
+    increase.accessibilityLabel = "增大\(title)"
     resetButton.accessibilityLabel = "重置\(title)"
     slider.setValue(Float(min(max(value, minValue), maxValue)), animated: false)
     updateValueLabel()
@@ -1135,7 +1225,7 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
   }
 
   func setValue(_ value: Double, animated: Bool) {
-    guard !slider.isTracking else { return }
+    guard initialValue == nil else { return }
     let clamped = min(max(value, minValue), maxValue)
     if abs(Double(slider.value) - clamped) > 0.0001 {
       slider.setValue(Float(clamped), animated: animated && !TiebaReduceMotion.isEnabled)
@@ -1145,12 +1235,15 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
     updateResetButton()
   }
 
-  func setPreviewText(_ text: String) {
-    previewLabel.text = text
-    slider.accessibilityHint = text
+  var isTracking: Bool { slider.isTracking }
+
+  var hasAccessibilityFocus: Bool {
+    [slider, decrease, increase, resetButton].contains { $0.accessibilityElementIsFocused() }
   }
 
-  var isTracking: Bool { slider.isTracking }
+  func focusSlider() {
+    UIAccessibility.post(notification: .layoutChanged, argument: slider)
+  }
 
   func refreshTypography() {
     titleLabel.font = TiebaSettingsStyle.rowTitleFont()
@@ -1161,22 +1254,51 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
 
   @objc private func sliderChanged() {
     let value = quantized(Double(slider.value))
+    if initialValue == nil { slider.value = Float(value) }
     updateValueLabel()
     updatePreview()
     updateResetButton()
-    onSlide?(value)
+    if initialValue == nil { onSlide?(value) }
   }
 
   @objc private func sliderTouchDown() {
+    initialValue = slider.value
     onTrackingChanged?(true)
   }
 
   @objc private func sliderTouchUp() {
+    guard let start = initialValue else { return }
+    guard quantized(Double(start)) != quantized(Double(slider.value)) else {
+      cancelSlide()
+      return
+    }
+    initialValue = nil
+    sliderChanged()
     onTrackingChanged?(false)
   }
 
+  @objc private func cancelSlide() {
+    guard let start = initialValue else { return }
+    slider.value = start
+    initialValue = nil
+    updateValueLabel()
+    updatePreview()
+    updateResetButton()
+    onTrackingChanged?(false)
+  }
+
+  @objc private func adjustSize(_ sender: UIButton) {
+    guard initialValue == nil, slider.isEnabled else { return }
+    let delta = step > 0 ? step : (maxValue - minValue) / 100
+    let current = quantized(Double(slider.value))
+    let target = min(maxValue, max(minValue, current + (sender === decrease ? -delta : delta)))
+    guard target != current else { return }
+    slider.value = Float(target)
+    sliderChanged()
+  }
+
   @objc private func resetTapped() {
-    guard let resetValue, slider.isEnabled else { return }
+    guard let resetValue, slider.isEnabled, initialValue == nil else { return }
     let target = Float(min(max(resetValue, minValue), maxValue))
     guard abs(slider.value - target) > 0.001 else { return }
     slider.setValue(target, animated: !TiebaReduceMotion.isEnabled)
@@ -1192,7 +1314,7 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
       resetButton.isHidden = true
       return
     }
-    resetButton.isHidden = abs(Double(slider.value) - resetValue) < 0.05
+    resetButton.isHidden = quantized(Double(slider.value)) == quantized(resetValue)
   }
 
   override func layoutSubviews() {
@@ -1224,16 +1346,32 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
   }
 
   private func updateValueLabel() {
-    let text = TiebaSettingsStyle.sliderValueText(Double(slider.value))
+    let text = TiebaSettingsStyle.sliderValueText(quantized(Double(slider.value)))
     valueLabel.text = text
     slider.accessibilityValue = text
+    decrease.accessibilityValue = text
+    increase.accessibilityValue = text
+    let current = quantized(Double(slider.value))
+    decrease.isEnabled = current > minValue
+    increase.isEnabled = current < maxValue
   }
 
   private func updatePreview() {
-    let value = Double(slider.value)
-    previewLabel.font = previewFontProvider?(value)
+    let value = quantized(Double(slider.value))
+    let font = previewFontProvider?(value)
       ?? TiebaSimpleText.scaledFont(
         size: CGFloat(value), weight: .regular, scale: TiebaTypography.uiScale())
+    let sample = NSMutableAttributedString(string: sampleText, attributes: [
+      .font: font, .foregroundColor: TiebaSettingsStyle.label,
+    ])
+    if let metadata = previewMetadata {
+      let metaFont = TiebaSimpleText.scaledFont(
+        size: 12, weight: .regular, scale: CGFloat(value / TiebaTypography.referenceSize))
+      sample.append(NSAttributedString(string: "\n" + metadata, attributes: [
+        .font: metaFont, .foregroundColor: TiebaSettingsStyle.metadata,
+      ]))
+    }
+    previewLabel.attributedText = sample
   }
 
   func applySettingsAppearance() {
@@ -1241,8 +1379,10 @@ final class TiebaSettingsSliderRow: UIView, TiebaSettingsThemed {
     valueLabel.textColor = TiebaSettingsStyle.secondaryLabel
     resetButton.tintColor = TiebaSettingsStyle.brandOnCard
     slider.minimumTrackTintColor = TiebaSettingsStyle.brand
+    decrease.tintColor = TiebaSettingsStyle.brandOnCard
+    increase.tintColor = TiebaSettingsStyle.brandOnCard
     previewBox.backgroundColor = TiebaSettingsStyle.insetBackground
-    previewLabel.textColor = TiebaSettingsStyle.label
+    updatePreview()
   }
 }
 
@@ -1253,12 +1393,15 @@ final class TiebaSettingsColorRow: UIView, TiebaSettingsThemed {
   private let detailLabel = UILabel()
   private let valueLabel = UILabel()
   private let colorWell = UIColorWell()
+  private var savedHex = ""
+  private let colorActions = UIStackView()
   private let textStack = UIStackView()
   private let trailingStack = UIStackView()
   private let rootStack = UIStackView()
   private var lastAccessibilityLayout: Bool?
 
   var onColorChange: ((String) -> Void)?
+  var onColorPreview: ((String) -> Void)?
 
   override init(frame: CGRect) {
     super.init(frame: frame)
@@ -1302,21 +1445,30 @@ final class TiebaSettingsColorRow: UIView, TiebaSettingsThemed {
     rootStack.alignment = .center
     rootStack.addArrangedSubview(textStack)
     rootStack.addArrangedSubview(trailingStack)
-    rootStack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(rootStack)
-
+    colorActions.distribution = .fillEqually
+    colorActions.isHidden = true
+    for (title, action) in [("取消", #selector(cancelColor)), ("应用主色", #selector(applyColor))] {
+      let button = UIButton(type: .system)
+      button.setTitle(title, for: .normal)
+      button.titleLabel?.font = TiebaSettingsStyle.actionFont()
+      button.titleLabel?.numberOfLines = 0
+      button.isPointerInteractionEnabled = true
+      button.addTarget(self, action: action, for: .primaryActionTriggered)
+      colorActions.addArrangedSubview(button)
+    }
+    let content = UIStackView(arrangedSubviews: [rootStack, colorActions])
+    content.axis = .vertical
+    content.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(content)
+    let minimum = colorActions.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    minimum.priority = .defaultHigh
     NSLayoutConstraint.activate([
-      rootStack.leadingAnchor.constraint(
-        equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
-      rootStack.trailingAnchor.constraint(
-        equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
-      rootStack.topAnchor.constraint(
-        equalTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
-      rootStack.bottomAnchor.constraint(
-        equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
-      heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+      content.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.m),
+      content.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.m),
+      content.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.ms),
+      content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
+      minimum,
     ])
-
     titleLabel.isAccessibilityElement = false
     detailLabel.isAccessibilityElement = false
     valueLabel.isAccessibilityElement = false
@@ -1335,20 +1487,39 @@ final class TiebaSettingsColorRow: UIView, TiebaSettingsThemed {
     setColor(hex)
   }
 
-  func setColor(_ hex: String) {
+  func setColor(_ hex: String, preview: String? = nil) {
     let upper = hex.uppercased()
-    colorWell.selectedColor = TiebaFormColor.hex(upper) ?? .systemBlue
-    valueLabel.text = upper
+    savedHex = upper
+    let displayed = preview ?? upper
+    colorWell.selectedColor = TiebaFormColor.hex(displayed) ?? .systemBlue
+    displayColor(displayed)
     colorWell.accessibilityLabel = titleLabel.text
-    colorWell.accessibilityValue = upper
     colorWell.accessibilityHint = detailLabel.isHidden ? nil : detailLabel.text
+  }
+
+  private func displayColor(_ hex: String) {
+    valueLabel.text = hex
+    colorActions.isHidden = hex == savedHex
+    colorWell.accessibilityValue = hex == savedHex ? hex : "\(hex)，尚未应用"
   }
 
   @objc private func colorChanged() {
     guard let color = colorWell.selectedColor else { return }
-    TiebaSceneHaptics.fire("toggle")
     let hex = TiebaFormColor.hexString(from: color).uppercased()
-    onColorChange?(hex)
+    displayColor(hex)
+    onColorPreview?(hex)
+  }
+
+  @objc func cancelColor() {
+    setColor(savedHex)
+    onColorPreview?(savedHex)
+    UIAccessibility.post(notification: .layoutChanged, argument: colorWell)
+  }
+
+  @objc private func applyColor() {
+    guard let value = valueLabel.text, value != savedHex else { return }
+    onColorChange?(value)
+    UIAccessibility.post(notification: .layoutChanged, argument: colorWell)
   }
 
   override func layoutSubviews() {
@@ -1374,6 +1545,7 @@ final class TiebaSettingsColorRow: UIView, TiebaSettingsThemed {
   }
 
   func applySettingsAppearance() {
+    colorActions.tintColor = TiebaSettingsStyle.brandOnCard
     titleLabel.textColor = TiebaSettingsStyle.label
     detailLabel.textColor = TiebaSettingsStyle.metadata
     valueLabel.textColor = TiebaSettingsStyle.metadata

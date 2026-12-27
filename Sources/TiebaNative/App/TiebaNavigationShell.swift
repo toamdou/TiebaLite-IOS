@@ -38,13 +38,12 @@ public final class TiebaRootNavigationController: UINavigationController {
     // TiebaNavigator.applyTheme 继续写入同一 token）。不写任何 UINavigationBarAppearance：
     // 系统栏材质/滚动边缘效果交还 UIKit，避免退出自动渲染管线。
     navigationBar.tintColor = TiebaChromeTheme.current.navTint
+    view.backgroundColor = TiebaChromeTheme.current.background
     // 保留系统导航栏的大标题能力开关（各屏统一 .never，见 syncNativeScreenChrome）；
     // 不写 UINavigationBarAppearance，材质/折叠动画交给系统 Liquid Glass。
     navigationBar.prefersLargeTitles = true
     interactivePopGestureRecognizer?.isEnabled = true
     interactivePopGestureRecognizer?.delegate = self
-    // 栏内按压判定（轻触觉）：挂载点即装好，不必等 chrome 重扫。
-    TiebaChrome.installChromePressHaptics(on: navigationBar)
     // 深色模式下栏底是深色液态玻璃，状态栏字色由各屏 preferredStatusBarStyle
     // 决定（Info.plist 是 UIViewControllerBasedStatusBarAppearance=true）。
     setNeedsStatusBarAppearanceUpdate()
@@ -134,6 +133,7 @@ public final class TiebaMainTabBarController: UITabBarController {
 
   func applyTheme(_ theme: TiebaChromeTheme) {
     self.theme = theme
+    guard isViewLoaded else { return }
     // 选中 = 品牌色，未选中 = 中性色（增强对比用 label），统一由主题语义色给值。
     tabBar.tintColor = theme.tint
     tabBar.unselectedItemTintColor = theme.unselectedControl
@@ -385,14 +385,15 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
     }
   }
 
-  /// 底栏切页微转场：用 iOS 26 Fluid 弹簧做极轻的方向性滑入 + 交叉淡入（~0.20s），
-  /// 消除原生 TabBar 硬切一帧的生硬跳变；Reduce Motion 开启时自动退回零动画直切。
+  /// 默认交给 UIKit。对照组仅作不透明平移，不改变任何材质祖先的透明度。
   public func tabBarController(
     _ tabBarController: UITabBarController,
     animationControllerForTransitionFrom fromVC: UIViewController,
     to toVC: UIViewController
   ) -> UIViewControllerAnimatedTransitioning? {
-    guard !TiebaReduceMotion.isEnabled else { return nil }
+    guard UserDefaults.standard.bool(forKey: "TiebaTabSlideExperiment"),
+      !TiebaReduceMotion.isEnabled, !UIAccessibility.prefersCrossFadeTransitions,
+      !ProcessInfo.processInfo.isLowPowerModeEnabled else { return nil }
     let fromIndex = index(of: fromVC)
     let toIndex = index(of: toVC)
     guard fromIndex >= 0, toIndex >= 0, fromIndex != toIndex else { return nil }
@@ -409,8 +410,7 @@ extension TiebaMainTabBarController: UITabBarControllerDelegate {
   }
 }
 
-/// 底栏根屏切换的 120Hz Fluid 微转场动画器：
-/// 只动纯合成属性（alpha + transform.translationX），不碰约束、不触发离屏渲染。
+/// 可选的平级页面位移对照。
 @MainActor
 private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimatedTransitioning {
   private let direction: CGFloat
@@ -421,7 +421,7 @@ private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimat
   }
 
   func transitionDuration(using transitionContext: UIViewControllerContextTransitioning?) -> TimeInterval {
-    TiebaMotionSpec.fluidSpring.settlingDuration
+    0.20
   }
 
   func animateTransition(using transitionContext: UIViewControllerContextTransitioning) {
@@ -437,7 +437,6 @@ private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimat
     let finalFrame = transitionContext.finalFrame(for: toViewController)
     toView.frame = finalFrame.isEmpty ? container.bounds : finalFrame
     let travel: CGFloat = 10
-    toView.alpha = 0
     toView.transform = CGAffineTransform(translationX: direction * travel, y: 0)
     container.addSubview(toView)
 
@@ -446,16 +445,13 @@ private final class TiebaTabTransitionAnimator: NSObject, UIViewControllerAnimat
       timingParameters: TiebaMotionSpec.fluidSpring.timingParameters
     )
     animator.addAnimations {
-      toView.alpha = 1
       toView.transform = .identity
-      fromView.alpha = 0
       fromView.transform = CGAffineTransform(translationX: -self.direction * (travel * 0.5), y: 0)
     }
     animator.addCompletion { _ in
-      fromView.alpha = 1
       fromView.transform = .identity
-      toView.alpha = 1
       toView.transform = .identity
+      if transitionContext.transitionWasCancelled { toView.removeFromSuperview() }
       transitionContext.completeTransition(!transitionContext.transitionWasCancelled)
     }
     animator.startAnimation()
@@ -504,9 +500,7 @@ public final class TiebaRouteHostViewController: UIViewController {
     content.translatesAutoresizingMaskIntoConstraints = false
     // 宿主底＝子页自己的底色：分组灰页面（我的/设置）与白底页面（帖子/吧）在
     // push/pop 的第一帧就是正确颜色，不再出现「先白一下再变灰/变白」的闪屏。
-    if let pageColor = content.backgroundColor, pageColor != .clear {
-      root.backgroundColor = pageColor
-    }
+    root.backgroundColor = hostBackground(for: content)
     root.addSubview(content)
     // 左右让到安全区：iPad 侧边栏展开时系统把侧边栏宽度记进安全区，内容随之
     // 右移收窄、不被压在侧边栏下面（UIKit 文档对 overlap 形态的原文要求）。
@@ -595,9 +589,12 @@ public final class TiebaRouteHostViewController: UIViewController {
     if child.overrideUserInterfaceStyle != style {
       child.overrideUserInterfaceStyle = style
     }
-    // 全仓页面统一小标题；姿态落在宿主 navigationItem 上，避免压栈页带出大标题。
-    // 页面标题 / 返回按钮 / 右侧操作的基线全部由系统栏统一提供，页面不再叠自绘顶部栏。
-    navigationItem.largeTitleDisplayMode = .never
+    // 子页显式选择大标题，其余页面保持紧凑，避免继承上一屏的展开状态。
+    let titleMode: UINavigationItem.LargeTitleDisplayMode =
+      child.navigationItem.largeTitleDisplayMode == .always ? .always : .never
+    if navigationItem.largeTitleDisplayMode != titleMode {
+      navigationItem.largeTitleDisplayMode = titleMode
+    }
     if let navBar = navigationController?.navigationBar {
       let desired = TiebaChromeTheme.current.navTint
       let traits = navBar.traitCollection
@@ -677,13 +674,23 @@ public final class TiebaRouteHostViewController: UIViewController {
     }
   }
 
+  private func hostBackground(for content: UIView) -> UIColor {
+    if let color = content.backgroundColor, color != .clear { return color }
+    if let entry = TiebaRouteTable.entry(named: route.name), case .sheet = entry.presentation {
+      return TiebaSheetChrome.surfaceColor
+    }
+    return TiebaChromeTheme.current.background
+  }
+
   /// 主题变化 → 转给子页（含分段容器里的常驻子页，所以递归整棵子 VC 树）。
   func refreshScreenTheme() {
     func visit(_ vc: UIViewController) {
+      guard vc.isViewLoaded else { return }
       (vc as? TiebaNativeScreen)?.screenThemeDidChange()
       for child in vc.children { visit(child) }
     }
     visit(nativeChild)
+    if let content { viewIfLoaded?.backgroundColor = hostBackground(for: content) }
   }
 
   public override var preferredStatusBarStyle: UIStatusBarStyle {

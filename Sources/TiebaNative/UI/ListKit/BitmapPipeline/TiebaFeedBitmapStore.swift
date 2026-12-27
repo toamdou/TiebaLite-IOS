@@ -81,10 +81,10 @@ public final class TiebaFeedBitmapStore {
     /// P0-3：预热档（epoch == 0）。预算紧张时**先淘汰预热**，保护用户正看着的可见行。
     let prewarm: Bool
     // 全量 LRU 链（头 = 最久未用，尾 = 最近使用）
-    var lruPrev: Entry?
+    weak var lruPrev: Entry?
     var lruNext: Entry?
     // 预热档子链（只串 prewarm 条目，同样头旧尾新）
-    var prewarmPrev: Entry?
+    weak var prewarmPrev: Entry?
     var prewarmNext: Entry?
 
     init(
@@ -129,6 +129,9 @@ public final class TiebaFeedBitmapStore {
   /// 总预算（可见 + 预热共享的硬天花板）。不随 trait 变化：它守的是 App 常驻内存，
   /// 与屏幕大小无关；调大能覆盖滚更远，代价是常驻内存线性增长（报告 §5 的 M3 实验①）。
   public var byteBudget = 24 * 1024 * 1024
+  private var effectiveBudget: Int {
+    min(byteBudget, TiebaPerformanceCenter.currentSnapshot().budget.feedBitmapBytes)
+  }
   /// 预热档条数上限（预热行很小，按条数兜底一次，防止极小位图刷屏）。
   public var maxPrewarmEntries = 32
   /// 在途预热请求上限：列表一批最多 16 个，再多的排队价值为零（baker 预热队列深度只有 4）。
@@ -336,7 +339,7 @@ public final class TiebaFeedBitmapStore {
     model: AnyObject,
     prewarm: Bool
   ) -> Bool {
-    guard bytes <= maxEntryBytes else { return false }
+    guard bytes <= min(maxEntryBytes, effectiveBudget) else { return false }
     let fresh = Entry(
       key: key,
       model: ModelRef(model),
@@ -363,6 +366,10 @@ public final class TiebaFeedBitmapStore {
   /// 整表作废（外观档 / 色板变化时由宿主调用，见 TiebaFeedRowTextCanvas.invalidateCache）。
   /// **不在这里重烘** —— 调用点此刻的属性串可能还是旧色，重烘会把旧色位图存进新键。
   public func invalidate() {
+    for entry in entriesByKey.values {
+      entry.lruNext = nil
+      entry.prewarmNext = nil
+    }
     entriesByKey.removeAll(keepingCapacity: true)
     lruHead = nil
     lruTail = nil
@@ -382,6 +389,31 @@ public final class TiebaFeedBitmapStore {
     misses = 0
   }
 
+  #if DEBUG
+  static func checkBitmapRelease() -> Bool {
+    let store = TiebaFeedBitmapStore()
+    let model = NSObject()
+    guard let image = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+      bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage() else { return false }
+    for mode in 0..<3 {
+      for _ in 0..<20 {
+        let nodes = NSHashTable<Entry>.weakObjects()
+        for i in 1...8 {
+          let key = TiebaFeedBitmapKey(model: ObjectIdentifier(model), size: CGSize(width: CGFloat(i), height: 1),
+            scale: 1, styleRaw: 0, paletteFingerprint: 0)
+          guard store.insert(image: image, key: key, bytes: 4, model: model,
+            prewarm: mode == 1 || (mode == 2 && i.isMultiple(of: 2))) else { return false }
+          nodes.add(store.entriesByKey[key])
+        }
+        store.invalidate()
+        guard nodes.allObjects.isEmpty, store.count == 0, store.totalBytes == 0 else { return false }
+      }
+    }
+    return true
+  }
+  #endif
+
   // MARK: - 预取
 
   /// 预热一张行位图：**只进 Store，不 attach**（谁拥有 layer.contents 始终是画布）。
@@ -396,7 +428,7 @@ public final class TiebaFeedBitmapStore {
       isCachedOrPending(job.key) == false,
       // 在途预热数量封顶：baker 预热队列只留 4 条，再多的提交只会被挤掉，白占回调。
       prewarmInFlight.count < maxPrewarmInFlight,
-      totalBytes < byteBudget
+      totalBytes < effectiveBudget
     else { return }
     prewarmInFlight.insert(job.key)
     let key = job.key
@@ -547,7 +579,8 @@ public final class TiebaFeedBitmapStore {
     }
 
     // 2. 总预算淘汰：先淘汰预热，再按整体 LRU 淘汰（绝不淘汰刚存入的条目）。
-    while cachedTotalBytes > byteBudget, entriesByKey.count > 1 {
+    let limit = effectiveBudget
+    while cachedTotalBytes > limit, entriesByKey.count > 1 {
       guard let victim = oldestEvictable(protecting: protectedKey) else { break }
       let dead = victim.model.value == nil
       removeEntry(victim)

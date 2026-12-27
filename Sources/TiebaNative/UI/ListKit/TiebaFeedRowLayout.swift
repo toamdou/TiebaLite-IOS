@@ -12,6 +12,32 @@
 
 import UIKit
 
+/// 动态沿用创建时间。将两个创建时间展示场景纳入现有 timeType 指纹，
+/// 让跨页行缓存也能区分同一帖子的不同头部，旧调用仍使用 create / last。
+nonisolated enum TiebaFeedScene: String {
+  case standard = "create"
+  case forum
+  case recommendation = "create.recommendation"
+  case following = "create.following"
+
+  var isExplore: Bool { self == .recommendation || self == .following }
+  func timeType(read: Bool) -> String { read ? rawValue + ".read" : rawValue }
+
+  static func resolve(_ input: TiebaTypedFeedRowInput) -> Self {
+    for scene in [Self.recommendation, .following] {
+      if input.timeType == scene.rawValue || input.timeType == scene.timeType(read: true) { return scene }
+    }
+    return input.forumStyle && !input.searchCard ? .forum : .standard
+  }
+  var avatarSize: CGFloat {
+    switch self {
+    case .recommendation, .following: 28
+    case .forum: 30
+    default: TiebaFeedRowLayout.avatarSize
+    }
+  }
+}
+
 // MARK: - 测量块
 
 /// 一行的各块高度与单行文本宽度（测量一次；plan() 只用它做算术）。
@@ -39,6 +65,7 @@ nonisolated struct TiebaFeedRowBlocks {
   let naturalAbstractHeight: CGFloat?
   let naturalQuoteContentHeight: CGFloat?
   let bodyHeight: CGFloat
+  let sideMediaWidth: CGFloat?
   let mediaHeight: CGFloat?
   let mediaIsStrip: Bool
   /// Issue #5：多图走网格（2 张并排 / 四宫格 / 六宫格）而不是横滑带。
@@ -204,9 +231,11 @@ nonisolated enum TiebaFeedRowLayout {
   // 媒体横滑常量
   static let mediaHeightMax: CGFloat = 420
   static let mediaFallbackHeight: CGFloat = 240
-  static let stripHeightMin: CGFloat = 160
-  static let stripHeightMax: CGFloat = 300
+  static let stripHeightMin: CGFloat = 112
+  static let stripHeightMax: CGFloat = 148
   static let stripGap: CGFloat = 4
+  static let sideLength: CGFloat = 92
+  static let sideGap: CGFloat = 12
   static let maxImagesPerRow = 9
 
   /// Dynamic Type 字体组（UIFontMetrics 跟随系统内容尺寸档；fontScale 为
@@ -217,6 +246,7 @@ nonisolated enum TiebaFeedRowLayout {
     let time: UIFont
     let ip: UIFont
     let title: UIFont
+    let readTitle: UIFont
     let abstract: UIFont
     let showMore: UIFont
     let quoteForum: UIFont
@@ -227,20 +257,18 @@ nonisolated enum TiebaFeedRowLayout {
     let bannerText: UIFont
     let badge: UIFont
 
-    init(fontScale: CGFloat, forumStyle: Bool = false) {
-      // 字阶（style.txt 信息流）：昵称 13.5 medium、标题 16 semibold/22、摘要 14.5/20、
-      // 作者 13.5、元信息 12 等宽数字。原 17/15 的排版在通栏密度下太松。
-      displayName = Self.scaled(size: 15.5, weight: .medium, style: .subheadline, scale: fontScale)
+    init(fontScale: CGFloat, forumStyle: Bool = false, scene: TiebaFeedScene = .standard) {
+      displayName = Self.scaled(size: scene.isExplore ? 17 : 15.5,
+        weight: scene.isExplore ? .semibold : .medium, style: .subheadline, scale: fontScale)
       handle = Self.scaled(size: 12, weight: .regular, style: .footnote, scale: fontScale)
       // 时间 / 吧名 / IP / 计数：等宽数字，滚动时数字宽度恒定不抖。
       time = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
       ip = Self.scaledMonospacedDigit(size: 12, weight: .regular, style: .footnote, scale: fontScale)
-      // 用户反馈（2026-12-04）「动态页标题和正文太小」：标题 16→17、摘要 14.5→15.5、
-      // 昵称 13.5→14.5，仍保持信息流密度（一行标题 + 两行摘要）。
-      title = Self.scaled(size: 16.5, weight: .semibold, style: .headline, scale: fontScale)
+      title = Self.scaled(size: scene.isExplore ? 18 : 17, weight: .semibold, style: .headline, scale: fontScale)
+      readTitle = scene.isExplore ? Self.scaled(size: 18, weight: .regular, style: .headline, scale: fontScale) : title
       // 吧页连续阅读流：正文 15.5（规范 15–16），仅 forumStyle 生效。
       abstract = Self.scaled(
-        size: forumStyle ? 15.5 : 14.5,
+        size: scene.isExplore ? 16 : (forumStyle ? 15 : 14.5),
         weight: .regular,
         style: .subheadline,
         scale: fontScale
@@ -290,10 +318,10 @@ nonisolated enum TiebaFeedRowLayout {
     let actionText: CGFloat
     let bannerText: CGFloat
 
-    init(fontScale: CGFloat, forumStyle: Bool = false) {
-      subhead = Self.scaled(18, style: .subheadline, scale: fontScale)
-      title = Self.scaled(22.5, style: .headline, scale: fontScale)
-      abstract = Self.scaled(forumStyle ? 21.5 : 20.5, style: .subheadline, scale: fontScale)
+    init(fontScale: CGFloat, forumStyle: Bool = false, scene: TiebaFeedScene = .standard) {
+      subhead = Self.scaled(scene.isExplore ? 20 : 18, style: .subheadline, scale: fontScale)
+      title = Self.scaled(scene.isExplore ? 26 : 25, style: .headline, scale: fontScale)
+      abstract = Self.scaled(scene.isExplore ? 23 : (forumStyle ? 22 : 20.5), style: .subheadline, scale: fontScale)
       quoteForum = Self.scaled(17, style: .footnote, scale: fontScale)
       quoteTitle = Self.scaled(20, style: .subheadline, scale: fontScale)
       quoteContent = Self.scaled(20, style: .subheadline, scale: fontScale)
@@ -316,6 +344,7 @@ nonisolated enum TiebaFeedRowLayout {
   private struct TypographyKey: Hashable {
     let fontScale: CGFloat
     let forumStyle: Bool
+    let scene: TiebaFeedScene
   }
 
   private static let typographyLock = NSLock()
@@ -339,7 +368,8 @@ nonisolated enum TiebaFeedRowLayout {
   static func geometry(
     containerWidth: CGFloat,
     fontScale: CGFloat,
-    forumStyle: Bool = false
+    forumStyle: Bool = false,
+    scene: TiebaFeedScene = .standard
   ) -> Geometry {
     _ = typographyCacheReset
     let width = max(containerWidth, 0)
@@ -348,14 +378,15 @@ nonisolated enum TiebaFeedRowLayout {
     let marginH: CGFloat = forumStyle ? TiebaDesignSystem.Space.m : cardMarginH
     let marginV: CGFloat = forumStyle ? TiebaDesignSystem.Space.s : cardMarginV
     let paddingX: CGFloat = forumStyle ? 0 : cardPaddingX
-    let paddingTop: CGFloat = forumStyle ? TiebaDesignSystem.Space.s : cardPaddingTop
-    let paddingBottom: CGFloat = forumStyle ? TiebaDesignSystem.Space.s : cardPaddingBottom
+    let paddingTop: CGFloat = scene.isExplore ? 16 : (forumStyle ? 14 : cardPaddingTop)
+    let paddingBottom: CGFloat = scene.isExplore ? 14 : (forumStyle ? 12 : cardPaddingBottom)
     let radius: CGFloat = forumStyle ? 0 : cardRadius
     let hairline = forumStyle ? true : drawsRowHairline
     let cardWidth = max(width - marginH * 2, 0)
     let contentWidth = max(cardWidth - paddingX * 2, 0)
+    let contentIndent = scene.avatarSize + avatarGap
     let textColumnWidth = max(contentWidth - contentIndent, 0)
-    let typography = cachedTypography(fontScale: fontScale, forumStyle: forumStyle)
+    let typography = cachedTypography(fontScale: fontScale, forumStyle: forumStyle, scene: scene)
     return Geometry(
       containerWidth: width,
       cardWidth: cardWidth,
@@ -367,6 +398,7 @@ nonisolated enum TiebaFeedRowLayout {
       fonts: typography.fonts,
       lineHeights: typography.lineHeights,
       forumStyle: forumStyle,
+      scene: scene,
       cardMarginH: marginH,
       cardMarginV: marginV,
       cardPaddingX: paddingX,
@@ -374,35 +406,36 @@ nonisolated enum TiebaFeedRowLayout {
       cardPaddingBottom: paddingBottom,
       cardRadius: radius,
       drawsRowHairline: hairline,
-      paragraphGap: forumStyle ? TiebaDesignSystem.Space.s : 4,
+      paragraphGap: scene.isExplore ? 5 : 4,
       showMoreGap: forumStyle ? TiebaDesignSystem.Space.xs : 2,
-      contentColumnGap: forumStyle ? TiebaDesignSystem.Space.s : Self.contentColumnGap,
-      flushContentTopGap: forumStyle ? TiebaDesignSystem.Space.ms : Self.flushContentTopGap,
-      actionRowMinHeight: forumStyle ? 44 : Self.actionRowMinHeight,
+      contentColumnGap: 8,
+      flushContentTopGap: scene.isExplore ? 10 : Self.flushContentTopGap,
+      actionRowMinHeight: 44,
       actionIconSize: forumStyle ? 18 : Self.actionIconSize,
-      actionRowTopGap: forumStyle ? TiebaDesignSystem.Space.xs : Self.actionRowTopGap,
+      actionRowTopGap: 0,
       actionGroupGap: forumStyle ? TiebaDesignSystem.Space.m : Self.actionGroupGap
     )
   }
 
   private static func cachedTypography(
     fontScale: CGFloat,
-    forumStyle: Bool
+    forumStyle: Bool,
+    scene: TiebaFeedScene
   ) -> (fonts: Fonts, lineHeights: LineHeights) {
-    let key = TypographyKey(fontScale: fontScale, forumStyle: forumStyle)
+    let key = TypographyKey(fontScale: fontScale, forumStyle: forumStyle, scene: scene)
     return typographyLock.withLock {
       let fonts: Fonts
       if let cached = fontsCache[key] {
         fonts = cached
       } else {
-        fonts = Fonts(fontScale: fontScale, forumStyle: forumStyle)
+        fonts = Fonts(fontScale: fontScale, forumStyle: forumStyle, scene: scene)
         fontsCache[key] = fonts
       }
       let lineHeights: LineHeights
       if let cached = lineHeightsCache[key] {
         lineHeights = cached
       } else {
-        lineHeights = LineHeights(fontScale: fontScale, forumStyle: forumStyle)
+        lineHeights = LineHeights(fontScale: fontScale, forumStyle: forumStyle, scene: scene)
         lineHeightsCache[key] = lineHeights
       }
       return (fonts, lineHeights)

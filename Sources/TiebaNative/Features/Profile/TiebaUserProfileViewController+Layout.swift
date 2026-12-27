@@ -35,11 +35,12 @@ extension TiebaUserProfileViewController {
       return
     }
     let tabs = visibleTabs()
+    let portrait = TiebaProfileCardView.allowsPortrait ? detail.portrait : ""
     var spec: [String: Any] = [
       "kind": "userProfile",
       "name": detail.name,
       "nameShow": detail.nameShow,
-      "portrait": detail.portrait,
+      "portrait": portrait,
       "intro": detail.intro,
       "uidText": detail.uidText,
       "sex": detail.sex,
@@ -69,7 +70,7 @@ extension TiebaUserProfileViewController {
 
     stickyChrome.configure(
       name: detail.displayName,
-      portrait: detail.portrait,
+      portrait: portrait,
       tabs: tabs.map { (title: $0.label, value: $0.value) },
       selectedValue: activeTab
     )

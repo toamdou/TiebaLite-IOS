@@ -30,7 +30,7 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
   private let table = UITableView(frame: .zero, style: .plain)
   private let refreshControl = UIRefreshControl()
   private let stateView = TiebaStateContentView()
-  private static let trendSectionTitle = "近 7 天趋势"
+  private static let trendSectionTitle = "数据趋势"
 
   private enum Row {
     case overview
@@ -56,6 +56,7 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
   // 1–18 级头衔表（get_forum_level，高亮当前等级）。
   private var statistics: TiebaForumStatAPI.ForumStatistics?
   private var levelInfo: TiebaForumStatAPI.ForumLevelInfo?
+  private var levelProgress: (score: Int, target: Int)?
   private var statisticsRequested = false
   private var levelRequested = false
   private var reloadTask: Task<Void, Never>?
@@ -101,7 +102,6 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
     applyTheme()
     table.dataSource = self
     table.delegate = self
-    table.backgroundColor = TiebaListAppearance.pageBackground
     table.separatorStyle = .none
     table.rowHeight = UITableView.automaticDimension
     table.estimatedRowHeight = 132
@@ -179,6 +179,7 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
     levelRequested = false
     statistics = nil
     levelInfo = nil
+    levelProgress = nil
     detail = nil
     sections = []
     updateContextAvatar(raw: "")
@@ -189,9 +190,14 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
 
   private func applyTheme() {
     applyShellTheme()
-    table.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
+    table.backgroundColor = TiebaChromeTheme.current.groupedBackground
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
+  }
+
+  override func refreshMediaVisibility() {
+    table.reloadData()
   }
 
   override func screenThemeDidChange() {
@@ -356,16 +362,16 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
       Section(title: nil, rows: [.overview]),
       Section(title: "吧管理", rows: [.management]),
     ]
+    sections.append(Section(title: "吧等级", rows: [.levelEntry]))
+    if !detail.intro.isEmpty {
+      sections.append(Section(title: "简介", rows: [.intro(detail.intro)]))
+    }
     if let statistics {
       // 少于两个点画不出折线，整块静默隐藏。
       let activity = statistics.last(7, of: statistics.post)
       if activity.count >= 2 {
         sections.append(Section(title: Self.trendSectionTitle, rows: [.trend]))
       }
-    }
-    sections.append(Section(title: "吧等级", rows: [.levelEntry]))
-    if !detail.intro.isEmpty {
-      sections.append(Section(title: "简介", rows: [.intro(detail.intro)]))
     }
     let recom = detail.recomReason.trimmingCharacters(in: .whitespacesAndNewlines)
     let hot = detail.hotText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -402,6 +408,20 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
         // get_forum_level 未登录/失败时静默：头衔表入口仍可用（不带高亮）。
         let value = try? await TiebaForumStatAPI.forumLevel(forumId: numericId)
         guard !Task.isCancelled, let self, let value else { return }
+        // 等级接口没有经验值。优先取刚签到的吧首页，其次取同账号、同吧、同等级的缓存。
+        var card = self.navigationController?.viewControllers.reversed()
+          .compactMap { ($0 as? TiebaForumViewController)?.card }
+          .first { $0.forumId == self.resolvedForumId }
+        if card == nil, !self.forumName.isEmpty {
+          card = await TiebaForumBoardAPI.cachedBootstrap(forumName: self.forumName)?.card
+        }
+        guard !Task.isCancelled else { return }
+        self.levelProgress = nil
+        if value.isFollowed, value.levelId > 0, let card, card.isLike,
+           card.forumId == self.resolvedForumId, card.levelId == value.levelId,
+           card.levelupScore > 0, card.curScore >= 0, card.curScore <= card.levelupScore {
+          self.levelProgress = (card.curScore, card.levelupScore)
+        }
         self.levelInfo = value
         self.levelTask = nil
         self.reloadRow { row in
@@ -459,13 +479,13 @@ final class TiebaForumDetailViewController: TiebaForumSubpageViewController {
     guard let levelInfo, levelInfo.levelId > 0 else {
       return "查看 1–18 级头衔与升级经验门槛"
     }
-    let title = levelInfo.levelName.isEmpty ? "吧等级" : levelInfo.levelName
-    return "当前 Lv.\(levelInfo.levelId) \(title) · 查看 1–18 级头衔"
+    return levelInfo.levelName.isEmpty ? "查看 1–18 级头衔" : levelInfo.levelName
   }
 
   private func presentLevelTable() {
     TiebaSceneHaptics.fire("press")
     let levelTable = TiebaForumLevelTableViewController(
+      forumName: forumName, avatar: detail?.avatar ?? "",
       currentLevel: levelInfo?.levelId ?? 0,
       currentTitle: levelInfo?.levelName ?? ""
     )
@@ -574,12 +594,13 @@ extension TiebaForumDetailViewController: UITableViewDataSource, UITableViewDele
       let cell = tableView.dequeueReusableCell(
         withIdentifier: TiebaForumOverviewCell.reuseID, for: indexPath
       ) as! TiebaForumOverviewCell
-      var stats: [(String, String)] = [
-        ("关注", TiebaForumFormat.count(detail?.memberCount ?? 0)),
-        ("主题", TiebaForumFormat.count(detail?.threadCount ?? 0)),
-      ]
-      if let postCount = detail?.postCount {
-        stats.append(("回贴", TiebaForumFormat.count(postCount)))
+      var stats: [(String, String, String)] = []
+      if let detail {
+        stats.append(("关注", TiebaForumFormat.count(detail.memberCount), String(detail.memberCount)))
+        stats.append(("主题", TiebaForumFormat.count(detail.threadCount), String(detail.threadCount)))
+        if let count = detail.postCount {
+          stats.append(("回帖", TiebaForumFormat.count(count), String(count)))
+        }
       }
       cell.configure(
         name: forumName,
@@ -611,7 +632,7 @@ extension TiebaForumDetailViewController: UITableViewDataSource, UITableViewDele
       let cell = tableView.dequeueReusableCell(
         withIdentifier: TiebaForumLevelEntryCell.reuseID, for: indexPath
       ) as! TiebaForumLevelEntryCell
-      cell.configure(subtitle: levelEntrySubtitle)
+      cell.configure(level: levelInfo?.levelId ?? 0, subtitle: levelEntrySubtitle, progress: levelProgress)
       cell.onTap = { [weak self] in self?.presentLevelTable() }
       return cell
     case .intro(let text):
@@ -692,7 +713,7 @@ private final class TiebaForumStatColumnView: UIView {
   func configure(value: String, label: String) {
     valueLabel.text = value
     labelLabel.text = label
-    accessibilityLabel = "\(label) \(value)"
+    accessibilityLabel = label
   }
 
   func applyTypographyAndColors() {
@@ -714,7 +735,7 @@ private final class TiebaForumOverviewCell: UITableViewCell {
   static let reuseID = "TiebaForumOverviewCell"
 
   private let card = TiebaForumCardView()
-  private let avatarView = TiebaForumAvatarView(size: 64)
+  private let avatarView = TiebaForumAvatarView(size: 48)
   private let nameLabel = UILabel()
   private let sloganLabel = UILabel()
   private let followTag = TiebaForumTagView()
@@ -723,7 +744,7 @@ private final class TiebaForumOverviewCell: UITableViewCell {
   private let divider = TiebaForumHairlineView(tone: .separator)
   private let statsStack = UIStackView()
   private let columns = [TiebaForumStatColumnView(), TiebaForumStatColumnView(), TiebaForumStatColumnView()]
-  private let statSeparators = [TiebaForumHairlineView(tone: .separator), TiebaForumHairlineView(tone: .separator)]
+  private let statSeparators = [UIView(), UIView()]
   private var columnWidthConstraints: [NSLayoutConstraint] = []
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -759,10 +780,13 @@ private final class TiebaForumOverviewCell: UITableViewCell {
       statsStack.addArrangedSubview(column)
       if index < statSeparators.count {
         let separator = statSeparators[index]
-        separator.widthAnchor.constraint(equalToConstant: 1).isActive = true
-        separator.heightAnchor.constraint(
-          equalToConstant: TiebaDesignSystem.Space.xl
-        ).isActive = true
+        separator.backgroundColor = TiebaForumSubpageTone.hairline
+        let width = separator.widthAnchor.constraint(equalToConstant: 1)
+        width.priority = UILayoutPriority(999)
+        width.isActive = true
+        let height = separator.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.xl)
+        height.priority = UILayoutPriority(999)
+        height.isActive = true
         statsStack.addArrangedSubview(separator)
       }
     }
@@ -795,7 +819,7 @@ private final class TiebaForumOverviewCell: UITableViewCell {
     slogan: String,
     avatar: String,
     isLike: Bool,
-    stats: [(String, String)]
+    stats: [(String, String, String)]
   ) {
     let displayName = name.isEmpty ? "本吧" : "\(name)吧"
     nameLabel.text = displayName
@@ -805,26 +829,26 @@ private final class TiebaForumOverviewCell: UITableViewCell {
     followTag.isHidden = !isLike
     let initial = String((name.isEmpty ? "吧" : name).prefix(1))
     let normalizedAvatar = TiebaSimpleRowParser.avatarURL(avatar)?.absoluteString ?? ""
-    avatarView.configure(url: normalizedAvatar, initial: initial)
+    avatarView.configure(url: TiebaForumHeaderMetrics.allowsAvatar ? normalizedAvatar : "", initial: initial)
     for (index, column) in columns.enumerated() {
       if index < stats.count {
         column.isHidden = false
         column.configure(value: stats[index].1, label: stats[index].0)
+        column.accessibilityValue = stats[index].2
       } else {
         column.isHidden = true
         column.applyEmptyState()
       }
     }
-    statSeparators[0].isHidden = stats.count < 2
-    statSeparators[1].isHidden = stats.count < 3
-    // 只有 2 个统计时隐藏第 3 列后要保证可见两列等分：右侧分隔线也隐藏。
+    divider.isHidden = stats.isEmpty
+    statsStack.isHidden = stats.isEmpty
     refreshForumAppearance()
   }
 
   func refreshForumAppearance() {
     card.applyTheme()
     nameLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.titleLarge, weight: .semibold)
+      size: 20, weight: .semibold)
     sloganLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.footnote, weight: .regular)
     followTag.setFont(
@@ -834,13 +858,20 @@ private final class TiebaForumOverviewCell: UITableViewCell {
     nameLabel.textColor = .label
     sloganLabel.textColor = TiebaAccessibleColors.metadata
     divider.applyTheme()
-    for separator in statSeparators { separator.applyTheme() }
+
     for column in columns { column.applyTypographyAndColors() }
     // 列宽等分：仅对当前可见列建立约束；每次刷新先失效旧约束，避免 trait 回调反复叠加。
     NSLayoutConstraint.deactivate(columnWidthConstraints)
     columnWidthConstraints = []
     let visibleColumns = columns.filter { !$0.isHidden }
-    if let reference = visibleColumns.first, visibleColumns.count > 1 {
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+      || (visibleColumns.first?.valueLabel.font.pointSize ?? 0) > 21
+    for (index, separator) in statSeparators.enumerated() {
+      separator.isHidden = stacked || index + 1 >= visibleColumns.count
+    }
+    statsStack.axis = stacked ? .vertical : .horizontal
+    statsStack.alignment = stacked ? .fill : .center
+    if !stacked, let reference = visibleColumns.first, visibleColumns.count > 1 {
       columnWidthConstraints = visibleColumns.dropFirst().map {
         $0.widthAnchor.constraint(equalTo: reference.widthAnchor)
       }
@@ -884,7 +915,7 @@ private final class TiebaForumManagementRowControl: UIControl {
     textStack.addArrangedSubview(titleLabel)
     textStack.addArrangedSubview(subtitleLabel)
     chevronView.image = UIImage(
-      systemName: "chevron.right",
+      systemName: "chevron.forward",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
     chevronView.contentMode = .scaleAspectFit
     chevronView.tintColor = TiebaAccessibleColors.metadata
@@ -900,8 +931,8 @@ private final class TiebaForumManagementRowControl: UIControl {
     rowStack.addArrangedSubview(chevronView)
     addSubview(rowStack)
     NSLayoutConstraint.activate([
-      iconView.widthAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.l - TiebaDesignSystem.Space.xs),
-      iconView.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.l - TiebaDesignSystem.Space.xs),
+      iconView.widthAnchor.constraint(equalToConstant: 30),
+      iconView.heightAnchor.constraint(equalToConstant: 30),
       chevronView.widthAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.ms),
       chevronView.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.ms),
       rowStack.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -918,11 +949,19 @@ private final class TiebaForumManagementRowControl: UIControl {
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override var isHighlighted: Bool {
-    didSet { alpha = isHighlighted ? 0.55 : 1 }
+    didSet { backgroundColor = isHighlighted ? .tertiarySystemFill : .clear }
   }
 
   func configure(title: String, subtitle: String, icon: String) {
-    iconView.image = UIImage(systemName: icon)
+    iconView.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+    iconView.contentMode = .center
+    iconView.layer.cornerRadius = 7
+    iconView.layer.cornerCurve = .continuous
+    switch icon {
+    case "person.2": iconView.backgroundColor = UIColor(red: 0.34, green: 0.30, blue: 0.75, alpha: 1)
+    case "person.3": iconView.backgroundColor = UIColor(red: 0.06, green: 0.38, blue: 0.73, alpha: 1)
+    default: iconView.backgroundColor = UIColor(red: 0.03, green: 0.46, blue: 0.34, alpha: 1)
+    }
     titleLabel.text = title
     subtitleLabel.text = subtitle
     accessibilityLabel = "\(title)，\(subtitle)"
@@ -936,7 +975,7 @@ private final class TiebaForumManagementRowControl: UIControl {
       size: TiebaDesignSystem.Typography.footnote, weight: .regular)
     titleLabel.textColor = .label
     subtitleLabel.textColor = TiebaAccessibleColors.metadata
-    iconView.tintColor = TiebaAccessibleColors.metadata
+    iconView.tintColor = .white
     chevronView.tintColor = TiebaAccessibleColors.metadata
   }
 }
@@ -964,7 +1003,15 @@ private final class TiebaForumManagementCell: UITableViewCell {
     for index in 0..<3 {
       if index > 0 {
         let separator = TiebaForumHairlineView(tone: .separator)
-        rowsStack.addArrangedSubview(separator)
+        let inset = UIView()
+        inset.addSubview(separator)
+        NSLayoutConstraint.activate([
+          separator.leadingAnchor.constraint(equalTo: inset.leadingAnchor, constant: 30 + TiebaDesignSystem.Space.ms),
+          separator.trailingAnchor.constraint(equalTo: inset.trailingAnchor),
+          separator.topAnchor.constraint(equalTo: inset.topAnchor),
+          separator.bottomAnchor.constraint(equalTo: inset.bottomAnchor),
+        ])
+        rowsStack.addArrangedSubview(inset)
         separators.append(separator)
       }
       let control = TiebaForumManagementRowControl()
@@ -1024,6 +1071,7 @@ private final class TiebaForumTrendCell: UITableViewCell {
   private let rangeRow = UIStackView()
   private let rangeStartLabel = UILabel()
   private let rangeEndLabel = UILabel()
+  private let dailyRows = UIStackView()
   private var activity: [CGFloat] = []
   private var signRate: [CGFloat] = []
 
@@ -1032,7 +1080,6 @@ private final class TiebaForumTrendCell: UITableViewCell {
     selectionStyle = .none
     backgroundColor = .clear
     contentView.backgroundColor = .clear
-    titleLabel.text = "近 7 天活跃 / 签到"
     titleLabel.numberOfLines = 0
     titleLabel.lineBreakMode = .byWordWrapping
     titleLabel.adjustsFontForContentSizeCategory = true
@@ -1043,10 +1090,9 @@ private final class TiebaForumTrendCell: UITableViewCell {
     chart.translatesAutoresizingMaskIntoConstraints = false
     chart.isAccessibilityElement = false
     chart.accessibilityElementsHidden = true
-    rangeStartLabel.text = "7天前"
     rangeStartLabel.adjustsFontForContentSizeCategory = true
     rangeStartLabel.textColor = TiebaAccessibleColors.metadata
-    rangeEndLabel.text = "今天"
+    rangeEndLabel.text = "最新"
     rangeEndLabel.adjustsFontForContentSizeCategory = true
     rangeEndLabel.textColor = TiebaAccessibleColors.metadata
     rangeEndLabel.textAlignment = .right
@@ -1055,7 +1101,9 @@ private final class TiebaForumTrendCell: UITableViewCell {
     rangeRow.addArrangedSubview(rangeStartLabel)
     rangeRow.addArrangedSubview(UIView())
     rangeRow.addArrangedSubview(rangeEndLabel)
-    let vertical = UIStackView(arrangedSubviews: [titleLabel, legendLabel, chart, rangeRow])
+    dailyRows.axis = .vertical
+    dailyRows.spacing = TiebaDesignSystem.Space.xs
+    let vertical = UIStackView(arrangedSubviews: [titleLabel, legendLabel, chart, rangeRow, dailyRows])
     vertical.axis = .vertical
     vertical.alignment = .fill
     vertical.spacing = TiebaDesignSystem.Space.s
@@ -1084,12 +1132,15 @@ private final class TiebaForumTrendCell: UITableViewCell {
   func configure(statistics: TiebaForumStatAPI.ForumStatistics?) {
     guard let statistics else { return }
     activity = statistics.last(7, of: statistics.post).map { CGFloat($0) }
-    signRate = statistics.last(7, of: statistics.signRatio).map { CGFloat($0) }
-    chart.configure(activity: activity, signRate: signRate)
-    let todayActivity = activity.last.map { Int($0) } ?? 0
-    let todaySign = signRate.last ?? 0
-    accessibilityLabel = "近 7 天活跃与签到趋势"
-    accessibilityValue = "从 7 天前到今天，今日发帖 \(todayActivity) 篇，签到率 \(Int(todaySign))%"
+    // 接口仅提供按日排列的数值，不假定末项是今天。缺失的签到序列不画成零值。
+    let rates = statistics.last(activity.count, of: statistics.signRatio)
+    signRate = rates.count == activity.count ? rates.map { CGFloat($0) } : []
+    titleLabel.text = "近 \(activity.count) 天" + (signRate.isEmpty ? "回复" : "回复与签到")
+    rangeStartLabel.text = "第 1 天"
+    rangeEndLabel.text = "第 \(activity.count) 天（最新）"
+    rangeEndLabel.numberOfLines = 0
+    rangeStartLabel.numberOfLines = 0
+    accessibilityLabel = titleLabel.text
     refreshForumAppearance()
   }
 
@@ -1097,35 +1148,54 @@ private final class TiebaForumTrendCell: UITableViewCell {
     card.applyTheme()
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body, weight: .semibold)
-    rangeStartLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.caption, weight: .regular)
-    rangeEndLabel.font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.caption, weight: .regular)
+    rangeStartLabel.font = TiebaFont.tabular(TiebaSimpleText.font(
+      size: TiebaDesignSystem.Typography.caption, weight: .regular))
+    rangeEndLabel.font = rangeStartLabel.font
     titleLabel.textColor = .label
     rangeStartLabel.textColor = TiebaAccessibleColors.metadata
     rangeEndLabel.textColor = TiebaAccessibleColors.metadata
-    let todayActivity = activity.last.map { Int($0) } ?? 0
-    let todaySign = signRate.last ?? 0
+    let latestActivity = activity.last.map { Int($0) } ?? 0
     let legend = NSMutableAttributedString()
     let wordFont = TiebaSimpleText.font(size: Self.legendFontSize, weight: .semibold)
     let valueFont = TiebaForumSubpageTone.tabular(
       TiebaSimpleText.font(size: Self.legendFontSize, weight: .regular))
     legend.append(NSAttributedString(
-      string: "● 活跃",
+      string: "● 回复",
       attributes: [.font: wordFont, .foregroundColor: UIColor.label]
     ))
     legend.append(NSAttributedString(
-      string: "  今日 \(todayActivity) 篇",
+      string: "  最新 \(latestActivity) 条",
       attributes: [.font: valueFont, .foregroundColor: TiebaAccessibleColors.metadata]
     ))
-    legend.append(NSAttributedString(
-      string: "    ● 签到",
-      attributes: [.font: wordFont, .foregroundColor: TiebaAccessibleColors.metadata]
-    ))
-    legend.append(NSAttributedString(
-      string: "  签到率 \(Int(todaySign))%",
-      attributes: [.font: valueFont, .foregroundColor: TiebaAccessibleColors.metadata]
-    ))
+    if let rate = signRate.last {
+      legend.append(NSAttributedString(
+        string: "    ● 签到率 \(Int(rate))%",
+        attributes: [.font: valueFont, .foregroundColor: TiebaAccessibleColors.metadata]
+      ))
+    }
+    dailyRows.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    var spoken: [String] = []
+    let large = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    for index in activity.indices.reversed() {
+      var values = ["第 \(index + 1) 天", "回复 \(Int(activity[index])) 条"]
+      if signRate.indices.contains(index) { values.append("签到率 \(Int(signRate[index]))%") }
+      spoken.append(values.joined(separator: "，"))
+      let line = UIStackView()
+      line.axis = large ? .vertical : .horizontal
+      line.distribution = large ? .fill : .fillEqually
+      line.spacing = TiebaDesignSystem.Space.xs
+      for (column, text) in values.enumerated() {
+        let label = UILabel()
+        label.numberOfLines = 0
+        label.text = text
+        label.font = valueFont
+        label.textColor = column == 0 ? TiebaAccessibleColors.metadata : .label
+        label.textAlignment = large || column == 0 ? .left : .right
+        line.addArrangedSubview(label)
+      }
+      dailyRows.addArrangedSubview(line)
+    }
+    accessibilityValue = spoken.joined(separator: "。")
     legendLabel.attributedText = legend
     chart.configure(activity: activity, signRate: signRate)
   }
@@ -1265,6 +1335,8 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
   private let card = TiebaForumCardView()
   private let iconBox = UIView()
   private let iconView = UIImageView()
+  private let badge = UILabel()
+  private let progressView = UIProgressView(progressViewStyle: .default)
   private let titleLabel = UILabel()
   private let subtitleLabel = UILabel()
   private let chevronView = UIImageView()
@@ -1285,6 +1357,12 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
     iconView.contentMode = .scaleAspectFit
     iconView.translatesAutoresizingMaskIntoConstraints = false
     iconBox.addSubview(iconView)
+    badge.translatesAutoresizingMaskIntoConstraints = false
+    badge.textAlignment = .center
+    badge.adjustsFontForContentSizeCategory = true
+    badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+    badge.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+    iconBox.addSubview(badge)
     titleLabel.text = "吧等级头衔"
     titleLabel.numberOfLines = 0
     titleLabel.lineBreakMode = .byWordWrapping
@@ -1295,7 +1373,7 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = TiebaAccessibleColors.metadata
     chevronView.image = UIImage(
-      systemName: "chevron.right",
+      systemName: "chevron.forward",
       withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
     chevronView.contentMode = .scaleAspectFit
     chevronView.tintColor = TiebaAccessibleColors.metadata
@@ -1306,6 +1384,8 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
     textStack.spacing = TiebaDesignSystem.Space.xxs
     textStack.addArrangedSubview(titleLabel)
     textStack.addArrangedSubview(subtitleLabel)
+    textStack.addArrangedSubview(progressView)
+    progressView.isHidden = true
     rowStack.axis = .horizontal
     rowStack.alignment = .center
     rowStack.spacing = TiebaDesignSystem.Space.ms
@@ -1318,6 +1398,7 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
     contentView.addSubview(card)
     hitButton.backgroundColor = .clear
     hitButton.translatesAutoresizingMaskIntoConstraints = false
+    rowStack.accessibilityElementsHidden = true
     hitButton.accessibilityHint = "查看 1–18 级头衔与升级经验"
     contentView.addSubview(hitButton)
     hitButton.addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
@@ -1326,8 +1407,12 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
       card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TiebaDesignSystem.Space.m),
       card.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.xs),
       card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
-      iconBox.widthAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.xl + TiebaDesignSystem.Space.xs),
-      iconBox.heightAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.xl + TiebaDesignSystem.Space.xs),
+      iconBox.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+      badge.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
+      badge.leadingAnchor.constraint(equalTo: iconBox.leadingAnchor, constant: 3),
+      badge.trailingAnchor.constraint(equalTo: iconBox.trailingAnchor, constant: -3),
+      iconBox.heightAnchor.constraint(greaterThanOrEqualToConstant: TiebaDesignSystem.Space.xl + TiebaDesignSystem.Space.xs),
+      badge.topAnchor.constraint(equalTo: iconBox.topAnchor, constant: 8),
       iconView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
       iconView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor),
       iconView.widthAnchor.constraint(equalToConstant: TiebaDesignSystem.Space.l - TiebaDesignSystem.Space.xs),
@@ -1349,17 +1434,34 @@ private final class TiebaForumLevelEntryCell: UITableViewCell {
   @available(*, unavailable)
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-  func configure(subtitle: String) {
-    subtitleLabel.text = subtitle
+  func configure(level: Int, subtitle: String, progress: (score: Int, target: Int)?) {
+    badge.isHidden = level <= 0
+    iconView.isHidden = level > 0
+    badge.text = level > 0 ? "Lv.\(level)" : nil
+    progressView.isHidden = true
+    var description = subtitle
+    if let progress, progress.target > 0 {
+      progressView.progress = min(1, Float(progress.score) / Float(progress.target))
+      progressView.isHidden = false
+      description += " · \(progress.score)/\(progress.target)"
+    }
+    subtitleLabel.text = description
     hitButton.accessibilityLabel = "吧等级头衔"
-    hitButton.accessibilityValue = subtitle
+    hitButton.accessibilityValue = [badge.text, description].compactMap { $0 }.joined(separator: "，")
     refreshForumAppearance()
   }
 
   func refreshForumAppearance() {
     card.applyTheme()
     let tint = TiebaChromeTheme.current.tint
-    iconBox.backgroundColor = tint.withAlphaComponent(0.10)
+    if let text = badge.text, let level = Int(text.dropFirst(3)) {
+      iconBox.backgroundColor = TiebaForumTagView.levelBackground(level)
+    } else {
+      iconBox.backgroundColor = tint.withAlphaComponent(0.10)
+    }
+    badge.font = TiebaFont.tabular(TiebaSimpleText.font(size: 13, weight: .semibold))
+    badge.textColor = .label
+    progressView.progressTintColor = tint
     iconView.tintColor = tint
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body, weight: .semibold)
@@ -1536,8 +1638,8 @@ private final class TiebaForumDataCenterCell: UITableViewCell {
       label.textColor = TiebaAccessibleColors.metadata
     }
     for textView in [recomTextView, hotTextView] {
-      textView.font = TiebaSimpleText.font(
-        size: TiebaDesignSystem.Typography.body, weight: .regular)
+      let body = TiebaSimpleText.font(size: TiebaDesignSystem.Typography.body, weight: .regular)
+      textView.font = textView === hotTextView ? TiebaFont.tabular(body) : body
       textView.textColor = .label
       textView.backgroundColor = .clear
     }
@@ -1613,8 +1715,11 @@ private final class TiebaForumInfoCell: UITableViewCell {
     refreshForumAppearance()
   }
 
+  private var infoStacks: [UIStackView] = []
+
   private func configureRow(_ row: UIView, titleLabel: UILabel, valueView: TiebaSelectableLabel) {
     let rowStack = UIStackView(arrangedSubviews: [titleLabel, valueView])
+    infoStacks.append(rowStack)
     rowStack.axis = .horizontal
     rowStack.alignment = .top
     rowStack.spacing = TiebaDesignSystem.Space.ms
@@ -1670,6 +1775,12 @@ private final class TiebaForumInfoCell: UITableViewCell {
         size: TiebaDesignSystem.Typography.footnote, weight: .medium)
       label.textColor = TiebaAccessibleColors.metadata
     }
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    for stack in infoStacks {
+      stack.axis = stacked ? .vertical : .horizontal
+      stack.alignment = stacked ? .fill : .top
+      stack.spacing = stacked ? TiebaDesignSystem.Space.xs : TiebaDesignSystem.Space.ms
+    }
     nameValueView.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.body, weight: .regular)
     idValueView.font = TiebaForumSubpageTone.tabular(
@@ -1687,6 +1798,7 @@ private final class TiebaForumInfoCell: UITableViewCell {
 /// 吧等级头衔表：1–18 级 + 本地可算的累计经验门槛，当前等级高亮。
 /// 头衔文案只有服务端下发当前级（每吧自定义），其余级回退 "Lv.N"。
 private final class TiebaForumLevelTableViewController: UIViewController {
+  private let identity = TiebaForumSubpageContextBar()
   private let scrollView = UIScrollView()
   private let contentStack = UIStackView()
   private let noteLabel = UILabel()
@@ -1697,10 +1809,15 @@ private final class TiebaForumLevelTableViewController: UIViewController {
   private var contentSizeRegistration: UITraitChangeRegistration?
   private var themeRegistration: UITraitChangeRegistration?
 
-  init(currentLevel: Int, currentTitle: String) {
+  init(forumName: String, avatar: String, currentLevel: Int, currentTitle: String) {
     rows = TiebaForumLevelCatalog.rows(currentLevel: currentLevel, currentTitle: currentTitle)
     super.init(nibName: nil, bundle: nil)
     title = "吧等级头衔"
+    identity.configure(
+      displayName: forumName.isEmpty ? "本吧" : "\(forumName)吧",
+      description: currentLevel > 0 ? "当前等级 Lv.\(currentLevel)" : "等级与累计经验",
+      avatarURL: TiebaSimpleRowParser.avatarURL(avatar)?.absoluteString ?? "",
+      initial: String((forumName.isEmpty ? "吧" : forumName).prefix(1)))
   }
 
   @available(*, unavailable)
@@ -1708,7 +1825,7 @@ private final class TiebaForumLevelTableViewController: UIViewController {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
     navigationItem.leftBarButtonItem = UIBarButtonItem(
       title: "关闭", style: .plain, target: self, action: #selector(closeTapped)
@@ -1723,7 +1840,7 @@ private final class TiebaForumLevelTableViewController: UIViewController {
       scrollView.topAnchor.constraint(equalTo: view.topAnchor),
       scrollView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
-    noteLabel.text = "等级头衔由各吧自定义；升级经验门槛为累计值（Lv.2 需 5 经验，之后逐级递增）。当前等级已高亮。"
+    noteLabel.text = "各吧可自定义头衔。下表列出达到各等级所需的累计经验。"
     noteLabel.numberOfLines = 0
     noteLabel.lineBreakMode = .byWordWrapping
     noteLabel.adjustsFontForContentSizeCategory = true
@@ -1737,6 +1854,7 @@ private final class TiebaForumLevelTableViewController: UIViewController {
     contentStack.alignment = .fill
     contentStack.spacing = TiebaDesignSystem.Space.m
     contentStack.translatesAutoresizingMaskIntoConstraints = false
+    contentStack.addArrangedSubview(identity)
     contentStack.addArrangedSubview(noteLabel)
     contentStack.addArrangedSubview(card)
     scrollView.addSubview(contentStack)
@@ -1794,7 +1912,8 @@ private final class TiebaForumLevelTableViewController: UIViewController {
   }
 
   private func applyAppearance() {
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    identity.applyTheme()
+    view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint
     noteLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.footnote, weight: .regular)
@@ -1829,8 +1948,6 @@ private final class TiebaForumLevelRowView: UIView {
     titleLabel.numberOfLines = 0
     titleLabel.lineBreakMode = .byWordWrapping
     titleLabel.adjustsFontForContentSizeCategory = true
-    titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-    titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     thresholdLabel.numberOfLines = 0
     thresholdLabel.lineBreakMode = .byWordWrapping
     thresholdLabel.adjustsFontForContentSizeCategory = true
@@ -1842,12 +1959,7 @@ private final class TiebaForumLevelRowView: UIView {
     textStack.axis = .vertical
     textStack.alignment = .fill
     textStack.spacing = TiebaDesignSystem.Space.xxs
-    let topLine = UIStackView(arrangedSubviews: [levelLabel, titleLabel])
-    topLine.axis = .horizontal
-    topLine.alignment = .firstBaseline
-    topLine.spacing = TiebaDesignSystem.Space.s
-    topLine.addArrangedSubview(UIView())
-    textStack.addArrangedSubview(topLine)
+    textStack.addArrangedSubview(titleLabel)
     textStack.addArrangedSubview(thresholdLabel)
     checkView.image = UIImage(
       systemName: "checkmark",
@@ -1855,14 +1967,14 @@ private final class TiebaForumLevelRowView: UIView {
     checkView.contentMode = .scaleAspectFit
     checkView.setContentHuggingPriority(.required, for: .horizontal)
     checkView.setContentCompressionResistancePriority(.required, for: .horizontal)
-    checkView.isHidden = !row.isCurrent
+    checkView.alpha = row.isCurrent ? 1 : 0
     rowStack.axis = .horizontal
     rowStack.alignment = .center
     rowStack.spacing = TiebaDesignSystem.Space.ms
     rowStack.translatesAutoresizingMaskIntoConstraints = false
     rowStack.addArrangedSubview(levelLabel)
     rowStack.addArrangedSubview(textStack)
-    rowStack.addArrangedSubview(checkView)
+    if row.isCurrent { rowStack.addArrangedSubview(checkView) }
     addSubview(rowStack)
     NSLayoutConstraint.activate([
       highlightView.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -1900,7 +2012,14 @@ private final class TiebaForumLevelRowView: UIView {
       size: TiebaDesignSystem.Typography.body, weight: .regular)
     thresholdLabel.font = TiebaForumSubpageTone.tabular(
       TiebaSimpleText.font(size: TiebaDesignSystem.Typography.footnote, weight: .regular))
-    levelLabel.textColor = row.isCurrent ? tint : .label
+    let stacked = traitCollection.preferredContentSizeCategory.isAccessibilityCategory
+    rowStack.axis = stacked ? .vertical : .horizontal
+    rowStack.alignment = stacked ? .leading : .center
+    levelLabel.textAlignment = .center
+    levelLabel.layer.cornerRadius = TiebaDesignSystem.Radius.micro
+    levelLabel.clipsToBounds = true
+    levelLabel.backgroundColor = TiebaForumTagView.levelBackground(row.level)
+    levelLabel.textColor = .label
     titleLabel.textColor = .label
     thresholdLabel.textColor = TiebaAccessibleColors.metadata
     checkView.tintColor = tint
@@ -1909,6 +2028,6 @@ private final class TiebaForumLevelRowView: UIView {
     accessibilityLabel = row.isCurrent
       ? "当前等级，" + parts.joined(separator: "，")
       : parts.joined(separator: "，")
-    accessibilityValue = row.threshold > 0 ? "累计经验 \(row.threshold)" : nil
+    accessibilityTraits = row.isCurrent ? [.staticText, .selected] : .staticText
   }
 }

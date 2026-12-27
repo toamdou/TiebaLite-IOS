@@ -22,6 +22,10 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
 
   private var groups: [TiebaMessageExtraAPI.PrivateMessageGroup] = []
   private var messages: [TiebaMessageExtraAPI.PrivateMessage] = []
+  private let owner = TiebaMessageCaches.currentUID()
+  private var invalidated = false
+  private var sessionObserver: TiebaPreferenceObservation?
+  private var readTask: Task<Void, Never>?
   private var isLoading = false
   private var loadTask: Task<Void, Never>?
   private var styleRegistration: UITraitChangeRegistration?
@@ -40,10 +44,11 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
 
   isolated deinit {
     loadTask?.cancel()
+    readTask?.cancel()
   }
 
   private var displayTitle: String {
-    peerTitle.isEmpty ? "私信" : peerTitle
+    invalidated || owner != TiebaMessageCaches.currentUID() || peerTitle.isEmpty ? "私信" : peerTitle
   }
 
   var screenTitle: String? { displayTitle }
@@ -128,7 +133,30 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     ])
     TiebaMessageSurface.pinStateColumn(stateView, in: view)
     applyInsets()
+    let token = NotificationCenter.default.addObserver(
+      forName: TiebaSession.didChangeNotification, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkOwner() }
+    }
+    sessionObserver = TiebaPreferenceObservation(observer: token)
+    checkOwner()
     load()
+  }
+
+  private func checkOwner() {
+    guard !invalidated, owner != TiebaMessageCaches.currentUID() else { return }
+    invalidated = true
+    loadTask?.cancel()
+    readTask?.cancel()
+    groups.removeAll()
+    messages.removeAll()
+    table.reloadData()
+    navigationItem.title = displayTitle
+    (parent as? TiebaRouteHostViewController)?.syncNativeScreenChrome()
+    showStateView {
+      stateView.applyListState(.empty(image: "person.crop.circle", title: "账号已变更",
+        subtitle: "请关闭后重新打开私信", refresh: false))
+    }
   }
 
   /// 私信通道不可用的边界态（不是错误：能力尚未接入）。
@@ -186,7 +214,37 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     )
   }
 
-  private func showConversation() {
+  private func showConversation(_ next: [TiebaMessageExtraAPI.PrivateMessage]) {
+    let previous = messages
+    if !table.isHidden, !previous.isEmpty {
+      guard previous != next else { return }
+      let atBottom = table.contentOffset.y + table.bounds.height >=
+        table.contentSize.height + table.adjustedContentInset.bottom - 2
+      let anchor = table.indexPathsForVisibleRows?.sorted().first.flatMap { path -> (Int64, CGFloat)? in
+        guard previous.indices.contains(path.row), previous[path.row].msgId > 0 else { return nil }
+        return (previous[path.row].msgId, table.rectForRow(at: path).minY - table.contentOffset.y)
+      }
+      messages = next
+      var applied = false
+      if previous.allSatisfy({ $0.msgId > 0 }), next.allSatisfy({ $0.msgId > 0 }),
+        let change = TiebaMessageListUpdate.diff(
+          from: previous, to: next, key: { String($0.msgId) }, isEqual: { $0 == $1 }
+        )
+      {
+        applied = TiebaMessageListUpdate.apply(change, from: previous.count, to: next.count, on: table)
+      }
+      if !applied { table.reloadData() }
+      if atBottom {
+        scrollToLatest()
+      } else if let (id, delta) = anchor, let row = next.firstIndex(where: { $0.msgId == id }) {
+        table.layoutIfNeeded()
+        let y = table.rectForRow(at: IndexPath(row: row, section: 0)).minY - delta
+        let bottom = table.contentSize.height + table.adjustedContentInset.bottom - table.bounds.height
+        table.contentOffset.y = max(-table.adjustedContentInset.top, min(y, bottom))
+      }
+      return
+    }
+    messages = next
     table.reloadData()
     let wasHidden = table.isHidden
     TiebaMessageSurface.handOff(
@@ -343,20 +401,8 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     stateView.isDark = theme.dark
     skeletonView.refreshColors()
     footerLabel.textColor = TiebaMessageStyle.textTertiary
-    let scrollView = table
-    let offsetBefore = scrollView.contentOffset.y
-    table.reloadData()
-    view.setNeedsLayout()
-    guard !messages.isEmpty, !table.isHidden else { return }
-    view.layoutIfNeeded()
-    let minY = -scrollView.adjustedContentInset.top
-    let maxY = max(
-      minY,
-      scrollView.contentSize.height - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
-    )
-    let target = min(max(offsetBefore, minY), maxY)
-    if abs(scrollView.contentOffset.y - target) > 0.5 {
-      scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
+    if let visible = table.indexPathsForVisibleRows, !visible.isEmpty {
+      table.reconfigureRows(at: visible)
     }
   }
 
@@ -372,13 +418,13 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
   // MARK: - 数据
 
   private func load() {
-    guard !isLoading else { return }
+    guard !invalidated, owner == TiebaMessageCaches.currentUID(), !isLoading else { return }
     guard TiebaMessageExtraAPI.isPrivateMessageTransportAvailable else {
       // api1 的门面当前恒抛 unsupportedTransport：直接给边界态，省一次无意义请求。
       showUnavailable()
       return
     }
-    guard TiebaUserAPI.isLoggedIn else {
+    guard !owner.isEmpty, TiebaUserAPI.isLoggedIn else {
       showLoginRequired()
       return
     }
@@ -390,22 +436,28 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
     loadTask?.cancel()
     loadTask = Task { @MainActor [weak self] in
       defer { self?.isLoading = false }
+      guard !Task.isCancelled, self?.invalidated == false,
+        self?.owner == TiebaMessageCaches.currentUID() else { return }
       do {
         let result = try await TiebaMessageExtraAPI.privateMessageGroups(
           groupIds: requestedGroupIds,
           lastMsgIds: requestedGroupIds.map { _ in 0 }
         )
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, !self.invalidated, self.owner == TiebaMessageCaches.currentUID() else { return }
         self.groups = result
         let merged = result.flatMap(\.messages)
         var seenMsgIds = Set<Int64>()
-        self.messages = merged.filter { message in
+        let next = merged.filter { message in
           message.msgId <= 0 || seenMsgIds.insert(message.msgId).inserted
         }.sorted {
           if $0.createTime != $1.createTime { return $0.createTime < $1.createTime }
           return $0.msgId < $1.msgId
         }
-        if self.messages.isEmpty {
+        if next.isEmpty {
+          if !self.messages.isEmpty {
+            self.messages = []
+            self.table.reloadData()
+          }
           self.showStateView {
             self.stateView.applyListState(
               .empty(
@@ -417,11 +469,10 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
             )
           }
         } else {
-          // 先 reloadData 再原子交接：强制布局时表格已有真实行，不会先露空白。
-          self.showConversation()
+          self.showConversation(next)
         }
       } catch {
-        guard !Task.isCancelled, let self else { return }
+        guard !Task.isCancelled, let self, !self.invalidated, self.owner == TiebaMessageCaches.currentUID() else { return }
         if self.messages.isEmpty {
           self.showStateView {
             self.stateView.applyListState(.error(TiebaErrorCopy.message(for: error)))
@@ -456,7 +507,10 @@ final class TiebaPrivateMessageViewController: UIViewController, TiebaNativeScre
       ?? groups.first?.groupId
       ?? 0
     let targetUid = latest.userId != 0 ? latest.userId : peerUid
-    Task { @MainActor in
+    guard groupId > 0, latest.msgId > 0, targetUid > 0 else { return }
+    readTask?.cancel()
+    readTask = Task { @MainActor [weak self] in
+      guard let self, !Task.isCancelled, !self.invalidated, self.owner == TiebaMessageCaches.currentUID() else { return }
       _ = try? await TiebaMessageExtraAPI.markPrivateMessagesRead(
         groupId: groupId,
         peerUid: targetUid,
@@ -509,9 +563,9 @@ extension TiebaPrivateMessageViewController: UITableViewDataSource, UITableViewD
     guard !text.isEmpty else { return nil }
     return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
       UIMenu(children: [
-        UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { _ in
+        UIAction(title: "复制", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+          guard let self, !self.invalidated, self.owner == TiebaMessageCaches.currentUID() else { return }
           TiebaClipboard.setString(text)
-          TiebaSceneHaptics.fire("action-success")
           TiebaToast.show("已复制", success: true)
         }
       ])
@@ -540,7 +594,7 @@ extension TiebaPrivateMessageViewController {
 // MARK: - 私信只读气泡行
 
 /// 私信只读气泡：对方靠左（主表面 / incomingBubbleSurface）、自己靠右（低饱和品牌主表面），
-/// 16pt 圆角、正文 16pt、气泡内边距 12/8、最大宽 = 内容列 78%；时间 12pt 等宽数字在气泡下方同侧。
+/// 16pt 圆角、正文 16pt、气泡内边距 12/8、最大宽 = 内容列 78%；时间 12pt 等宽数字在气泡下方居中。
 /// 用于两行或大字号的自动高度，不提供输入/发送。
 final class TiebaPrivateMessageCell: UITableViewCell {
   static let reuseIdentifier = "msg"
@@ -553,8 +607,6 @@ final class TiebaPrivateMessageCell: UITableViewCell {
   private var columnTrailing: NSLayoutConstraint?
   private var bubbleLeading: NSLayoutConstraint?
   private var bubbleTrailing: NSLayoutConstraint?
-  private var metaLeading: NSLayoutConstraint?
-  private var metaTrailing: NSLayoutConstraint?
   private var appliedColumnInset: CGFloat = -1
 
   override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
@@ -606,11 +658,6 @@ final class TiebaPrivateMessageCell: UITableViewCell {
     bubbleLeading = bubbleLead
     bubbleTrailing = bubbleTrail
 
-    let metaLead = metaLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor)
-    let metaTrail = metaLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor)
-    metaLeading = metaLead
-    metaTrailing = metaTrail
-
     NSLayoutConstraint.activate([
       leading,
       trailing,
@@ -635,6 +682,7 @@ final class TiebaPrivateMessageCell: UITableViewCell {
       metaLabel.topAnchor.constraint(
         equalTo: bubbleView.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
       metaLabel.bottomAnchor.constraint(equalTo: columnView.bottomAnchor),
+      metaLabel.centerXAnchor.constraint(equalTo: columnView.centerXAnchor),
       metaLabel.leadingAnchor.constraint(greaterThanOrEqualTo: columnView.leadingAnchor),
       metaLabel.trailingAnchor.constraint(lessThanOrEqualTo: columnView.trailingAnchor),
     ])
@@ -668,7 +716,7 @@ final class TiebaPrivateMessageCell: UITableViewCell {
     metaLabel.text = time.isEmpty ? sender : time
     metaLabel.font = TiebaMessageStyle.metaFont
     metaLabel.textColor = TiebaMessageStyle.textTertiary
-    metaLabel.textAlignment = isOwn ? .right : .left
+    metaLabel.textAlignment = .center
 
     bubbleView.backgroundColor = isOwn
       ? TiebaMessageStyle.outgoingBubbleSurface
@@ -676,8 +724,6 @@ final class TiebaPrivateMessageCell: UITableViewCell {
 
     bubbleLeading?.isActive = !isOwn
     bubbleTrailing?.isActive = isOwn
-    metaLeading?.isActive = !isOwn
-    metaTrailing?.isActive = isOwn
 
     accessibilityLabel = [sender, time, content]
       .filter { !$0.isEmpty }

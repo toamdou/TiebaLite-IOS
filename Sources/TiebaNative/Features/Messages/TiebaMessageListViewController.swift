@@ -6,6 +6,11 @@ import UIKit
 
 final class TiebaMessageListViewController: UIViewController {
   let category: TiebaMessageTab
+  // 切号时宿主重建各页，避免在每次复用消息行时都读取账号资料。
+  private lazy var mentionNames: [String] = {
+    guard category == .at, let account = TiebaSession.currentAccount() else { return [] }
+    return [account.name, account.nameShow].filter { !$0.isEmpty }
+  }()
 
   private let list = TiebaMessageListView()
   private let stateView = TiebaStateContentView()
@@ -13,8 +18,12 @@ final class TiebaMessageListViewController: UIViewController {
 
   private var items: [TiebaMessageItem] = []
   /// 当前 items 归属的登录 UID：切号重建页面时旧页面的滚动位必须写回旧账号缓存键。
-  private var itemsUID = ""
+  private var itemsUID = "" {
+    didSet { if oldValue != itemsUID { openedIDs.removeAll() } }
+  }
   private var visibleItems: [TiebaMessageItem] = []
+  // 只影响本页的已读样式，服务端计数和跨账号缓存保持原有语义。
+  private var openedIDs: Set<String> = []
   private var pn = 0
   private var hasMore = true
   private var isLoading = false
@@ -137,14 +146,7 @@ final class TiebaMessageListViewController: UIViewController {
         for: makeCacheKey(uid: itemsUID.isEmpty ? TiebaMessageCaches.currentUID() : itemsUID)
       )
     }
-    if isMovingFromParent || navigationController?.isBeingDismissed == true || isBeingDismissed {
-      loadTask?.cancel()
-      loadMoreTask?.cancel()
-      loadTask = nil
-      loadMoreTask = nil
-      isLoading = false
-      isLoadingMore = false
-    }
+    // 横滑会暂时移出父控制器，保留在途请求，换号或释放时再取消。
   }
 
   override func viewDidLayoutSubviews() {
@@ -160,8 +162,10 @@ final class TiebaMessageListViewController: UIViewController {
   private func applyInsets() {
     // 根屏容器从页内分段栏下缘开始（已在安全区/导航栏之下），顶部只留 Space.s；
     // 底部让位 = 安全区 + Space.m（与旧实现一致）。
-    list.contentInsetTop = TiebaDesignSystem.Space.s
-    list.contentInsetBottom = view.safeAreaInsets.bottom + TiebaDesignSystem.Space.m
+    list.updateInsets(
+      top: TiebaDesignSystem.Space.s,
+      bottom: view.safeAreaInsets.bottom + TiebaDesignSystem.Space.m
+    )
   }
 
   /// 字号世代变化：失效字体后重推当前行（重新配置新字体），保滚动位；
@@ -186,7 +190,7 @@ final class TiebaMessageListViewController: UIViewController {
     }
     let offsetBefore = list.tableView.contentOffset.y
     list.refreshChrome()
-    publish(fresh: false)
+    publish(previousVisible: visibleItems, previousUID: itemsUID, forceFullReload: true)
     restoreScrollOffsetIfNeeded(offsetBefore)
   }
 
@@ -224,7 +228,7 @@ final class TiebaMessageListViewController: UIViewController {
       return
     }
     let offsetBefore = list.tableView.contentOffset.y
-    publish(fresh: false)
+    publish(previousVisible: visibleItems, previousUID: itemsUID, forceFullReload: true)
     restoreScrollOffsetIfNeeded(offsetBefore)
   }
 
@@ -240,8 +244,26 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   /// 首次加载 / 段切回前台时补拉。
+  private var invalidated = false
+
+  func invalidateAccount() {
+    invalidated = true
+    listGeneration &+= 1
+    loadTask?.cancel()
+    loadMoreTask?.cancel()
+    pendingOffsetRestoreRetry?.cancel()
+    pendingOffsetRestore = nil
+    items.removeAll()
+    visibleItems.removeAll()
+    if isViewLoaded {
+      list.endRefreshing()
+      list.reloadData()
+    }
+    viewIfLoaded?.isHidden = true
+  }
+
   func loadIfNeeded() {
-    if items.isEmpty, !isLoading { load() }
+    if items.isEmpty, !isLoading, currentState == nil { load() }
   }
 
   /// 底栏重复点击 / tab 重按：回顶并刷新。
@@ -263,9 +285,11 @@ final class TiebaMessageListViewController: UIViewController {
   /// 首次进入：有缓存先铺上（SWR），随后网络回源刷新；不显示骨架、不丢滚动位。
   private func seedFromCacheIfNeeded() {
     let uid = TiebaMessageCaches.currentUID()
-    guard items.isEmpty,
+    guard !invalidated, !uid.isEmpty, items.isEmpty,
       let entry = TiebaMessageCaches.list.entry(for: makeCacheKey(uid: uid))
     else { return }
+    let previousVisible = visibleItems
+    let previousUID = itemsUID
     itemsUID = uid
     items = entry.items
     hasMore = entry.hasMore
@@ -276,7 +300,7 @@ final class TiebaMessageListViewController: UIViewController {
     pendingOffsetRestore = entry.offsetY
     pendingOffsetRestoreBaseline = list.tableView.contentOffset.y
     list.footerState = hasMore ? .more : .none
-    publish(fresh: true) { [weak self] in
+    publish(previousVisible: previousVisible, previousUID: previousUID) { [weak self] in
       self?.showList()
     }
   }
@@ -334,6 +358,7 @@ final class TiebaMessageListViewController: UIViewController {
   // MARK: - 数据
 
   private func load() {
+    guard !invalidated, !TiebaMessageCaches.currentUID().isEmpty else { list.endRefreshing(); return }
     guard !isLoading else {
       // 首屏在飞：只登记一次待补拉（多次刷新合并成一次），绝不在此时改游标。
       reloadRequested = true
@@ -346,6 +371,7 @@ final class TiebaMessageListViewController: UIViewController {
       list.endRefreshing()
       return
     }
+    list.clearRefreshFailure()
     isLoading = true
     reloadRequested = false
     listGeneration &+= 1
@@ -355,7 +381,10 @@ final class TiebaMessageListViewController: UIViewController {
     isLoadingMore = false
     loadMoreAwaitingLand = false
     let hadItems = !visibleItems.isEmpty
-    if !hadItems { showState(.loading) } else {
+    if !hadItems {
+      list.endRefreshing()
+      showState(.loading)
+    } else {
       // 取消在途翻页后必须把页脚从 .loading 收回，否则首屏回源失败会永久卡在加载态。
       list.footerState = hasMore ? .more : .none
     }
@@ -367,23 +396,27 @@ final class TiebaMessageListViewController: UIViewController {
     let offsetBefore = list.tableView.contentOffset.y
     loadTask = Task { @MainActor [weak self] in
       defer {
-        if let self {
-          if generation == self.listGeneration { self.isLoading = false }
+        if let self, generation == self.listGeneration, requestUID == TiebaMessageCaches.currentUID() {
+          self.isLoading = false
           self.list.endRefreshing()
           if !Task.isCancelled, self.reloadRequested {
             self.reloadRequested = false
             self.load()
-          } else if generation == self.listGeneration {
+          } else {
             self.isUserRefresh = false
           }
         }
       }
       do {
+        guard !Task.isCancelled, self?.listGeneration == generation,
+          requestUID == TiebaMessageCaches.currentUID() else { return }
         let result = try await TiebaMessageAPI.list(tab: tab, pn: target)
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
-        let hadRows = !self.visibleItems.isEmpty
+        let previousVisible = self.visibleItems
+        let previousUID = self.itemsUID
+        let hadRows = !previousVisible.isEmpty
         self.items = result.items
         self.itemsUID = requestUID
         self.hasMore = result.hasMore
@@ -391,8 +424,11 @@ final class TiebaMessageListViewController: UIViewController {
         self.lastLoadedAt = Date()
         self.isLoadingMore = false
         self.applyFilter()
-        // 已有内容时同页键重推，保持列表可见与滚动位；首次填充才换页键。
-        self.publish(fresh: !hadRows) { [weak self] in
+        // 已有内容时同页键增量重推，保持列表可见与滚动位；首次填充才整表换页键。
+        self.publish(
+          previousVisible: previousVisible,
+          previousUID: previousUID
+        ) { [weak self] in
           guard let self, hadRows, offsetBefore > 0,
             abs(self.list.tableView.contentOffset.y - offsetBefore) < 1
           else { return }
@@ -409,7 +445,7 @@ final class TiebaMessageListViewController: UIViewController {
           self.list.footerState = self.hasMore ? .more : .none
           self.showList()
         }
-        if userRefresh { TiebaSceneHaptics.fire("toggle") }
+        if userRefresh, !self.reloadRequested, self.viewIfLoaded?.window != nil { TiebaSceneHaptics.fire("toggle") }
       } catch {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
@@ -419,11 +455,9 @@ final class TiebaMessageListViewController: UIViewController {
         } else {
           // 已有缓存/旧内容：网络失败不打断阅读，确保列表可见（seed 发布可能被本次取消）。
           self.list.footerState = self.hasMore ? .more : .none
-          self.publish(fresh: false)
+          self.publish(previousVisible: self.visibleItems, previousUID: self.itemsUID)
           self.showList()
-          TiebaStatusPill.shared.show(
-            message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
-          )
+          self.list.showRefreshFailure(TiebaErrorCopy.message(for: error))
         }
       }
     }
@@ -436,7 +470,7 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func loadMore() {
-    guard hasMore, !isLoading, !isLoadingMore, pn > 0 else { return }
+    guard !invalidated, itemsUID == TiebaMessageCaches.currentUID(), hasMore, !isLoading, !isLoadingMore, pn > 0 else { return }
     isLoadingMore = true
     list.footerState = .loading
     let target = pn
@@ -447,19 +481,25 @@ final class TiebaMessageListViewController: UIViewController {
     loadMoreTask?.cancel()
     loadMoreTask = Task { @MainActor [weak self] in
       do {
+        guard !Task.isCancelled, self?.listGeneration == generation,
+          requestUID == TiebaMessageCaches.currentUID() else { return }
         let result = try await TiebaMessageAPI.list(tab: tab, pn: target)
         // 旧响应在首屏换代后才回来：整包丢弃，不改 pn、不 append。
         guard !Task.isCancelled else { return }
         guard let self, generation == self.listGeneration,
           TiebaMessageCaches.currentUID() == requestUID
         else { return }
+        let previousVisible = self.visibleItems
+        let previousUID = self.itemsUID
         self.pn = target + 1
-        // 翻页空页直接收口，避免 has_more 失真时触底反复请求下一页。
-        self.hasMore = result.hasMore && !result.items.isEmpty
-        self.items.append(contentsOf: result.items)
+        // 新消息可能使相邻页重叠。重复整页和空页都要停止自动翻页。
+        var known = Set(self.items.map(Self.messageRowKey))
+        let fresh = result.items.filter { known.insert(Self.messageRowKey($0)).inserted }
+        self.hasMore = result.hasMore && !fresh.isEmpty
+        self.items.append(contentsOf: fresh)
         self.applyFilter()
         self.loadMoreAwaitingLand = true
-        self.publish(fresh: false)
+        self.publish(previousVisible: previousVisible, previousUID: previousUID)
         self.storeCache(for: requestKey)
       } catch {
         guard !Task.isCancelled, let self, generation == self.listGeneration,
@@ -468,9 +508,6 @@ final class TiebaMessageListViewController: UIViewController {
         self.isLoadingMore = false
         self.loadMoreAwaitingLand = false
         self.list.footerState = .retry
-        TiebaStatusPill.shared.show(
-          message: "加载失败：\(TiebaErrorCopy.message(for: error))", style: .error
-        )
       }
     }
   }
@@ -500,13 +537,56 @@ final class TiebaMessageListViewController: UIViewController {
 
   // MARK: - 发布
 
-  /// 同步把当前 visibleItems 提交给列表并强制布局一趟，再收尾翻页标记/待恢复滚动位。
-  /// 同步 reload + layout 保证隐藏状态也已有真实行几何，后续 `showList` 原子交接
-  /// 不会先露空白再等异步测量。
-  private func publish(fresh: Bool, onLanded: (@MainActor () -> Void)? = nil) {
-    _ = fresh
-    list.reloadData()
-    list.layoutIfNeeded()
+  /// 把当前 visibleItems 提交给列表，再收尾翻页标记/待恢复滚动位。
+  /// - 首屏/空态/切号/主题字号变化：整表 reloadData + 同步布局（隐藏态也有真实行几何，
+  ///   后续 `showList` 原子交接不会先露空白）。
+  /// - 同账号分页追加、筛选变化、首屏回源刷新：按行身份做 delete/insert/reload 批量更新，
+  ///   不整表重载；行身份/下标不一致时退回整表重载兜底。
+  private func publish(
+    previousVisible: [TiebaMessageItem],
+    previousUID: String,
+    forceFullReload: Bool = false,
+    onLanded: (@MainActor () -> Void)? = nil
+  ) {
+    let previousCount = previousVisible.count
+    let newCount = visibleItems.count
+    let needsFullReload =
+      forceFullReload
+      || previousUID != itemsUID
+      || previousCount == 0
+      || newCount == 0
+    if needsFullReload {
+      reloadAllRows()
+    } else if let change = TiebaMessageListUpdate.diff(
+      from: previousVisible,
+      to: visibleItems,
+      key: Self.messageRowKey,
+      isEqual: Self.messageItemEqual
+    ) {
+      if !change.isEmpty {
+        let applied: Bool
+        if change.deletes.isEmpty,
+          change.inserts.first == previousCount,
+          change.inserts.count == newCount - previousCount
+        {
+          // 翻页追加快路径：只插入新行并重配旧末行（去掉底部圆角）。
+          applied = list.appendRows(
+            from: previousCount,
+            to: newCount,
+            reloadingRows: change.reloads
+          )
+        } else {
+          applied = list.applyRowChanges(
+            from: previousCount,
+            to: newCount,
+            change: change
+          )
+        }
+        if !applied { reloadAllRows() }
+      }
+    } else {
+      reloadAllRows()
+    }
     onLanded?()
     if loadMoreAwaitingLand {
       loadMoreAwaitingLand = false
@@ -516,11 +596,35 @@ final class TiebaMessageListViewController: UIViewController {
     restorePendingOffsetIfNeeded()
   }
 
+  private func reloadAllRows() {
+    list.reloadData()
+    list.layoutIfNeeded()
+  }
+
+  private static func messageRowKey(_ item: TiebaMessageItem) -> String {
+    "\(item.id):\(item.fromUserId):\(item.createTime)"
+  }
+
+  private static func messageItemEqual(_ lhs: TiebaMessageItem, _ rhs: TiebaMessageItem) -> Bool {
+    lhs.id == rhs.id
+      && lhs.tab == rhs.tab
+      && lhs.fromUserId == rhs.fromUserId
+      && lhs.fromUserName == rhs.fromUserName
+      && lhs.fromUserPortrait == rhs.fromUserPortrait
+      && lhs.threadId == rhs.threadId
+      && lhs.threadTitle == rhs.threadTitle
+      && lhs.postId == rhs.postId
+      && lhs.content == rhs.content
+      && lhs.createTime == rhs.createTime
+      && lhs.isRead == rhs.isRead
+  }
+
   // MARK: - 行构建与点击
 
   private func makeCell(_ tableView: UITableView, _ indexPath: IndexPath) -> UITableViewCell {
     guard visibleItems.indices.contains(indexPath.row) else { return UITableViewCell() }
-    let item = visibleItems[indexPath.row]
+    var item = visibleItems[indexPath.row]
+    if openedIDs.contains(readKey(item)) { item.isRead = true }
     let cell = tableView.dequeueReusableCell(
       withIdentifier: TiebaMessageNotificationCell.reuseIdentifier,
       for: indexPath
@@ -529,6 +633,7 @@ final class TiebaMessageListViewController: UIViewController {
     notificationCell.configure(
       item: item,
       category: category,
+      mentionNames: mentionNames,
       isFirst: indexPath.row == 0,
       isLast: indexPath.row == visibleItems.count - 1,
       columnInset: list.columnInset
@@ -544,17 +649,30 @@ final class TiebaMessageListViewController: UIViewController {
   }
 
   private func openUser(_ item: TiebaMessageItem) {
-    guard !item.fromUserId.isEmpty else { return }
+    guard !invalidated, itemsUID == TiebaMessageCaches.currentUID(), !item.fromUserId.isEmpty, item.fromUserId != "0" else { return }
     TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.user(uid: item.fromUserId))
   }
 
+  private func readKey(_ item: TiebaMessageItem) -> String {
+    "\(item.id):\(item.fromUserId):\(item.createTime)"
+  }
+
   private func openThread(_ item: TiebaMessageItem) {
-    guard !item.threadId.isEmpty else { return }
+    guard !invalidated, itemsUID == TiebaMessageCaches.currentUID() else { return }
+    guard !item.threadId.isEmpty, item.threadId != "0" else {
+      TiebaStatusPill.shared.show(message: "这条消息对应的帖子已不可用", style: .error)
+      return
+    }
+    let key = readKey(item)
+    if !item.isRead, openedIDs.insert(key).inserted,
+       let row = visibleItems.firstIndex(where: { readKey($0) == key }) {
+      list.reconfigureRows([row])
+    }
     TiebaSceneHaptics.fire("press")
     // postId 空 = 只进主帖（原 ?postId= 查询串的类型化等价）。
     TiebaNavigator.shared.navigate(
-      .thread(id: item.threadId, postId: item.postId.isEmpty ? nil : item.postId)
+      .thread(id: item.threadId, postId: item.postId.isEmpty || item.postId == "0" ? nil : item.postId)
     )
   }
 

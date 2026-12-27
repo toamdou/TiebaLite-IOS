@@ -11,7 +11,12 @@
 import UIKit
 
 @MainActor
-final class TiebaActionSheetViewController: UIViewController {
+final class TiebaActionSheetViewController: UIViewController, UISheetPresentationControllerDelegate {
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    guard !finished else { return }
+    finished = true
+    onCancel?()
+  }
   struct Action {
     let title: String
     let iconName: String?

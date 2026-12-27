@@ -97,6 +97,10 @@ extension TiebaForumViewController {
         header.bottomAnchor.constraint(equalTo: stateHeaderHost.bottomAnchor),
       ])
       stateHeader = header
+      header.onIdentityLayout = { [weak self, weak header] in
+        guard let self else { return }
+        _ = header?.updateIdentity(in: self.view)
+      }
       headerHeightNeedsUpdate = true
       view.setNeedsLayout()
     }
@@ -235,27 +239,34 @@ extension TiebaForumViewController {
     pagingView.mainTableHeaderCollapseInsetTop = safeTop
     let oldTop = main.contentInset.top
     if abs(oldTop - safeTop) > 0.5 {
-      let wasAtTop = main.contentOffset.y <= -oldTop + 0.5
+      let collapsedDistance = max(main.contentOffset.y + oldTop, 0)
       main.contentInset.top = safeTop
-      if wasAtTop {
-        main.setContentOffset(CGPoint(x: main.contentOffset.x, y: -safeTop), animated: false)
-      }
+      setMainTableOffsetY(collapsedDistance - safeTop)
     }
     // 右下 FAB（50pt，距安全区底 12pt）会压住末行操作栏：给列表底部留出
     // 让位高度；FAB 设为隐藏时恢复紧凑内白。
     let fabClearance = fabBottomClearance
     let bottomInset = view.safeAreaInsets.bottom + fabClearance
+    let topInset = boardListTopContentInset
     let indicatorInsets = UIEdgeInsets(top: 0, left: 0, bottom: bottomInset, right: 0)
     for board in boardLists.values {
-      // 子列表首行直接接在页头/板块栏下方；页头收起后其顶边停在安全区下方（见
-      // mainTableHeaderCollapseInsetTop），不再额外加 contentInsetTop（否则页头展开时会出现安全区高的空隙）。
-      board.content.contentInsetTop = 0
+      // 子列表全屏出血：滚动视图从屏幕顶开始（内容可从导航栏/吸顶栏背后穿过），
+      // 顶部用真实 contentInset.top 让出安全区 + 吸顶板块栏高度，首行停在吸顶栏下方。
+      board.content.contentInsetTop = topInset
       board.content.contentInsetBottom = bottomInset
+      board.contentTopInset = topInset
       if board.content.collectionView.verticalScrollIndicatorInsets != indicatorInsets {
         board.content.collectionView.verticalScrollIndicatorInsets = indicatorInsets
       }
     }
     updateCompactTitleVisibility()
+  }
+
+  /// 子列表顶部内容内缩 = 安全区顶 + 吸顶板块栏高度。
+  var boardListTopContentInset: CGFloat {
+    let safeTop = max(view.safeAreaInsets.top, 0)
+    let barHeight = max(CGFloat(Int(boardsBar.preferredHeight.rounded())), 1)
+    return safeTop + barHeight
   }
 
   /// 主色跟导航壳的主题（自定义主题的强调色与底栏一致；其余为默认语义色）。
@@ -306,17 +317,17 @@ extension TiebaForumViewController {
       onChip: palette.base.onChip,
       accent: palette.base.primary
     )
-    pinHeaderHost.backgroundColor = pageBackground
+    pinHeaderHost.backgroundColor = .clear
     stateView.backgroundColor = pageBackground
     stateView.isDark = dark
-    stateHeaderHost.backgroundColor = pageBackground
+    stateHeaderHost.backgroundColor = .clear
     fab.tintColor = TiebaChromeTheme.current.labelColor
     applyFabConfiguration()
     // pagingView 是 lazy：分页器装好前这里不要碰它，否则 viewDidLoad 的 applyPalette
     // 就会提前构造 JXPagingView（此时页头/板块子页都还没装配好）。
     if pagingBuilt {
-      pagingView.mainTableView.backgroundColor = pageBackground
-      pagingView.backgroundColor = pageBackground
+      pagingView.mainTableView.backgroundColor = .clear
+      pagingView.backgroundColor = .clear
     }
     stateHeader?.applyPalette(headerPalette)
   }

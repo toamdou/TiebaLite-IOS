@@ -177,7 +177,7 @@ extension TiebaHotListViewController {
   /// 只更新可见 cell / header / footer，不再整表 reloadData。
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
-    view.backgroundColor = TiebaListAppearance.pageBackground
+    view.backgroundColor = TiebaExploreSurface.listBackground
     refreshControl.tintColor = TiebaChromeTheme.current.tint
     stateView.isDark = TiebaChromeTheme.current.dark
     stateView.tintColor = TiebaChromeTheme.current.tint
@@ -195,9 +195,7 @@ extension TiebaHotListViewController {
     } else {
       header?.refreshTheme()
     }
-    for case let cell as TiebaHotListCell in collectionView.visibleCells {
-      cell.refreshPresentation(typographyChanged: typographyChanged)
-    }
+    refreshVisibleHotRanks()
     if let footer = collectionView.supplementaryView(
       forElementKind: UICollectionView.elementKindSectionFooter,
       at: IndexPath(item: 0, section: 0)
@@ -228,11 +226,11 @@ extension TiebaHotListViewController {
     lastFilterSignature = signature
     guard !threads.isEmpty else { return }
     let predicate = visibleThreadPredicate()
-    var filtered: [TiebaFeedAPI.Hot.Thread] = []
+    var filtered: [RankedThread] = []
     filtered.reserveCapacity(threads.count)
     var removed = IndexSet()
     for (index, thread) in threads.enumerated() {
-      if predicate(thread) {
+      if predicate(thread.thread) {
         filtered.append(thread)
       } else {
         removed.insert(index)
@@ -260,7 +258,7 @@ extension TiebaHotListViewController {
     needsTopAnchorAfterRefresh = wasUserRefresh
     let keepHeader = threads.isEmpty && preserveHeaderOnEmptyLoad
     preserveHeaderOnEmptyLoad = false
-    isReloading = threads.isEmpty == false || keepHeader
+    isReloading = (threads.isEmpty == false || keepHeader) && footerState != .loading
     if threads.isEmpty && !keepHeader { showState(.loading) }
     // 旧内容仍在（stale-while-revalidate）或切分类保留页头时：只局部更新页头 loading 态，
     // 不再整表 reloadData；真正的新数据在响应到达后由下面的一次性 reloadData 发布。
@@ -289,8 +287,16 @@ extension TiebaHotListViewController {
         // 加载中点第二个分类：旧 tab 的响应一律丢弃。
         guard let self, !Task.isCancelled, seq == self.requestSeq, tab == self.activeTab
         else { return }
-        self.topics = hot.topics
-        self.tabs = hot.tabs
+        var topicIDs = Set<String>()
+        self.topics = hot.topics.filter {
+          !$0.id.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && topicIDs.insert($0.id).inserted
+        }
+        var tabCodes = Set<String>()
+        self.tabs = hot.tabs.filter {
+          !$0.code.isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && tabCodes.insert($0.code).inserted
+        }
         self.threads = self.visibleThreads(hot.threads)
         self.lastFilterSignature = self.filterSignature()
         // 内容已到：先复位重载态再刷新页头，spinner/半透明才不会永久停在页头。
@@ -358,8 +364,7 @@ extension TiebaHotListViewController {
   /// 落地过滤：热榜行在**落地**前统一过 TiebaFeedFilter（与吧页、动态流同一份判据：
   /// 已删推荐卡 / 「回复：」卡 / 屏蔽词 / 拉黑用户）。屏蔽作者写 TiebaBlockStore 后，
   /// 重新拉取/下拉刷新也必须拿到过滤后的列表，否则被屏蔽的作者与词在刷新后原样复活。
-  /// 热榜行没有 feed 的 `{threadInfo}` 外壳：逐行包一层并带上原下标，过滤后按原下标
-  /// 取回（不按 id 去重，避免同 id 重复行或空 id 行被误删）。
+  /// 保留接口原序号，过滤与去重后不重新排位。
   func visibleThreadPredicate() -> (TiebaFeedAPI.Hot.Thread) -> Bool {
     let filter = TiebaPostBlockFilter.load()
     let filterDeleted = TiebaPreferenceSnapshot.bool("filterDeletedThreads", default: true)
@@ -375,9 +380,18 @@ extension TiebaHotListViewController {
     }
   }
 
-  func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [TiebaFeedAPI.Hot.Thread] {
+  func visibleThreads(_ threads: [TiebaFeedAPI.Hot.Thread]) -> [RankedThread] {
     guard !threads.isEmpty else { return [] }
-    return threads.filter(visibleThreadPredicate())
+    let allowed = visibleThreadPredicate()
+    var seen = Set<String>()
+    return threads.enumerated().compactMap { index, thread in
+      let item = TiebaFeedFilter.sanitized(thread.item)
+      guard allowed(thread), !item.id.isEmpty, !item.resolvedThreadTarget().threadId.isEmpty,
+            !item.plainTextForCopy.isEmpty, seen.insert(item.id).inserted else { return nil }
+      var visible = thread
+      visible.item = item
+      return RankedThread(rank: index + 1, thread: visible)
+    }
   }
 
   /// 删行后的收尾：能定位原下标时只做 batch delete（名次随可见行局部重配），
@@ -435,15 +449,16 @@ extension TiebaHotListViewController {
     guard threads.indices.contains(indexPath.item) else { return }
     let thread = threads[indexPath.item]
     cell.configure(
-      rank: indexPath.item + 1,
-      thread: thread,
+      rank: thread.rank,
+      thread: thread.thread,
+      availableWidth: collectionView.bounds.width - 2 * max(0, lastAppliedColumnInset),
       position: rowPosition(at: indexPath.item)
     )
     let id = thread.item.id
     cell.onOpenForum = id.isEmpty ? nil : { [weak self] in self?.openForum(ofThread: id) }
   }
 
-  /// 删除后名次前移：只重配当前可见行，避免整表 reload。
+  /// 删除后更新首尾分隔线，保留原始名次。
   func refreshVisibleHotRanks() {
     for indexPath in collectionView.indexPathsForVisibleItems {
       guard threads.indices.contains(indexPath.item),
@@ -453,10 +468,22 @@ extension TiebaHotListViewController {
     }
   }
 
-  /// 页脚三态落位（与 KindList 同口径）：只在切态时失效一次布局，避免每帧抖高度。
+  func configureFooter(_ footer: TiebaHotFooterView) {
+    footer.configure(state: threads.isEmpty ? .hidden : footerState) { [weak self] in
+      guard let self, self.footerState == .retry, self.reloadTask == nil else { return }
+      self.updateFooterState(.loading)
+      self.reload()
+    }
+  }
+
   func updateFooterState(_ state: TiebaKindFooterState) {
     guard footerState != state else { return }
     footerState = state
+    // 失效布局只保证重新测高，屏内复用的页脚也要立即更新按钮和加载状态。
+    if let footer = collectionView.supplementaryView(
+      forElementKind: UICollectionView.elementKindSectionFooter,
+      at: IndexPath(item: 0, section: 0)
+    ) as? TiebaHotFooterView { configureFooter(footer) }
     collectionView.collectionViewLayout.invalidateLayout()
   }
 

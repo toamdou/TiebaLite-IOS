@@ -19,8 +19,8 @@ final class TiebaHabitSettingsViewController: TiebaSettingsPageController {
         page: .homeAndList
       ),
       makeLink(
-        title: "阅读与贴子",
-        detail: "无痕浏览、内置浏览器、贴内展示项与排序规则",
+        title: "帖子阅读",
+        detail: "无痕浏览、帖内显示与排序",
         page: .reading
       ),
       makeLink(
@@ -31,8 +31,8 @@ final class TiebaHabitSettingsViewController: TiebaSettingsPageController {
     ]
     return [
       makeSettingsSection(
-        title: "分类",
-        footer: "每页只放一类偏好：首页与列表管入口页面、起始页与收藏列表；阅读与贴子管浏览行为、贴内展示与排序；媒体与隐私管图片布局、渐显与屏蔽过滤。",
+        title: nil,
+        footer: nil,
         card: TiebaSettingsCardView(rows: rows)
       )
     ]
@@ -61,7 +61,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
     var title: String {
       switch self {
       case .homeAndList: return "首页与列表"
-      case .reading: return "阅读与贴子"
+      case .reading: return "帖子阅读"
       case .mediaPrivacy: return "媒体与隐私"
       }
     }
@@ -187,18 +187,16 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
       addToggle("forumListSingle", "关注吧列表单列", fallback: true),
       addPicker(
         "startTab", "启动默认页", table: Self.startTabs,
-        detail: "冷启动后直接落在的底栏页面",
         fallback: { "index" }
       ),
     ])
     let listCard = TiebaSettingsCardView(rows: [
       addPicker(
         "defaultSortType", "吧默认排序方式", table: Self.sortTypes,
-        detail: "进入贴吧列表时默认使用的排序",
         fallback: { "0" }
       ),
-      addToggle("collectSeeLz", "收藏贴子只看楼主", fallback: true),
-      addToggle("collectDescSort", "收藏贴子倒序查看", fallback: false),
+      addToggle("collectSeeLz", "收藏帖子只看楼主", fallback: true),
+      addToggle("collectDescSort", "收藏帖子倒序查看", fallback: false),
     ])
     return [
       makeSettingsSection(title: "首页", footer: nil, card: homeCard),
@@ -218,15 +216,13 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
     ])
     let threadCard = TiebaSettingsCardView(rows: [
       addToggle("showBothUsername", "显示两个用户名", fallback: false),
-      addToggle("showShortcutInThread", "贴内显示快捷按钮", fallback: true),
+      addToggle("showShortcutInThread", "帖内显示快捷按钮", fallback: true),
       addPicker(
-        "defaultPostSort", "帖子排序规则", table: Self.postSortTypes,
-        detail: "打开帖子页时回复的默认顺序",
+        "defaultPostSort", "回复默认顺序", table: Self.postSortTypes,
         fallback: { "2" }
       ),
       addToggle(
         "threadShowForumName", "帖子页显示吧名",
-        detail: "帖子页右上角吧头像旁显示当前吧名（如「iphone吧」）；关闭后只显示头像",
         fallback: true
       ),
       addPicker(
@@ -236,7 +232,6 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
       ),
       addPicker(
         "timestampStyle", "时间显示格式", table: Self.timestampStyles,
-        detail: "楼层时间显示为相对时间或绝对时间",
         fallback: { "relative" }
       ),
       addToggle("showIpLocation", "显示 IP 属地", fallback: true),
@@ -248,8 +243,8 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
       ),
     ])
     return [
-      makeSettingsSection(title: "阅读", footer: nil, card: readingCard),
-      makeSettingsSection(title: "贴子", footer: nil, card: threadCard),
+      makeSettingsSection(title: "浏览", footer: "无痕模式下，本机不再新增帖子和贴吧浏览记录。已有记录会保留。", card: readingCard),
+      makeSettingsSection(title: "帖子显示", footer: nil, card: threadCard),
     ]
   }
 
@@ -263,12 +258,10 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
       ),
       addToggle(
         "imageFadeIn", "图片渐显动画",
-        detail: "图片加载完成时淡入；关闭后直接就绪上屏，进帖看图更跟手",
         fallback: true
       ),
       addPicker(
         "searchImageRatio", "搜索页图片比例", table: Self.searchImageRatios,
-        detail: "搜索结果里的图片按原比例或固定比例裁切显示",
         fallback: {
           TiebaPreferences.bool("searchImagePortrait916", default: false)
             ? "portrait" : "original"
@@ -287,7 +280,7 @@ final class TiebaHabitSettingsDetailViewController: TiebaSettingsPageController 
     ])
     let privacyCard = TiebaSettingsCardView(rows: [
       addToggle("hideBlockedContent", "隐藏屏蔽内容", fallback: false),
-      addToggle("blockVideo", "不显示视频贴", fallback: false),
+      addToggle("blockVideo", "不显示视频帖", fallback: false),
       addToggle(
         "filterAdThreads", "过滤广告与直播贴",
         detail: "关闭后信息流与吧内的广告、直播卡片原样展示",

@@ -44,7 +44,7 @@ enum TiebaForumSubpageTone {
     TiebaFont.tabular(font)
   }
 
-  /// 统一主卡片：elevated 表面 + 16 圆角 + 1px 细边（无阴影/无玻璃）。
+  /// 分组使用主题表面，仅增强对比度时加边线。
   static func applyCard(to view: UIView) {
     TiebaDesignSystem.Surface.applyCard(to: view)
   }
@@ -74,6 +74,7 @@ final class TiebaForumHairlineView: UIView {
     isUserInteractionEnabled = false
     isAccessibilityElement = false
     let constraint = heightAnchor.constraint(equalToConstant: 0.5)
+    constraint.priority = UILayoutPriority(999)
     constraint.isActive = true
     heightConstraint = constraint
     updateHeight()
@@ -131,15 +132,18 @@ class TiebaForumCardView: UIView {
   }
 }
 
-/// 中性小标签（圆角固定 6；无随角色/数据变化的彩色编码）。
+/// 角色章与等级章保留文字，颜色只作辅助区分。
 @MainActor
 final class TiebaForumTagView: UIView {
+  enum Kind { case role, level, neutral }
+  var kind: Kind = .neutral { didSet { applyTheme() } }
   private let label = UILabel()
   var text: String? {
     get { label.text }
     set {
       label.text = newValue
       isHidden = (newValue ?? "").isEmpty
+      applyTheme()
     }
   }
   var labelColor: UIColor = TiebaAccessibleColors.metadata {
@@ -162,12 +166,15 @@ final class TiebaForumTagView: UIView {
     label.lineBreakMode = .byWordWrapping
     label.translatesAutoresizingMaskIntoConstraints = false
     addSubview(label)
-    NSLayoutConstraint.activate([
+    let padding = [
       label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: TiebaDesignSystem.Space.s),
       label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -TiebaDesignSystem.Space.s),
       label.topAnchor.constraint(equalTo: topAnchor, constant: TiebaDesignSystem.Space.xs),
       label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -TiebaDesignSystem.Space.xs),
-    ])
+    ]
+    // 隐藏标签时允许栈把对应轴压到零。
+    for edge in padding { edge.priority = UILayoutPriority(999) }
+    NSLayoutConstraint.activate(padding)
     self.text = text
     applyTheme()
   }
@@ -180,8 +187,30 @@ final class TiebaForumTagView: UIView {
   }
 
   func applyTheme() {
-    backgroundColor = TiebaChromeTheme.current.surface(.secondary)
-    label.textColor = labelColor
+    switch kind {
+    case .role:
+      backgroundColor = UIColor.systemIndigo.withAlphaComponent(0.12)
+      label.textColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+          ? UIColor(red: 0.77, green: 0.77, blue: 1, alpha: 1)
+          : UIColor(red: 0.24, green: 0.22, blue: 0.65, alpha: 1)
+      }
+    case .level:
+      let level = Int((text ?? "").dropFirst(3)) ?? 0
+      backgroundColor = Self.levelBackground(level)
+      label.textColor = .label
+    case .neutral:
+      backgroundColor = TiebaChromeTheme.current.surface(.secondary)
+      label.textColor = labelColor
+    }
+  }
+
+  static func levelBackground(_ level: Int) -> UIColor {
+    let color: UIColor = level >= 10 ? .systemOrange : (level >= 4 ? .systemBlue : .systemTeal)
+    return UIColor { traits in
+      if traits.accessibilityContrast == .high { return .secondarySystemBackground }
+      return color.resolvedColor(with: traits).withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.21 : 0.13)
+    }
   }
 }
 
@@ -218,6 +247,7 @@ final class TiebaForumSectionHeaderView: UITableViewHeaderFooterView {
   func configure(title: String) {
     refreshAppearance()
     titleLabel.text = title
+    titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.accessibilityLabel = title
     titleLabel.accessibilityTraits = .header
   }
@@ -229,185 +259,11 @@ final class TiebaForumSectionHeaderView: UITableViewHeaderFooterView {
   }
 }
 
-/// 页内下划线分段（成员 / 等级排行）：48pt 基准命中、品牌色只做短指示线，
-/// 未选中文字中性；点击/无障碍切换不依赖颜色，Dynamic Type 下按行高自动增高。
-@MainActor
-final class TiebaForumUnderlineSegmentedControl: UIControl {
-  var onSelect: ((Int) -> Void)?
-
-  private let titles: [String]
-  private let stack = UIStackView()
-  private var buttons: [UIButton] = []
-  private let indicator = UIView()
-  private(set) var selectedIndex = 0
-  private var isAnimatingIndicator = false
-  private var traitRegistration: UITraitChangeRegistration?
-  private static let indicatorWidth: CGFloat = 24
-  private static let indicatorHeight: CGFloat = 3
-  private static let minimumHeight: CGFloat = 48
-
-  init(titles: [String]) {
-    self.titles = titles
-    super.init(frame: .zero)
-    translatesAutoresizingMaskIntoConstraints = false
-    isAccessibilityElement = false
-    backgroundColor = .clear
-    stack.axis = .horizontal
-    stack.alignment = .fill
-    stack.distribution = .fillEqually
-    stack.spacing = 0
-    stack.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(stack)
-    indicator.isUserInteractionEnabled = false
-    indicator.isAccessibilityElement = false
-    indicator.layer.cornerRadius = Self.indicatorHeight / 2
-    indicator.layer.cornerCurve = .continuous
-    addSubview(indicator)
-    NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-      stack.topAnchor.constraint(equalTo: topAnchor),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-    ])
-    rebuildButtons()
-    refreshTypography()
-    applyTheme()
-    traitRegistration = registerForTraitChanges([
-      UITraitPreferredContentSizeCategory.self,
-      UITraitUserInterfaceStyle.self,
-      UITraitAccessibilityContrast.self,
-    ]) { (control: TiebaForumUnderlineSegmentedControl, _: UITraitCollection) in
-      control.refreshTypography()
-      control.applyTheme()
-      control.invalidateIntrinsicContentSize()
-      control.setNeedsLayout()
-    }
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-  override var intrinsicContentSize: CGSize {
-    let font = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .semibold)
-    return CGSize(
-      width: UIView.noIntrinsicMetric,
-      height: max(Self.minimumHeight, ceil(font.lineHeight) + TiebaDesignSystem.Space.l)
-    )
-  }
-
-  private func rebuildButtons() {
-    for button in buttons {
-      stack.removeArrangedSubview(button)
-      button.removeFromSuperview()
-    }
-    buttons.removeAll()
-    for (index, title) in titles.enumerated() {
-      let button = UIButton(type: .system)
-      button.setTitle(title, for: .normal)
-      button.titleLabel?.adjustsFontForContentSizeCategory = true
-      button.titleLabel?.numberOfLines = 1
-      button.titleLabel?.lineBreakMode = .byTruncatingTail
-      button.contentHorizontalAlignment = .center
-      button.accessibilityLabel = title
-      button.tag = index
-      button.addAction(UIAction { [weak self] _ in
-        self?.handleTap(index: index)
-      }, for: .touchUpInside)
-      stack.addArrangedSubview(button)
-      buttons.append(button)
-    }
-    updateButtonStyles()
-  }
-
-  private func handleTap(index: Int) {
-    guard index != selectedIndex else { return }
-    setSelectedIndex(index, animated: true, notify: true)
-  }
-
-  func setSelectedIndex(_ index: Int, animated: Bool, notify: Bool) {
-    guard buttons.indices.contains(index) else { return }
-    if index != selectedIndex {
-      selectedIndex = index
-      updateButtonStyles()
-      setNeedsLayout()
-      positionIndicator(animated: animated)
-      if notify { onSelect?(index) }
-    } else if notify {
-      onSelect?(index)
-    }
-  }
-
-  func refreshTypography() {
-    guard buttons.count == titles.count else { return }
-    updateButtonStyles()
-    invalidateIntrinsicContentSize()
-  }
-
-  func applyTheme() {
-    indicator.backgroundColor = TiebaChromeTheme.current.tint
-    updateButtonStyles()
-  }
-
-  private func updateButtonStyles() {
-    let selectedFont = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .semibold)
-    let normalFont = TiebaSimpleText.font(
-      size: TiebaDesignSystem.Typography.body, weight: .regular)
-    let normalColor = TiebaAccessibleColors.metadata
-    for (index, button) in buttons.enumerated() {
-      let selected = index == selectedIndex
-      button.titleLabel?.font = selected ? selectedFont : normalFont
-      button.setTitleColor(selected ? .label : normalColor, for: .normal)
-      button.setTitleColor(selected ? .label : normalColor, for: .selected)
-      button.accessibilityTraits = selected ? [.button, .selected] : .button
-    }
-  }
-
-  override func layoutSubviews() {
-    super.layoutSubviews()
-    stack.layoutIfNeeded()
-    if !isAnimatingIndicator {
-      positionIndicator(animated: false)
-    }
-  }
-
-  private func positionIndicator(animated: Bool) {
-    guard buttons.indices.contains(selectedIndex), bounds.width > 0 else { return }
-    let button = buttons[selectedIndex]
-    let centerX = button.convert(CGPoint(x: button.bounds.midX, y: 0), to: self).x
-    let target = CGRect(
-      x: centerX - Self.indicatorWidth / 2,
-      y: max(bounds.height - Self.indicatorHeight, 0),
-      width: Self.indicatorWidth,
-      height: Self.indicatorHeight
-    )
-    let shouldAnimate = animated && window != nil && !TiebaReduceMotion.isEnabled
-      && !indicator.isHidden && indicator.frame.width > 0
-    guard shouldAnimate else {
-      CATransaction.begin()
-      CATransaction.setDisableActions(true)
-      indicator.frame = target
-      CATransaction.commit()
-      return
-    }
-    isAnimatingIndicator = true
-    UIView.animate(
-      withDuration: 0.2,
-      delay: 0,
-      options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]
-    ) {
-      self.indicator.frame = target
-    } completion: { _ in
-      self.isAnimatingIndicator = false
-    }
-  }
-}
-
 /// 子页上下文栏：36pt 吧头像 + 吧名 + 当前子页说明。
 /// 独立不参与滚动，加载/错误/空态期间始终可见。
 @MainActor
 final class TiebaForumSubpageContextBar: UIView {
+  private let artwork = TiebaIdentityBackgroundView()
   private let avatarView = TiebaForumAvatarView(size: 36)
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
@@ -425,14 +281,24 @@ final class TiebaForumSubpageContextBar: UIView {
     clipsToBounds = false
     isAccessibilityElement = false
     avatarView.accessibilityElementsHidden = true
-    titleLabel.numberOfLines = 0
-    titleLabel.lineBreakMode = .byWordWrapping
+    artwork.accessibilityElementsHidden = true
+    addSubview(artwork)
+    artwork.translatesAutoresizingMaskIntoConstraints = false
+    NSLayoutConstraint.activate([
+      artwork.leadingAnchor.constraint(equalTo: leadingAnchor),
+      artwork.trailingAnchor.constraint(equalTo: trailingAnchor),
+      artwork.topAnchor.constraint(equalTo: topAnchor),
+      artwork.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    artwork.bind(to: avatarView)
+    titleLabel.numberOfLines = 1
+    titleLabel.lineBreakMode = .byTruncatingTail
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.title, weight: .semibold)
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
-    detailLabel.numberOfLines = 0
-    detailLabel.lineBreakMode = .byWordWrapping
+    detailLabel.numberOfLines = 1
+    detailLabel.lineBreakMode = .byTruncatingTail
     detailLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.meta, weight: .regular)
     detailLabel.adjustsFontForContentSizeCategory = true
@@ -448,8 +314,8 @@ final class TiebaForumSubpageContextBar: UIView {
     row.addArrangedSubview(avatarView)
     row.addArrangedSubview(textStack)
     row.accessibilityElementsHidden = false
-    row.isAccessibilityElement = true
-    row.accessibilityTraits = .header
+    textStack.isAccessibilityElement = true
+    textStack.accessibilityTraits = .header
     row.translatesAutoresizingMaskIntoConstraints = false
     bodyStack.axis = .vertical
     bodyStack.alignment = .fill
@@ -479,8 +345,10 @@ final class TiebaForumSubpageContextBar: UIView {
       hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
       hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
+    refreshTypography()
     applyTheme()
     traitRegistration = registerForTraitChanges([
+      UITraitVerticalSizeClass.self,
       UITraitPreferredContentSizeCategory.self,
       UITraitUserInterfaceStyle.self,
       UITraitAccessibilityContrast.self,
@@ -496,9 +364,18 @@ final class TiebaForumSubpageContextBar: UIView {
   func configure(displayName: String, description: String, avatarURL: String, initial: String) {
     titleLabel.text = displayName
     detailLabel.text = description
-    row.accessibilityLabel = "\(displayName)，\(description)"
+    textStack.accessibilityLabel = "\(displayName)，\(description)"
     accessibilityLabel = "\(displayName)，\(description)"
-    avatarView.configure(url: avatarURL, initial: initial)
+    avatarView.configure(url: TiebaForumHeaderMetrics.allowsAvatar ? avatarURL : "", initial: initial)
+  }
+
+  func addTrailingControl(_ control: UIControl) {
+    control.setContentCompressionResistancePriority(.required, for: .horizontal)
+    row.addArrangedSubview(control)
+    let width = control.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
+    width.priority = UILayoutPriority(999)
+    width.isActive = true
+    control.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
   }
 
   /// 可选扩展行（如吧内搜索输入框）：排在吧上下文行下方、随栏自增高，
@@ -515,6 +392,9 @@ final class TiebaForumSubpageContextBar: UIView {
   }
 
   func refreshTypography() {
+    let compact = traitCollection.verticalSizeClass == .compact
+    titleLabel.numberOfLines = compact || traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 1 : 2
+    detailLabel.isHidden = compact || traitCollection.preferredContentSizeCategory.isAccessibilityCategory
     titleLabel.font = TiebaSimpleText.font(
       size: TiebaDesignSystem.Typography.title, weight: .semibold)
     detailLabel.font = TiebaSimpleText.font(
@@ -523,6 +403,7 @@ final class TiebaForumSubpageContextBar: UIView {
 
   func applyTheme() {
     backgroundColor = TiebaChromeTheme.current.surface(.primary)
+    artwork.surface = TiebaChromeTheme.current.surface(.primary)
     hairline.applyTheme()
     titleLabel.textColor = .label
     detailLabel.textColor = TiebaAccessibleColors.metadata
@@ -543,6 +424,7 @@ class TiebaForumSubpageViewController: UIViewController, TiebaNativeScreen {
   let contextBar = TiebaForumSubpageContextBar()
 
   private var loadedAvatarRaw = ""
+  private var mediaAllowed = TiebaForumHeaderMetrics.allowsAvatar
 
   init(name: String, forumId: String, subpageDescription: String) {
     self.forumName = name.tiebaForumName
@@ -563,11 +445,11 @@ class TiebaForumSubpageViewController: UIViewController, TiebaNativeScreen {
     view.addSubview(contentHost)
     NSLayoutConstraint.activate([
       contextBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-      contextBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      contextBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      contextBar.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      contextBar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       contentHost.topAnchor.constraint(equalTo: contextBar.bottomAnchor),
-      contentHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      contentHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      contentHost.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
+      contentHost.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       contentHost.bottomAnchor.constraint(equalTo: view.bottomAnchor),
     ])
     applyShellTheme()
@@ -577,7 +459,14 @@ class TiebaForumSubpageViewController: UIViewController, TiebaNativeScreen {
   override func viewWillAppear(_ animated: Bool) {
     super.viewWillAppear(animated)
     refreshContextAvatar()
+    let allowed = TiebaForumHeaderMetrics.allowsAvatar
+    if allowed != mediaAllowed {
+      mediaAllowed = allowed
+      refreshMediaVisibility()
+    }
   }
+
+  func refreshMediaVisibility() {}
 
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
@@ -624,6 +513,7 @@ class TiebaForumSubpageViewController: UIViewController, TiebaNativeScreen {
 
   /// 头像优先：接口真实头像 → 吧头像缓存 → 首字占位（不发新请求/不造数据）。
   private func resolvedAvatarURLString() -> String {
+    guard TiebaForumHeaderMetrics.allowsAvatar else { return "" }
     if !loadedAvatarRaw.isEmpty {
       return TiebaSimpleRowParser.avatarURL(loadedAvatarRaw)?.absoluteString ?? ""
     }

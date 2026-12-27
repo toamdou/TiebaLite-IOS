@@ -47,6 +47,10 @@ enum TiebaRowFamily {
       }
       return model.measuredHeight
     case .feed:
+      if let identity = list.rowFamilyContentIdentity(at: index), let sub = list.rowFamilySubIndex(at: index),
+         let height = TiebaRowMetrics.shared.preparedHeight(pageKey: list.pageKey, width: width, index: sub, identity: identity) {
+        return height
+      }
       // 信息流行：高度 = 行模型自带（含卡片外 4pt 上下边距）。
       guard let row = list.rowFamilyFeedModel(at: index, width: width),
         row.containerWidth == width
@@ -55,6 +59,10 @@ enum TiebaRowFamily {
       }
       return row.measuredHeight
     case .simple:
+      if let identity = list.rowFamilyContentIdentity(at: index), let sub = list.rowFamilySubIndex(at: index),
+         let height = TiebaSimpleRowMetrics.shared.preparedHeight(pageKey: list.pageKey, width: width, index: sub, identity: identity) {
+        return height
+      }
       guard let measured = list.rowFamilySimpleModel(at: index, width: width)?.measuredHeight,
         measured > 0
       else {
@@ -82,17 +90,17 @@ enum TiebaRowFamily {
       }
       return remeasured.measuredHeight
     case .feed:
-      guard let identity = list.rowFamilyContentIdentity(at: index),
+      guard let sub = list.rowFamilySubIndex(at: index), let identity = list.rowFamilyContentIdentity(at: index),
         let remeasured = TiebaRowMetrics.shared.ensureFeedRow(
-          identity: identity, pageKey: list.pageKey, index: index, containerWidth: width)
+          identity: identity, pageKey: list.pageKey, index: sub, containerWidth: width)
       else {
         return nil
       }
       return remeasured.measuredHeight
     case .simple:
-      guard let identity = list.rowFamilyContentIdentity(at: index),
+      guard let sub = list.rowFamilySubIndex(at: index), let identity = list.rowFamilyContentIdentity(at: index),
         let remeasured = TiebaSimpleRowMetrics.shared.ensureRow(
-          identity: identity, pageKey: list.pageKey, index: index, containerWidth: width)
+          identity: identity, pageKey: list.pageKey, index: sub, containerWidth: width)
       else {
         return nil
       }

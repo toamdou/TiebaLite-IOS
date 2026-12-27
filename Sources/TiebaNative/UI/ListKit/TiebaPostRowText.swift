@@ -6,7 +6,16 @@
 import UIKit
 import Nuke
 
+enum TiebaPostBlock {
+  case text(NSRange)
+  case image(Int)
+  case video(TiebaThreadVideo)
+  case audio(String, Double)
+  case boundary
+}
+
 struct TiebaPostTextBuild {
+  var blocks: [TiebaPostBlock] = []
   var attributed: NSAttributedString?
   var hasBlockedTip = false
   var missingEmoticons: [String] = []
@@ -14,17 +23,32 @@ struct TiebaPostTextBuild {
 
 /// 内联段 → NSAttributedString（表情文本拆包 / 屏蔽过滤 / @·外链跳转属性）。
 enum TiebaPostRowText {
+  // 图序只按原文出现次数推进。重复 URL、隐藏图片和加载失败都占用原来的位置。
+  private static func indexedContent(_ content: [TiebaThreadContentSegment])
+    -> AnyIterator<(segment: TiebaThreadContentSegment, imageIndex: Int)> {
+    var iterator = content.makeIterator()
+    var nextImage = 0
+    return AnyIterator {
+      guard let segment = iterator.next() else { return nil }
+      let index = nextImage
+      if case .image = segment { nextImage += 1 }
+      return (segment, index)
+    }
+  }
+
   static func build(
     _ post: TiebaThreadPost,
     preferences: TiebaPostPreferences,
     blockFilter: TiebaPostBlockFilter,
-    palette: TiebaFeedRowPalette
+    palette: TiebaFeedRowPalette,
+    isNestedReply: Bool = false
   ) -> TiebaPostTextBuild {
     buildContent(
       post.content,
       preferences: preferences,
       blockFilter: blockFilter,
-      palette: palette
+      palette: palette,
+      isNestedReply: isNestedReply
     ).build
   }
 
@@ -90,12 +114,12 @@ enum TiebaPostRowText {
     preferences: TiebaPostPreferences,
     blockFilter: TiebaPostBlockFilter,
     palette: TiebaFeedRowPalette,
-    isSubPost: Bool = false
+    isSubPost: Bool = false,
+    isNestedReply: Bool = false
   ) -> (build: TiebaPostTextBuild, images: [TiebaThreadImage]) {
     let scale = preferences.fontScaleClamped
     // 长文阅读正文按 iOS 默认 body 语义靠拢：主贴/楼层 17pt/26pt，
-    // 楼中楼 14pt/21pt（与 TiebaPostRowPlan 的 subPostLineSpacing 同源，也与
-    // 子回复名字的 14pt 字阶对齐）；应用内正文字号滑杆 + 系统 Dynamic Type
+    // 预览 16pt/23pt。应用内正文字号滑杆 + 系统 Dynamic Type
     // 都由 TiebaPostRowLayout.bodyFont/bodyLineHeight 统一解析（测量与绘制同源）。
     let font = TiebaPostRowLayout.bodyFont(scale: scale, isSubPost: isSubPost)
     let fontSize = font.pointSize
@@ -115,12 +139,36 @@ enum TiebaPostRowText {
     var images: [TiebaThreadImage] = []
     let result = NSMutableAttributedString()
 
-    for segment in content {
+    // UTF-16 范围来自实际富文本，表情附件和链接都按渲染后的长度计数。
+    var start = 0
+    func flush(_ block: TiebaPostBlock?) {
+      if result.length > start {
+        let range = NSRange(location: start, length: result.length - start)
+        // 图集间的空行不能被拼到首段末尾，否则父楼的五行预算会被空行耗尽。
+        if !isSubPost, !images.isEmpty,
+           (result.string as NSString).substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+          result.deleteCharacters(in: range)
+        } else {
+          build.blocks.append(.text(range))
+        }
+      }
+      if let block { build.blocks.append(block) }
+      start = result.length
+    }
+    for (segment, imageIndex) in indexedContent(content) {
       switch segment {
       case .image(let image):
+        if isSubPost { result.append(NSAttributedString(string: "[图片]", attributes: base)) }
+        flush(.image(imageIndex))
         images.append(image)
         continue
-      case .video, .audio:
+      case .video(let video):
+        if isSubPost { result.append(NSAttributedString(string: "[视频]", attributes: base)) }
+        flush(.video(video))
+        continue
+      case .audio(let src, let duration):
+        if isSubPost { result.append(NSAttributedString(string: "[语音]", attributes: base)) }
+        flush(.audio(src, duration))
         continue
       default:
         break
@@ -129,7 +177,12 @@ enum TiebaPostRowText {
       //（「广\u{FE0F}告」）；strippedEmoji 正是去掉全部 U+FE0F，匹配前先归一化。
       // 默认未配屏蔽词时 blockFilter.isEmpty 早退：省掉每段 strippedEmoji 字符串分配 + 正则 range。
       if !blockFilter.isEmpty, blockFilter.isContentBlocked(segmentText(segment).strippedEmoji) {
-        if !build.hasBlockedTip { build.hasBlockedTip = true }
+        flush(.boundary)
+        var tip = base
+        tip[.foregroundColor] = palette.textSecondary
+        result.append(NSAttributedString(string: "[内容已屏蔽]", attributes: tip))
+        flush(.boundary)
+        build.hasBlockedTip = true
         continue
       }
       switch segment {
@@ -139,15 +192,14 @@ enum TiebaPostRowText {
           case .text(let value):
             result.append(NSAttributedString(string: value, attributes: base))
           case .emoticon(let name, let src):
-            appendEmoticon(result, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
-            _ = name
+            appendEmoticon(result, name: name, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
           }
         }
       case .emoji(let text):
         result.append(NSAttributedString(
           string: text.tiebaWithoutReplacementCharacters, attributes: base))
-      case .emoticon(_, let src):
-        appendEmoticon(result, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
+      case .emoticon(let name, let src):
+        appendEmoticon(result, name: name, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
       case .link(let text, let url):
         let label = (text.isEmpty ? url : text).tiebaWithoutReplacementCharacters
         // [接线 URL 安全] 只有真的是可打开的 http/https/tonsite 链接才挂 .link 属性；
@@ -164,6 +216,20 @@ enum TiebaPostRowText {
         appendLink(result, text: TiebaViewModelMapper.atDisplayText(text.tiebaWithoutReplacementCharacters), target: .user(uid), attributes: base, palette: palette, underlined: false)
       case .image, .video, .audio:
         break
+      }
+    }
+    flush(nil)
+    // API 已把定向回复归一为「回复 目标：正文」。只改显示，保留 @ 的用户链接和正文附件。
+    if (isSubPost || isNestedReply), !build.hasBlockedTip, result.string.hasPrefix("回复 "),
+       case .text(let firstRange)? = build.blocks.first {
+      let text = result.string as NSString
+      let delimiter = text.range(of: "：", options: .literal, range: firstRange)
+      if delimiter.location != NSNotFound, delimiter.location > 3 {
+        let target = NSRange(location: 3, length: delimiter.location - 3)
+        if !text.substring(with: target).contains("\n") {
+          result.addAttribute(.foregroundColor, value: palette.primary, range: target)
+          result.replaceCharacters(in: delimiter, with: NSAttributedString(string: "　", attributes: base))
+        }
       }
     }
     build.attributed = result.length > 0 ? result : nil
@@ -281,13 +347,17 @@ private final class TiebaEmoticonRunDelegate {
 
   private static func appendEmoticon(
     _ result: NSMutableAttributedString,
+    name: String,
     src: String,
     fontSize: CGFloat,
     lineHeight: CGFloat,
     base: [NSAttributedString.Key: Any],
     missing: inout [String]
   ) {
-    guard !src.isEmpty else { return }
+    guard !src.isEmpty else {
+      result.append(NSAttributedString(string: name, attributes: base))
+      return
+    }
     let size = min(fontSize + 3, max(16, lineHeight - 4))
     // [表情附件] \u{FFFC} 占位 + .attachment(UIImage) + CTRunDelegate：这一套 TextKit 与 CoreText 都认，
     // 测量（TextNode）与绘制（TextNode）因此同源，不必再分两套富文本。
@@ -313,7 +383,19 @@ private final class TiebaEmoticonRunDelegate {
         base: base
       )
     ))
-    result.append(NSAttributedString(string: " ", attributes: base))
+    result.addAttribute(emoticonName, value: name.isEmpty ? "表情" : name,
+                        range: NSRange(location: result.length - 1, length: 1))
+  }
+
+  private static let emoticonName = NSAttributedString.Key("TiebaPostEmoticonName")
+
+  static func readableText(_ source: NSAttributedString) -> String {
+    let output = NSMutableString(string: source.string)
+    source.enumerateAttribute(emoticonName, in: NSRange(location: 0, length: source.length), options: .reverse) { value, range, _ in
+      guard let name = value as? String else { return }
+      output.replaceCharacters(in: range, with: String(repeating: name, count: range.length))
+    }
+    return output as String
   }
 
   /// 把表情图贴到**目标点尺寸**：只改 scale，不重绘、不丢像素（image.size = 像素宽 / 新 scale = pointSize）。
@@ -397,13 +479,6 @@ private final class TiebaEmoticonRunDelegate {
     return nil
   }
 
-  static func audio(_ post: TiebaThreadPost) -> (src: String, duration: Double)? {
-    for segment in post.content {
-      if case .audio(let src, let duration) = segment { return (src, duration) }
-    }
-    return nil
-  }
-
   /// 列表展示档：all_origin 用原图，其余用服务端显示档（src = cdn_src，对 GIF
   /// 即 g=0 静态档；CDN 的 sign 绑定变换段，客户端不许改写，见 TiebaNuke「GIF
   /// 三档」注）。
@@ -427,6 +502,53 @@ private final class TiebaEmoticonRunDelegate {
       return [display, origin]
     }
     return [animated]
+  }
+
+  static func orderedText(_ post: TiebaThreadPost, filter: TiebaPostBlockFilter) -> String {
+    var output = ""
+    var afterMedia = false
+    for (segment, imageIndex) in indexedContent(post.content) {
+      let marker: String
+      switch segment {
+      case .image:
+        marker = "[图片\(imageIndex + 1)]"
+      case .video: marker = "[视频]"
+      case .audio: marker = "[语音]"
+      default:
+        let raw = segmentText(segment)
+        if !filter.isEmpty && filter.isContentBlocked(raw.strippedEmoji) {
+          marker = "[内容已屏蔽]"
+        } else {
+          let text: String
+          switch segment {
+          case .at: text = TiebaViewModelMapper.atDisplayText(raw.tiebaWithoutReplacementCharacters)
+          case .emoticon where raw.isEmpty: text = "表情"
+          default: text = raw.tiebaWithoutReplacementCharacters
+          }
+          if text.isEmpty { continue }
+          if afterMedia && text.first?.isNewline != true { output += "\n" }
+          output += text
+          afterMedia = false
+          continue
+        }
+      }
+      if !output.isEmpty && output.last?.isNewline != true { output += "\n" }
+      output += marker
+      afterMedia = true
+    }
+    // 独立投票卡位于正文之后，复制时沿用卡片顺序，省略动态票数。
+    if post.floor == 1, let poll = post.poll, !poll.options.isEmpty {
+      func filtered(_ raw: String) -> String {
+        if !filter.isEmpty && filter.isContentBlocked(raw.strippedEmoji) { return "[内容已屏蔽]" }
+        return raw.tiebaWithoutReplacementCharacters
+      }
+      if !output.isEmpty && output.last?.isNewline != true { output += "\n" }
+      output += "[投票]" + filtered(poll.title)
+      for option in poll.options {
+        output += "\n\(option.index). " + filtered(option.text)
+      }
+    }
+    return output
   }
 
   private static func segmentText(_ segment: TiebaThreadContentSegment) -> String {

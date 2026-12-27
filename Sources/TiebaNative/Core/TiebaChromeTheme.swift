@@ -87,12 +87,8 @@ public struct TiebaChromeTheme: Sendable {
           let amount: CGFloat = traits.accessibilityContrast == .high ? 0.14 : 0.07
           return Self.blend(darkOverride, toward: .white, amount: amount, traits: traits)
         }
-        return (traits.accessibilityContrast == .high
-          ? UIColor.tertiarySystemBackground
-          : UIColor.secondarySystemBackground).resolvedColor(with: traits)
       }
-      // 亮色主卡片恒为白（含自定义浅色主题底）。
-      return UIColor.systemBackground.resolvedColor(with: traits)
+      return UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
     }
   }
 
@@ -141,12 +137,12 @@ public struct TiebaChromeTheme: Sendable {
   /// 正文主文字。
   public var labelColor: UIColor { .label }
 
-  /// 元信息 / 次级图标：默认约 55–60% label，增强对比提到 88%（小字仍 ≥ 4.5:1）。
+  /// 时间、来源等小字在浅色嵌套区域也能保持清晰。
   public var metadataLabel: UIColor {
     UIColor { traits in
       let alpha: CGFloat = traits.accessibilityContrast == .high
         ? 0.88
-        : (traits.userInterfaceStyle == .dark ? 0.60 : 0.55)
+        : (traits.userInterfaceStyle == .dark ? 0.72 : 0.65)
       return UIColor.label.resolvedColor(with: traits).withAlphaComponent(alpha)
     }
   }
@@ -184,15 +180,11 @@ public struct TiebaChromeTheme: Sendable {
     }
   }
 
-  /// 卡片细边框（1px 以内；亮暗/增强对比自适应，不做高亮描边）。
+  /// 仅增强对比度时补充轮廓。组内分隔独立使用 separatorColor。
   public var cardBorder: UIColor {
     UIColor { traits in
-      let alpha: CGFloat
-      if traits.accessibilityContrast == .high {
-        alpha = traits.userInterfaceStyle == .dark ? 0.30 : 0.22
-      } else {
-        alpha = traits.userInterfaceStyle == .dark ? 0.10 : 0.07
-      }
+      guard traits.accessibilityContrast == .high else { return .clear }
+      let alpha: CGFloat = traits.userInterfaceStyle == .dark ? 0.40 : 0.32
       let base: UIColor = traits.userInterfaceStyle == .dark ? .white : .black
       return base.resolvedColor(with: traits).withAlphaComponent(alpha)
     }
@@ -215,15 +207,13 @@ public struct TiebaChromeTheme: Sendable {
     return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
   }
 
-  /// 页面/分组列表页底色（按当前 trait 解析）：自定义主题底优先，否则 systemBackground。
-  /// 亮色恒为纯白 #FFFFFF（不再使用 systemGroupedBackground 的灰底，避免整页发脏）；
-  /// 深色为系统黑底。卡片层级由细边框/发丝线区分，不靠页面灰底衬托。
+  /// 功能菜单与卡片列表使用分组底色，连续阅读保留 pageBackground。
   public var groupedBackground: UIColor {
     guard lightPageBackgroundOverride != nil || darkPageBackgroundOverride != nil else {
-      return .systemBackground
+      return .systemGroupedBackground
     }
-    let light = lightPageBackgroundOverride ?? UIColor.systemBackground
-    let dark = darkPageBackgroundOverride ?? UIColor.systemBackground
+    let light = lightPageBackgroundOverride ?? UIColor.systemGroupedBackground
+    let dark = darkPageBackgroundOverride ?? UIColor.systemGroupedBackground
     return UIColor { $0.userInterfaceStyle == .dark ? dark : light }
   }
 

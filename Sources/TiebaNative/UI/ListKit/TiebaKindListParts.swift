@@ -93,10 +93,6 @@ final class TiebaKindListViewCell: UICollectionViewCell {
     rowView.palette = palette
   }
 
-  func playEntrance(index: Int) {
-    rowView.playEntranceAnimation(index: index)
-  }
-
   /// 命中区域（行视图按点判定）："avatar" = 作者点击区（头像/昵称）。
   func hitRegion(at point: CGPoint) -> String {
     rowView.hitRegion(atPoint: point)
@@ -128,6 +124,8 @@ final class TiebaKindListViewCell: UICollectionViewCell {
 final class TiebaKindListFeedCell: UICollectionViewCell {
   /// 行内容视图（行视图自身不读宿主上下文，可独立实例化）。
   private let rowView = TiebaFeedRowView(frame: .zero)
+
+  func clearMissingRow() { rowView.prepareForReuse() }
 
   /// 点击回调：参数是点击点在 cell（= 行视图）坐标系的坐标。
   var onTap: ((CGPoint) -> Void)?
@@ -169,10 +167,6 @@ final class TiebaKindListFeedCell: UICollectionViewCell {
 
   func applyPalette(_ palette: TiebaFeedRowPalette) {
     rowView.palette = palette
-  }
-
-  func playEntrance(index: Int) {
-    rowView.playEntranceAnimation(index: index)
   }
 
   /// 不感兴趣折叠退场（240ms opacity + 视觉高度收缩，见 TiebaFeedRowView）。
@@ -282,10 +276,6 @@ final class TiebaKindListPostCell: UICollectionViewCell {
     rowView.image(at: index)
   }
 
-  func playEntrance(index: Int) {
-    rowView.playEntrance(index: index)
-  }
-
   override func layoutSubviews() {
     super.layoutSubviews()
     if !tiebaViewIsAlreadyAtFrame(rowView, contentView.bounds) {
@@ -343,10 +333,15 @@ final class TiebaKindFooterView: UICollectionReusableView {
   /// footer 离窗（滚动出屏 / 复用池）停表；回窗且当前是 loading 再转，避免离屏空转耗电。
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil {
-      spinner.stopAnimating()
-    } else if isConfiguredLoading {
+    updateSpinner()
+  }
+
+  @objc private func updateSpinner() {
+    if isConfiguredLoading, window != nil, UIApplication.shared.applicationState == .active,
+       TiebaMotionWiring.allowsDecorativeMotion {
       spinner.startAnimating()
+    } else {
+      spinner.stopAnimating()
     }
   }
 
@@ -384,6 +379,11 @@ final class TiebaKindFooterView: UICollectionReusableView {
     super.init(frame: frame)
     backgroundColor = .clear
     spinner.hidesWhenStopped = true
+    spinner.isAccessibilityElement = false
+    button.accessibilityLabel = "加载失败，重试加载更多"
+    for name in TiebaDecorationAnimationGate.visibilityNotifications {
+      NotificationCenter.default.addObserver(self, selector: #selector(updateSpinner), name: name, object: nil)
+    }
     label.textAlignment = .center
     label.numberOfLines = 1
     contentStack.axis = .horizontal
@@ -428,7 +428,7 @@ final class TiebaKindFooterView: UICollectionReusableView {
     button.configuration = nil
     switch state {
     case .loading:
-      spinner.startAnimating()
+      updateSpinner()
       label.isHidden = false
       label.attributedText = NSAttributedString(
         string: "加载中...",

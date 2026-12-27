@@ -49,7 +49,7 @@ final class TiebaSquareForumListViewController: UIViewController {
   private let contentArea = UIView()
   private let listHost = UIView()
   private let skeletonView = TiebaSquareForumSkeletonView(frame: .zero)
-  private let collectionView = UICollectionView(
+  let collectionView = UICollectionView(
     frame: .zero, collectionViewLayout: TiebaSquareForumListViewController.makeLayout())
   private let refreshControl = UIRefreshControl()
   private let stateView = TiebaStateContentView()
@@ -93,6 +93,10 @@ final class TiebaSquareForumListViewController: UIViewController {
   private var categoryInitialLoading = false
   private var categoryEmptyOrErrorState: TiebaState?
   private var categoryContentPublished = false
+  /// 当前 collectionView 实际呈现的分类列表快照：仅用于校验分页追加能否安全局部插入。
+  /// nil 表示当前没有已完整渲染的分类列表（骨架/空态/搜索/整表重载中）。
+  private var renderedCategoryItemCount: Int?
+  private var renderedCategoryFooterVisible = false
 
   // MARK: - 搜索状态
 
@@ -142,7 +146,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     ]) { [weak self] in
       MainActor.assumeIsolated { self?.handleTypographyChange() }
     }
-    selectCategory(index: 0, initial: true)
+    selectCategory(index: selectedCategoryIndex, initial: true)
   }
 
   override func viewWillAppear(_ animated: Bool) {
@@ -341,6 +345,18 @@ final class TiebaSquareForumListViewController: UIViewController {
 
   // MARK: - 分类筛选
 
+  static var discoveryCategories: [String] { categories.dropFirst().map(\.title) }
+
+  func openCategory(_ title: String) {
+    guard let index = Self.categories.firstIndex(where: { $0.title == title }) else { return }
+    guard isViewLoaded else {
+      selectedCategoryIndex = index
+      return
+    }
+    exitSearch(clearText: true, resign: true)
+    selectCategory(index: index)
+  }
+
   private func selectCategory(index: Int, initial: Bool = false) {
     guard Self.categories.indices.contains(index) else { return }
     guard initial || index != selectedCategoryIndex else { return }
@@ -429,6 +445,7 @@ final class TiebaSquareForumListViewController: UIViewController {
     let seq = requestSeq
     loadTask?.cancel()
     loadMoreTask?.cancel()
+    invalidateCategoryRenderSnapshot()
     isLoading = true
     footerState = nil
     footerRetryNeedsReload = false
@@ -554,14 +571,28 @@ final class TiebaSquareForumListViewController: UIViewController {
         guard !Task.isCancelled, let self, seq == self.requestSeq,
           TiebaSquareCaches.currentUID() == requestUID, !self.isSearchMode
         else { return }
+        let previousItemCount = self.items.count
+        let previousFooterVisible = self.renderedCategoryFooterVisible
+        let canAppendIncrementally = self.canAppendCategoryPageIncrementally(
+          expectedItemCount: previousItemCount)
+        let insertedCount = result.items.count
         self.items.append(contentsOf: result.items)
         self.page = next
         self.hasMore = result.hasMore && !result.items.isEmpty
         self.footerRetryNeedsReload = false
         self.footerState = nil
-        self.isLoading = false
         self.storeCache(for: requestKey)
-        self.renderCategoryPresentation(preserveOffset: true)
+        if canAppendIncrementally {
+          self.appendCategoryPageIncrementally(
+            previousItemCount: previousItemCount,
+            insertedCount: insertedCount,
+            removingFooter: previousFooterVisible)
+          // 批次提交完成前保持 isLoading，避免新插入行触发 willDisplay 时重入 loadMore/页脚刷新。
+          self.isLoading = false
+        } else {
+          self.isLoading = false
+          self.renderCategoryPresentation(preserveOffset: true)
+        }
       } catch {
         guard !Task.isCancelled, let self, seq == self.requestSeq,
           TiebaSquareCaches.currentUID() == requestUID, !self.isSearchMode
@@ -599,9 +630,65 @@ final class TiebaSquareForumListViewController: UIViewController {
     collectionView.isTracking || collectionView.isDragging || collectionView.isDecelerating
   }
 
+  private func invalidateCategoryRenderSnapshot() {
+    renderedCategoryItemCount = nil
+    renderedCategoryFooterVisible = false
+  }
+
+  /// 分页追加能否走局部插入：
+  /// - 当前处于分类列表（非搜索、非首屏骨架/空态），collectionView 可见且有尺寸；
+  /// - collectionView 已有渲染行数与 `items` 完全一致，页脚 section 与 `footerState` 一致；
+  /// - 最近一次整表/增量提交记录的快照未被搜索、整表重载或状态页打断（等同于无待应用重载）。
+  /// 任意条件不满足都回退到整表渲染兜底，避免批处理更新与数据源错位。
+  private func canAppendCategoryPageIncrementally(expectedItemCount: Int) -> Bool {
+    guard !isSearchMode, !categoryInitialLoading, categoryContentPublished,
+      !collectionView.isHidden, collectionView.window != nil,
+      collectionView.bounds.width > 0, collectionView.bounds.height > 0
+    else { return false }
+    let footerCount = footerState == nil ? 0 : 1
+    return items.count == expectedItemCount
+      && renderedCategoryItemCount == expectedItemCount
+      && renderedCategoryFooterVisible == (footerCount == 1)
+      && collectionView.numberOfSections == 2
+      && collectionView.numberOfItems(inSection: 0) == expectedItemCount
+      && collectionView.numberOfItems(inSection: 1) == footerCount
+  }
+
+  /// 仅把新页条目插入 section 0 尾部，并删除 section 1 的加载页脚：
+  /// - 分类分页只在 `items` 尾部追加，旧行索引与已显示内容不变，新行全部位于 section 0 末尾；
+  /// - 页脚固定在 section 1，加载成功后 `footerState` 已清空，只需移除旧页脚行；
+  /// - 不调用 reloadData/layoutIfNeeded，也不使用隐式动画，保持当前 contentOffset 不跳动。
+  private func appendCategoryPageIncrementally(
+    previousItemCount: Int,
+    insertedCount: Int,
+    removingFooter: Bool
+  ) {
+    let insertedPaths = (0..<insertedCount).map {
+      IndexPath(item: previousItemCount + $0, section: 0)
+    }
+    let footerPaths = removingFooter ? [IndexPath(item: 0, section: 1)] : []
+    renderedCategoryItemCount = previousItemCount + insertedCount
+    renderedCategoryFooterVisible = false
+    guard !insertedPaths.isEmpty || !footerPaths.isEmpty else { return }
+    UIView.performWithoutAnimation {
+      collectionView.performBatchUpdates({
+        if !insertedPaths.isEmpty {
+          collectionView.insertItems(at: insertedPaths)
+        }
+        if !footerPaths.isEmpty {
+          collectionView.deleteItems(at: footerPaths)
+        }
+      }, completion: nil)
+    }
+  }
+
   private func renderCategoryPresentation(preserveOffset: Bool = false) {
-    guard !isSearchMode else { return }
+    guard !isSearchMode else {
+      invalidateCategoryRenderSnapshot()
+      return
+    }
     if categoryInitialLoading {
+      invalidateCategoryRenderSnapshot()
       skeletonView.configure(mode: .init(rowCount: 6, showsFollowPlaceholder: true))
       skeletonView.isHidden = false
       collectionView.isHidden = true
@@ -609,6 +696,7 @@ final class TiebaSquareForumListViewController: UIViewController {
       return
     }
     if items.isEmpty {
+      invalidateCategoryRenderSnapshot()
       skeletonView.isHidden = true
       collectionView.isHidden = true
       if let state = categoryEmptyOrErrorState {
@@ -629,6 +717,8 @@ final class TiebaSquareForumListViewController: UIViewController {
     if preserveOffset, offset > 0 {
       collectionView.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
     }
+    renderedCategoryItemCount = items.count
+    renderedCategoryFooterVisible = footerState != nil
   }
 
   private func showCategoryState(_ state: TiebaState) {
@@ -644,8 +734,10 @@ final class TiebaSquareForumListViewController: UIViewController {
 
   private func applyPendingCategoryScroll(switching: Bool) {
     guard !isSearchMode, !collectionView.isHidden, collectionView.bounds.width > 0 else { return }
+    let needsScrollToTop = switching && pendingScrollToTop
+    guard needsScrollToTop || pendingRestoreOffset != nil else { return }
     collectionView.layoutIfNeeded()
-    if switching, pendingScrollToTop {
+    if needsScrollToTop {
       pendingScrollToTop = false
       if !isUserInteracting {
         collectionView.setContentOffset(CGPoint(x: 0, y: 0), animated: false)
@@ -661,8 +753,12 @@ final class TiebaSquareForumListViewController: UIViewController {
   }
 
   private func reloadFooterSection() {
-    guard !isSearchMode, categoryContentPublished, !collectionView.isHidden else { return }
+    guard !isSearchMode, categoryContentPublished, !collectionView.isHidden else {
+      invalidateCategoryRenderSnapshot()
+      return
+    }
     collectionView.reloadSections(IndexSet(integer: 1))
+    renderedCategoryFooterVisible = footerState != nil
   }
 
   private func handleFooterTap() {
@@ -810,6 +906,7 @@ final class TiebaSquareForumListViewController: UIViewController {
 
   private func renderSearchPresentation() {
     guard isSearchMode else { return }
+    invalidateCategoryRenderSnapshot()
     switch searchState {
     case .loading:
       if displayedSearchHits.isEmpty {
@@ -943,7 +1040,7 @@ final class TiebaSquareForumListViewController: UIViewController {
   private func configureForumCell(_ cell: TiebaSquareForumCell, at index: Int) {
     guard items.indices.contains(index) else { return }
     let forum = items[index]
-    cell.configure(forum: forum, followed: followedState(for: forum))
+    cell.configure(forum: forum, followed: followedState(for: forum), pending: followTasks[forum.forumId] != nil)
     cell.onTap = { [weak self] in
       self?.openForum(forum)
     }
@@ -963,12 +1060,10 @@ final class TiebaSquareForumListViewController: UIViewController {
   }
 
   private func openForum(_ forum: TiebaSquareAPI.SquareForum) {
-    TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.forum(name: forum.name, forumId: String(forum.forumId)))
   }
 
   private func openSearchHit(_ hit: TiebaSearchAPI.ForumHit) {
-    TiebaSceneHaptics.fire("press")
     TiebaNavigator.shared.navigate(.forum(name: hit.name))
   }
 
@@ -1009,8 +1104,6 @@ final class TiebaSquareForumListViewController: UIViewController {
       return
     }
     followedOverride[id] = follow
-    TiebaSceneHaptics.fire("favorite")
-    refreshVisibleForumCells()
     let previous = followTasks[id]
     let seq = (followSeq[id] ?? 0) + 1
     followSeq[id] = seq
@@ -1020,6 +1113,7 @@ final class TiebaSquareForumListViewController: UIViewController {
         if let self, self.followSeq[id] == seq {
           self.followTasks[id] = nil
           self.followSeq[id] = nil
+          self.refreshVisibleForumCells()
         }
       }
       // 同一吧的请求按点按顺序串行：快速连点不会乱序落地。
@@ -1043,29 +1137,28 @@ final class TiebaSquareForumListViewController: UIViewController {
           return
         }
         self.serverLiked[id] = follow
+        guard self.followSeq[id] == seq else { return }
         TiebaSceneHaptics.fire("action-success")
         self.showPill(success: true, text: follow ? "已关注 \(forumName)" : "已取消关注")
       } catch {
         guard !Task.isCancelled, let self, TiebaSquareCaches.currentUID() == requestUID else {
           return
         }
+        guard self.followSeq[id] == seq else { return }
         if self.followedOverride[id] == follow {
           let rollback = self.serverLiked[id] ?? before
           self.followedOverride[id] = rollback
-          self.refreshVisibleForumCells()
         }
         TiebaSceneHaptics.fire("action-fail")
         self.showPill(success: false, text: TiebaErrorCopy.message(for: error))
       }
     }
     followTasks[id] = task
+    refreshVisibleForumCells()
   }
 
   private func showPill(success: Bool, text: String) {
     pill.showResult(success: success, text: text)
-    if UIAccessibility.isVoiceOverRunning {
-      UIAccessibility.post(notification: .announcement, argument: text)
-    }
   }
 }
 

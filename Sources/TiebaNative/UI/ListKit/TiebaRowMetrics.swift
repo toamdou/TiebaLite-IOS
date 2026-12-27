@@ -44,11 +44,7 @@ import UIKit
 public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   public static let shared = TiebaRowMetrics()
 
-  /// 页索引键 =（pageKey, 0.5pt 量化宽度）：**只剩位置**，每行存的是它的**内容键**。
-  /// [精简] 原键直接挂 Page(rows: + raws:)：位置即内容，于是整页一被 LRU 挤掉，这些行
-  /// 的测量就跟着没了（→ 缺页自愈 / 兜底高 / 在显页 pin 那一整串补偿）。现在重的是行
-  /// 内容（内容键，见 TiebaRowStore），本索引只是"位置 → 内容键"的轻量映射（每行 ~24B）。
-  /// 宽度仍是键的一部分：同屏不同宽度的列表互不清页。
+  /// 页保留有序身份、输入与实测高度，重模型独立按行淘汰。
   private struct PageKey: Hashable {
     let pageKey: String
     let width: CGFloat
@@ -59,12 +55,16 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   private let rows = TiebaRowStore<TiebaRowCacheKey, TiebaFeedRowModel>(maxRows: 512)
 
   /// 强类型信息流行源（零 [String: Any] 路径专用，支持换宽度同步补测）。
-  private let typedRaws = TiebaRowStore<TiebaRowDiff.Entry.Identity, TiebaTypedFeedRowInput>(maxRows: 512)
+  private struct Page {
+    let keys: [TiebaRowCacheKey]
+    let inputs: [TiebaTypedFeedRowInput]
+    let heights: [CGFloat]
+    var count: Int { keys.count }
+    var indices: Range<Int> { keys.indices }
+    subscript(index: Int) -> TiebaRowCacheKey { keys[index] }
+  }
 
-  /// 页索引缓存（LRU + 在显页跳过）：四族度量缓存共用 TiebaPageStore。
-  /// [精简] 预算 8 → 32 页：索引不含几何、很轻，而旧预算原本是给"整页模型"定的 ——
-  /// 位置查询不该因为别的屏又插了几页就整页查不到。
-  private let pages = TiebaPageStore<PageKey, [TiebaRowCacheKey]>(
+  private let pages = TiebaPageStore<PageKey, Page>(
     maxPages: 32,
     pinKey: { $0.pageKey }
   )
@@ -85,7 +85,6 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
   /// 现有缺页自愈重推恢复（读取会刷新 LRU，在屏行天然留在最近 64 行内）。
   func clearMemoryCache() {
     rows.trim(to: 64)
-    typedRaws.trim(to: 64)
     pages.evictUnpinned(keepingRecent: 2)
   }
 
@@ -113,26 +112,45 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
       ?? TiebaTypedFeedRowInput.identities(for: inputs)
     guard ids.count == inputs.count else { return }
     let keys = ids.map { TiebaRowCacheKey(identity: $0, width: width) }
-    for (offset, identity) in ids.enumerated() where offset < inputs.count {
+    guard keys.count == inputs.count else { return }
+    let page = PageKey(pageKey: pageKey, width: width)
+    let previous = pages.value(forKey: page)
+    var heights: [CGFloat] = []
+    heights.reserveCapacity(keys.count)
+    for (index, key) in keys.enumerated() {
       if Task.isCancelled { return }
-      typedRaws.insert(inputs[offset], forKey: identity)
+      if let previous, previous.indices.contains(index), previous[index] == key {
+        heights.append(previous.heights[index])
+        continue
+      }
+      if let cached = rows.value(forKey: key) {
+        heights.append(cached.measuredHeight)
+        continue
+      }
+      let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: inputs[index], containerWidth: width)
+      heights.append(model.measuredHeight)
+      // 首屏与追加后缀保留重模型，长页中段只存输入和权威高度。
+      if keys.count <= 512 || index < 32 || index >= keys.count - 32 {
+        rows.insert(model, forKey: key)
+      }
     }
-    // 与 TiebaRowStore.resolve 同语义（内容键命中复用、未命中现测并写入），
-    // 但每行检查取消：切页/新发布取消后不再把剩余楼层全部排版完。
-    for (offset, input) in inputs.enumerated() {
-      if Task.isCancelled { return }
-      let key = keys[offset]
-      if rows.value(forKey: key) != nil { continue }
-      let model = TiebaFeedRowModel(
-        pageKey: pageKey,
-        index: offset,
-        typed: input,
-        containerWidth: width
-      )
-      rows.insert(model, forKey: key)
-    }
-    if Task.isCancelled { return }
-    pages.publish(keys, forKey: PageKey(pageKey: pageKey, width: width))
+    guard !Task.isCancelled else { return }
+    pages.publish(Page(keys: keys, inputs: inputs, heights: heights), forKey: page)
+  }
+
+  func anchorID(pageKey: String, width: CGFloat, index: Int, identity: TiebaRowDiff.Entry.Identity) -> String? {
+    guard let page = pages.value(forKey: PageKey(pageKey: pageKey, width: TiebaLayout.quantize(width))),
+          page.indices.contains(index), page[index].identity == identity else { return nil }
+    let item = page.inputs[index].item
+    if !item.postId.isEmpty { return "reply-" + item.postId }
+    if !item.threadId.isEmpty { return "thread-" + item.threadId }
+    return item.id.isEmpty ? nil : "item-" + item.id
+  }
+
+  func preparedHeight(pageKey: String, width: CGFloat, index: Int, identity: TiebaRowDiff.Entry.Identity) -> CGFloat? {
+    guard let page = pages.value(forKey: PageKey(pageKey: pageKey, width: TiebaLayout.quantize(width))),
+          page.indices.contains(index), page[index].identity == identity else { return nil }
+    return page.heights[index]
   }
 
   /// 页内行数（按显式宽度取页；未测量/未知 → 0）：**位置行数**（索引在就算）。
@@ -190,17 +208,34 @@ public nonisolated final class TiebaRowMetrics: @unchecked Sendable {
     guard width > 0 else { return nil }
     let key = TiebaRowCacheKey(identity: identity, width: width)
     if let cached = rows.value(forKey: key) { return cached }
-    guard let typed = typedRaws.value(forKey: identity) else { return nil }
+    let page = pages.value(forKey: PageKey(pageKey: pageKey, width: width))
+      ?? pages.newest { $0.pageKey == pageKey }
+    guard let page, page.indices.contains(index), page[index].identity == identity else { return nil }
+    let typed = page.inputs[index]
     let model = TiebaFeedRowModel(pageKey: pageKey, index: index, typed: typed, containerWidth: width)
     rows.insert(model, forKey: key)
     return model
+  }
+
+  /// 可见窗口保护：内容身份（含当前量化宽度）在显期间永不参与行缓存淘汰，
+  /// 超过 512 行滚动或内存告警也不清掉正在显示的模型，消除缺行白屏风险。
+  private let pinLock = NSLock()
+  private var visibleKeys: [UUID: [TiebaRowCacheKey]] = [:]
+
+  func setPinnedIdentities(_ identities: [TiebaRowDiff.Entry.Identity], width: CGFloat, owner: UUID) {
+    let keys = identities.map { TiebaRowCacheKey(identity: $0, width: TiebaLayout.quantize(width)) }
+    pinLock.withLock {
+      guard visibleKeys[owner] ?? [] != keys else { return }
+      visibleKeys[owner] = keys.isEmpty ? nil : keys
+      rows.setPinnedKeys(visibleKeys.values.joined())
+    }
   }
 
   // MARK: - 内部
 
   /// 该 pageKey 最新一次发布（order 最大）的页索引；无 → nil。
   /// 行视图只拿得到 (pageKey, index)，不知道宽度，所以按 pageKey 找最新。
-  private func newestIndex(pageKey: String) -> [TiebaRowCacheKey]? {
+  private func newestIndex(pageKey: String) -> Page? {
     pages.newest { $0.pageKey == pageKey }
   }
 

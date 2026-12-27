@@ -308,18 +308,17 @@ final class TiebaMessageSkeletonView: UIView {
           equalTo: bubble.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
         meta.heightAnchor.constraint(equalToConstant: 8),
         meta.widthAnchor.constraint(equalToConstant: 40),
+        meta.centerXAnchor.constraint(equalTo: row.centerXAnchor),
         meta.bottomAnchor.constraint(
           equalTo: row.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
       ]
       if spec.isOwn {
         constraints += [
           bubble.trailingAnchor.constraint(equalTo: row.trailingAnchor),
-          meta.trailingAnchor.constraint(equalTo: bubble.trailingAnchor),
         ]
       } else {
         constraints += [
           bubble.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-          meta.leadingAnchor.constraint(equalTo: bubble.leadingAnchor),
         ]
       }
       NSLayoutConstraint.activate(constraints)

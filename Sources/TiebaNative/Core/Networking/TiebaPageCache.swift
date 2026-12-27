@@ -63,6 +63,24 @@ struct TiebaPageCacheEntry: Sendable {
   let fetchedAt: Int64
   let expiresAt: Int64
   let lastAccessAt: Int64
+  /// 轻量内容摘要（FNV-1a 64）：写入/读盘构造 entry 时算一次，L1 命中与 LRU 刷新
+  /// 直接沿用，不再每次派生缓存查询都重扫整份 payload。只用于内容版本区分，
+  /// 不做安全用途；与 payload.count + scope 身份一起消解碰撞。
+  let contentToken: UInt64
+
+  init(
+    payload: Data,
+    fetchedAt: Int64,
+    expiresAt: Int64,
+    lastAccessAt: Int64,
+    contentToken: UInt64? = nil
+  ) {
+    self.payload = payload
+    self.fetchedAt = fetchedAt
+    self.expiresAt = expiresAt
+    self.lastAccessAt = lastAccessAt
+    self.contentToken = contentToken ?? TiebaPageCache.contentToken(for: payload)
+  }
 
   func isFresh(at milliseconds: Int64 = TiebaPageCache.nowMilliseconds()) -> Bool {
     milliseconds <= expiresAt
@@ -259,19 +277,58 @@ final class TiebaPageCache: @unchecked Sendable {
     payload: Data,
     ttl: TimeInterval
   ) {
-    guard payload.isEmpty == false, payload.count <= Self.maxBytes else { return }
-    // L1 同步写内存（纯内存，无 I/O）；L2 排进串行队列异步落盘，主线程不等。
-    storeMemory(scope: scope, entry: Self.makeEntry(payload: payload, ttl: ttl))
-    enqueueStore(scope: scope, payload: payload, ttl: ttl)
+    store(
+      scope: scope,
+      payload: payload,
+      ttl: ttl,
+      contentToken: Self.contentToken(for: payload)
+    )
   }
 
-  private static func makeEntry(payload: Data, ttl: TimeInterval) -> TiebaPageCacheEntry {
+  /// 写入已算好内容摘要的 payload：与 `store(scope:payload:ttl:)` 同语义，返回
+  /// 该 token，供网络成功路径复用为 decoded L1 / in-flight 身份而不重复扫描。
+  @discardableResult
+  func store(
+    scope: TiebaPageCacheScope,
+    payload: Data,
+    ttl: TimeInterval,
+    contentToken: UInt64
+  ) -> UInt64 {
+    guard payload.isEmpty == false, payload.count <= Self.maxBytes else { return contentToken }
+    // L1 同步写内存（纯内存，无 I/O）；L2 排进串行队列异步落盘，主线程不等。
+    storeMemory(
+      scope: scope,
+      entry: Self.makeEntry(payload: payload, ttl: ttl, contentToken: contentToken)
+    )
+    enqueueStore(scope: scope, payload: payload, ttl: ttl)
+    return contentToken
+  }
+
+  /// FNV-1a 64 content token for a freshly fetched payload. Callers that decode a
+  /// payload can compute/pass this once and reuse it for both raw cache storage and
+  /// decoded L1 identity, avoiding a second full-payload scan.
+  static func contentToken(for payload: Data) -> UInt64 {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    payload.withUnsafeBytes { raw in
+      for byte in raw {
+        hash = (hash ^ UInt64(byte)) &* 0x0000_0100_0000_01b3
+      }
+    }
+    return hash
+  }
+
+  private static func makeEntry(
+    payload: Data,
+    ttl: TimeInterval,
+    contentToken: UInt64
+  ) -> TiebaPageCacheEntry {
     let now = nowMilliseconds()
     return TiebaPageCacheEntry(
       payload: payload,
       fetchedAt: now,
       expiresAt: now + Int64(max(ttl, 1) * 1000),
-      lastAccessAt: now
+      lastAccessAt: now,
+      contentToken: contentToken
     )
   }
 
@@ -353,6 +410,21 @@ final class TiebaPageCache: @unchecked Sendable {
     store(scope: scope, payload: payload, ttl: ttl)
   }
 
+  @discardableResult
+  func storeInBackground(
+    scope: TiebaPageCacheScope,
+    payload: Data,
+    ttl: TimeInterval,
+    contentToken: UInt64
+  ) -> UInt64 {
+    store(
+      scope: scope,
+      payload: payload,
+      ttl: ttl,
+      contentToken: contentToken
+    )
+  }
+
   func remove(scope: TiebaPageCacheScope) {
     removeMemory(scope: scope)
     TiebaSQLite.pageCache.enqueue { db in
@@ -423,7 +495,8 @@ final class TiebaPageCache: @unchecked Sendable {
         payload: entry.payload,
         fetchedAt: entry.fetchedAt,
         expiresAt: entry.expiresAt,
-        lastAccessAt: now
+        lastAccessAt: now,
+        contentToken: entry.contentToken
       )
       state.entries[scope.storageKey] = refreshed
       state.order.removeAll { $0 == scope.storageKey }

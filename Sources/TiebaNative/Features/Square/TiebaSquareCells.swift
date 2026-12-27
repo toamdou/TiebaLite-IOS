@@ -4,7 +4,7 @@
 //   · 连续行：整行铺主表面（surface.primary），底部 0.5pt 发丝线（alpha 0.10 / 0.14），
 //     不做每行独立圆角卡片；头像 46pt 正圆；路径/名称 16 semibold；元信息 13 regular；
 //     关注按钮为 6pt 圆角小型按钮（关注 = 品牌实心，已关注 = 中性浅底）。
-//   · 签到排行：排名列固定宽度等宽数字（两位补零），前三仅字重/主文字色轻微加重；
+//   · 签到排行：排名列固定宽度等宽数字，满三条时前三显示奖章；
 //     签到值等宽；被关注吧整行浅品牌底（合成到主表面上）+ 小「我关注」标签。
 //   · 搜索行：复用真实 ForumHit（无 forumId），点击进吧，不提供关注开关。
 //   · 概览卡：16 圆角中性卡，三栏真实指标；AX 字号档自动改纵向排列，不截断不挤压。
@@ -15,6 +15,31 @@ protocol TiebaSquareCellTheming: AnyObject {
   func applySquareTheme()
 }
 
+/// 排行接口只有吧名。复用时释放旧绑定，迟到的头像不会覆盖新行。
+@MainActor
+private final class SquareAvatarBinding {
+  let name: String
+  let id: String
+
+  init(_ avatar: TiebaForumAvatarView, name: String, id: String = "") {
+    self.name = name
+    self.id = id
+    let initial = String(name.prefix(1))
+    guard let key = TiebaForumAvatarCache.key(forumId: id, forumName: name) else {
+      avatar.configure(url: "", initial: initial)
+      return
+    }
+    let cache = TiebaForumAvatarCache.shared
+    let url = cache.cached(key: key)
+    avatar.configure(url: url, initial: initial)
+    guard url.isEmpty, !name.isEmpty else { return }
+    cache.ensure(entries: [(key: key, name: name)]) { [weak self, weak avatar] in
+      guard self != nil else { return }
+      avatar?.configure(url: cache.cached(key: key), initial: initial)
+    }
+  }
+}
+
 // MARK: - 广场吧列表行
 
 final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
@@ -22,6 +47,7 @@ final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
 
   var onTap: (() -> Void)?
   var onFollow: (() -> Void)?
+  private var avatarBinding: SquareAvatarBinding?
 
   private let rowControl = TiebaSquareControl(frame: .zero)
   private let avatar = TiebaForumAvatarView(size: TiebaSquareMetrics.rowAvatarSize)
@@ -50,7 +76,6 @@ final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
     contentView.backgroundColor = TiebaSquarePalette.surface
 
     rowControl.translatesAutoresizingMaskIntoConstraints = false
-    rowControl.highlightAlpha = 0.68
     rowControl.accessibilityTraits = .button
     rowControl.addTarget(self, action: #selector(handleRowTap), for: .touchUpInside)
     contentView.addSubview(rowControl)
@@ -73,6 +98,7 @@ final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
 
     followButton.addTarget(self, action: #selector(handleFollowTap), for: .touchUpInside)
     contentView.addSubview(followButton)
+    contentView.accessibilityElements = [rowControl, followButton]
 
     NSLayoutConstraint.activate([
       rowControl.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
@@ -89,6 +115,7 @@ final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
       textStack.leadingAnchor.constraint(equalTo: avatar.trailingAnchor, constant: TiebaDesignSystem.Space.ms),
       textStack.topAnchor.constraint(equalTo: rowControl.topAnchor, constant: TiebaDesignSystem.Space.ms),
 
+      followButton.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.xs),
       followButton.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin),
 
       hairline.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TiebaSquareMetrics.pageMargin),
@@ -122,6 +149,7 @@ final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    avatarBinding = nil
     avatar.cancelImageWork()
     onTap = nil
     onFollow = nil
@@ -140,16 +168,19 @@ final class TiebaSquareForumCell: UICollectionViewCell, TiebaSquareCellTheming {
     }
   }
 
-  func configure(forum: TiebaSquareAPI.SquareForum, followed: Bool) {
+  func configure(forum: TiebaSquareAPI.SquareForum, followed: Bool, pending: Bool) {
     updateLayoutForContentSize()
     let members = TiebaSquareFormat.count(forum.memberCount)
     let threads = TiebaSquareFormat.count(forum.threadCount)
-    avatar.configure(url: "", initial: String(forum.name.prefix(1)))
+    let id = String(forum.forumId)
+    if avatarBinding?.id != id || avatarBinding?.name != forum.name {
+      avatarBinding = SquareAvatarBinding(avatar, name: forum.name, id: id)
+    }
     nameLabel.text = forum.name
     metaLabel.text = "成员 \(members) · 帖子 \(threads)"
-    followButton.setFollowed(followed, forumName: forum.name)
+    followButton.setFollowed(followed, forumName: forum.name, pending: pending)
     rowControl.accessibilityLabel =
-      "\(forum.name)，成员 \(members) 人，帖子 \(threads) 条，\(followed ? "已关注" : "未关注")"
+      "\(forum.name)，成员 \(members) 人，帖子 \(threads) 条"
     rowControl.accessibilityHint = "进入\(forum.name)吧"
     applySquareTheme()
   }
@@ -202,7 +233,6 @@ final class TiebaSquareSearchForumCell: UICollectionViewCell, TiebaSquareCellThe
     contentView.backgroundColor = TiebaSquarePalette.surface
 
     rowControl.translatesAutoresizingMaskIntoConstraints = false
-    rowControl.highlightAlpha = 0.68
     rowControl.accessibilityTraits = .button
     rowControl.addTarget(self, action: #selector(handleTap), for: .touchUpInside)
     contentView.addSubview(rowControl)
@@ -307,6 +337,7 @@ final class TiebaSignRankCell: UICollectionViewCell, TiebaSquareCellTheming {
 
   private let rowControl = TiebaSquareControl(frame: .zero)
   private let rankLabel = UILabel()
+  private var avatarBinding: SquareAvatarBinding?
   private let avatar = TiebaForumAvatarView(size: TiebaSquareMetrics.rowAvatarSize)
   private let nameLabel: UILabel
   private let metaLabel: UILabel
@@ -320,7 +351,7 @@ final class TiebaSignRankCell: UICollectionViewCell, TiebaSquareCellTheming {
   private var isAccessibilityLayout = false
   private var traitRegistration: UITraitChangeRegistration?
   private var isFollowedRow = false
-  private var isTopThree = false
+  private var medalColor: UIColor?
 
   override init(frame: CGRect) {
     nameLabel = TiebaSquareLabel.make(
@@ -338,18 +369,19 @@ final class TiebaSignRankCell: UICollectionViewCell, TiebaSquareCellTheming {
     contentView.backgroundColor = TiebaSquarePalette.surface
 
     rowControl.translatesAutoresizingMaskIntoConstraints = false
-    rowControl.highlightAlpha = 0.68
     rowControl.accessibilityTraits = .button
     rowControl.addTarget(self, action: #selector(handleTap), for: .touchUpInside)
     contentView.addSubview(rowControl)
 
     rankLabel.translatesAutoresizingMaskIntoConstraints = false
     rankLabel.adjustsFontForContentSizeCategory = true
-    rankLabel.textAlignment = .left
+    rankLabel.textAlignment = .center
+    rankLabel.layer.cornerRadius = TiebaDesignSystem.Radius.icon
+    rankLabel.layer.cornerCurve = .continuous
+    rankLabel.clipsToBounds = true
     rankLabel.setContentHuggingPriority(.required, for: .horizontal)
     rankLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
     rowControl.addSubview(rankLabel)
-
     avatar.translatesAutoresizingMaskIntoConstraints = false
     avatar.isUserInteractionEnabled = false
     rowControl.addSubview(avatar)
@@ -457,25 +489,37 @@ final class TiebaSignRankCell: UICollectionViewCell, TiebaSquareCellTheming {
 
   override func prepareForReuse() {
     super.prepareForReuse()
+    avatarBinding = nil
     avatar.cancelImageWork()
     onTap = nil
   }
 
-  func configure(forum: TiebaSquareAPI.RankForum, followed: Bool) {
+  func configure(forum: TiebaSquareAPI.RankForum, followed: Bool, showsMedals: Bool, avatarURL: String? = nil) {
     updateLayoutForContentSize()
     isFollowedRow = followed
-    isTopThree = forum.rank <= 3
+    switch showsMedals ? forum.rank : 0 {
+    case 1: medalColor = .systemYellow
+    case 2: medalColor = .systemGray
+    case 3: medalColor = .systemBrown
+    default: medalColor = nil
+    }
     let rankText = String(format: "%02d", forum.rank)
     let signText = TiebaSquareFormat.count(forum.signCount)
     let memberText = TiebaSquareFormat.count(forum.memberCount)
     let rateText = forum.signRate.map { TiebaSquareFormat.percent($0) } ?? "—"
 
-    rankLabel.font = TiebaSquareMetrics.rankFont(topThree: isTopThree)
+    rankLabel.font = TiebaSquareMetrics.rankFont(topThree: medalColor != nil)
     rankLabel.text = rankText
-    rankWidthConstraint?.constant = TiebaSquareMetrics.rankColumnWidth()
-    avatar.configure(url: "", initial: String(forum.name.prefix(1)))
+    rankLabel.backgroundColor = medalColor?.withAlphaComponent(0.22)
+    rankWidthConstraint?.constant = max(TiebaSquareMetrics.rankColumnWidth(), ceil(rankLabel.intrinsicContentSize.width))
+    if let avatarURL, !avatarURL.isEmpty {
+      avatarBinding = nil
+      avatar.configure(url: avatarURL, initial: String(forum.name.prefix(1)))
+    } else if avatarBinding?.name != forum.name {
+      avatarBinding = SquareAvatarBinding(avatar, name: forum.name)
+    }
     nameLabel.text = forum.name
-    metaLabel.text = "会员 \(memberText) · 签到率 \(rateText)"
+    metaLabel.text = "会员 \(memberText)" + (forum.signRate == nil ? "" : " · 签到率 \(rateText)")
     followTagLabel.isHidden = !followed
     signValueLabel.font = TiebaSquareMetrics.signCountFont()
     signValueLabel.text = signText
@@ -503,7 +547,7 @@ final class TiebaSignRankCell: UICollectionViewCell, TiebaSquareCellTheming {
       : TiebaSquarePalette.surface
     backgroundColor = background
     contentView.backgroundColor = background
-    rankLabel.textColor = isTopThree ? TiebaSquarePalette.primaryText : TiebaSquarePalette.metaText
+    rankLabel.textColor = medalColor == nil ? TiebaSquarePalette.metaText : TiebaSquarePalette.primaryText
     nameLabel.textColor = TiebaSquarePalette.primaryText
     metaLabel.textColor = TiebaSquarePalette.metaText
     followTagLabel.textColor = TiebaSquarePalette.brandText
@@ -568,7 +612,7 @@ final class TiebaSignRankOverviewCell: UICollectionViewCell, TiebaSquareCellThem
       card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: TiebaSquareMetrics.pageMargin),
       card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin),
       card.topAnchor.constraint(equalTo: contentView.topAnchor),
-      card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+      card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.ms),
 
       metricsStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: TiebaSquareMetrics.pageMargin),
       metricsStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -TiebaSquareMetrics.pageMargin),

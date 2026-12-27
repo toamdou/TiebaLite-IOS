@@ -31,8 +31,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 最常用的入口，正/倒序是浏览顺序。
   var sort: TiebaThreadSort = .hot
   var isCollected: Bool
+  var collectionPending = false
+  var pollDrafts: [String: Set<Int>] = [:]
+  var pendingReplyID: String?
 
-  let floatingBar = TiebaThreadFloatingBar()
+  let floatingBar = TiebaThreadFloatingBar(frame: .zero)
   #if DEBUG
   /// 无头 UI 冒烟：自动打开第一条有楼中楼的回复，供楼中楼页截图验收。
   var didAutoOpenSubposts = false
@@ -58,6 +61,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   var lastPublishedIdentityCache: [String: TiebaPostIdentityCacheEntry] = [:]
   /// 上一轮发布的行 id（与 lastPublishedModels 同序）：纯追加判据直接比它，免去每次 map 整页 id。
   var lastPublishedPostIds: [String] = []
+  var subpostsReturnAnchor: (id: String, offset: CGFloat)?
   var lastPublishedWidth: CGFloat = 0
   var lastPublishedToolbar = ""
   /// 切排序/只看楼主成功后，下一次落地要把列表滚回回复顶部（而不是停在旧深滚动位）。
@@ -66,15 +70,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   private var showShortcut = true
   /// 控制浮条入场只在该次 appear 后触发一次，避免 viewWillAppear 的
   /// applyChromeVisibility 与 viewDidAppear 各推一次。
-  private var hasAppeared = false
+  private(set) var hasAppeared = false
 
-  /// 主贴页骨架：首格 16pt 主卡（元信息/标题/正文/媒体/操作区）+ 连续回复行，
-  /// 与 TiebaPostRowPlan 的 hero / reply 最终几何同形；顶部内白 0（首行自带 6pt 卡外距）。
+  /// 主帖与连续回复行共用页面边距。
   override var skeletonVariant: TiebaSkeletonVariant { .threadReading }
   override var skeletonCount: Int { 5 }
   override var skeletonInsetTop: CGFloat { 0 }
-  /// 底部阅读工具栏 + 间隙之上的 toast 停靠位（与底栏预留同源）。
-  override var pillBottomInset: CGFloat { TiebaThreadReadingStyle.pillBottomInset }
+  override var readingToolbarHeight: CGFloat { showShortcut ? floatingBar.bounds.height : 0 }
   override var emptySecondaryText: String { "还没有人回复这个帖子" }
 
   /// 类型化入口：参数由 TiebaNativeRouteTable 从 TiebaRoute.thread 解好，
@@ -86,6 +88,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     // 快照只在首帧消费一次（一次性交付）：未命中/深链进来都返回 nil。
     self.knownSnapshot = TiebaThreadSnapshots.consume(id: threadId)
     self.postId = postId
+    self.pendingReplyID = postId
     self.fromFavorites = fromFavorites
     let collectSeeLz = TiebaPreferenceSnapshot.bool("collectSeeLz", default: true)
     let collectDescSort = TiebaPreferenceSnapshot.bool("collectDescSort", default: false)
@@ -125,11 +128,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     list.separatorHeight = 0
     // 没有已知主贴卡后，进帖转场走系统原生 push（Hero 配对目标已不存在，
     // 见 TiebaNavigator.armHero），也不再整页压暗；骨架行按常规入场动画出现。
-    list.onScroll = { [weak self] scrollView in
-      guard let self else { return }
-      self.handleScroll(scrollView)
-      self.handleSharedScroll(scrollView)
-    }
     // C1：松手落点若停在"顶部静止位往下 8pt"之内，直接落到静止位。
     // 移植自上游 submodules/ScrollComponent/Sources/ScrollComponent.swift:100-105（contentOffsetWillCommit）：
     // 本页两处判据都是"是否已在顶部"——浮动栏的 y < contentInset.top + 10 与回顶刷新的
@@ -140,28 +138,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         target.y = top
       }
     }
-    floatingBar.translatesAutoresizingMaskIntoConstraints = false
-    view.addSubview(floatingBar)
-    // 阅读工具栏与内容列同宽：iPhone 为屏宽减左右各 16pt；iPad 收窄到 700 居中列，
-    // 不再是 84% 独立悬浮胶囊。999 首选「屏宽 − 32」，iPad 宽屏由硬上限 ≤700 截到 700。
-    let barWidth = floatingBar.widthAnchor.constraint(
-      equalTo: view.widthAnchor,
-      constant: -TiebaThreadReadingStyle.pageMargin * 2
-    )
-    barWidth.priority = UILayoutPriority(999)
-    let barMaxWidth = floatingBar.widthAnchor.constraint(
-      lessThanOrEqualToConstant: TiebaLayout.maxContentWidth
-    )
-    NSLayoutConstraint.activate([
-      floatingBar.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-      floatingBar.bottomAnchor.constraint(
-        equalTo: view.safeAreaLayoutGuide.bottomAnchor,
-        constant: -TiebaThreadFloatingBar.bottomMargin
-      ),
-      barWidth,
-      barMaxWidth,
-      floatingBar.heightAnchor.constraint(equalToConstant: TiebaThreadFloatingBar.height),
-    ])
+    floatingBar.pinToBottom(of: view)
     floatingBar.onAction = { [weak self] action in self?.handleBarAction(action) }
     moreSignalToken = TiebaThreadMoreSignal.shared.observe { [weak self] threadId, action in
       guard let self, self.viewIfLoaded?.window != nil,
@@ -178,6 +155,13 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    if let anchor = subpostsReturnAnchor {
+      subpostsReturnAnchor = nil
+      if let index = rowIndexById[anchor.id] {
+        list.collectionView.layoutIfNeeded()
+        restoreReadingPosition(index: index, offset: anchor.offset)
+      }
+    }
     // 不再对已在推入转场中露出的列表/骨架重设透明度再淡入（那会在转场落点闪一下空白）。
     hasAppeared = true
     // 浮条只在 chrome 层做轻量浮入，不动列表/骨架。
@@ -195,11 +179,15 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   }
 
   override func sessionDidChange() {
+    subpostsReturnAnchor = nil
     // 收藏态/赞踩/屏蔽等账号相关展示不能跨号沿用：清空当前内容与在途首屏发布，
     // 由 base 重新按新账号拉取（旧账号响应按代际丢弃）。
     // 行模型烘进了账号相关字段（canDelete）/当前色板：换号后必须丢复用重测。
     discardReuseMemoForAppearance()
     pendingAnchorRecoveryNotice = false
+    collectionPending = false
+    pollDrafts.removeAll()
+    pendingReplyID = nil
     isCollected = false
     thread = nil
     mainPost = nil
@@ -217,12 +205,6 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     super.sessionDidChange()
   }
 
-  override func applyPalette() {
-    super.applyPalette()
-    // 分组页面底 + 透明列表：顶部遮罩、下拉露白与卡片间隙都吃这一层。
-    layoutTopScrollScrim()
-  }
-
   /// 翻页/切排序回顶时 didScroll 被程序化滚动掐掉：这里同步复位底栏浮条与顶栏
   /// 吧名→标题的阅读上下文（Reduce Motion 下直接终态）。
   override func scrollListToTop(animated: Bool) {
@@ -230,12 +212,26 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     updateForumReadingContext(resetToTop: true)
   }
 
-  /// 列表自带 refreshControl 且 contentInsetAdjustmentBehavior = .never：顶部内白自补。
-  /// 底部预留与底部阅读工具栏实际高度（52 + 底部间隙 8 + 呼吸 12）同源，隐藏时只留页面间距。
-  override func applyInsets() {
-    applyBaseInsets()
-    list.contentInsetBottom = view.safeAreaInsets.bottom
-      + (showShortcut ? TiebaThreadFloatingBar.contentInset : TiebaThreadFloatingBar.contentClearance)
+  /// 以导航栏下缘为基准，允许高楼的顶部已滚出屏幕。
+  func restoreReadingPosition(index: Int, offset: CGFloat) {
+    let scroll = list.collectionView
+    guard scroll.numberOfSections > 0, index < scroll.numberOfItems(inSection: 0),
+      let frame = scroll.layoutAttributesForItem(at: IndexPath(item: index, section: 0))?.frame
+    else { return }
+    let top = -scroll.adjustedContentInset.top
+    let bottom = max(top, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+    let target = min(max(frame.minY - offset + top, top), bottom)
+    guard abs(target - scroll.contentOffset.y) > 0.5 else { return }
+    list.withoutScrollCallbacks { scroll.contentOffset.y = target }
+    updateForumReadingContext(scrollView: scroll)
+  }
+
+  override func handleSharedScroll(_ scrollView: UIScrollView) {
+    if scrollView.isDragging || scrollView.isTracking {
+      pendingReplyID = nil
+      pendingScrollRepliesToTop = false
+    }
+    handleScroll(scrollView)
   }
 
   /// 状态视图/列表切换后同步浮动胶囊（隐藏时也要跟着藏，避免压在状态块上）。
@@ -278,9 +274,11 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
     reloadTask = Task { @MainActor [weak self] in
       defer {
         // 期间被更新的代际（切排序/切只看楼主）接管：它自己收尾 isLoading。
-        if let self, generation == self.loadGeneration { self.isLoading = false }
-        self?.isUserRefresh = false
-        self?.list.endRefreshing()
+        if let self, generation == self.loadGeneration {
+          self.isLoading = false
+          self.isUserRefresh = false
+          self.list.endRefreshing()
+        }
       }
       do {
         let page = try await TiebaThreadAPI.page(
@@ -311,6 +309,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
         // 丢掉用户要定位的楼层，直接按错误展示让用户重试。
         if let anchored = self.postId, !anchored.isEmpty, error is TiebaViewModelError {
           self.postId = nil
+          self.pendingReplyID = nil
           self.pendingAnchorRecoveryNotice = true
           self.isLoading = false
           self.reload()
@@ -392,8 +391,8 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   /// 页键 / 宽度闸门 / 发布序号 / 回主双守卫都交给 `TiebaRowPageDriver.publishPrepared`；
   /// 本方法只剩两件事：`prepare` 里造模型 + 整页测量，`land` 里落地（页记录 / setPage /
   /// 工具栏刷新 / 媒体可见性）。
-  override func publish(fresh: Bool) {
-    publishPage(fresh: fresh)
+  override func publish(fresh: Bool, anchor: TiebaListContentAnchor? = nil) {
+    publishPage(fresh: fresh, anchor: anchor)
   }
 
   // MARK: - 列表事件
@@ -407,9 +406,10 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
       TiebaNavigator.shared.navigate(.user(uid: post.authorId))
     case .agree:
       toggleAgree(post)
+    case .replyDraft:
+      TiebaLocalDraftEditor.open(from: self, thread: threadId, post: post)
     case .copyContent:
-      TiebaSceneHaptics.fire("press")
-      TiebaClipboard.setString(post.plainText.isEmpty ? "[图片/视频/音频]" : post.plainText)
+      TiebaClipboard.setString(TiebaPostRowText.orderedText(post, filter: .load()))
       TiebaSceneHaptics.fire("action-success")
       TiebaStatusPill.shared.show(message: "已复制", style: .success)
     case .copyTitle:

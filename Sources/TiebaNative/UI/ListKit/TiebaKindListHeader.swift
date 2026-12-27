@@ -268,9 +268,9 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
   }
 
   @objc private func handleChipTap(_ chip: TiebaTopicForumChipView) {
+    guard !chip.forumName.isEmpty, let onAction else { return }
     TiebaSceneHaptics.fire("press")
-    guard !chip.forumName.isEmpty else { return }
-    onAction?(.topic(.forum(name: chip.forumName)), [:])
+    onAction(.topic(.forum(name: chip.forumName)), [:])
   }
 
   // MARK: - 液态按压反馈（相关吧胶囊）
@@ -293,12 +293,12 @@ public final class TiebaTopicHeaderView: UIView, TiebaKindListHeaderView {
 
   @objc private func handlePressDown(_ control: UIControl) {
     TiebaLiquidAnimation.press(
-      control, isPressed: true, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+      control, isPressed: true, animated: TiebaMotionWiring.allowsDecorativeMotion)
   }
 
   @objc private func handlePressUp(_ control: UIControl) {
     TiebaLiquidAnimation.press(
-      control, isPressed: false, animated: TiebaMotionWiring.isPressFeedbackAnimated)
+      control, isPressed: false, animated: TiebaMotionWiring.allowsDecorativeMotion)
   }
 
   deinit {
