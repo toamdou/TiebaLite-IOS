@@ -94,125 +94,16 @@ final class TiebaPostRowModel: @unchecked Sendable {
   private let cachedText: NSAttributedString?
   private let cachedSubTexts: [NSAttributedString?]
 
-  /// 表情图到达后的"占位图 → 真图"版本（见 upgradeTexts()）。
-  /// nonisolated(unsafe)+锁：写发生在主线程的表情回调，读可能来自行视图的贴模型。
+  var contentText: NSAttributedString? { cachedText }
+  var subPostTexts: [NSAttributedString?] { cachedSubTexts }
+  var hasPendingEmoticons: Bool {
+    textBuild.hasPendingEmoticons || subPostBuilds.contains { $0.hasPendingEmoticons }
+  }
+
+  // 仅保留实际宽度与测量结果不匹配时的兜底布局缓存。
   private let upgradeLock = NSLock()
-  nonisolated(unsafe) private var upgraded: (text: NSAttributedString?, subs: [NSAttributedString?])?
-  /// 已经嵌进富文本的表情 src 集合（正文 / 每条楼中楼分开记）：判断这次回调带来了
-  /// 哪一部分的新表情，只重建真正变化的那部分。suppose body 与 sub 含同名表情，
-  /// 到达时两部分都会各自判定变化并重建。
-  nonisolated(unsafe) private var embeddedTextEmoticons: Set<String> = []
-  nonisolated(unsafe) private var embeddedSubEmoticons: [Set<String>] = []
-  /// 表情升级后重排出的 layout（按文本身份+宽度校验）：模型被再次绑定时直接贴，
-  /// 避免滚回已升级楼层时又在主线程同步跑一次 CoreText。
   nonisolated(unsafe) private var upgradedContentLayout: TiebaTextNodeLayout?
   nonisolated(unsafe) private var upgradedSubPostLayouts: [TiebaTextNodeLayout?] = []
-
-  var contentText: NSAttributedString? { upgraded?.text ?? cachedText }
-  var subPostTexts: [NSAttributedString?] { upgraded?.subs ?? cachedSubTexts }
-
-  /// 本行引用、但当前还没进富文本的表情。
-  ///
-  /// ⚠️ 这里不能写成"升级过就返回空"。TiebaEmoticonCache.load 对**每个 URL 各回调一次**
-  /// （见它的文档注释：命中内存缓存、被别的楼层在途的 URL 也会回调），所以一行有 N 个表情
-  /// 就有 N 次回调。首个回调后若把 missing 报空、同时把富文本固化，后到的表情既不会触发重建、
-  /// 也不会再被请求 —— 一行 3 个表情最终只会显示第 1 个。
-  /// 返回"仍未嵌入"的差集才是真话，也让重复调用 load 变成幂等（Nuke 按 URL 合并 + 内存缓存）。
-  var missingEmoticons: [String] {
-    let all = self.allEmoticonSources
-    upgradeLock.lock()
-    defer { upgradeLock.unlock() }
-    var embedded = embeddedTextEmoticons
-    for part in embeddedSubEmoticons { embedded.formUnion(part) }
-    return all.filter { !embedded.contains($0) }
-  }
-
-  /// 本行引用的全部表情 src（不可变，锁外也能算）。
-  private var allEmoticonSources: [String] {
-    textBuild.missingEmoticons + subPostBuilds.flatMap(\.missingEmoticons)
-  }
-
-  /// 表情图到达后按部分重建正文 / 楼中楼（尺寸不变，行高不变）。**结果缓存回模型**。
-  ///
-  /// 重建条件：这一部分**确实带来了新表情**。两个极端都要避开 ——
-  ///   · "首个回调即固化"：后到的表情永远进不来（原来的写法）；
-  ///   · "每次回调都重建"：一行 N 个表情白重建 N−1 次正文（正文排版是列表里最贵的一笔）。
-  /// 正文与每条楼中楼分别比较到达集合：只有正文表情到达时才重建正文，某条楼中楼
-  /// 表情到达时只重建那一条，不连带重建整页楼中楼。
-  func upgradeTexts() -> (text: NSAttributedString?, subs: [NSAttributedString?]) {
-    // 纯缓存读，放锁外算，避免在持锁期间做 ImageCache 查询。
-    let arrivedText = Set(
-      textBuild.missingEmoticons.filter { TiebaEmoticonCache.shared.image(src: $0) != nil })
-    let arrivedSubs: [Set<String>] = subPostBuilds.map { build in
-      Set(build.missingEmoticons.filter { TiebaEmoticonCache.shared.image(src: $0) != nil })
-    }
-
-    upgradeLock.lock()
-    defer { upgradeLock.unlock() }
-    if embeddedSubEmoticons.count != subPostBuilds.count {
-      embeddedSubEmoticons = Array(repeating: [], count: subPostBuilds.count)
-    }
-    let textChanged = arrivedText != embeddedTextEmoticons
-    var changedSubs: [Int] = []
-    for idx in subPostBuilds.indices where arrivedSubs[idx] != embeddedSubEmoticons[idx] {
-      changedSubs.append(idx)
-    }
-    // 没有任何新表情可嵌：直接复用（没升级过就走原始建模型时的 cachedText/cachedSubTexts）。
-    guard textChanged || !changedSubs.isEmpty else {
-      if let upgraded { return upgraded }
-      return (text: cachedText, subs: cachedSubTexts)
-    }
-    embeddedTextEmoticons = arrivedText
-    for idx in changedSubs { embeddedSubEmoticons[idx] = arrivedSubs[idx] }
-    var nextText = upgraded?.text ?? cachedText
-    if textChanged {
-      nextText = rebuiltText() ?? cachedText
-    }
-    var nextSubs = upgraded?.subs ?? cachedSubTexts
-    if !changedSubs.isEmpty {
-      if nextSubs.count < cachedSubTexts.count {
-        nextSubs = cachedSubTexts
-      }
-      for idx in changedSubs where nextSubs.indices.contains(idx) {
-        nextSubs[idx] = rebuiltSubText(at: idx) ?? cachedSubTexts[idx]
-      }
-    }
-    let built = (text: nextText, subs: nextSubs)
-    upgraded = built
-    return built
-  }
-
-  /// 表情图到达后重建（尺寸不变，行高不变）。
-  func rebuiltText() -> NSAttributedString? {
-    TiebaPostRowText.build(
-      post,
-      preferences: preferences,
-      blockFilter: blockFilter,
-      palette: palette,
-      isNestedReply: compactReply
-    ).attributed
-  }
-
-  /// 表情图到达后重建单条楼中楼预览（尺寸不变、行高不变）。
-  private func rebuiltSubText(at index: Int) -> NSAttributedString? {
-    guard post.subPosts.indices.contains(index) else { return nil }
-    let sub = post.subPosts[index]
-    let content = TiebaPostRowText.buildContent(
-      sub.content,
-      preferences: preferences,
-      blockFilter: blockFilter,
-      palette: palette,
-      isSubPost: true
-    ).build.attributed
-    return TiebaPostRowText.subPostLine(
-      name: sub.displayName,
-      content: content,
-      palette: palette,
-      scale: Double(preferences.fontScaleClamped)
-    )
-  }
-
-  // MARK: - 表情升级后 layout 回存（避免复用/重配时主线程二次 CoreText）
 
   private func layoutMatches(
     _ layout: TiebaTextNodeLayout,

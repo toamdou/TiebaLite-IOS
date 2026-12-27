@@ -77,6 +77,8 @@ private enum TiebaSkeletonMetrics {
   static let postBodyGap: CGFloat = TiebaDesignSystem.Space.s
   /// 扫光时长与相邻格错峰（统一语义常量，避免各页各写一套时长）。
   static let shimmerDuration: CFTimeInterval = 1.6
+  static let shimmerDelay: CFTimeInterval = 0.15
+  static let shimmerLimit: CFTimeInterval = 5
   static let shimmerStagger: CFTimeInterval = 0.12
   /// 卡片细描边 = hairline（StyleSheet.hairlineWidth）：取调用视图 trait 的
   /// displayScale（UIScreen.main 自 iOS 26 起废弃）。
@@ -106,6 +108,7 @@ final class TiebaSkeletonBoneView: UIView {
   private let shimmer = CALayer()
   private var isShimmering = false
   private var shimmerDelay: CFTimeInterval = 0
+  private var sweepDeadline: CFTimeInterval?
   private var shimmerHighlight: UIColor = .white
 
   // MARK: 共享渐变位图
@@ -235,10 +238,13 @@ final class TiebaSkeletonBoneView: UIView {
   }
 
   /// 可见才扫。delay 用于让相邻骨架格错开一点，看着像一道光波往下走。
-  func setShimmering(_ on: Bool, delay: CFTimeInterval = 0) {
+  func setShimmering(_ on: Bool, delay: CFTimeInterval = 0, deadline: CFTimeInterval? = nil) {
     guard on != isShimmering || (on && delay != shimmerDelay) else { return }
+    if on && !isShimmering {
+      sweepDeadline = deadline ?? (CACurrentMediaTime() + TiebaSkeletonMetrics.shimmerLimit)
+    }
     isShimmering = on
-    shimmerDelay = delay
+    shimmerDelay = delay + (on && deadline == nil ? TiebaSkeletonMetrics.shimmerDelay : 0)
     if on {
       _ = Self.visibilityObservers
       Self.requested.add(self)
@@ -251,7 +257,8 @@ final class TiebaSkeletonBoneView: UIView {
 
   // 搜索、消息等页面也单独使用骨块。共享一组监听，保留宿主的播放意图。
   private static let requested = NSHashTable<TiebaSkeletonBoneView>.weakObjects()
-  private static let visibilityObservers = TiebaDecorationAnimationGate.visibilityNotifications.map { name in
+  private static let visibilityObservers = (TiebaDecorationAnimationGate.visibilityNotifications
+    + [ProcessInfo.thermalStateDidChangeNotification]).map { name in
     NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
       MainActor.assumeIsolated {
         for bone in TiebaSkeletonBoneView.requested.allObjects { bone.startSweep() }
@@ -270,7 +277,11 @@ final class TiebaSkeletonBoneView: UIView {
   }
 
   private func startSweep() {
-    guard isShimmering, window != nil, !bounds.isEmpty, !shimmer.bounds.isEmpty,
+    let startTime = CACurrentMediaTime() + shimmerDelay
+    let thermal = ProcessInfo.processInfo.thermalState
+    guard let sweepDeadline, sweepDeadline > startTime,
+          thermal != .serious, thermal != .critical,
+          isShimmering, window != nil, !bounds.isEmpty, !shimmer.bounds.isEmpty,
           UIApplication.shared.applicationState == .active,
           TiebaMotionWiring.allowsDecorativeMotion else {
       stopSweep()
@@ -287,9 +298,9 @@ final class TiebaSkeletonBoneView: UIView {
     sweep.values = [start, end, end]
     sweep.keyTimes = [0, 0.78, 1]
     sweep.duration = TiebaSkeletonMetrics.shimmerDuration
-    sweep.repeatCount = .infinity
+    sweep.repeatDuration = sweepDeadline - startTime
     sweep.timingFunctions = [CAMediaTimingFunction(name: .easeInEaseOut)]
-    sweep.beginTime = CACurrentMediaTime() + shimmerDelay
+    sweep.beginTime = shimmer.convertTime(startTime, from: nil)
     shimmer.add(sweep, forKey: "sweep")
   }
 }
@@ -397,9 +408,9 @@ final class TiebaSkeletonCellView: UIView {
 
   // MARK: 块工厂
 
-  func setShimmering(_ on: Bool, delay: CFTimeInterval = 0) {
+  func setShimmering(_ on: Bool, delay: CFTimeInterval = 0, deadline: CFTimeInterval? = nil) {
     for bone in bones {
-      bone.setShimmering(on, delay: delay)
+      bone.setShimmering(on, delay: delay, deadline: deadline)
     }
   }
 
@@ -1328,6 +1339,10 @@ final class TiebaSkeletonList: UIView {
   /// 每格一个扫光开关（动画在渲染服务器侧，主线程零参与）。
   private var pulseHosts: [TiebaSkeletonCellView] = []
   private var isPulsing = false
+  private var waitStarted: CFTimeInterval?
+  private var pulseTask: Task<Void, Never>?
+
+  deinit { pulseTask?.cancel() }
 
   init(
     variant: TiebaSkeletonVariant = .thread,
@@ -1449,9 +1464,30 @@ final class TiebaSkeletonList: UIView {
   // MARK: 扫光（可见才跑）
 
   private func updatePulse() {
-    let shouldRun = TiebaMotionWiring.allowsDecorativeMotion
-      && !isSuspended
-      && !isHidden
+    guard window != nil, !isHidden, !isSuspended else {
+      pulseTask?.cancel()
+      pulseTask = nil
+      waitStarted = nil
+      stopPulse()
+      return
+    }
+    let now = CACurrentMediaTime()
+    if waitStarted == nil, hasVisibleHierarchy {
+      waitStarted = now
+      // 每个列表共享一次唤醒和一次截止，布局、重建及闸门变化不续期。
+      pulseTask = Task { @MainActor [weak self] in
+        for offset in [TiebaSkeletonMetrics.shimmerDelay, TiebaSkeletonMetrics.shimmerLimit] {
+          let remaining = max(0, now + offset - CACurrentMediaTime())
+          try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+          guard !Task.isCancelled else { return }
+          self?.updatePulse()
+        }
+      }
+    }
+    guard let waitStarted else { return }
+    let deadline = waitStarted + TiebaSkeletonMetrics.shimmerLimit
+    let shouldRun = now >= waitStarted + TiebaSkeletonMetrics.shimmerDelay && now < deadline
+      && TiebaMotionWiring.allowsDecorativeMotion
       && UIApplication.shared.applicationState == .active
       && hasVisibleHierarchy
     guard shouldRun else {
@@ -1463,7 +1499,7 @@ final class TiebaSkeletonList: UIView {
     for (index, cell) in pulseHosts.enumerated() {
       // 每格错开 0.12s：一道光波自上而下走过整个骨架列表，而不是所有格子同时闪。
       cell.setShimmering(
-        true, delay: Double(index) * TiebaSkeletonMetrics.shimmerStagger
+        true, delay: Double(index) * TiebaSkeletonMetrics.shimmerStagger, deadline: deadline
       )
     }
   }

@@ -80,8 +80,9 @@ final class TiebaSignService {
   /// Live Activity 更新合并：同一时刻最多一条 update 在飞，期间只保留最新状态，
   /// 避免每批/每吧都 spawn 一个 Task 与 ActivityKit IPC 抢跑。
   private var liveActivityUpdateTask: Task<Void, Never>?
-  private var liveActivityPendingUpdate: (id: String, state: TiebaLiveActivityKitAttributes.ContentState)?
-  private var liveActivityUpdateGeneration = 0
+  private var activityProgress: TiebaSignActivityProgress<TiebaLiveActivityKitAttributes.ContentState>?
+  private var activityDelay: Task<Void, Never>?
+  private let activityEpoch = ContinuousClock.now
 
   /// 请求取消：当前吧结束后停止（旧页「取消签到」同语义）。
   func cancel() {
@@ -191,10 +192,7 @@ final class TiebaSignService {
     progressExp = 0
     lastError = nil
     lastOutcome = nil
-    liveActivityUpdateGeneration &+= 1
-    let update = liveActivityUpdateTask
-    liveActivityUpdateTask = nil
-    liveActivityPendingUpdate = nil
+    let update = stopActivityProgress()
     if let id = activeIsland {
       activeIsland = nil
       Task {
@@ -288,6 +286,7 @@ final class TiebaSignService {
           // 重试范围已经全部签过或不再关注，不能据此声称全量完成。
           if let activityId {
             activeIsland = nil
+            await stopActivityProgress()?.value
             await TiebaLiveActivityManager.shared.end(activityId: activityId,
               state: TiebaLiveActivityStateBuilder.interrupted(), dismissalPolicy: .immediate)
             guard current() else { return }
@@ -583,34 +582,43 @@ final class TiebaSignService {
     let state = TiebaLiveActivityStateBuilder.signing(
       done: 0, total: total, currentForum: "", success: 0, fail: 0, exp: 0
     )
-    return try? TiebaLiveActivityManager.shared.start(
+    guard let id = try? TiebaLiveActivityManager.shared.start(
       payload: TiebaLiveActivityPayload(state: state)
-    )
+    ) else { return nil }
+    activityProgress = .init(initial: state)
+    return id
+  }
+
+  private func stopActivityProgress() -> Task<Void, Never>? {
+    activityDelay?.cancel()
+    activityDelay = nil
+    activityProgress = nil
+    defer { liveActivityUpdateTask = nil }
+    return liveActivityUpdateTask
   }
 
   private func updateActivity(_ id: String?, done: Int, total: Int, name: String, success: Int, fail: Int, exp: Int) {
-    guard let id else { return }
+    guard let id, activeIsland == id else { return }
     let state = TiebaLiveActivityStateBuilder.signing(
       done: done, total: total, currentForum: name, success: success, fail: fail, exp: exp
     )
-    if liveActivityUpdateTask != nil {
-      liveActivityPendingUpdate = (id, state)
-      return
-    }
-    let generation = liveActivityUpdateGeneration
+    activityProgress?.offer(state)
+    guard liveActivityUpdateTask == nil, activityProgress?.pending != nil else { return }
     liveActivityUpdateTask = Task { @MainActor [weak self] in
-      await TiebaLiveActivityManager.shared.update(activityId: id, state: state)
       guard let self else { return }
-      while generation == self.liveActivityUpdateGeneration, let pending = self.liveActivityPendingUpdate {
-        self.liveActivityPendingUpdate = nil
-        await TiebaLiveActivityManager.shared.update(
-          activityId: pending.id,
-          state: pending.state
-        )
+      while self.activeIsland == id, let progress = self.activityProgress, progress.pending != nil {
+        let elapsed = self.activityEpoch.duration(to: .now)
+        if let latest = self.activityProgress?.take(at: elapsed) {
+          await TiebaLiveActivityManager.shared.update(activityId: id, state: latest)
+        } else {
+          let delay = Task<Void, Never> { try? await Task.sleep(for: progress.delay(at: elapsed)) }
+          self.activityDelay = delay
+          await delay.value
+          guard self.activeIsland == id else { return }
+          self.activityDelay = nil
+        }
       }
-      if self.liveActivityUpdateGeneration == generation {
-        self.liveActivityUpdateTask = nil
-      }
+      if self.activeIsland == id { self.liveActivityUpdateTask = nil }
     }
   }
 
@@ -631,10 +639,7 @@ final class TiebaSignService {
     )
     // 前台仅由页内提示播报，后台交给 ActivityKit。
     let inForeground = UIApplication.shared.applicationState == .active
-    liveActivityUpdateGeneration &+= 1
-    let previousUpdate = liveActivityUpdateTask
-    liveActivityUpdateTask = nil
-    liveActivityPendingUpdate = nil
+    let previousUpdate = stopActivityProgress()
     let dismissalPolicy: TiebaLiveActivityDismissalPolicy = .after(
       Date().addingTimeInterval(TiebaSignOutcome.completionDisplaySeconds)
     )

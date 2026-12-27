@@ -18,7 +18,7 @@ struct TiebaPostTextBuild {
   var blocks: [TiebaPostBlock] = []
   var attributed: NSAttributedString?
   var hasBlockedTip = false
-  var missingEmoticons: [String] = []
+  var hasPendingEmoticons = false
 }
 
 /// 内联段 → NSAttributedString（表情文本拆包 / 屏蔽过滤 / @·外链跳转属性）。
@@ -192,14 +192,14 @@ enum TiebaPostRowText {
           case .text(let value):
             result.append(NSAttributedString(string: value, attributes: base))
           case .emoticon(let name, let src):
-            appendEmoticon(result, name: name, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
+            appendEmoticon(result, name: name, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.hasPendingEmoticons)
           }
         }
       case .emoji(let text):
         result.append(NSAttributedString(
           string: text.tiebaWithoutReplacementCharacters, attributes: base))
       case .emoticon(let name, let src):
-        appendEmoticon(result, name: name, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.missingEmoticons)
+        appendEmoticon(result, name: name, src: src, fontSize: fontSize, lineHeight: lineHeight, base: base, missing: &build.hasPendingEmoticons)
       case .link(let text, let url):
         let label = (text.isEmpty ? url : text).tiebaWithoutReplacementCharacters
         // [接线 URL 安全] 只有真的是可打开的 http/https/tonsite 链接才挂 .link 属性；
@@ -352,7 +352,7 @@ private final class TiebaEmoticonRunDelegate {
     fontSize: CGFloat,
     lineHeight: CGFloat,
     base: [NSAttributedString.Key: Any],
-    missing: inout [String]
+    missing: inout Bool
   ) {
     guard !src.isEmpty else {
       result.append(NSAttributedString(string: name, attributes: base))
@@ -364,12 +364,13 @@ private final class TiebaEmoticonRunDelegate {
     // 上下伸按 TextKit 的 NSTextAttachment bounds(0, -3, size, size) 折算：ascent = size-3、descent = 3。
     // [必守] alwaysOriginal：TextNode 对非 alwaysOriginal 的附件按当前文字色着色调（实测会画成黑块），
     // 而表情必须原样上色 —— 这条同时是绘制正确性与旧 UITextView 行为的对拍项。
+    let loadedImage = TiebaEmoticonCache.shared.image(src: src)
     let image: UIImage
-    if let loaded = TiebaEmoticonCache.shared.image(src: src) {
+    if let loaded = loadedImage {
       image = loaded
     } else {
       image = TiebaEmoticonCache.shared.placeholder(size: size)
-      if !missing.contains(src) { missing.append(src) }
+      missing = true
     }
     // [回归修复] 绘制尺寸必须等于目标点尺寸：旧 NSTextAttachment 是按 bounds(0,-3,size,size) **缩放**画的，
     // 图片自身点尺寸无关紧要；TextNode 的 draw 则直接按 `image.size` 落地。贴吧表情原图是几十 pt 的位图，
@@ -383,6 +384,10 @@ private final class TiebaEmoticonRunDelegate {
         base: base
       )
     ))
+    if loadedImage == nil {
+      result.addAttribute(TiebaEmoticonBitmap.key, value: TiebaEmoticonBitmap(src),
+                          range: NSRange(location: result.length - 1, length: 1))
+    }
     result.addAttribute(emoticonName, value: name.isEmpty ? "表情" : name,
                         range: NSRange(location: result.length - 1, length: 1))
   }
@@ -562,9 +567,23 @@ private final class TiebaEmoticonRunDelegate {
   }
 }
 
+/// 每个占位符独立持有一次写入的位图。属性身份、附件尺寸与 run delegate 始终不变。
+final class TiebaEmoticonBitmap: NSObject, @unchecked Sendable {
+  static let key = NSAttributedString.Key("TiebaEmoticonBitmap")
+  let source: String
+  private let lock = NSLock()
+  private var bitmap: CGImage?
+
+  init(_ source: String) { self.source = source }
+  var image: CGImage? { lock.withLock { bitmap } }
+  func install(_ image: CGImage) {
+    lock.withLock { if bitmap == nil { bitmap = image } }
+  }
+}
+
 /// 表情图缓存 + 异步加载：走 TiebaNuke 管线（Referer/磁盘缓存/同 URL 合并），
 /// 内存档由 Nuke ImageCache 承担（不再自建 NSCache）。占位图同尺寸先行，
-/// 到达后由行视图重建富文本——首次渲染的同步路径与旧的 NSCache 查询同形。
+/// 到达后只填充位图，沿用测量时的绘制矩形。
 final class TiebaEmoticonCache: @unchecked Sendable {
   static let shared = TiebaEmoticonCache()
 
@@ -597,15 +616,12 @@ final class TiebaEmoticonCache: @unchecked Sendable {
     return image
   }
 
-  /// 完成回调在主线程（Nuke 闭包固定 MainActor），且**每个请求都会回调**：命中
-  /// 内存缓存、已由其它楼层在途的 URL 也回调——旧实现命中缓存/在途就 continue，
-  /// 光有首个请求者重建富文本，滚动后露出的同表情楼层永远停在灰占位。
-  func load(_ srcs: [String], completion: @escaping @MainActor () -> Void) {
-    for src in srcs where !src.isEmpty {
-      guard let request = Self.request(for: src) else { continue }
-      // 去重交给 Nuke：它按 URL 合并同 URL 请求并自带内存缓存（不再自建 Set）。
-      TiebaNuke.pipeline.loadImage(with: request) { _ in
-        completion()
+  /// Nuke 合并同 URL 请求，直接交付成功结果，避免回调后再次查缓存时图片已被淘汰。
+  func load(_ src: String, completion: @escaping @MainActor (CGImage) -> Void) {
+    guard let request = Self.request(for: src) else { return }
+    TiebaNuke.pipeline.loadImage(with: request) { result in
+      if case let .success(response) = result, let image = response.image.cgImage {
+        completion(image)
       }
     }
   }

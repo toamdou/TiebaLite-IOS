@@ -664,15 +664,17 @@ public enum TiebaTextNode {
                         continue
                     }
 
+                    var emoticon: CGImage?
                     var textColor: UIColor?
                     layout.attributedString?.enumerateAttributes(in: attachment.range, options: []) { attributes, range, _ in
+                        emoticon = (attributes[TiebaEmoticonBitmap.key] as? TiebaEmoticonBitmap)?.image
                         if let color = attributes[NSAttributedString.Key.foregroundColor] as? UIColor {
                             textColor = color
                         }
                     }
                     if image.renderingMode == .alwaysOriginal {
                         let imageRect = CGRect(origin: CGPoint(x: attachment.frame.midX - image.size.width * 0.5, y: attachment.frame.midY - image.size.height * 0.5 + 1.0), size: image.size).offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                        if let cgImage = image.cgImage {
+                        if let cgImage = emoticon ?? image.cgImage {
                             context.translateBy(x: imageRect.midX, y: imageRect.midY)
                             context.scaleBy(x: 1.0, y: -1.0)
                             context.translateBy(x: -imageRect.midX, y: -imageRect.midY)
