@@ -10,31 +10,15 @@
 ![License](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Stack](https://img.shields.io/badge/Swift%206%20%C2%B7%20UIKit-native-blue)
 
-[下载 3.0 IPA](https://github.com/toamdou/TiebaLite-IOS/releases/download/v3.0/TiebaLite-v3.0.ipa) · [更新日志](https://github.com/toamdou/TiebaLite-IOS/releases/tag/v3.0) · [安装说明](#install)
+[更新日志](https://github.com/toamdou/TiebaLite-IOS/releases/tag/v3.0) · [安装说明](#install)
 
 </div>
 
 ## 界面预览
 
-| 千袅official吧 | 帖子详情 | 设置 | 主题预览 |
+| 吧 | 帖子详情 | 设置 | 主题预览 |
 | :---: | :---: | :---: | :---: |
-| ![千袅official吧首页](assets/screenshots/forum.png) | ![千袅official吧帖子详情](assets/screenshots/thread.png) | ![设置](assets/screenshots/settings.png) | ![主题预览](assets/screenshots/theme.png) |
-
-截图来自 iPhone 18 Pro 模拟器，运行 iOS 27.3。实际内容随时间和账号状态变化。
-
-## 3.0 有什么新变化
-
-- **找吧与搜索** 在动态页的「广场」按分类找吧、查看签到榜，或输入贴吧号精准搜索用户。
-- **看帖与阅读** 在吧内横向切换板块，进入帖子后可只看楼主、跳页、切换排序，也可在设置中开启沉浸式阅读。
-- **签到与消息** 从关注页顶部一键签到，在灵动岛查看进度，在消息中心查看收到的赞。
-- **图片与视频** 改进长图缩放、GIF 播放和视频首帧显示，可调整搜索图片比例及图片渐显效果。
-- **外观与操作** 支持深色及 AMOLED 纯黑主题、阅读字号、触感反馈和转场设置。iOS 26 及以上支持液态玻璃界面。
-
-## 功能与限制
-
-支持百度账号登录、关注和取消关注、点赞、帖子投票、收藏、浏览历史、内容过滤及黑名单同步。支持查看楼中楼和引用的父回复。
-
-目前不支持发帖、回复、发送楼中楼评论、私信、推送通知或观看直播。
+| ![吧首页](assets/screenshots/forum.png) | ![吧帖子详情](assets/screenshots/thread.png) | ![设置](assets/screenshots/settings.png) | ![主题预览](assets/screenshots/theme.png) |
 
 <a id="install"></a>
 
