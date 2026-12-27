@@ -912,6 +912,12 @@ extension TiebaNavigator: UINavigationControllerDelegate {
     willShow viewController: UIViewController,
     animated: Bool
   ) {
+    if animated, let transition = navigationController.transitionCoordinator,
+      !transition.isInteractive, let from = transition.viewController(forKey: .from),
+      !navigationController.viewControllers.contains(where: { $0 === from }),
+      transition.viewController(forKey: .to) === viewController {
+      TiebaSceneHaptics.fire("press")
+    }
     applyBarVisibility(shouldHideBar(in: viewController), to: navigationController)
     syncTabChrome(for: navigationController, animated: animated)
   }

@@ -738,6 +738,10 @@ final class TiebaForumHeaderView: UIView, TiebaKindListHeaderView {
   func updateIdentity(in page: UIView) -> CGFloat {
     let origin = convert(CGPoint.zero, to: page)
     let top = page.bounds.minY + page.safeAreaInsets.top
+    // 只淡出经验条，保留布局占位，避免滚动时改变页头测量高度。
+    let clearance = experience.convert(experience.bounds, to: page).minY - top
+    let progressAlpha = min(max(clearance / 12, 0), 1)
+    if experience.alpha != progressAlpha { experience.alpha = progressAlpha }
     let bleed = max(page.safeAreaInsets.top, origin.y - page.bounds.minY, 0)
     let bottom = nameLabel.convert(nameLabel.bounds, to: self).maxY
     artwork.frame = CGRect(x: page.bounds.minX - origin.x, y: -bleed, width: page.bounds.width,

@@ -11,7 +11,9 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
   static let sortKey = "@tiebalite:native_home_sort_mode_v1"
 
   var screenTitle: String? { "关注" }
-  var screenRightBarItems: [UIBarButtonItem]? { [searchItem] }
+  var screenRightBarItems: [UIBarButtonItem]? { [searchItem, batchSignItem] }
+  lazy var batchSignItem = UIBarButtonItem(title: "一键签到", style: .plain,
+    target: self, action: #selector(handleSignTap))
   func screenPrimaryScrollView() -> UIScrollView? { collectionView }
 
   private lazy var searchItem: UIBarButtonItem = {
@@ -146,7 +148,7 @@ final class TiebaHomeViewController: UIViewController, TiebaTabReselectable, Tie
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    navigationItem.largeTitleDisplayMode = .always
+    navigationItem.largeTitleDisplayMode = .never
     TiebaVisitHistoryStore.prewarmFavoriteImages()
     view.backgroundColor = TiebaChromeTheme.current.groupedBackground
     view.tintColor = TiebaChromeTheme.current.tint

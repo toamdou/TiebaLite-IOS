@@ -87,11 +87,11 @@ final class TiebaKindListHeaderHostView: UICollectionReusableView {
   }
 
   func configure(content: (any TiebaKindListHeaderView)?) {
-    if self.content !== content {
+    if self.content !== content, self.content?.superview === self {
       self.content?.removeFromSuperview()
-      if let content {
-        addSubview(content)
-      }
+    }
+    if let content, content.superview !== self {
+      addSubview(content)
     }
     self.content = content
     setNeedsLayout()
@@ -99,7 +99,7 @@ final class TiebaKindListHeaderHostView: UICollectionReusableView {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    guard let content else { return }
+    guard let content, content.superview === self else { return }
     content.frame = bounds
   }
 }

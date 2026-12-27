@@ -2,9 +2,6 @@ import UIKit
 
 /// 帖子「更多」sheet（只读客户端：只保留现有真实动作，不新增未接线入口）。
 ///
-/// 统一视觉：TiebaSheetChrome（标题 / 简短说明 / 分组操作列表 / 固定底部取消），
-/// 16pt 圆角与抓手由路由表 `/thread/[id]/more` 的 sheet 配置提供。
-///
 /// 现有动作映射（全部来自 `TiebaThreadMoreSignal.Action`，不丢/不加）：
 ///   · 浏览：只看楼主（.seeLz）、跳转页码（.jump）
 ///   · 排序：热门 / 正序 / 倒序（.selectSort，当前档勾选）
@@ -20,7 +17,7 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
   private let canDelete: Bool
   private let seeLz: Bool
   private let sort: TiebaThreadSort
-  private var chrome: TiebaSheetChromeView?
+  private let sorting = UISegmentedControl(items: TiebaThreadSort.allCases.map(\.title))
   /// 选中动作暂存：等本页 viewDidDisappear（收起转场结束）再经 signal 发出。
   private var pendingAction: TiebaThreadMoreSignal.Action?
   private var isDismissing = false
@@ -38,72 +35,89 @@ final class TiebaThreadMoreViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLoad() {
     super.viewDidLoad()
-    view.backgroundColor = TiebaSheetChrome.surfaceColor
+    screenThemeDidChange()
+    let title = UILabel()
+    title.text = "帖子操作"
+    title.font = .preferredFont(forTextStyle: .headline)
+    title.adjustsFontForContentSizeCategory = true
+    title.accessibilityTraits = .header
+    let cancel = UIButton(configuration: .tinted(), primaryAction: UIAction(title: "取消") { [weak self] _ in
+      self?.handleCancel()
+    })
+    cancel.configuration?.cornerStyle = .capsule
+    cancel.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    cancel.setContentHuggingPriority(.required, for: .horizontal)
+    let heading = UIStackView(arrangedSubviews: [title, cancel])
+    heading.alignment = .center
+    heading.spacing = 12
 
-    let chrome = TiebaSheetChromeView(
-      title: "更多操作",
-      subtitle: "",
-      cancelTitle: "取消"
-    )
-    chrome.translatesAutoresizingMaskIntoConstraints = false
-    chrome.onCancel = { [weak self] in self?.handleCancel() }
-    view.addSubview(chrome)
-    NSLayoutConstraint.activate([
-      chrome.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-      chrome.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-      chrome.topAnchor.constraint(equalTo: view.topAnchor),
-      chrome.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-    ])
-    self.chrome = chrome
-
-    chrome.addSection(title: "常用", rows: [
-      TiebaSheetActionRow(configuration: TiebaSheetRowConfiguration(
-        title: "复制链接", iconName: "link"
-      )) { [weak self] in self?.handleRowPress("copyLink") },
-      TiebaSheetActionRow(configuration: TiebaSheetRowConfiguration(
-        title: "分享", iconName: "square.and.arrow.up"
-      )) { [weak self] in self?.handleRowPress("share") },
-    ])
-    let browsing: [TiebaSheetActionRow] = [
-      TiebaSheetActionRow(
-        configuration: TiebaSheetRowConfiguration(
-          title: "只看楼主",
-          iconName: seeLz ? "person.fill" : "person",
-          showsCheckmark: true,
-          isSelected: seeLz
-        )
-      ) { [weak self] in self?.handleRowPress("seeLz") },
-      TiebaSheetActionRow(
-        configuration: TiebaSheetRowConfiguration(
-          title: "跳页",
-          iconName: "arrow.right.to.line"
-        )
-      ) { [weak self] in self?.handleRowPress("jump") },
-    ]
-    chrome.addSection(title: "浏览", rows: browsing)
-
-    // 排序 = 三档直接选（与帖子页排序语义一致），当前档打勾；点选后立即收起并投递动作。
-    let sortRows = TiebaThreadSort.allCases.map { option in
-      TiebaSheetActionRow(
-        configuration: TiebaSheetRowConfiguration(
-          title: option.title,
-          showsCheckmark: true,
-          isSelected: option == sort
-        )
-      ) { [weak self] in self?.handleSortPick(option) }
+    func tile(_ label: String, _ symbol: String, _ id: String, selected: Bool = false) -> UIButton {
+      var config = UIButton.Configuration.filled()
+      config.title = label
+      config.image = UIImage(systemName: symbol)
+      config.imagePadding = 8
+      config.cornerStyle = .large
+      config.baseBackgroundColor = selected ? view.tintColor : .secondarySystemGroupedBackground
+      config.baseForegroundColor = selected ? .white : .label
+      config.titleAlignment = .center
+      config.contentInsets = .init(top: 12, leading: 6, bottom: 12, trailing: 6)
+      let button = UIButton(configuration: config)
+      button.addAction(UIAction { [weak self] _ in self?.handleRowPress(id) }, for: .touchUpInside)
+      if selected { button.accessibilityTraits.insert(.selected) }
+      button.heightAnchor.constraint(greaterThanOrEqualToConstant: 60).isActive = true
+      return button
     }
-    chrome.addSection(title: "排序", rows: sortRows)
-
-    // 初始 0.3 档较低，底部再留一点安全区，让固定取消栏离 sheet 圆角有余量。
-    additionalSafeAreaInsets.bottom = TiebaDesignSystem.Space.s
+    let rows = [
+      UIStackView(arrangedSubviews: [tile("只看楼主", seeLz ? "person.fill.checkmark" : "person", "seeLz", selected: seeLz), tile("跳页", "arrow.right.to.line", "jump")]),
+      UIStackView(arrangedSubviews: [tile("复制链接", "link", "copyLink"), tile("分享", "square.and.arrow.up", "share")]),
+    ]
+    for row in rows {
+      row.spacing = 10
+      row.distribution = .fillEqually
+    }
+    sorting.selectedSegmentIndex = TiebaThreadSort.allCases.firstIndex(of: sort) ?? UISegmentedControl.noSegment
+    sorting.accessibilityLabel = "回复排序"
+    sorting.addAction(UIAction { [weak self] _ in
+      guard let self, TiebaThreadSort.allCases.indices.contains(self.sorting.selectedSegmentIndex) else { return }
+      self.handleSortPick(TiebaThreadSort.allCases[self.sorting.selectedSegmentIndex])
+    }, for: .valueChanged)
+    let stack = UIStackView(arrangedSubviews: [sorting] + rows)
+    stack.axis = .vertical
+    stack.spacing = 10
+    stack.setCustomSpacing(18, after: sorting)
+    let scroll = UIScrollView()
+    view.addSubview(heading)
+    view.addSubview(scroll)
+    scroll.addSubview(stack)
+    for element in [heading, scroll, stack] { element.translatesAutoresizingMaskIntoConstraints = false }
+    let safe = view.safeAreaLayoutGuide
+    let fill = heading.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -40)
+    fill.priority = .defaultHigh
+    NSLayoutConstraint.activate([
+      heading.topAnchor.constraint(equalTo: safe.topAnchor, constant: 18),
+      heading.centerXAnchor.constraint(equalTo: safe.centerXAnchor), fill,
+      heading.widthAnchor.constraint(lessThanOrEqualToConstant: 520),
+      scroll.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+      scroll.trailingAnchor.constraint(equalTo: heading.trailingAnchor),
+      scroll.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 16),
+      scroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+      stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+      stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+      stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+      stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+      stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -16),
+    ])
+    func updateRows() {
+      for row in rows { row.axis = row.traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal }
+    }
+    updateRows()
+    registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (_: UIViewController, _: UITraitCollection) in updateRows() }
   }
 
-  /// 主题变化（含跟随系统时的实时切换）：sheet 是 in-window presentation，
-  /// 不走宿主的 nav chrome，底色/主色/行图标色都要在这里重刷。
   func screenThemeDidChange() {
     guard isViewLoaded else { return }
     view.backgroundColor = TiebaSheetChrome.surfaceColor
-    chrome?.applyTheme()
+    view.tintColor = TiebaChromeTheme.current.tint
   }
 
   /// 收起转场已结束（viewDidDisappear 在 dismiss 动画完成后才到）才把动作交给

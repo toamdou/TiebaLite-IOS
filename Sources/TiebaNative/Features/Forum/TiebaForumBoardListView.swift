@@ -128,6 +128,25 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
   var onScroll: ((Int, UIScrollView) -> Void)?
   /// 板块已经出现在可视区（横滑落位/程序化切换时触发）：VC 用来同步吸顶栏与首次加载。
   var onDidAppear: ((Int) -> Void)?
+  var isHeaderExpanded: (() -> Bool)?
+
+  // 分页器初装或重测时可能把子列表偏移恢复为零。吧头尚未收拢时子列表必须停在自己的静止位。
+  func alignBelowBoardsBar() {
+    let scroll = content.collectionView
+    guard window != nil, scroll.bounds.height > 0, contentTopInset > 0,
+      !scroll.isTracking, !scroll.isDragging, !scroll.isDecelerating,
+      scroll.refreshControl?.isRefreshing != true, isHeaderExpanded?() == true else { return }
+    let top = -scroll.adjustedContentInset.top
+    guard scroll.contentOffset.y > top + 0.5 else { return }
+    content.withoutScrollCallbacks {
+      scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: top), animated: false)
+    }
+  }
+
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    alignBelowBoardsBar()
+  }
   /// 列表在顶部继续下拉（JXPagingView 收拢页头后，列表自身仍会回弹）：
   /// 交给 VC 把 mainTableView 往 0 搬，恢复吧头。
   var onOverscrollTop: ((Int, UIScrollView) -> Void)?
@@ -203,6 +222,7 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
     }
     pinnedHeader.update(items)
     content.customHeaderView = pinnedHeader
+    setNeedsLayout()
   }
 
   // MARK: - 列表外壳接口
@@ -252,6 +272,7 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
 
   func listDidAppear() {
     onDidAppear?(boardIndex)
+    alignBelowBoardsBar()
   }
 
   func listWillDisappear() {}

@@ -439,6 +439,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
       }
     }
     syncBoardsBarScrollEdge()
+    boardLists[currentTab]?.alignBelowBoardsBar()
     let needsHeaderMeasure = headerHeightNeedsUpdate || widthChanged || sizeChanged
     guard needsHeaderMeasure || stateHeader != nil else { return }
     if pagingBuilt, needsHeaderMeasure || lastPagingHeaderHeight < 0 {
@@ -450,6 +451,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
         pinHeaderHeightNeedsReload = false
         // 吸顶栏因 Dynamic Type 变高/变矮：刷新 section header 高度（保留滚动锚点）。
         pagingView.refreshPinSectionHeaderHeight()
+        applyInsets()
       }
       if lastPagingHeaderHeight != headerHeight {
         lastPagingHeaderHeight = headerHeight

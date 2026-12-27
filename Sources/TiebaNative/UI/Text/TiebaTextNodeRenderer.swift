@@ -216,28 +216,26 @@ public enum TiebaTextNode {
             
             let lineCharacterCount = CTTypesetterSuggestLineBreak(typesetter, lastLineCharacterIndex, Double(lineConstrainedWidth))
             
-            func tiebaTextAddAttachment(attachment: UIImage, line: CTLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, isAtEndOfTheLine: Bool, rightInset: CGFloat = 0.0) {
-                var secondaryLeftOffset: CGFloat = 0.0
-                let rawLeftOffset = CTLineGetOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
-                var leftOffset = floor(rawLeftOffset)
-                if !tiebaTextIsEqual(rawLeftOffset, secondaryLeftOffset) {
-                    leftOffset = floor(secondaryLeftOffset)
-                }
-                
-                var rightOffset: CGFloat = leftOffset
-                if isAtEndOfTheLine {
-                    let rawRightOffset = CTLineGetTypographicBounds(line, nil, nil, nil)
-                    rightOffset = floor(rawRightOffset)
-                } else {
-                    var secondaryRightOffset: CGFloat = 0.0
-                    let rawRightOffset = CTLineGetOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
-                    rightOffset = ceil(rawRightOffset)
-                    if !tiebaTextIsEqual(rawRightOffset, secondaryRightOffset) {
-                        rightOffset = ceil(secondaryRightOffset)
+            // 截断后只画实际排入行内的附件。用字形起点与前进宽度，避免倒数第二个表情占到行尾。
+            var hasInlineImage = false
+            func collectAttachments(_ runs: NSArray, ascent: CGFloat, descent: CGFloat) {
+                guard hasInlineImage else { return }
+                for element in runs {
+                    guard let run = TiebaTextNode.tiebaTextRun(from: element),
+                          let image = (CTRunGetAttributes(run) as NSDictionary)[NSAttributedString.Key.attachment] as? UIImage else { continue }
+                    for glyph in 0..<CTRunGetGlyphCount(run) {
+                        let range = CFRange(location: glyph, length: 1)
+                        var index = 0
+                        var origin = CGPoint.zero
+                        var advance = CGSize.zero
+                        CTRunGetStringIndices(run, range, &index)
+                        guard index >= 0, index < attributedString.length else { continue }
+                        CTRunGetPositions(run, range, &origin)
+                        CTRunGetAdvances(run, range, &advance)
+                        let frame = CGRect(x: origin.x, y: -ascent, width: advance.width, height: ascent + descent).standardized
+                        attachments.append(TiebaTextNodeAttachment(range: NSRange(location: index, length: 1), frame: frame, attachment: image))
                     }
                 }
-                
-                attachments.append(TiebaTextNodeAttachment(range: NSMakeRange(startIndex, endIndex - startIndex), frame: CGRect(x: min(leftOffset, rightOffset), y: descent - (ascent + descent), width: abs(rightOffset - leftOffset) + rightInset, height: ascent + descent), attachment: attachment))
             }
             
             var isLastLine = false
@@ -380,13 +378,7 @@ public enum TiebaTextNode {
                             headIndent = paragraphStyle.headIndent
                         }
 
-                        if let attachment = attributes[NSAttributedString.Key.attachment] as? UIImage {
-                            var ascent: CGFloat = 0.0
-                            var descent: CGFloat = 0.0
-                            CTLineGetTypographicBounds(coreTextLine, &ascent, &descent, nil)
-
-                            tiebaTextAddAttachment(attachment: attachment, line: coreTextLine, ascent: ascent, descent: descent, startIndex: range.location, endIndex: max(range.location, min(lineRange.location + lineRange.length, range.location + range.length)), isAtEndOfTheLine: range.location + range.length >= lineRange.location + lineRange.length - 1)
-                        }
+                        if attributes[.attachment] != nil { hasInlineImage = true }
                     }
                 }
 
@@ -404,6 +396,7 @@ public enum TiebaTextNode {
                 
                 var isRTL = false
                 let glyphRuns = CTLineGetGlyphRuns(coreTextLine) as NSArray
+                collectAttachments(glyphRuns, ascent: lineAscent, descent: lineDescent)
                 if glyphRuns.count != 0, let run = TiebaTextNode.tiebaTextRun(from: glyphRuns[0]) {
                     if CTRunGetStatus(run).contains(CTRunStatus.rightToLeft) {
                         isRTL = true
@@ -453,13 +446,7 @@ public enum TiebaTextNode {
                             headIndent = paragraphStyle.headIndent
                         }
 
-                        if let attachment = attributes[NSAttributedString.Key.attachment] as? UIImage {
-                            var ascent: CGFloat = 0.0
-                            var descent: CGFloat = 0.0
-                            CTLineGetTypographicBounds(coreTextLine, &ascent, &descent, nil)
-
-                            tiebaTextAddAttachment(attachment: attachment, line: coreTextLine, ascent: ascent, descent: descent, startIndex: range.location, endIndex: max(range.location, min(lineRange.location + lineRange.length, range.location + range.length)), isAtEndOfTheLine: range.location + range.length >= lineRange.location + lineRange.length - 1)
-                        }
+                        if attributes[.attachment] != nil { hasInlineImage = true }
                     }
                     
                     var lineAscent: CGFloat = 0.0
@@ -471,6 +458,7 @@ public enum TiebaTextNode {
                     
                     var isRTL = false
                     let glyphRuns = CTLineGetGlyphRuns(coreTextLine) as NSArray
+                    collectAttachments(glyphRuns, ascent: lineAscent, descent: lineDescent)
                     if glyphRuns.count != 0, let run = TiebaTextNode.tiebaTextRun(from: glyphRuns[0]) {
                         if CTRunGetStatus(run).contains(CTRunStatus.rightToLeft) {
                             isRTL = true

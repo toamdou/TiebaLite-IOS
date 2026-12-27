@@ -309,6 +309,14 @@ final class TiebaSearchViewController: UIViewController, TiebaNativeScreen {
 
   override func viewDidLayoutSubviews() {
     super.viewDidLayoutSubviews()
+    let bar = searchController.searchBar
+    let margin = max(24, floor((bar.bounds.width - 560) / 2))
+    if bar.directionalLayoutMargins.leading != margin || bar.directionalLayoutMargins.trailing != margin {
+      var margins = bar.directionalLayoutMargins
+      margins.leading = margin
+      margins.trailing = margin
+      bar.directionalLayoutMargins = margins
+    }
     // 行宽契约 = 列表宽 − 2×horizontalInset（内缩含居中留白），量化走全仓唯一实现。
     let width = TiebaLayout.quantize(list.bounds.width - list.horizontalInset * 2)
     if transitionCoordinator == nil {

@@ -149,7 +149,7 @@ final class TiebaHomeForumCell: UICollectionViewCell {
     let nameHeight = category.isAccessibilityCategory ? ceil(measured.height)
       : min(ceil(measured.height), 2 * ceil(font.lineHeight))
     let detail = ceil(max(levelFont.lineHeight + 4, TiebaHomeRowMetrics.rowMetaFont.lineHeight))
-    return max(74, nameHeight + detail + 24) + (stacked ? 48 : 0)
+    return max(62, nameHeight + detail + 18) + (stacked ? 48 : 0)
   }
 
   // 为最长的进行中文案和指示器留位，签到变化时吧名不重新换行。
@@ -430,7 +430,7 @@ final class TiebaHomeRecentCell: UICollectionViewCell {
     56 + 2 * ceil(TiebaHomeRowMetrics.chipFont.lineHeight)
   }
   static func height(expanded: Bool) -> CGFloat {
-    let base = TiebaDesignSystem.Space.s * 2 + headerHeight() + TiebaDesignSystem.Space.xs
+    let base = headerHeight() + TiebaDesignSystem.Space.xs
     return expanded ? base + chipRowHeight() : base
   }
 
@@ -501,7 +501,7 @@ final class TiebaHomeRecentCell: UICollectionViewCell {
     NSLayoutConstraint.activate([
       headerRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
       headerRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
-      headerRow.topAnchor.constraint(equalTo: contentView.topAnchor, constant: TiebaDesignSystem.Space.s),
+      headerRow.topAnchor.constraint(equalTo: contentView.topAnchor),
       hh,
 
       titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor),
@@ -524,7 +524,7 @@ final class TiebaHomeRecentCell: UICollectionViewCell {
         equalTo: headerRow.bottomAnchor, constant: TiebaDesignSystem.Space.xs),
       ph,
       pillsScroll.bottomAnchor.constraint(
-        equalTo: contentView.bottomAnchor, constant: -TiebaDesignSystem.Space.s),
+        equalTo: contentView.bottomAnchor),
 
       pillsStack.leadingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.leadingAnchor),
       pillsStack.trailingAnchor.constraint(equalTo: pillsScroll.contentLayoutGuide.trailingAnchor),

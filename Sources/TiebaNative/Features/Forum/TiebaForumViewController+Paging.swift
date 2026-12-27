@@ -44,6 +44,12 @@ extension TiebaForumViewController {
     let index = clampedBoardIndex(index)
     if let existing = boardLists[index] { return existing }
     let view = TiebaForumBoardListView(boardIndex: index)
+    view.isHeaderExpanded = { [weak self] in
+      guard let self, self.pagingBuilt, self.currentTab == index else { return false }
+      let main = self.pagingView.mainTableView
+      return !main.isTracking && !main.isDecelerating &&
+        main.contentOffset.y < self.pagingView.mainTableViewMaxContentOffsetY() - 0.5
+    }
     view.content.horizontalInset = 0
     view.content.palette = currentPalette
     clearBoardListSurface(view.content)
@@ -333,6 +339,7 @@ extension TiebaForumViewController {
     pagingView.isHidden = false
     boardsBar.isHidden = false
     applyBoardState(for: currentTab)
+    boardLists[currentTab]?.alignBelowBoardsBar()
     updateCompactTitle()
     view.setNeedsLayout()
   }

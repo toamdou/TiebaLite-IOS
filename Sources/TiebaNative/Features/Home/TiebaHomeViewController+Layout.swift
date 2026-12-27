@@ -11,6 +11,8 @@ extension TiebaHomeViewController {
   func applySignButton() {
     let service = TiebaSignService.shared
     let signing = service.isSigning
+    batchSignItem.title = signing ? (service.cancelRequested ? "正在取消" : "取消签到") : "一键签到"
+    batchSignItem.isEnabled = signingForumIDs.isEmpty && !(signing && service.cancelRequested)
     failedBatch.removeAll(keepingCapacity: true)
     batchSuccess.removeAll(keepingCapacity: true)
     batchActive.removeAll(keepingCapacity: true)
@@ -57,7 +59,7 @@ extension TiebaHomeViewController {
     layout.minimumLineSpacing = 0
     layout.minimumInteritemSpacing = 0
     layout.sectionInset = UIEdgeInsets(
-      top: TiebaDesignSystem.Space.s, left: TiebaDesignSystem.Space.m,
+      top: 0, left: TiebaDesignSystem.Space.m,
       bottom: TiebaDesignSystem.Space.l, right: TiebaDesignSystem.Space.m)
     collectionView.translatesAutoresizingMaskIntoConstraints = false
     collectionView.backgroundColor = .clear
@@ -219,7 +221,7 @@ extension TiebaHomeViewController {
   func sectionInsets(for width: CGFloat) -> UIEdgeInsets {
     let inset = effectiveHorizontalInset(for: width)
     return UIEdgeInsets(
-      top: TiebaDesignSystem.Space.s,
+      top: 0,
       left: inset,
       bottom: TiebaDesignSystem.Space.l,
       right: inset
