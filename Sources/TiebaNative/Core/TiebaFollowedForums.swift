@@ -53,6 +53,8 @@ enum TiebaFollowedForums {
   private struct InflightFetch {
     let id: UUID
     let uid: String
+    let day: String
+    let generation: UInt64
     let task: Task<[TiebaForumInfo], Error>
   }
 
@@ -124,37 +126,26 @@ enum TiebaFollowedForums {
   static func fetchAll(force: Bool = false) async throws -> [TiebaForumInfo] {
     let uid = currentUid()
     let today = dayKey()
-    if !force, let entry = lock.withLock({ memory }), entry.uid == uid, entry.expiresAt > Date() {
-      guard entry.day == today else {
-        // 跨天：列表还能用，签到位作废（并就地修正缓存，别每次读都重算）。
-        let cleared = withoutSigns(entry.forums)
-        lock.withLock {
-          if memory?.uid == uid {
-            memory = CacheEntry(expiresAt: entry.expiresAt, forums: cleared, day: today, uid: uid)
-          }
-        }
-        return cleared
-      }
-      return entry.forums
-    }
+    if !force, let cached = freshSnapshot(uid: uid, today: today) { return cached }
     // 冷启动秒显：内存 miss 时用 24h 磁盘缓存先出列表（内存 TTL 仍是 5min，
     // 过期后下一次聚焦自然走网络）。
+    let diskGeneration = lock.withLock { cacheGeneration }
     if !force, let disk = readDiskCache(uid: uid), disk.expiresAt > Date(), !disk.forums.isEmpty {
       if currentUid() == uid {
         let crossedDay = disk.day != today
         let forums = crossedDay ? withoutSigns(disk.forums) : disk.forums
-        lock.withLock {
-          if currentUid() == uid {
-            memory = CacheEntry(
-              expiresAt: Date().addingTimeInterval(memoryTTL),
-              forums: forums,
-              day: today,
-              uid: uid
-            )
+        guard today == dayKey() else { throw CancellationError() }
+        return try lock.withLock {
+          guard currentUid() == uid, cacheGeneration == diskGeneration else { throw CancellationError() }
+          if let memory, memory.uid == uid, memory.day == today, memory.expiresAt > Date() {
+            return memory.forums
           }
+          normalizeSignedLocked(uid: uid, today: today)
+          let result = applyingSigns(sessionSigned, to: forums)
+          memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL), forums: result, day: today, uid: uid)
+          if crossedDay { writeDiskCache(result, expiresAt: disk.expiresAt, uid: uid, generation: diskGeneration, day: today) }
+          return result
         }
-        if crossedDay { writeDiskCache(forums, expiresAt: disk.expiresAt, uid: uid) }
-        return forums
       }
     }
 
@@ -162,7 +153,8 @@ enum TiebaFollowedForums {
     // 调用者会白起一个 Task 又在锁内被丢弃（原实现会多打一轮 forumGuide，且丢弃的
     // Task 未取消）。不同 uid 的旧在途请求直接取消并替换。
     let launch: (fetch: InflightFetch, isOwner: Bool) = lock.withLock {
-      if let existing = inflight, existing.uid == uid {
+      if let existing = inflight, existing.uid == uid, existing.day == today,
+        existing.generation == cacheGeneration {
         return (existing, false)
       }
       if let existing = inflight {
@@ -172,38 +164,36 @@ enum TiebaFollowedForums {
       let record = InflightFetch(
         id: UUID(),
         uid: uid,
+        day: today,
+        generation: cacheGeneration,
         task: Task { try await fetchAllPages(uid: uid) }
       )
       inflight = record
       return (record, true)
     }
-    if !launch.isOwner {
-      return try await launch.fetch.task.value
-    }
     defer {
-      lock.withLock {
-        if inflight?.id == launch.fetch.id { inflight = nil }
+      if launch.isOwner {
+        lock.withLock {
+          if inflight?.id == launch.fetch.id { inflight = nil }
+        }
       }
     }
     let forums = try await launch.fetch.task.value
-    // 账号在请求途中切走：结果不写内存/磁盘/后台快照，避免旧账号污染新账号。
-    guard currentUid() == uid else { return forums }
-    let merged = mergeSigned(forums, uid: uid)
-    let generation = lock.withLock { cacheGeneration }
-    let dayAfter = dayKey()
-    lock.withLock {
-      guard currentUid() == uid, cacheGeneration == generation else { return }
-      memory = CacheEntry(
-        expiresAt: Date().addingTimeInterval(memoryTTL),
-        forums: merged,
-        day: dayAfter,
-        uid: uid
-      )
+    // 共享等待者也必须校验账号和业务日。跨日响应不能参与当日签到判定。
+    let generation = launch.fetch.generation
+    guard currentUid() == uid, dayKey() == today else { throw CancellationError() }
+    let merged: [TiebaForumInfo] = try lock.withLock {
+      guard cacheGeneration == generation, currentUid() == uid else { throw CancellationError() }
+      normalizeSignedLocked(uid: uid, today: today)
+      let result = applyingSigns(sessionSigned, to: forums)
+      if launch.isOwner {
+        memory = CacheEntry(expiresAt: Date().addingTimeInterval(memoryTTL),
+          forums: result, day: today, uid: uid)
+        writeDiskCache(result, uid: uid, generation: generation, day: today)
+      }
+      return result
     }
-    guard currentUid() == uid, lock.withLock({ cacheGeneration == generation }) else {
-      return merged
-    }
-    writeDiskCache(merged, uid: uid, generation: generation)
+    guard launch.isOwner else { return merged }
     // 后台自动签到按 uid 的 forumIds 工作，列表刷新即同步；只有列表实际变化时
     // 才写 Keychain（updateFollowedForums 在 persistLock 内原子核对 uid）。
     TiebaBackgroundSnapshot.shared.updateFollowedForums(
@@ -244,9 +234,8 @@ enum TiebaFollowedForums {
   static func markSigned(_ forumIds: [String], uid explicitUid: String? = nil) {
     let today = dayKey()
     let uid = explicitUid ?? currentUid()
-    var diskUpdate: (forums: [TiebaForumInfo], expiresAt: Date)?
-    var generation: UInt64 = 0
     lock.withLock {
+      guard uid == currentUid() else { return }
       normalizeSignedLocked(uid: uid, today: today)
       for id in forumIds where !id.isEmpty { sessionSigned.insert(id) }
       guard var entry = memory, entry.uid == uid else { return }
@@ -264,16 +253,7 @@ enum TiebaFollowedForums {
       }
       entry.expiresAt = Date().addingTimeInterval(memoryTTL)
       memory = entry
-      diskUpdate = (entry.forums, entry.expiresAt)
-      generation = cacheGeneration
-    }
-    if let diskUpdate {
-      writeDiskCache(
-        diskUpdate.forums,
-        expiresAt: diskUpdate.expiresAt,
-        uid: uid,
-        generation: generation
-      )
+      writeDiskCache(entry.forums, expiresAt: entry.expiresAt, uid: uid, generation: cacheGeneration, day: today)
     }
   }
 
@@ -298,8 +278,10 @@ enum TiebaFollowedForums {
 
   /// 仍在新窗口内的内存快照（签到入口用：避免每次一键签到都强制全量重拉）。
   static func freshSnapshot() -> [TiebaForumInfo]? {
-    let uid = currentUid()
-    let today = dayKey()
+    freshSnapshot(uid: currentUid(), today: dayKey())
+  }
+
+  private static func freshSnapshot(uid: String, today: String) -> [TiebaForumInfo]? {
     let now = Date()
     return lock.withLock {
       guard let entry = memory, entry.uid == uid, entry.expiresAt > now else { return nil }
@@ -340,11 +322,10 @@ enum TiebaFollowedForums {
         day: current.day,
         uid: uid
       )
+      writeDiskCache(filtered, uid: uid, generation: cacheGeneration, day: current.day)
       return filtered
     }
     if let remaining {
-      let generation = lock.withLock { cacheGeneration }
-      writeDiskCache(remaining, uid: uid, generation: generation)
       TiebaBackgroundSnapshot.shared.updateFollowedForums(
         forumIds: remaining.map(\.forumId),
         forumNames: remaining.map(\.forumName),
@@ -460,12 +441,7 @@ enum TiebaFollowedForums {
     return forum.forumId.isEmpty ? nil : forum
   }
 
-  private static func mergeSigned(_ forums: [TiebaForumInfo], uid: String) -> [TiebaForumInfo] {
-    let today = dayKey()
-    let signed: Set<String> = lock.withLock {
-      normalizeSignedLocked(uid: uid, today: today)
-      return sessionSigned
-    }
+  private static func applyingSigns(_ signed: Set<String>, to forums: [TiebaForumInfo]) -> [TiebaForumInfo] {
     guard !signed.isEmpty else { return forums }
     return forums.map {
       guard signed.contains($0.forumId) else { return $0 }
@@ -497,11 +473,10 @@ enum TiebaFollowedForums {
     _ forums: [TiebaForumInfo],
     expiresAt: Date? = nil,
     uid: String,
-    generation: UInt64? = nil
+    generation capturedGeneration: UInt64,
+    day capturedDay: String
   ) {
-    let capturedGeneration = generation ?? lock.withLock { cacheGeneration }
     let targetExpiresAt = expiresAt ?? Date().addingTimeInterval(diskTTL)
-    let capturedDay = dayKey()
     diskQueue.async {
       guard lock.withLock({ cacheGeneration == capturedGeneration }) else { return }
       let payload: [String: Any] = [

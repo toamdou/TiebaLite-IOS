@@ -93,6 +93,7 @@ final class TiebaForumViewController: UIViewController, TiebaNativeScreen {
   var loadTasks: [LoadKey: Task<Void, Never>] = [:]
   var loadMoreTask: Task<Void, Never>?
   var bootstrapTask: Task<Void, Never>?
+  var isInstallingBootstrap = false
   var revalidateTask: Task<Void, Never>?
   /// 吧默认排序只播种一次（进新吧会话）。
   var didSeedSort = false

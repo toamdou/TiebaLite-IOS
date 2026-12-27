@@ -312,7 +312,7 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
     // 惯性滚动中：等 scrollViewDidEndDecelerating / didEndDragging 的停稳事件。
     let center = convert(CGPoint(x: bounds.midX, y: bounds.midY), to: window)
     if TiebaDecelerationGuard.isDeceleratingScrollView(at: center, in: window)
-      || tiebaVisibleFractionInWindow < 0.5 {
+      || TiebaMediaVisibilityPolicy.action(for: tiebaVisibleFractionInWindow, previous: .prepare) != .play {
       waitingForScrollSettle = true
       return
     }
@@ -326,7 +326,12 @@ final class TiebaInlineVideoView: UIView, UIGestureRecognizerDelegate {
 
   @objc private func handleScrollDidSettle(_ notification: Notification) {
     if let viewport = notification.object as? UIScrollView, !isDescendant(of: viewport) { return }
-    if isPlaying, !userStarted, !tiebaIsVisibleInWindow { pause() }
+    if isPlaying, !userStarted,
+      TiebaMediaVisibilityPolicy.action(for: tiebaVisibleFractionInWindow, previous: .play) != .play {
+      pause()
+      waitingForScrollSettle = true
+      return
+    }
     guard waitingForScrollSettle else { return }
     waitingForScrollSettle = false
     scheduleAutoplayIfNeeded()

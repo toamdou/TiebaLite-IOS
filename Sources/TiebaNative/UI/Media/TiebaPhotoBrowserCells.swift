@@ -46,6 +46,7 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    TiebaPerformanceCenter.shared.setScene(.photoViewer, owner: self, visible: true)
     onDidAppear?()
     if dismissAfterPresentation {
       dismissAfterPresentation = false
@@ -55,6 +56,7 @@ final class TiebaPhotoBrowserViewController: JXPhotoBrowserViewController {
 
   override func viewDidDisappear(_ animated: Bool) {
     super.viewDidDisappear(animated)
+    TiebaPerformanceCenter.shared.setScene(.photoViewer, owner: self, visible: false)
     reportDismissIfNeeded()
   }
 

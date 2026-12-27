@@ -258,17 +258,20 @@ final class TiebaPageCache: @unchecked Sendable {
       read = nil
     }
     if let read {
+      TiebaLoadTrace.current?.mark("cacheHit", fields: ["tier": "disk"])
       // 回填 L1：下次同一页直接内存命中（清缓存/删除期间不回填，见代际）。
       storeMemory(scope: scope, entry: read.entry, generation: generation)
       // LRU touch 最多 60s 一次；排进串行队列，不在读路径上等写事务。
       if touch, read.needsTouch {
         enqueueTouch(scope: scope)
       }
+    } else {
+      TiebaLoadTrace.current?.mark("cacheMiss")
     }
 #if DEBUG
     let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
     tiebaPageCacheLog.debug(
-      "page cache \(read == nil ? "miss" : "hit", privacy: .public) kind=\(scope.kind.rawValue, privacy: .public) key=\(scope.pageKey, privacy: .public) ms=\(elapsedMs, privacy: .public)"
+      "page cache \(read == nil ? "miss" : "hit", privacy: .public) kind=\(scope.kind.rawValue, privacy: .public) ms=\(elapsedMs, privacy: .public)"
     )
 #endif
     return read?.entry
@@ -585,7 +588,7 @@ final class TiebaPageCache: @unchecked Sendable {
 #if DEBUG
     let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
     tiebaPageCacheLog.debug(
-      "page cache deserialize kind=\(kind.rawValue, privacy: .public) key=\(pageKey, privacy: .public) ms=\(elapsedMs, privacy: .public)"
+      "page cache deserialize kind=\(kind.rawValue, privacy: .public) ms=\(elapsedMs, privacy: .public)"
     )
 #endif
   }

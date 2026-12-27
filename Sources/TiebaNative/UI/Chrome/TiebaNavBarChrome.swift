@@ -462,15 +462,21 @@ enum TiebaChrome {
   }
 
   private static func refreshRegisteredBars() {
+    let started = ProcessInfo.processInfo.systemUptime
+    var bars = 0
+    var visits = 0
     ChromeState.themePending = false
     let theme = TiebaChromeTheme.current
     let background = chromeWindowColor
     var visited = Set<ObjectIdentifier>()
     for navBar in ChromeState.bars.allObjects {
       guard let window = navBar.window, window.windowLevel == .normal else { continue }
+      bars += 1
       // 从在窗栏沿响应链找到嵌套导航容器。共享祖先只走一次，绝不触发 loadView。
       var responder = navBar.next
-      while let current = responder, visited.insert(ObjectIdentifier(current)).inserted {
+      while let current = responder {
+        visits += 1
+        guard visited.insert(ObjectIdentifier(current)).inserted else { break }
         if let nav = current as? UINavigationController, let view = nav.viewIfLoaded,
           view.window === window, view.backgroundColor != background
         {
@@ -497,6 +503,9 @@ enum TiebaChrome {
       // 栏 trait 不逐栏写：由窗口级 override 一次覆盖整棵树
       //（setChromeDarkMode，含 presented 里的栏）。
     }
+    TiebaPerformanceMetrics.shared.record("theme.navigation",
+      duration: ProcessInfo.processInfo.systemUptime - started,
+      dimensions: ["bars": String(bars), "visits": String(visits), "unique": String(visited.count)])
     // 底栏不装按压手势：底栏项的视图层级不是公开的 UIControl 保证（栏内 hitTest
     // 找不到 UIControl ⇒ 手势永远不发触觉）；底栏触觉走 UITabBarControllerDelegate。
     // `scroll.bottomEdgeEffect` 也不写了：上下边缘效果统一交系统 automatic 渲染

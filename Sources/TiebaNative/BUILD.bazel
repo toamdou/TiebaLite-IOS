@@ -29,6 +29,8 @@ exports_files([
     "Core/TiebaMemoryBudget.swift",
     "Core/TiebaMetricWindows.swift",
     "Core/TiebaPerformanceGuards.swift",
+    "Core/TiebaSignReceipts.swift",
+    "Core/TiebaReadingPosition.swift",
 ])
 
 # ── 生成代码（leaf module）──────────────────────────────────────────────────

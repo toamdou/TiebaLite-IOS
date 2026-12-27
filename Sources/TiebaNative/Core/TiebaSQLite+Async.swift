@@ -29,25 +29,9 @@ extension TiebaSQLite {
     database: String? = nil,
     _ body: @escaping @Sendable (OpaquePointer) throws -> T
   ) async throws -> T {
-    let queued = ProcessInfo.processInfo.systemUptime
     let name = database ?? primaryDatabaseName
-    return try await withCheckedThrowingContinuation { continuation in
-      ioQueue.async {
-        let started = ProcessInfo.processInfo.systemUptime
-        defer {
-          let end = ProcessInfo.processInfo.systemUptime
-          TiebaPerformanceMetrics.shared.record("sqlite.read.queue", duration: started - queued)
-          TiebaPerformanceMetrics.shared.record("sqlite.read.execute", duration: end - started)
-        }
-        do {
-          let result = try self.withConnectionLocked(name) { db in
-            try body(db)
-          }
-          continuation.resume(returning: result)
-        } catch {
-          continuation.resume(throwing: error)
-        }
-      }
+    return try await measuredIO("read") {
+      try self.withConnectionLocked(name) { db in try body(db) }
     }
   }
 
@@ -57,26 +41,29 @@ extension TiebaSQLite {
     database: String? = nil,
     _ body: @escaping @Sendable (OpaquePointer) throws -> T
   ) async throws -> T {
-    let queued = ProcessInfo.processInfo.systemUptime
     let name = database ?? primaryDatabaseName
-    return try await withCheckedThrowingContinuation { continuation in
+    return try await measuredIO("write") {
+      try self.withTransactionLocked(name) { db in try body(db) }
+    }
+  }
+
+  private func measuredIO<T: Sendable>(_ kind: String,
+    operation: @escaping @Sendable () throws -> T) async throws -> T {
+    let queued = ProcessInfo.processInfo.systemUptime
+    let (result, started, finished): (Result<T, Error>, TimeInterval, TimeInterval) = await withCheckedContinuation { continuation in
       ioQueue.async {
         let started = ProcessInfo.processInfo.systemUptime
-        defer {
-          let end = ProcessInfo.processInfo.systemUptime
-          TiebaPerformanceMetrics.shared.record("sqlite.write.queue", duration: started - queued)
-          TiebaPerformanceMetrics.shared.record("sqlite.write.execute", duration: end - started)
-        }
-        do {
-          let result = try self.withTransactionLocked(name) { db in
-            try body(db)
-          }
-          continuation.resume(returning: result)
-        } catch {
-          continuation.resume(throwing: error)
-        }
+        let result = Result { try operation() }
+        continuation.resume(returning: (result, started, ProcessInfo.processInfo.systemUptime))
       }
     }
+    let delivered = ProcessInfo.processInfo.systemUptime
+    let metrics = TiebaPerformanceMetrics.shared
+    let fields = TiebaLoadTrace.current.map { ["action": $0.id] } ?? [:]
+    metrics.record("sqlite.\(kind).queue", duration: started - queued, dimensions: fields)
+    metrics.record("sqlite.\(kind).execute", duration: finished - started, dimensions: fields)
+    metrics.record("sqlite.\(kind).delivery", duration: delivered - finished, dimensions: fields)
+    return try result.get()
   }
 
   /// 异步写入队：不等结果、按调用顺序串行执行。给"可丢"的写用（页面缓存回写这类：

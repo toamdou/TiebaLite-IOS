@@ -580,8 +580,14 @@ final class TiebaSubpostsViewController: TiebaPostListPageController, TiebaNativ
     setContextBarVisible(false, animated: animated)
   }
 
+  override func viewWillDisappear(_ animated: Bool) {
+    super.viewWillDisappear(animated)
+    TiebaPerformanceCenter.shared.setScene(.reading, owner: self, visible: false)
+  }
+
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    TiebaPerformanceCenter.shared.setScene(.reading, owner: self, visible: true)
     // 转场期间挂起的主题刷新在这里落地：此时 push/pop 动画已结束，刷新不会闪转场帧。
     flushPendingThemeRepublishIfNeeded()
   }

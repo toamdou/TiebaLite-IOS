@@ -391,23 +391,48 @@ public final class TiebaFeedBitmapStore {
 
   #if DEBUG
   static func checkBitmapRelease() -> Bool {
+    final class Probe {
+      weak var node: Entry?
+      init(_ node: Entry?) { self.node = node }
+    }
     let store = TiebaFeedBitmapStore()
     let model = NSObject()
     guard let image = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
       bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage() else { return false }
-    for mode in 0..<3 {
-      for _ in 0..<20 {
-        let nodes = NSHashTable<Entry>.weakObjects()
-        for i in 1...8 {
-          let key = TiebaFeedBitmapKey(model: ObjectIdentifier(model), size: CGSize(width: CGFloat(i), height: 1),
-            scale: 1, styleRaw: 0, paletteFingerprint: 0)
-          guard store.insert(image: image, key: key, bytes: 4, model: model,
-            prewarm: mode == 1 || (mode == 2 && i.isMultiple(of: 2))) else { return false }
-          nodes.add(store.entriesByKey[key])
+    store.maxPrewarmEntries = 100
+    func key(_ i: Int) -> TiebaFeedBitmapKey {
+      .init(model: ObjectIdentifier(model), size: CGSize(width: CGFloat(i), height: 1),
+        scale: 1, styleRaw: 0, paletteFingerprint: 0)
+    }
+    for count in [1, 2, 10, 100] {
+      for mode in 0..<3 {
+        for _ in 0..<20 {
+          var nodes: [Probe] = []
+          store.byteBudget = count * 4
+          for i in 1...count {
+            guard store.insert(image: image, key: key(i), bytes: 4, model: model,
+              prewarm: mode == 1 || (mode == 2 && i.isMultiple(of: 2))) else { return false }
+            nodes.append(Probe(store.entriesByKey[key(i)]))
+          }
+          guard nodes.count == count, nodes.allSatisfy({ $0.node != nil }) else { return false }
+          weak var replaced = store.entriesByKey[key(1)]
+          guard store.insert(image: image, key: key(1), bytes: 4, model: model), replaced == nil else { return false }
+          nodes.append(Probe(store.entriesByKey[key(1)]))
+          let before = store.evictions
+          guard store.insert(image: image, key: key(count + 1), bytes: 4, model: model),
+            store.evictions == before + 1, store.count == count else { return false }
+          nodes.append(Probe(store.entriesByKey[key(count + 1)]))
+          let generation = store.prewarmGeneration
+          store.invalidate()
+          guard nodes.allSatisfy({ $0.node == nil }), store.count == 0, store.totalBytes == 0 else { return false }
+          store.prewarmInFlight.insert(key(1))
+          _ = store.prewarmCompletions.enqueue(.init(key: key(1),
+            result: .init(key: key(1), epoch: 0, image: image, bytes: 4),
+            model: TiebaFeedBitmapModelToken(model), generation: generation))
+          store.flushPrewarmCompletions()
+          guard store.count == 0, store.prewarmInFlight.remove(key(1)) != nil else { return false }
         }
-        store.invalidate()
-        guard nodes.allObjects.isEmpty, store.count == 0, store.totalBytes == 0 else { return false }
       }
     }
     return true

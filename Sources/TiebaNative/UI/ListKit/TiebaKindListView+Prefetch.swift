@@ -33,6 +33,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   }
 
   func releaseRowPins() {
+    TiebaPerformanceCenter.shared.setVisibleCount(0, owner: collectionView)
     nearbyModelTask?.cancel()
     nearbyModelTask = nil
     TiebaRowMetrics.shared.setPinnedIdentities([], width: 0, owner: pinOwner)
@@ -89,6 +90,7 @@ extension TiebaKindListContentView: UICollectionViewDataSourcePrefetching {
   /// 超过 512 行的长列表继续滚动 / 内存告警裁剪时，正在显示的行永不参与 LRU 淘汰。
   private func pinVisibleContentIdentities(first: Int, last: Int) {
     guard tiebaIsOnScreen, currentIdentities.count == itemCount, itemWidth > 0 else { releaseRowPins(); return }
+    TiebaPerformanceCenter.shared.setVisibleCount(last - first + 1, owner: collectionView)
     let start = max(0, first - 2)
     let end = min(itemCount - 1, last + 2)
     guard start <= end else { return }

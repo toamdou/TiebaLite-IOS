@@ -380,11 +380,14 @@ final class TiebaHttpClient: @unchecked Sendable {
     let sink = TiebaPerformanceMetrics.shared
     let foreground = currentPriority >= .medium && !TiebaWorkBudget.speculative
     if foreground { TiebaWorkBudget.foreground(1) }
-    TiebaLoadTrace.current?.mark("networkWait")
+    let waitID = TiebaLoadTrace.current.map { _ in UUID().uuidString }
+    if let waitID { TiebaLoadTrace.current?.mark("networkWait", fields: ["wait": waitID]) }
     var outcome = "error"
     defer {
       if foreground { TiebaWorkBudget.foreground(-1) }
-      TiebaLoadTrace.current?.mark("response", fields: ["outcome": outcome])
+      if let waitID {
+        TiebaLoadTrace.current?.mark("response", fields: ["wait": waitID, "outcome": outcome])
+      }
       sink.record("network.api.wait", duration: Self.now - started, dimensions: [
         "outcome": outcome, "priority": currentPriority >= .medium ? "visible" : "low"
       ])
@@ -398,14 +401,14 @@ final class TiebaHttpClient: @unchecked Sendable {
       ) {
         // 物理任务仅受会话资源上限约束，短预算订阅者不能缩短其他人的等待。
         request.timeoutInterval = 90
-        response = try await coalescedPerform(request: request, key: key, deadline: deadline)
+        response = try await coalescedPerform(request: request, key: key, deadline: deadline, waitID: waitID)
       } else if Self.readDeadline != nil {
         let single = request
-        let task = Task { try await self.transport(single, session: self.session) }
+        let task = Task { try await self.transport(single, session: self.session, waitID: waitID) }
         defer { task.cancel() }
         response = try await Self.awaitShared(task, deadline: deadline)
       } else {
-        response = try await transport(request, session: session)
+        response = try await transport(request, session: session, waitID: waitID)
       }
       try Task.checkCancellation()
       try Self.checkReadBudget()
@@ -430,7 +433,8 @@ final class TiebaHttpClient: @unchecked Sendable {
   private func coalescedPerform(
     request: URLRequest,
     key: TiebaRequestKey,
-    deadline: TimeInterval
+    deadline: TimeInterval,
+    waitID: String?
   ) async throws -> TiebaHttpTransportResponse {
     guard Self.now < deadline else { throw URLError(.timedOut) }
     // 合并命中时按调用方优先级给在途任务提权（只升不降）。
@@ -455,7 +459,9 @@ final class TiebaHttpClient: @unchecked Sendable {
       return (entry, false, false)
     }
 
-    TiebaLoadTrace.current?.mark("subscription", fields: ["transfer": acquisition.entry.id.uuidString])
+    if let waitID {
+      TiebaLoadTrace.current?.mark("subscription", fields: ["wait": waitID, "transfer": acquisition.entry.id.uuidString])
+    }
     if acquisition.isDedupeHit {
       TiebaPerformanceMetrics.shared.increment("network.api.coalesced")
     }
@@ -563,7 +569,8 @@ final class TiebaHttpClient: @unchecked Sendable {
   private func transport(
     _ request: URLRequest,
     session: URLSession,
-    cancellationBox sharedBox: TiebaURLSessionTaskBox? = nil
+    cancellationBox sharedBox: TiebaURLSessionTaskBox? = nil,
+    waitID: String? = nil
   ) async throws -> TiebaHttpTransportResponse {
 #if DEBUG
     let started = DispatchTime.now().uptimeNanoseconds
@@ -598,7 +605,7 @@ final class TiebaHttpClient: @unchecked Sendable {
             setCookies: Self.setCookieStrings(http, url: request.url)
           ))
         }
-        task.taskDescription = sharedBox?.transferID ?? TiebaLoadTrace.current?.id
+        task.taskDescription = sharedBox?.transferID ?? waitID ?? TiebaLoadTrace.current?.id
         cancellationBox.install(task)
         TiebaPerformanceMetrics.shared.increment("network.api.started")
         task.resume()

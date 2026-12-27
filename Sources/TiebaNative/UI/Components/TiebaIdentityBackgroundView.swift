@@ -1,7 +1,7 @@
 import CoreImage
 import UIKit
 
-/// 默认静态柔焦。调试参数 A / B / C 分别强制纯色、系统材质、静态柔焦。
+/// 默认系统材质。调试参数 A / B / C 分别强制纯色、系统材质、静态柔焦。
 final class TiebaIdentityBackgroundView: UIView {
   // A 仅显示页面底色，B 为默认系统材质，C 使用本地静态渲染。
   private let plain = UserDefaults.standard.string(forKey: "TiebaIdentityMaterial") == "A"
@@ -15,6 +15,8 @@ final class TiebaIdentityBackgroundView: UIView {
     }
   }
   private let fade = CAGradientLayer()
+  private var lastBase: UIColor?
+  private var lastStrength: CGFloat?
   private weak var avatar: TiebaForumAvatarView?
   private weak var source: UIImage?
   private var preferences: TiebaPreferenceObservation?
@@ -129,8 +131,12 @@ final class TiebaIdentityBackgroundView: UIView {
     CATransaction.setDisableActions(true)
     fade.frame = bounds
     let strength: CGFloat = material == nil ? (dark ? 0.78 : 0.68) : (dark ? 0.32 : 0.15)
-    let wash = base.withAlphaComponent(strength).cgColor
-    fade.colors = [wash, wash, base.cgColor]
+    if lastBase != base || lastStrength != strength {
+      lastBase = base
+      lastStrength = strength
+      let wash = base.withAlphaComponent(strength).cgColor
+      fade.colors = [wash, wash, base.cgColor]
+    }
     CATransaction.commit()
     guard material == nil, let cg = source.cgImage else { return }
     let ratio = bounds.width / max(referenceHeight ?? bounds.height, 1)

@@ -72,8 +72,29 @@ enum CoreLogicSelfCheckMain {
     runLRUCache(suite)
     runO1LRUCache(suite)
     runVisibilityPolicy(suite)
+    suite.test("X13 自动播放跨越启动和暂停边界，反向滚动保留滞回") { check in
+      let samples: [CGFloat] = [0, 0.01, 0.2, 0.5, 0.51, 0.5, 0.2, 0.19, 0, 0.19, 0.2, 0.5, 0.51]
+      let expected: [TiebaMediaVisibilityPolicy.Action] = [.release, .staticOnly, .prepare, .prepare,
+        .play, .play, .play, .staticOnly, .release, .staticOnly, .prepare, .prepare, .play]
+      var state = TiebaMediaVisibilityPolicy.Action.release
+      for (sample, next) in zip(samples, expected) {
+        state = TiebaMediaVisibilityPolicy.action(for: sample, previous: state)
+        check.equal(state, next)
+      }
+    }
     runThermalPolicy(suite)
     runMemoryBudget(suite)
+    suite.test("MetricKit 只汇总不重叠的时间窗，缺失值不填零") { check in
+      var windows = TiebaMetricWindows()
+      for (start, end) in [(0, 2), (2, 6), (4, 8)] {
+        windows.insert(.init(start: Date(timeIntervalSince1970: Double(start)),
+          end: Date(timeIntervalSince1970: Double(end)), version: "1", mixedVersions: false,
+          cpuSeconds: 2, gpuSeconds: nil, peakBytes: nil, hitchRatio: nil, hitchUnit: nil))
+        if end == 6 { check.equal(windows.cumulativeSeconds(\.cpuSeconds), 4) }
+      }
+      check.expect(windows.cumulativeSeconds(\.cpuSeconds) == nil)
+      check.expect(windows.cumulativeSeconds(\.gpuSeconds) == nil)
+    }
     suite.test("MetricKit 重复窗口去重，峰值不相加，缺测与零分开") { check in
       var windows = TiebaMetricWindows()
       for i in [0, 1, 0] {
@@ -412,6 +433,18 @@ enum CoreLogicSelfCheckMain {
   // MARK: - 动态内存预算
 
   private static func runMemoryBudget(_ suite: TiebaSelfCheckSuite) {
+    suite.test("预算响应阅读、图片、后台、高分辨率与可见行数") { check in
+      func budget(_ scene: TiebaMemoryBudget.Scene, pixels: Int = 0, rows: Int = 0) -> TiebaMemoryBudget {
+        TiebaMemoryBudget.compute(physicalMemoryBytes: 4 * 1024 * 1024 * 1024,
+          processorCount: 6, thermal: .nominal, scene: scene, screenPixels: pixels, visibleContentCount: rows)
+      }
+      let list = budget(.list)
+      check.expect(budget(.background).staticImageBytes < budget(.reading).staticImageBytes)
+      check.expect(budget(.reading).staticImageBytes < list.staticImageBytes)
+      check.expect(budget(.photoViewer).staticImageBytes >= list.staticImageBytes)
+      check.expect(budget(.list, pixels: 3_000_001).feedBitmapBytes < list.feedBitmapBytes)
+      check.expect(budget(.list, rows: 20).layoutModelBytes > list.layoutModelBytes)
+    }
     suite.test("设备内存档按物理内存与核数取较小档") { check in
       check.equal(TiebaMemoryBudget.tier(physicalMemoryBytes: 2 * 1024 * 1024 * 1024, processorCount: 8), .low)
       check.equal(TiebaMemoryBudget.tier(physicalMemoryBytes: 4 * 1024 * 1024 * 1024, processorCount: 6), .mid)

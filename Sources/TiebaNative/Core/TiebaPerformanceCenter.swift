@@ -56,6 +56,43 @@ public final class TiebaPerformanceCenter {
   private var memoryPressure = false
   private var memoryWarnings = 0
   private var background = false
+  private let readers = NSHashTable<UIViewController>.weakObjects()
+  private let viewers = NSHashTable<UIViewController>.weakObjects()
+  private let visibleRows = NSMapTable<UIView, NSNumber>.weakToStrongObjects()
+  private var screenPixels = 0
+  private var visibleCount = 0
+  private var refreshQueued = false
+
+  func setScene(_ scene: TiebaMemoryBudget.Scene, owner: UIViewController, visible: Bool) {
+    let owners = scene == .photoViewer ? viewers : readers
+    if visible { owners.add(owner) } else { owners.remove(owner) }
+    refreshContext(window: owner.viewIfLoaded?.window)
+  }
+
+  func setVisibleCount(_ count: Int, owner: UIView) {
+    let bucket = count <= 12 ? 0 : min(48, ((count + 3) / 4) * 4)
+    guard (visibleRows.object(forKey: owner)?.intValue ?? 0) != bucket else { return }
+    if bucket == 0 { visibleRows.removeObject(forKey: owner) }
+    else { visibleRows.setObject(NSNumber(value: bucket), forKey: owner) }
+    refreshContext(window: owner.window)
+  }
+
+  func refreshContext(window: UIWindow?) {
+    if let screen = window?.windowScene?.screen {
+      screenPixels = Int(screen.nativeBounds.width * screen.nativeBounds.height)
+    }
+    guard !refreshQueued else { return }
+    refreshQueued = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.refreshQueued = false
+      self.visibleCount = self.visibleRows.keyEnumerator().compactMap { key -> Int? in
+        guard let view = key as? UIView, view.window != nil else { return nil }
+        return self.visibleRows.object(forKey: view)?.intValue
+      }.max() ?? 0
+      if self.snapshot != Self.currentSnapshot() { self.postStateChange() }
+    }
+  }
   private var observers: [NSObjectProtocol] = []
 
   private init() {
@@ -75,7 +112,9 @@ public final class TiebaPerformanceCenter {
         thermal: activeLevel,
         memoryPressure: memoryPressure,
         lowPowerMode: lowPowerMode,
-        scene: background ? .background : .list
+        scene: background ? .background : (viewers.anyObject != nil ? .photoViewer :
+          (readers.anyObject != nil ? .reading : .list)),
+        screenPixels: screenPixels, visibleContentCount: visibleCount
       ),
       lowPowerMode: lowPowerMode,
       memoryPressure: memoryPressure,

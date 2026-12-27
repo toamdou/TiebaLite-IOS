@@ -218,7 +218,9 @@ extension TiebaForumViewController {
     let preferCache = forceNetwork ? false : !isUserRefresh
     let userInitiated = page == 1 && (isUserRefresh || forceNetwork)
     let timeType = semantics.timeType
-    let task = TiebaLoadTrace.run("forum", owner: self) { [weak self] in
+    let task = TiebaLoadTrace.run("forum", owner: self,
+      continuingBootstrap: isInstallingBootstrap && tab == currentTab && page == 1 && !userInitiated
+    ) { [weak self] in
       guard let self else { return }
       defer {
         // C2：旧请求的 defer 只能摘掉自己仍拥有的 inFlight 键；loading/刷新态只由当前代际复位。

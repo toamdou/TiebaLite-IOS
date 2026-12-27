@@ -160,6 +160,11 @@ extension TiebaForumViewController {
   }
 
   private func installBootstrap(_ snapshot: TiebaForumBoardBootstrap, terminalError: Error? = nil) {
+    isInstallingBootstrap = true
+    defer { isInstallingBootstrap = false }
+    if let terminalError {
+      TiebaLoadTrace.current?.finish(terminalError is CancellationError ? "cancelled" : "failure")
+    }
     if let card = snapshot.card { acceptPageCard(card) }
     if !snapshot.classifies.isEmpty { self.classifies = snapshot.classifies }
     installBoards(snapshot.boards, serverResolved: snapshot.serverResolved)

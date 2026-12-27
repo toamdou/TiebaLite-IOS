@@ -91,6 +91,7 @@ public final class TiebaAppBootstrap {
     observeTraitChanges(on: window)
     startSplash()
     TiebaPerformanceCenter.shared.start()
+    TiebaPerformanceCenter.shared.refreshContext(window: window)
     NotificationCenter.default.addObserver(forName: TiebaSession.didChangeNotification, object: nil, queue: nil) { _ in
       TiebaThreadAPI.purgeDecodedPages()
     }
@@ -178,6 +179,7 @@ public final class TiebaAppBootstrap {
   /// ⚠️ 这里**只做准备、不刷新数据**：列表的新数据一律由用户显式动作拉
   /// （下拉刷新 / 底栏重选 / 错误页重试），别在 scene 回调里长刷新路径。
   public func sceneDidBecomeActive() {
+    TiebaPerformanceCenter.shared.refreshContext(window: window)
     TiebaPerformanceCenter.shared.setBackground(false)
     if TiebaPreferences.bool("hapticFeedback", default: true) { TiebaSceneHaptics.warmUp() }
     // 系统分享面板的首次构建要等系统查分享扩展（见 TiebaShareSheet.prewarm）：

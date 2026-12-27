@@ -158,6 +158,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
 
   override func viewDidAppear(_ animated: Bool) {
     super.viewDidAppear(animated)
+    TiebaPerformanceCenter.shared.setScene(.reading, owner: self, visible: true)
     if let anchor = subpostsReturnAnchor {
       subpostsReturnAnchor = nil
       if let index = rowIndexById[anchor.id] {
@@ -181,6 +182,7 @@ final class TiebaThreadViewController: TiebaPostListPageController, TiebaNativeS
   override func viewWillDisappear(_ animated: Bool) {
     hasAppeared = false
     super.viewWillDisappear(animated)
+    TiebaPerformanceCenter.shared.setScene(.reading, owner: self, visible: false)
   }
 
   /// 偏好/主题可能在本屏离开期间被改（设置页）：每次出现现读。

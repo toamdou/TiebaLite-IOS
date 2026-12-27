@@ -236,8 +236,10 @@ nonisolated final class TiebaLoadTrace: Sendable {
   }
 
   func mark(_ stage: String, fields: [String: String] = [:]) {
-    guard active else { return }
-    emit(stage, fields)
+    ended.withLock { done in
+      guard !done else { return }
+      emit(stage, fields)
+    }
   }
 
   private func emit(_ stage: String, _ fields: [String: String]) {
@@ -265,8 +267,15 @@ nonisolated final class TiebaLoadTrace: Sendable {
     pending.setObject(TiebaLoadTrace(name), forKey: controller)
   }
 
-  @MainActor static func run(_ route: String, owner: UIViewController, operation: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
-    let trace = pending.object(forKey: owner) ?? TiebaLoadTrace(route)
+  @MainActor static func run(_ route: String, owner: UIViewController,
+    continuingBootstrap: Bool = false,
+    operation: @escaping @MainActor @Sendable () async -> Void) -> Task<Void, Never> {
+    let parent = current
+    let inherited = continuingBootstrap && parent?.active == true ? parent : nil
+    let trace = pending.object(forKey: owner) ?? inherited ?? TiebaLoadTrace(route)
+    if let parent, parent !== trace, parent.active {
+      trace.mark("parent", fields: ["parent": parent.id])
+    }
     pending.removeObject(forKey: owner)
     return Task { @MainActor in
       await $current.withValue(trace) {
