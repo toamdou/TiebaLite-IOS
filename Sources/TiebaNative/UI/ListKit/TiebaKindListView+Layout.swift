@@ -160,6 +160,7 @@ extension TiebaKindListContentView: UICollectionViewDelegate {
 
   func captureContentScrollAnchor() -> TiebaListContentAnchor? {
     guard collectionView.window != nil else { return nil }
+    if preservesTopOnHeaderInsertion && isAtTop { return nil }
     let visible = collectionView.indexPathsForVisibleItems
     guard let first = visible.min(by: { $0.item < $1.item }) else { return nil }
     guard

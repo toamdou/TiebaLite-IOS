@@ -176,7 +176,11 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       content.topAnchor.constraint(equalTo: topAnchor),
       content.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
-    pinnedHeader.onResize = { [weak self] in self?.content.refreshHeaderForContentSizeChange() }
+    content.preservesTopOnHeaderInsertion = true
+    pinnedHeader.onResize = { [weak self] in
+      guard let self, self.content.customHeaderView === self.pinnedHeader else { return }
+      self.content.invalidateHeaderHeightPreservingAnchor()
+    }
     content.horizontalInset = 0
     content.entranceAnimationEnabled = false
     stateView.translatesAutoresizingMaskIntoConstraints = false
@@ -221,8 +225,11 @@ final class TiebaForumBoardListView: UIView, JXPagingViewListViewDelegate {
       return
     }
     pinnedHeader.update(items)
-    content.customHeaderView = pinnedHeader
-    setNeedsLayout()
+    if content.customHeaderView !== pinnedHeader {
+      content.customHeaderView = pinnedHeader
+      content.invalidateHeaderHeightPreservingAnchor()
+      alignBelowBoardsBar()
+    }
   }
 
   // MARK: - 列表外壳接口

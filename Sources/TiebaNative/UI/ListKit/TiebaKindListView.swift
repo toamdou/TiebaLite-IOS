@@ -80,6 +80,9 @@ public final class TiebaKindListContentView: UIView {
     }
   }
 
+  /// 首屏异步补入页头时，以列表顶端为锚点，避免首行位置补偿把页头推入吸顶栏。
+  var preservesTopOnHeaderInsertion = false
+
   /// 自定义滚动头（如楼中楼父楼）：优先级高于 headerSpec，随列表内容一起滚动。
   var customHeaderView: (any TiebaKindListHeaderView)? {
     didSet {

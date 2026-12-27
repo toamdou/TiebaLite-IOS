@@ -1,61 +1,48 @@
 <div align="center">
 
-# 贴吧 Lite-IOS
+# 贴吧 Lite for iOS
 
-**第三方百度贴吧 iOS 客户端** ；最低 iOS 17
+用 Swift 和 UIKit 开发的第三方百度贴吧客户端，支持 iPhone 和 iPad。
 
 [![Build iOS Unsigned IPA](https://github.com/toamdou/TiebaLite-IOS/actions/workflows/build-ipa.yml/badge.svg)](https://github.com/toamdou/TiebaLite-IOS/actions/workflows/build-ipa.yml)
-![Version](https://img.shields.io/badge/version-2.2.0-208AEF)
+![Version](https://img.shields.io/badge/version-3.0-208AEF)
 ![Platform](https://img.shields.io/badge/platform-iOS%2017%2B-208AEF)
 ![License](https://img.shields.io/badge/License-GPLv3-blue.svg)
 ![Stack](https://img.shields.io/badge/Swift%206%20%C2%B7%20UIKit-native-blue)
 
+[下载 3.0 IPA](https://github.com/toamdou/TiebaLite-IOS/releases/download/v3.0/TiebaLite-v3.0.ipa) · [更新日志](https://github.com/toamdou/TiebaLite-IOS/releases/tag/v3.0) · [安装说明](#install)
+
 </div>
 
----
+## 界面预览
 
-## ✨ 功能一览
+| 千袅official吧 | 帖子详情 | 设置 | 主题预览 |
+| :---: | :---: | :---: | :---: |
+| ![千袅official吧首页](assets/screenshots/forum.png) | ![千袅official吧帖子详情](assets/screenshots/thread.png) | ![设置](assets/screenshots/settings.png) | ![主题预览](assets/screenshots/theme.png) |
 
-### ✅ 已实现
+截图来自 iPhone 18 Pro 模拟器，运行 iOS 27.3。实际内容随时间和账号状态变化。
 
-**浏览**
+## 3.0 有什么新变化
 
-- ✅ 关注页：关注吧列表、最近访问、关注吧动态
-- ✅ 动态页：推荐 / 关注 / 热榜
-- ✅ 吧页：分类浏览、排序、吧资料、单吧签到、关注 / 取关
-- ✅ 帖子页：楼层列表、楼中楼（子回复）、父回复引用、楼层排序
-- ✅ 搜索：吧 / 帖 / 人
-- ❓ 消息中心：回复我的 / 提到我的（未经测试，可能存在Bug）
-- ✅ 用户主页：资料与发帖浏览
-- ✅ 历史记录与收藏夹
+- **找吧与搜索** 在动态页的「广场」按分类找吧、查看签到榜，或输入贴吧号精准搜索用户。
+- **看帖与阅读** 在吧内横向切换板块，进入帖子后可只看楼主、跳页、切换排序，也可在设置中开启沉浸式阅读。
+- **签到与消息** 从关注页顶部一键签到，在灵动岛查看进度，在消息中心查看收到的赞。
+- **图片与视频** 改进长图缩放、GIF 播放和视频首帧显示，可调整搜索图片比例及图片渐显效果。
+- **外观与操作** 支持深色及 AMOLED 纯黑主题、阅读字号、触感反馈和转场设置。iOS 26 及以上支持液态玻璃界面。
 
-**互动**
+## 功能与限制
 
-- ✅ 登录：百度通行证 WebView 授权
-- ✅ 点赞 / 取消点赞（帖子、楼层）
-- ✅ 收藏 / 取消收藏帖子
-- ✅ 一键签到：批量吧签到 + 灵动岛 Live Activity 实时进度
+支持百度账号登录、关注和取消关注、点赞、帖子投票、收藏、浏览历史、内容过滤及黑名单同步。支持查看楼中楼和引用的父回复。
 
-**体验**
+目前不支持发帖、回复、发送楼中楼评论、私信、推送通知或观看直播。
 
-- ✅ 深色模式（含 AMOLED 纯黑）
-- ✅ 液态玻璃顶栏 / 底栏与原生转场（iOS 26+）
-- ✅ 触感反馈
-- ✅ 图片查看器
-- ✅ 视频播放
-- ✅ 广告 / 直播内容过滤
-- ❓ 屏蔽：屏蔽词 / 屏蔽用户 / 屏蔽吧
-- ✅ 阅读字号、省流量模式、图片加载质量三档
-- ✅  App scheme 深链
-- ✅ iPad 适配
+<a id="install"></a>
 
-### ❌ 未实现
+## 安装
 
-- ❌ 发帖 / 回复 / 楼中楼发言 —— 只读 + 轻互动，无法发言
-- ❌ 私信
-- ❌ 推送通知（应用不带推送权限）
-- ❌ 直播观看（信息流中已过滤）
-- ❌ 投票等帖子内互动插件
+1. 在 [Releases](https://github.com/toamdou/TiebaLite-IOS/releases/latest) 的 **Assets** 中下载 `.ipa`，系统最低要求为 iOS 17。
+2. 使用 SideStore 或 AltStore 导入 IPA，使用自己的 Apple ID 重新签名并安装。下载的 IPA 无法直接安装。
+3. 免费 Apple ID 签名通常有效 7 天，请在到期前刷新。部分系统能力受签名权限限制。
 
 ## 📁 项目结构
 
@@ -87,15 +74,8 @@ Bazel 将 `Vendor/` 下的源码复制到独立构建目录，再应用 `Depende
 
 仓库自带工作流 [`.github/workflows/build-ipa.yml`](.github/workflows/build-ipa.yml)：在 GitHub 的 macOS runner 上用 Bazel 出真机 arm64 产物（ad-hoc 身份 = 无签名口径）并打包 `.ipa`。
 
-**两种触发方式：**
-
-1. **手动构建**：仓库页 → **Actions** → **Build iOS Unsigned IPA** → **Run workflow**（可选 Release / Debug）→ 在本次运行页面下载 Artifact：`TiebaLite-<版本>.ipa`（最低 iOS 17，同一份二进制在 iOS 26+ 上启用液态玻璃等新特性）；打 `v*` tag 时同时发布 Release。
-
-## 📱 通过 SideStore / AltStore 安装
-
-CI 产出的是**未签名 IPA**，不能直接安装，需要 SideStore / AltStore 用你自己的 Apple ID 重签后侧载：
-
-免费 Apple ID 的限制：签名 **7 天有效**（SideStore 可自动刷新）、最多同时签 **3 个 App**、部分能力（推送 / App Groups 等）不可用。
+- 手动构建时，在 **Actions → Build iOS Unsigned IPA → Run workflow** 选择 Release 或 Debug，留空 `tag_name`。完成后下载 `ipa` 构建产物。
+- 手动填写 `tag_name` 或推送 `v*` 标签会触发 Release 发布。
 
 ## 🙏 致谢
 
