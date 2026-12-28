@@ -201,13 +201,31 @@ jobs:
       startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
+      # 在 GitHub 上发布 Release 也会触发标签 push，避免二次发布覆盖正文和附件。
+      - name: Check for an existing release
+        id: existing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag_name || github.ref_name }}
+        run: |
+          status=$(curl -sS -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
+          case "$status" in
+            200) echo 'publish=false' >> "$GITHUB_OUTPUT" ;;
+            404) echo 'publish=true' >> "$GITHUB_OUTPUT" ;;
+            *) echo "Release lookup failed ($status)" >&2; exit 1 ;;
+          esac
+
       - name: Download IPAs
+        if: steps.existing.outputs.publish == 'true'
         uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
       - name: Publish to GitHub Releases
+        if: steps.existing.outputs.publish == 'true'
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag_name || github.ref_name }}

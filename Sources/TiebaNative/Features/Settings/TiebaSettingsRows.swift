@@ -406,25 +406,12 @@ final class TiebaSettingsActionRow: UIControl, TiebaSettingsThemed {
 
 // MARK: - 开关行（开关本体承担 VoiceOver 语义；整行可按需点按切换）
 
-/// 系统 UISwitch 本体高 31pt；命中区上下外扩到 44pt，满足最小触控高度。
-private final class TiebaSettingsSwitch: UISwitch {
-  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-    guard super.point(inside: point, with: event) else {
-      let target: CGFloat = 44
-      let dy = min(0, (bounds.height - target) / 2)
-      let dx = min(0, (bounds.width - target) / 2)
-      return bounds.insetBy(dx: dx, dy: dy).contains(point)
-    }
-    return true
-  }
-}
-
 final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed, TiebaSettingsMenuRow {
   let menuIcon = TiebaMenuIconView()
   private lazy var minimumHeight = heightAnchor.constraint(greaterThanOrEqualToConstant: 52)
   private let titleLabel = UILabel()
   private let detailLabel = UILabel()
-  private let toggle = TiebaSettingsSwitch()
+  private let toggle = UISwitch()
   private let failureLabel = UILabel()
   private let textStack = UIStackView()
   private let rootStack = UIStackView()
@@ -564,20 +551,21 @@ final class TiebaSettingsToggleRow: UIControl, TiebaSettingsThemed, TiebaSetting
   }
 
   @objc private func rowTapped() {
-    guard isEnabled, tapsRowToggle else { return }
-    guard !toggle.isHidden else { return }
+    guard isEnabled, toggle.isEnabled, !toggle.isHidden else { return }
     toggle.setOn(!toggle.isOn, animated: !TiebaReduceMotion.isEnabled)
     toggleChanged()
   }
 
   override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-    guard isUserInteractionEnabled, !isHidden, alpha > 0.01, isEnabled else { return nil }
+    guard isUserInteractionEnabled, !isHidden, alpha > 0.01, isEnabled,
+      self.point(inside: point, with: event), toggle.isEnabled, !toggle.isHidden else { return nil }
     let pointInToggle = toggle.convert(point, from: self)
-    if !toggle.isHidden, toggle.isEnabled, toggle.point(inside: pointInToggle, with: event) {
-      return toggle
-    }
-    guard tapsRowToggle, self.point(inside: point, with: event) else { return nil }
-    return self
+    // 由系统选择实际接收点击和拖动的子视图，不能直接返回 UISwitch 外壳。
+    if let target = toggle.hitTest(pointInToggle, with: event) { return target }
+    // 开关外围补足 44pt，只有额外热区和允许整行切换的区域交给行处理。
+    let hitBounds = toggle.bounds.insetBy(dx: min(0, (toggle.bounds.width - 44) / 2),
+      dy: min(0, (toggle.bounds.height - 44) / 2))
+    return tapsRowToggle || hitBounds.contains(pointInToggle) ? self : nil
   }
 
   override var isHighlighted: Bool {
